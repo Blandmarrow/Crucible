@@ -57,6 +57,8 @@ wants a server takes the `fake_llm` fixture (below), or patches `caption_image` 
 
 A second autouse fixture, `_no_real_download`, does the same for pinned downloads: `backend/downloads.py::_open`, the one call that fetches the LaMa weights and the WordNet dictionary, raises `ConnectionRefusedError`. A test that wants bytes patches `downloads._open` itself, as `test_dictionary.py`'s `serve` does.
 
+A third autouse fixture, `_reset_llm_coordination`, calls `llm_server.reset_state_for_tests()` and `llm_limiter.reset_state_for_tests()` before and after every test so module-level Strata server states, GPU claims, exclusive holds, and limiter slots never leak across tests.
+
 ## The fake LLM server
 
 `backend/tests/fake_llm.py` is a fake OpenAI-compatible server, built for M12's analyst

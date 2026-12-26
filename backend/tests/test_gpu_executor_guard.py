@@ -53,6 +53,10 @@ ML_CPU_DISPATCHES = {
         "opt-in CPU CLIP text encoding (ThresholdSettings.clip_text_on_cpu, decision 24): "
         "builds QuickGELU ViT-L-14 on CPU without touching CUDA or model_manager"
     ),
+    ("download_progress.py", "warm_hf_cache"): (
+        "first-run HuggingFace weight download to local disk cache before GPU handoff "
+        "(network/disk I/O only, never touches torch/CUDA)"
+    ),
 }
 
 # Rule B's exemptions: callables in a GPU module that run on the CPU.

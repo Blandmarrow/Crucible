@@ -75,11 +75,11 @@ Configure token budgets, what each provider may receive, CPU CLIP text queries, 
 
 ## ComfyUI
 
-Server-side settings shared across all datasets (see [ComfyUI Generation](comfyui.md)). The two fields require **Save**; the checkbox saves immediately when checked:
+Server-side settings shared across all datasets (see [ComfyUI Generation](comfyui.md)). Both fields require **Save**:
 
 - **Server URL** — base URL of your ComfyUI server (default port `8188`). Use **Test connection** to verify reachability from the machine running Crucible before saving.
 - **Workflow folder** — default folder scanned by **Scan folder…** on the ComfyUI page (with a **Browse…** picker for paths on the Crucible host).
-- **Unload local Strata server before ComfyUI generates** (off by default) — useful on GPUs too small to hold a local Strata LLM server and ComfyUI simultaneously. Strata unloads its model before each generation and reloads automatically on the next caption or prompt request → [details](comfyui.md#setup).
+- **Local LLM GPU handoff** — links straight to **Settings → LLM Providers → Local GPU Handoff**, which coordinates VRAM across local LLM servers, ComfyUI, and local ML models → [details](llm-providers.md#local-gpu-handoff).
 
 ## API Keys
 

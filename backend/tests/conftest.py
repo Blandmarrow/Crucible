@@ -107,6 +107,18 @@ def _clear_clip_text_cache():
     clip_text.clear_phrase_cache()
 
 
+@pytest.fixture(autouse=True)
+def _reset_llm_coordination():
+    """Keep `llm_server` and `llm_limiter` module-level state isolated between tests."""
+    from backend.services import llm_limiter, llm_server
+
+    llm_server.reset_state_for_tests()
+    llm_limiter.reset_for_tests()
+    yield
+    llm_server.reset_state_for_tests()
+    llm_limiter.reset_for_tests()
+
+
 class RefusingOpenAIClient:
     """An `AsyncOpenAI` stand-in whose every chat request fails as a refused
     connection would. See `_no_real_llm_server`."""

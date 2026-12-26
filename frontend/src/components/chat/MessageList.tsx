@@ -229,10 +229,17 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
         <ChatMarkdown text={text} findings={findings} refsCeiling={writing ? null : (m?.refs_ceiling ?? null)} />
       ) : writing ? (
         <span style={{ color: "var(--fg-mute)", fontSize: 12.5 }}>
-          {stream?.phase === "connecting" ? "Sending…" : "Waiting for the first words…"}
+          {stream?.phase === "connecting"
+            ? "Sending…"
+            : stream?.waitingReason || "Waiting for the first words…"}
         </span>
       ) : null}
-      {writing && text && <span className="chat-cursor" aria-hidden />}
+      {writing && text && stream?.waitingReason && (
+        <div style={{ color: "var(--fg-mute)", fontSize: 12, marginTop: 6 }}>
+          {stream.waitingReason}
+        </div>
+      )}
+      {writing && text && !stream?.waitingReason && <span className="chat-cursor" aria-hidden />}
 
       {!writing && !text && row.content && proposals.length === 0 && actions.length === 0 && droppedActions.length === 0 && (
         <span style={{ color: "var(--fg-mute)", fontSize: 12.5 }}>

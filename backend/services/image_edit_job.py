@@ -15,8 +15,10 @@ globals when called, so a test that patches ``upscale_image_sync`` or
 ``apply_lut_sync`` on the router module still reaches the job.
 """
 import asyncio
+import contextlib
 import logging
 from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -76,6 +78,10 @@ class EditSpec:
     cannot see through ``spec.process``, so this flag is the rule's only enforcer
     here; it defaults to True so a forgotten flag lands on the safe side. LUT
     grading is numpy and says ``gpu=False``."""
+    scope: Callable[[], AbstractAsyncContextManager[None]] | None = None
+    """Optional async context manager wrapping the image loop (e.g.
+    `model_manager.upscaler_gpu_scope` for GPU handoff, exclusive-GPU 409 hold, and
+    failure rollback)."""
 
 
 async def run_image_edit_job(
@@ -112,7 +118,7 @@ async def _edit_loop(
             **extra,
         }
 
-    async with AsyncSessionLocal() as session:
+    async with AsyncSessionLocal() as session, contextlib.AsyncExitStack() as scope_stack:
         # undefer only where it is needed: a copy carries the parent's
         # provenance, source_meta included, and a deferred lazy load would
         # raise on this async session. The replace branch never calls
@@ -176,6 +182,8 @@ async def _edit_loop(
 
         cancelled = False
         total = len(images)
+        if images and spec.scope is not None:
+            await scope_stack.enter_async_context(spec.scope())
         for i, img in enumerate(images):
             if job_queue.cancel_requested(job_id):
                 cancelled = True

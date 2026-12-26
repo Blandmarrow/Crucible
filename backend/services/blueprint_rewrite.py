@@ -259,6 +259,7 @@ async def run_pass(
     hard budget; each leaf also stops at `leaf_cap` requests.
     """
     from backend.ml.prompt_generator import BudgetExhausted, RewriteError
+    from backend.services.llm_limiter import SlotSkipped
 
     result = PassResult(
         requested=sum(len(t.rows) for t in targets), leaves=len(targets),
@@ -284,6 +285,9 @@ async def run_pass(
                     prose = await session.rewrite([text for _, text in batch], t.descriptors)
                 except BudgetExhausted:
                     result.stop_reason = "call_budget"
+                    return False
+                except SlotSkipped:
+                    result.stop_reason = "cancelled"
                     return False
                 except RewriteError as e:
                     result.error = str(e)

@@ -246,6 +246,10 @@ async def run_detection(body: DetectionJobRequest, db: AsyncSession = Depends(ge
 
             sam2_entry = await model_manager.load_sam2(job_id=job_id, loop=loop, dataset_id=body.dataset_id)
             held.enter_context(model_manager.lease(sam2_entry))
+            if body.task == "text_prompt":
+                await model_manager.prepare_sam2_gdino(
+                    sam2_entry, job_id=job_id, loop=loop, dataset_id=body.dataset_id,
+                )
 
             for i, (img_id, file_path, _caption_text) in enumerate(image_data):
                 job_queue.raise_if_cancelled(job_id)
@@ -403,7 +407,9 @@ async def run_detection(body: DetectionJobRequest, db: AsyncSession = Depends(ge
         from backend.ml.florence_captioner import detect_image
 
         variant = "promptgen" if "promptgen" in body.model else "large"
-        model_entry = await model_manager.load_florence2(variant)
+        model_entry = await model_manager.load_florence2(
+            variant, job_id=job_id, loop=loop, dataset_id=body.dataset_id,
+        )
         held.enter_context(model_manager.lease(model_entry))
 
         for i, (img_id, file_path, caption_text) in enumerate(image_data):

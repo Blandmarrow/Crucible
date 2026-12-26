@@ -74,7 +74,9 @@ async def round_trip(cfg, model: str, messages: list[dict], *, tools: list[dict]
 
     wait_s = chat_runner.first_token_limit(cfg)
     try:
-        async with llm_limiter.slot(cfg.id, cfg.max_concurrent):
+        async with llm_limiter.slot(
+            cfg.id, cfg.max_concurrent, base_url=cfg.base_url, priority=llm_limiter.INTERACTIVE,
+        ):
             client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, wait_s)
             if client is None:
                 raise ChatStreamError("fatal", "The openai package is not installed on this server.", opened=False)

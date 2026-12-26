@@ -87,17 +87,24 @@ async def lifespan(app: FastAPI):
     # behind; neither is ever trusted, so they just go (docs/dev/captioning/dictionary.md).
     dictionary_service.sweep_leftovers()
     await job_queue.start()
-    # Integrity check + rotating backup: seconds of disk I/O on a large database, and
-    # nothing requested by the user waits on it. Fire and forget, after the app is
-    # already serving. The reference keeps the task from being garbage-collected
-    # mid-run (asyncio only holds a weak one).
-    _background_tasks.add(asyncio.create_task(_startup_db_maintenance()))
-    _background_tasks.add(asyncio.create_task(_startup_comfy_metadata_sweep()))
+    # Integrity check + rotating backup, ComfyUI metadata sweep, and Strata VRAM reset:
+    # I/O or local-server probes that nothing requested by the user needs to block startup on.
+    # Fire and forget, after the app is already serving. Strong references keep tasks from
+    # being garbage-collected mid-run (asyncio only holds a weak one).
+    for coro in (
+        _startup_db_maintenance(),
+        _startup_comfy_metadata_sweep(),
+        _reset_strata_vram_on_startup(),
+    ):
+        task = asyncio.create_task(coro)
+        _background_tasks.add(task)
+        task.add_done_callback(_background_tasks.discard)
     yield
     # Replies still streaming end as `error: interrupted`, with their usage recorded.
     await _stop_chats()
     await dictionary_service.shutdown()
     await job_queue.stop()
+    await _reset_strata_vram_on_shutdown()
 
 
 async def _settle_root_spelling() -> None:
@@ -209,6 +216,26 @@ async def _stop_chats() -> None:
         await chat_runner.stop_all()
     except Exception:
         logging.getLogger(__name__).exception("Stopping analyst replies failed")
+
+
+async def _reset_strata_vram_on_startup() -> None:
+    """Reset any stranded Strata VRAM reserve left by an earlier crash. Never fatal."""
+    from backend.services import llm_server
+
+    try:
+        await llm_server.on_startup()
+    except Exception:
+        logging.getLogger(__name__).exception("Startup Strata VRAM reset failed")
+
+
+async def _reset_strata_vram_on_shutdown() -> None:
+    """Restore Strata's startup VRAM reserve on graceful shutdown. Never fatal."""
+    from backend.services import llm_server
+
+    try:
+        await llm_server.on_shutdown()
+    except Exception:
+        logging.getLogger(__name__).exception("Shutdown Strata VRAM reset failed")
 
 
 async def _sweep_old_jobs() -> None:

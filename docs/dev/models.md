@@ -16,7 +16,7 @@ becomes is `docs/dev/http-edge.md`.
 | File | Covers |
 |---|---|
 | [lifecycle.md](models/lifecycle.md) | `model_manager` and loading, the ambient `HF_TOKEN`, the `open_rgb` rule, caption target resolution, startup config validation, TorchDynamo, `backend/ml/device.py`, the one GPU thread (`run_on_gpu`), the one CLIP builder (QuickGELU), timing a GPU path, and why torch is imported per function |
-| [residency.md](models/residency.md) | `unload`, `evict_all` and the scoped unload endpoints, `_evict_lru` and the inert VRAM budget, counted leases and `ModelInUseError`, and `_release_to_cpu` for a dict-shaped entry |
+| [residency.md](models/residency.md) | `unload`, `evict_all` and the scoped unload endpoints, `_evict_lru` / `_evict_lru_async` and the `max_vram_mb` budget, counted leases and `ModelInUseError`, exclusive GPU holds, and `_release_to_cpu` for a dict-shaped entry |
 | [registry.md](models/registry.md) | The model IDs: each entry's `kind` and `description`, the prefix → module table, JoyCaption and `_TAG_STYLES`, the Florence-2 compatibility patches, and why Aesthetic Predictor V2.5 has an entry of its own |
 
 ## Where things live

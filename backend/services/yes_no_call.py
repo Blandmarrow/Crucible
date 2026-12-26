@@ -85,7 +85,8 @@ async def _record_usage(cfg, response, estimate_in: int) -> None:
 
 
 async def ask(cfg, model: str, url: str, text: str, extra: dict | None, cap: int, *,
-              client=None, stop=None, record_usage: bool = False, question: str | None = None):
+              client=None, stop=None, record_usage: bool = False, question: str | None = None,
+              priority: int = llm_limiter.BACKGROUND):
     """Ask whether the image at `url` (a data URL) shows `text`, or ask `question` as
     written when given (the look-for job's). Returns the first choice of a non-streaming
     reply. `cfg` is a `chat_runner.provider_snapshot`. With `record_usage` the call is
@@ -99,7 +100,9 @@ async def ask(cfg, model: str, url: str, text: str, extra: dict | None, cap: int
     sent = False
     refused = False
     try:
-        async with llm_limiter.slot(cfg.id, cfg.max_concurrent, stop=stop):
+        async with llm_limiter.slot(
+            cfg.id, cfg.max_concurrent, base_url=cfg.base_url, priority=priority, stop=stop,
+        ):
             own = client is None
             if own:
                 client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, cfg.timeout_s)

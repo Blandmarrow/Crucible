@@ -12,8 +12,10 @@ settings are [chat.md](chat.md), mid-turn budget stops between tool rounds are
 
 - `backend/services/chat_runner.py`: `budget_status`, `_hold` / `held`, and
   `live_provider_id`.
-- `backend/services/llm_limiter.py`: the per-provider limit (`slot`, `resize`,
-  `SlotSkipped`) shared with captioning.
+- `backend/services/llm_limiter.py`: the 2-tier priority limit (`slot`, `interactive_turn`,
+  `resize`, `sync_provider`, `forget_provider`, `in_use`, `waiting`, `SlotSkipped`) shared
+  across analyst chat, UI probes, captioning, caption check, Look For, and ComfyUI prompt
+  generation.
 
 ## Budgets
 
@@ -46,33 +48,48 @@ was billed and no row recorded it, and the chat stored a reply that had arrived 
 `billed` is on the row. The probes and the yes/no calls (`probe_round.py`,
 `yes_no_call.py`) write theirs the same way.
 
-## One limit per provider, shared with captioning
+## One limit per provider/server, 2-tier priority and KV-cache grace
 
 A provider's `max_concurrent` is how many requests its server takes at once. By the user's
-ruling of 2026-11-18, a request now holds one slot of `llm_limiter.slot(provider_id, ...)`
-while it is in flight. That covers the chat's whole stream and each caption request in
-`/captioning/run` and `/captioning/pipeline`, so a caption job and the chats on one provider
-no longer exceed it together. The job queue runs one job at a time, so two caption jobs never
-overlapped anyway. A job's `InOrderCalls` bound is unchanged and still sets its own window
+ruling of 2026-11-18 and M13 Phase 2, every OpenAI-compatible request holds one slot of
+`llm_limiter.slot(...)` while in flight: Analyst chat, UI probes (`tool_probe`,
+`vision_probe`, `logprobs_probe`), captioning (`/captioning/run`, `/captioning/pipeline`),
+caption check, Look For, and ComfyUI prompt generation (`prompt_generator`: one-shot
+`generate_prompts`, background `generate_prompts_job`, `generate_outline`, and
+`RewriteSession`). A job's `InOrderCalls` bound is unchanged and still sets its own window
 (`docs/dev/captioning/jobs.md` § Requests in flight).
 
-- **One limit per provider and event loop, resized in place.** The `size` a caller passes
-  only sizes a limit when it is first made. A changed `max_concurrent` reaches it only
-  through `resize`, which the providers route calls after the update. A caption job keeps
-  the setting it read at its start, and that stale copy must not split the limit in two.
-  A shrink takes effect as slots come back.
-- **First come, first served**, and a waiter cancelled while queued leaves without a slot.
-- **A caption Stop drops requests still waiting for a slot.** The caption calls pass the
-  job's cancel flag as `stop`. A request still queued when Stop comes raises `SlotSkipped`
-  and is never sent, and both finish loops skip it without counting a failure. Without
-  this, Stop would be followed, minutes later, by requests queued behind a chat. **Each
-  loop notes the skip** (`stop_skipped`) and ends the job `cancelled` on it, as
-  `caption_check` does. `InOrderCalls.stopped` alone misses the case where every request
-  had already started and the last ones were waiting for a slot: the job then ended
-  `completed` with those images skipped and uncounted, and an automated run moved on to its
-  next stage.
-- **Not covered:** Ollama, which has no provider row and keeps its own per-job bound, and
-  ComfyUI prompt generation (`prompt_generator`), which builds its own client.
+- **Two priority tiers (`INTERACTIVE = 0` over `BACKGROUND = 1`).** Interactive calls
+  (Analyst chat, UI probes, one-shot `/comfy/generate-prompts`) always wake ahead of queued
+  background work (captioning, caption check, Look For, background prompt/outline/rewrite
+  jobs); FIFO within each tier. A waiter cancelled while queued leaves without a slot.
+- **Local `server_root` keying.** Local providers (`not _is_remote(base_url)`) pointing at
+  the same host+port share one limit (`local:<server_root>`). While multiple provider rows
+  contend on that server at once, the effective cap is `min(max_concurrent)` across
+  currently active/waiting rows; when only one row is active, it runs at its own configured
+  bound. Remote APIs remain keyed by `provider_id`. `routers/providers.py` calls
+  `sync_provider` on create/update (handling URL changes) and `forget_provider` on delete;
+  a caller's stale `size` (e.g., an already-started job carrying the pre-edit
+  `max_concurrent`) never overwrites a resized limit in place — only `resize` /
+  `sync_provider` updates a known provider's cap.
+- **KV-cache grace window (`interactive_turn`, `grace_s = 2.0`).** `chat_runner._execute`
+  wraps its tool loop in `llm_limiter.interactive_turn(...)`. Releasing an `INTERACTIVE`
+  slot opens a 2 s grace window that holds `BACKGROUND` waiters back while local tool calls
+  run (~50–500 ms), preventing background scans from stealing the single local server slot
+  and evicting a 15k–30k token prompt cache. `INTERACTIVE` waiters are never delayed, and
+  exiting the turn (or cancellation) cancels the grace timer immediately.
+- **Wait feedback (`on_wait`, `wait_notify_s = 0.5`).** `chat_runner._execute` emits a
+  `waiting_for_slot` SSE event if a reply waits past 500 ms for a slot so the UI shows
+  `"Waiting for another LLM request to finish…"` instead of appearing stuck.
+- **A job Stop drops requests still waiting for a slot.** Background jobs pass their cancel
+  flag as `stop`. A request still queued when Stop comes raises `SlotSkipped` and is never
+  sent, and captioning / caption check / Look For / prompt generation / blueprint rewrite
+  loops all treat it as a clean cancellation (`stop_skipped` / `stop_reason = "cancelled"`).
+  Each caption loop records `stop_skipped` because when *every* remaining request was
+  already queued behind a chat and dropped by Stop, `InOrderCalls.stopped` is never set
+  (the window had already submitted them); checking `stop_skipped` ensures the job still
+  ends `cancelled` rather than `completed`.
+- **Not covered:** Ollama, which has no provider row and keeps its own per-job bound.
 - **Paid-call counting.** A caption request waiting for a slot has already been started as
   far as `InOrderCalls` is concerned. If the job then ends early, `_record_calls_started`
   counts it as sent, and a skipped request still advances `done_items` past it. For an
@@ -88,7 +105,12 @@ overlapped anyway. A job's `InOrderCalls` bound is unchanged and still sets its 
   deleted mid-reply keeping its usage and reply
   (`test_a_provider_deleted_mid_reply_keeps_the_usage_and_the_reply`);
 - a chat and a caption job queuing on one provider slot, a caption Stop dropping the
-  requests still queued, and one with every request already waiting still ending `cancelled`.
+  requests still queued, one with every request already waiting still ending `cancelled`,
+  `waiting_for_slot` SSE emission after `DEFAULT_WAIT_NOTIFY_S`, and HTTP 409 refusal when
+  local Strata is unloaded for an active exclusive GPU job.
 
-`backend/tests/test_llm_limiter.py` covers the limiter on its own: order, resize in place,
-a waiter giving up on `stop`, and a fresh limit per event loop.
+`backend/tests/test_llm_limiter.py` covers the limiter on its own: FIFO order, 2-tier
+priority (`INTERACTIVE` ahead of `BACKGROUND`), local `server_root` sharing and active
+`min` concurrency, `interactive_turn` KV-cache grace (protection, expiry, cancellation
+cleanup), `on_wait` callback, `prompt_generator.RewriteSession` integration, resize in
+place, a waiter giving up on `stop`, and a fresh limit per event loop.

@@ -1696,15 +1696,17 @@ async def crop(image_id: str, body: ImageCropRequest, db: AsyncSession = Depends
         async def _run_crop_upscale_replace(job_id: str) -> None:
             import os
             from backend.database import AsyncSessionLocal
+            from backend.ml.model_manager import model_manager
             from backend.ml.upscaler import upscale_image_sync
             from backend.workers.progress import broadcaster
 
             loop2 = asyncio.get_running_loop()
             try:
-                info = await _device.run_on_gpu(
-                    upscale_image_sync, replace_cfg["tmp_path"], replace_cfg["out_tmp_path"], replace_cfg["upscale_model"], False,
-                    replace_cfg["upscale_target_width"], replace_cfg["upscale_target_height"],
-                )
+                async with model_manager.upscaler_gpu_scope(replace_cfg["upscale_model"]):
+                    info = await _device.run_on_gpu(
+                        upscale_image_sync, replace_cfg["tmp_path"], replace_cfg["out_tmp_path"], replace_cfg["upscale_model"], False,
+                        replace_cfg["upscale_target_width"], replace_cfg["upscale_target_height"],
+                    )
             except BaseException:
                 # A save that died partway may have left output at either name.
                 _discard_temp(Path(replace_cfg["out_tmp_path"]))
@@ -1895,6 +1897,7 @@ async def crop(image_id: str, body: ImageCropRequest, db: AsyncSession = Depends
         async def _run_crop_upscale(job_id: str) -> None:
             import os
             from backend.database import AsyncSessionLocal
+            from backend.ml.model_manager import model_manager
             from backend.ml.upscaler import upscale_image_sync
             from backend.workers.progress import broadcaster
 
@@ -1903,10 +1906,11 @@ async def crop(image_id: str, body: ImageCropRequest, db: AsyncSession = Depends
             dst = cfg["dest_path"]
             loop2 = asyncio.get_running_loop()
             try:
-                info = await _device.run_on_gpu(
-                    upscale_image_sync, tmp, dst, cfg["upscale_model"], False,
-                    cfg["upscale_target_width"], cfg["upscale_target_height"],
-                )
+                async with model_manager.upscaler_gpu_scope(cfg["upscale_model"]):
+                    info = await _device.run_on_gpu(
+                        upscale_image_sync, tmp, dst, cfg["upscale_model"], False,
+                        cfg["upscale_target_width"], cfg["upscale_target_height"],
+                    )
             finally:
                 try:
                     os.remove(tmp)

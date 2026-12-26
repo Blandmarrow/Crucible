@@ -67,6 +67,7 @@ from backend.services import (
     context_window,
     health_service,
     llm_limiter,
+    llm_server,
     note_proposals,
 )
 from backend.services.analyst_context import (
@@ -137,6 +138,7 @@ class _Provider:
     # Resolved per-image input token budget for this provider/model (measured in Check vision
     # when `max_image_px` matches, else fallback).
     image_tokens: int = analyst_images.IMAGE_TOKENS
+    name: str = ""
 
 
 def provider_snapshot(provider: OpenAIProvider, model: str | None = None) -> _Provider:
@@ -149,6 +151,7 @@ def provider_snapshot(provider: OpenAIProvider, model: str | None = None) -> _Pr
         max_concurrent=int(provider.max_concurrent), billed=provider_is_billed(provider),
         max_image_px=int(provider.max_image_px or 0),
         image_tokens=analyst_images.image_tokens_for(provider, resolved_model),
+        name=getattr(provider, "name", "") or "",
     )
 
 
@@ -174,6 +177,8 @@ class _Run:
     # Input tokens read from the server's prompt cache, summed over the turn's recorded
     # calls that said (`chat_stream.cached_tokens`); None while none has.
     tokens_cached: int | None = None
+    # Active queue-wait notice (`waiting_for_slot`), replayed in `start` on page reload.
+    waiting_reason: str = ""
 
     def add_cached(self, cached: int | None) -> None:
         if cached is not None:
@@ -190,6 +195,7 @@ class _Run:
             "user_message_id": self.user_message_id,
             "content": self.text,
             "tool_calls": list(self.tool_calls),
+            "waiting_reason": self.waiting_reason,
         }
 
     def emit(self, event: str, data: dict) -> None:
@@ -407,6 +413,13 @@ async def start(
     model = chat.model or provider.default_model
     if not model:
         raise HTTPException(422, "Choose a model for this chat, or set the provider's default model.")
+    gpu_busy = await llm_server.active_exclusive_gpu_reason_if_enabled(provider.base_url, db)
+    if gpu_busy is not None:
+        raise HTTPException(
+            409,
+            f"{provider.name} is temporarily unloaded while {gpu_busy} is using the GPU. "
+            "Wait for it to finish, or switch this chat to another provider.",
+        )
     if chat.id in _deleting_chats or chat.dataset_id in _deleting_datasets:
         raise HTTPException(409, DELETING_MSG)
     if chat.id in _starting or active_for_chat(chat.id) is not None:
@@ -936,139 +949,177 @@ async def _execute(
 
     flusher = asyncio.create_task(_flush_loop(run))
     try:
+        await llm_server.prepare_gpu_for_local_llm(cfg.base_url)
         max_rounds = sizing.max_tool_rounds
         max_images = sizing.max_images_per_reply
-        while True:
-            prompt_chars = _request_chars(messages, tools, image_tokens=cfg.image_tokens)
-            prompt_tokens = _effective_prompt_tokens(prompt_chars, last_actual_in, last_prompt_chars)
-            turn_cap = effective_tool_turn_chars(
-                window, prompt_chars, cfg.max_tokens, sizing, tool_chars, viewed,
-                prompt_tokens=prompt_tokens, image_tokens=cfg.image_tokens,
-            )
-            has_result_room = (rnd == 0) or (turn_cap - tool_chars >= TOOL_RESULT_MIN_CHARS)
-            offer = bool(tools) and rnd < max_rounds and tool_chars < turn_cap and has_result_room
-            if bool(tools) and rnd > 0 and not offer and not wrapup_notified:
-                _append_wrapup_notice(messages, _wrapup_notice(rnd >= max_rounds, max_rounds))
-                wrapup_notified = True
+        async with llm_limiter.interactive_turn(cfg.id, cfg.base_url, size=cfg.max_concurrent):
+            while True:
                 prompt_chars = _request_chars(messages, tools, image_tokens=cfg.image_tokens)
                 prompt_tokens = _effective_prompt_tokens(prompt_chars, last_actual_in, last_prompt_chars)
-            if rnd:
-                stop = await _budget_stop(run, cfg, prompt_chars, prompt_tokens=prompt_tokens)
-                if stop is not None:
-                    error_kind, detail = "budget", stop
-                    if not run.text.strip():
-                        status = "error"
-                    break
-            reply_images_left = max(0, max_images - viewed)
-            opened = sent = refused = False
-            result = None
-            round_start = len(run.parts)
-            round_leaked = False
-            leak_guard = ToolCallLeakFilter(on_text)
-            wait_s = first_token_limit(cfg)
-            async with llm_limiter.slot(cfg.id, cfg.max_concurrent):
-                client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, wait_s)
-                if client is None:
-                    raise ChatStreamError("fatal", "The openai package is not installed on this server.", opened=False)
-                try:
-                    # Keep `tool_choice="auto"` on the wrap-up round too: local servers
-                    # (Strata/Qwen, LM Studio/Gemma) disable tool-call parsing under "none"
-                    # and leak raw tags instead (Decision 25 Step 1 `--probe-wrapup`).
-                    result = await stream_chat(
-                        client, model=model, messages=messages, max_tokens=cfg.max_tokens,
-                        first_token_s=wait_s, idle_s=IDLE_S, on_text=leak_guard.feed, on_open=on_open,
-                        on_send=on_send, tools=tools or None, tool_choice="auto",
-                    )
-                finally:
-                    await client.close()
-            leak_guard.flush()
-            round_leaked = leak_guard.stripped > 0
-            if round_leaked:
-                logger.warning(
-                    "Analyst chat %s: stripped %d leaked raw tool-call block(s) (model=%s, round=%d)",
-                    run.chat_id, leak_guard.stripped, model, rnd,
+                turn_cap = effective_tool_turn_chars(
+                    window, prompt_chars, cfg.max_tokens, sizing, tool_chars, viewed,
+                    prompt_tokens=prompt_tokens, image_tokens=cfg.image_tokens,
                 )
-            calls = [c for c in result.tool_calls if c.name]
-            round_text = "".join(run.parts[round_start:])
-            is_tool_round = offer and calls and result.finish_reason != "length"
-            is_wrapup_retry = (
-                bool(tools)
-                and (not offer)
-                and (not wrapup_refused)
-                and bool(calls)
-                and result.finish_reason != "length"
-                and not round_text.strip()
-            )
-            if not (is_tool_round or is_wrapup_retry):
-                break
-            # Record this round's usage first (shielded so a Stop cannot cut it short).
-            round_raw = max(len(round_text), leak_guard.raw_chars)
-            round_actual_in = result.tokens_in
-            tokens = (
-                round_actual_in if round_actual_in is not None else prompt_tokens,
-                result.tokens_out if result.tokens_out is not None
-                else estimate_tokens(round_raw + sum(len(c.arguments) for c in calls)),
-                round_actual_in is None or result.tokens_out is None,
-            )
-            recording = asyncio.ensure_future(_record_round(run, cfg, tokens, totals, result.tokens_cached))
-            try:
-                await asyncio.shield(recording)
-            except asyncio.CancelledError:
-                await asyncio.wait({recording})
-                if not recording.cancelled() and recording.exception() is None:
-                    opened = sent = refused = False
-                    result = None
-                    round_start = len(run.parts)
-                    leak_guard = None
-                raise
-            if round_actual_in is not None:
-                last_actual_in = round_actual_in
-                last_prompt_chars = prompt_chars
-            opened = sent = refused = False
-            result = None
-            round_start = len(run.parts)
-            leak_guard = None
-            if is_wrapup_retry:
-                # Refuse stubborn wrap-up tool calls once without running or storing them.
-                messages.append({
+                has_result_room = (rnd == 0) or (turn_cap - tool_chars >= TOOL_RESULT_MIN_CHARS)
+                offer = bool(tools) and rnd < max_rounds and tool_chars < turn_cap and has_result_room
+                if bool(tools) and rnd > 0 and not offer and not wrapup_notified:
+                    _append_wrapup_notice(messages, _wrapup_notice(rnd >= max_rounds, max_rounds))
+                    wrapup_notified = True
+                    prompt_chars = _request_chars(messages, tools, image_tokens=cfg.image_tokens)
+                    prompt_tokens = _effective_prompt_tokens(prompt_chars, last_actual_in, last_prompt_chars)
+                if rnd:
+                    stop = await _budget_stop(run, cfg, prompt_chars, prompt_tokens=prompt_tokens)
+                    if stop is not None:
+                        error_kind, detail = "budget", stop
+                        if not run.text.strip():
+                            status = "error"
+                        break
+                reply_images_left = max(0, max_images - viewed)
+                opened = sent = refused = False
+                result = None
+                round_start = len(run.parts)
+                round_leaked = False
+                leak_guard = ToolCallLeakFilter(on_text)
+                wait_s = first_token_limit(cfg)
+                waited = False
+
+                def _on_wait() -> None:
+                    nonlocal waited
+                    waited = True
+                    run.waiting_reason = "Waiting for another LLM request to finish…"
+                    run.emit(
+                        "waiting_for_slot",
+                        {"reason": run.waiting_reason},
+                    )
+
+                try:
+                    async with llm_limiter.slot(
+                        cfg.id,
+                        cfg.max_concurrent,
+                        base_url=cfg.base_url,
+                        priority=llm_limiter.INTERACTIVE,
+                        on_wait=_on_wait,
+                    ):
+                        if waited:
+                            run.waiting_reason = ""
+                            run.emit("waiting_for_slot", {"reason": ""})
+                        # Re-check after acquiring the slot: an exclusive GPU job (ComfyUI,
+                        # JoyCaption, SAM 3) may have started and unloaded Strata between
+                        # tool rounds. Fail fast rather than triggering Strata `auto_load`.
+                        gpu_busy = await llm_server.active_exclusive_gpu_reason_if_enabled(cfg.base_url)
+                        if gpu_busy is not None:
+                            provider_label = cfg.name or "The local LLM server"
+                            raise ChatStreamError(
+                                "gpu_busy",
+                                f"{provider_label} was unloaded while {gpu_busy} is using the GPU. "
+                                "Wait for it to finish and try again.",
+                                opened=False,
+                                refused=True,
+                            )
+                        client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, wait_s)
+                        if client is None:
+                            raise ChatStreamError("fatal", "The openai package is not installed on this server.", opened=False)
+                        try:
+                            # Keep `tool_choice="auto"` on the wrap-up round too: local servers
+                            # (Strata/Qwen, LM Studio/Gemma) disable tool-call parsing under "none"
+                            # and leak raw tags instead (Decision 25 Step 1 `--probe-wrapup`).
+                            result = await stream_chat(
+                                client, model=model, messages=messages, max_tokens=cfg.max_tokens,
+                                first_token_s=wait_s, idle_s=IDLE_S, on_text=leak_guard.feed, on_open=on_open,
+                                on_send=on_send, tools=tools or None, tool_choice="auto",
+                            )
+                        finally:
+                            await client.close()
+                finally:
+                    run.waiting_reason = ""
+                leak_guard.flush()
+                round_leaked = leak_guard.stripped > 0
+                if round_leaked:
+                    logger.warning(
+                        "Analyst chat %s: stripped %d leaked raw tool-call block(s) (model=%s, round=%d)",
+                        run.chat_id, leak_guard.stripped, model, rnd,
+                    )
+                calls = [c for c in result.tool_calls if c.name]
+                round_text = "".join(run.parts[round_start:])
+                is_tool_round = offer and calls and result.finish_reason != "length"
+                is_wrapup_retry = (
+                    bool(tools)
+                    and (not offer)
+                    and (not wrapup_refused)
+                    and bool(calls)
+                    and result.finish_reason != "length"
+                    and not round_text.strip()
+                )
+                if not (is_tool_round or is_wrapup_retry):
+                    break
+                # Record this round's usage first (shielded so a Stop cannot cut it short).
+                round_raw = max(len(round_text), leak_guard.raw_chars)
+                round_actual_in = result.tokens_in
+                tokens = (
+                    round_actual_in if round_actual_in is not None else prompt_tokens,
+                    result.tokens_out if result.tokens_out is not None
+                    else estimate_tokens(round_raw + sum(len(c.arguments) for c in calls)),
+                    round_actual_in is None or result.tokens_out is None,
+                )
+                recording = asyncio.ensure_future(_record_round(run, cfg, tokens, totals, result.tokens_cached))
+                try:
+                    await asyncio.shield(recording)
+                except asyncio.CancelledError:
+                    await asyncio.wait({recording})
+                    if not recording.cancelled() and recording.exception() is None:
+                        opened = sent = refused = False
+                        result = None
+                        round_start = len(run.parts)
+                        leak_guard = None
+                    raise
+                if round_actual_in is not None:
+                    last_actual_in = round_actual_in
+                    last_prompt_chars = prompt_chars
+                opened = sent = refused = False
+                result = None
+                round_start = len(run.parts)
+                leak_guard = None
+                if is_wrapup_retry:
+                    # Refuse stubborn wrap-up tool calls once without running or storing them.
+                    messages.append({
+                        "role": "assistant",
+                        "content": round_text.strip() or None,
+                        "tool_calls": [c.as_message_call() for c in calls],
+                    })
+                    for call in calls:
+                        messages.append({"role": "tool", "tool_call_id": call.id, "content": WRAPUP_REFUSAL})
+                    wrapup_refused = True
+                    gap = True
+                    continue
+                assistant_msg = {
                     "role": "assistant",
                     "content": round_text.strip() or None,
                     "tool_calls": [c.as_message_call() for c in calls],
-                })
-                for call in calls:
-                    messages.append({"role": "tool", "tool_call_id": call.id, "content": WRAPUP_REFUSAL})
-                wrapup_refused = True
+                }
+                round_base_chars = prompt_chars + analyst_images.request_chars([assistant_msg], image_tokens=cfg.image_tokens)
+                answers = await _run_tools(
+                    run, rnd, calls, privacy, cfg=cfg,
+                    images_ok=images_ok, images_left=reply_images_left,
+                    window=window, prompt_chars=round_base_chars,
+                    sizing=sizing, tool_chars=tool_chars, viewed=viewed, first_round=(rnd == 0),
+                    last_actual_in=last_actual_in, last_prompt_chars=last_prompt_chars)
+                messages.append(assistant_msg)
+                pictures: list[dict] = []
+                for call, text, parts in answers:
+                    messages.append({"role": "tool", "tool_call_id": call.id, "content": text})
+                    tool_chars += len(text)
+                    pictures += parts
+                if pictures:
+                    # Pixels go in a user message right after the results (ruling 7): many
+                    # servers, Gemini's among them, take only text in a tool message. It stays
+                    # in the request for the reply's later rounds (the user's choice of
+                    # 2026-12-12), and `_request_chars` counts each image as `cfg.image_tokens * 4`.
+                    # Only an image whose pixels went counts against the reply's allowance.
+                    viewed += sum(1 for p in pictures if p.get("type") == "image_url")
+                    messages.append({"role": "user", "content": [
+                        {"type": "text", "text": "The images from view_images, as its result said:"}, *pictures]})
+                rnd += 1
                 gap = True
-                continue
-            assistant_msg = {
-                "role": "assistant",
-                "content": round_text.strip() or None,
-                "tool_calls": [c.as_message_call() for c in calls],
-            }
-            round_base_chars = prompt_chars + analyst_images.request_chars([assistant_msg], image_tokens=cfg.image_tokens)
-            answers = await _run_tools(
-                run, rnd, calls, privacy, cfg=cfg,
-                images_ok=images_ok, images_left=reply_images_left,
-                window=window, prompt_chars=round_base_chars,
-                sizing=sizing, tool_chars=tool_chars, viewed=viewed, first_round=(rnd == 0),
-                last_actual_in=last_actual_in, last_prompt_chars=last_prompt_chars)
-            messages.append(assistant_msg)
-            pictures: list[dict] = []
-            for call, text, parts in answers:
-                messages.append({"role": "tool", "tool_call_id": call.id, "content": text})
-                tool_chars += len(text)
-                pictures += parts
-            if pictures:
-                # Pixels go in a user message right after the results (ruling 7): many
-                # servers, Gemini's among them, take only text in a tool message. It stays
-                # in the request for the reply's later rounds (the user's choice of
-                # 2026-12-12), and `_request_chars` counts each image as `cfg.image_tokens * 4`.
-                # Only an image whose pixels went counts against the reply's allowance.
-                viewed += sum(1 for p in pictures if p.get("type") == "image_url")
-                messages.append({"role": "user", "content": [
-                    {"type": "text", "text": "The images from view_images, as its result said:"}, *pictures]})
-            rnd += 1
-            gap = True
         if status == "complete" and error_kind is None and result is not None:
             # The last call's text: earlier rounds' "Let me look." is no answer.
             answer = "".join(run.parts[round_start:])

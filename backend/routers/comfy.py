@@ -1683,7 +1683,17 @@ async def generate_prompts_endpoint(body: GeneratePromptsRequest, db: AsyncSessi
     model_name = body.model_name.strip() or provider.default_model
     if not model_name:
         raise HTTPException(400, "No model given and the provider has no default model")
+    from backend.services import llm_limiter, llm_server
+
+    gpu_busy = await llm_server.active_exclusive_gpu_reason_if_enabled(provider.base_url, db)
+    if gpu_busy is not None:
+        raise HTTPException(
+            409,
+            f"{provider.name} is temporarily unloaded while {gpu_busy} is using the GPU. "
+            "Wait for it to finish, or choose another provider.",
+        )
     try:
+        await llm_server.prepare_gpu_for_local_llm(provider.base_url)
         parsed = await generate_prompts(
             base_url=provider.base_url,
             api_key=provider.api_key,
@@ -1695,6 +1705,9 @@ async def generate_prompts_endpoint(body: GeneratePromptsRequest, db: AsyncSessi
             temperature=body.temperature,
             max_tokens=provider.max_tokens,
             timeout_s=provider.timeout_s,
+            provider_id=provider.id,
+            max_concurrent=provider.max_concurrent,
+            priority=llm_limiter.INTERACTIVE,
         )
     except Exception as e:
         raise HTTPException(502, f"Prompt generation failed: {e}")
@@ -1839,6 +1852,9 @@ async def generate_prompts_job(
             # configured timeout (default 300 s): this is the
             # first event carrying plan_id, and TopBar's invalidation needs it.
             await _emit(0, f"Generating prompts (0/{total})")
+            from backend.services import llm_limiter, llm_server
+
+            await llm_server.prepare_gpu_for_local_llm(prov.base_url)
 
             while created < total and calls < max_calls:
                 if job_queue.cancel_requested(job_id):
@@ -1858,7 +1874,15 @@ async def generate_prompts_job(
                         temperature=temperature,
                         max_tokens=prov.max_tokens,
                         timeout_s=prov.timeout_s,
+                        provider_id=prov.id,
+                        max_concurrent=prov.max_concurrent,
+                        priority=llm_limiter.BACKGROUND,
+                        stop=lambda: job_queue.cancel_requested(job_id),
                     )
+                except llm_limiter.SlotSkipped:
+                    calls -= 1
+                    stop_reason = "cancelled"
+                    break
                 except Exception as e:
                     # Rows already committed are real. Discarding them because
                     # call 8 of 10 timed out is the worse error.
@@ -2308,6 +2332,7 @@ async def outline_blueprint(plan_id: str, body: OutlineRequest, db: AsyncSession
             instructions = ((plan_row.gen_settings or {}).get("instructions") or "").strip()
             base_url, api_key = prov.base_url, prov.api_key
             max_tokens, timeout_s = prov.max_tokens, prov.timeout_s
+            max_concurrent = prov.max_concurrent
 
         # Emitted before the call, which can take the provider's whole timeout: it is
         # the first event carrying plan_id, which TopBar's invalidation needs.
@@ -2316,12 +2341,21 @@ async def outline_blueprint(plan_id: str, body: OutlineRequest, db: AsyncSession
             "done": 0, "total": 1, "percent": 0.0, "message": "Drafting a blueprint…",
             "dataset_id": dataset_id, "plan_id": plan_id,
         })
+        from backend.services import llm_limiter, llm_server
+
+        await llm_server.prepare_gpu_for_local_llm(base_url)
         try:
             raw = await generate_outline(
                 base_url=base_url, api_key=api_key, model_name=model_name, brief=brief,
                 system_instructions=instructions, temperature=temperature,
                 max_tokens=max_tokens, timeout_s=timeout_s,
+                provider_id=provider_id, max_concurrent=max_concurrent,
+                priority=llm_limiter.BACKGROUND,
+                stop=lambda: job_queue.cancel_requested(job_id),
             )
+        except llm_limiter.SlotSkipped:
+            job_queue.raise_if_cancelled(job_id)
+            raise RuntimeError("Blueprint draft was cancelled")
         except Exception as e:
             raise RuntimeError(f"Blueprint draft failed: {e}") from e
         # Cancellation is polled after the call, the one slow step. A Stop pressed
@@ -2519,6 +2553,7 @@ async def start_rewrite_job(
                 raise RuntimeError("Prompt rewrite failed: no rows wait for a rewrite any more")
             base_url, api_key = prov.base_url, prov.api_key
             max_tokens, timeout_s = prov.max_tokens, prov.timeout_s
+            max_concurrent = prov.max_concurrent
 
         # Rows may have gone while the job waited; never spend more than was confirmed.
         budget = min(confirmed_budget, blueprint_rewrite.estimate(targets, batch_size)["budget"])
@@ -2551,10 +2586,16 @@ async def start_rewrite_job(
                     job_row.result_data = {**(job_row.result_data or {}), "calls": llm.requests}
                     await s.commit()
 
+        from backend.services import llm_limiter, llm_server
+
+        await llm_server.prepare_gpu_for_local_llm(base_url)
         llm = prompt_generator.RewriteSession(
             base_url=base_url, api_key=api_key, model_name=model_name,
             system_instructions=instructions, temperature=temperature,
             max_tokens=max_tokens, timeout_s=timeout_s, max_requests=budget,
+            provider_id=provider_id, max_concurrent=max_concurrent,
+            priority=llm_limiter.BACKGROUND,
+            stop=lambda: job_queue.cancel_requested(job_id),
         )
         result = await blueprint_rewrite.run_pass(
             targets, session=llm, write=_write, batch_size=batch_size,
@@ -2687,6 +2728,7 @@ async def _start_run(
         await db.commit()
 
     plan_id = body.plan_id
+    plan_name = plan.name
     # Captured as a plain str for the stats refresh in `_run_with_stats`: that
     # runs after `_run`'s session is gone, and reading `.dataset_id` off an ORM
     # object there could lazy-load on a closed/expired session.
@@ -2695,6 +2737,12 @@ async def _start_run(
     set_caption = body.set_caption
 
     async def _run(job_id: str) -> None:
+        from backend.services.llm_server import exclusive_gpu_hold
+
+        async with exclusive_gpu_hold(f"ComfyUI generation ({plan_name})"):
+            await _run_inner(job_id)
+
+    async def _run_inner(job_id: str) -> None:
         from backend.database import AsyncSessionLocal
         from backend.services.caption_service import _write_txt_sidecar
         from backend.services.dataset_service import (
@@ -2706,10 +2754,10 @@ async def _start_run(
         from backend.services.llm_server import free_local_llm_servers
         from backend.workers.progress import broadcaster
 
-        # With Settings → ComfyUI's GPU handoff on, a local Strata server drops its model
-        # before ComfyUI needs the card — for a run (whose handoff stage has usually done
-        # it already; this is then one /health call) and for a generation started by hand.
-        # Best effort: it never raises.
+        # With Settings → LLM Providers' Local GPU Handoff on, local LLM servers drop
+        # their models before ComfyUI needs the card — for a run (whose handoff stage has
+        # usually done it already; this is then one /health call) and for a generation
+        # started by hand. Best effort: it never raises.
         for note in await free_local_llm_servers():
             logger.info("comfy_generate %s: %s", job_id, note)
 

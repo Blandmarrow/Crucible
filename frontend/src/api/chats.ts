@@ -471,7 +471,8 @@ export const chatsApi = {
 
 /** One server-sent event from a reply's stream (`docs/dev/analyst/sending.md` § Events). */
 export type ReplyEvent =
-  | { event: "start"; data: { chat_id: string; message_id: number; user_message_id: number | null; content: string; tool_calls?: ToolCall[] } }
+  | { event: "start"; data: { chat_id: string; message_id: number; user_message_id: number | null; content: string; tool_calls?: ToolCall[]; waiting_reason?: string } }
+  | { event: "waiting_for_slot"; data: { reason: string } }
   | { event: "delta"; data: { text: string } }
   /** A tool call the model made, before it runs. */
   | { event: "tool_call"; data: { round: number; call_id: string; name: string; arguments: string } }

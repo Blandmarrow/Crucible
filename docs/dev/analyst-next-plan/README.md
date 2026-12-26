@@ -92,7 +92,7 @@ full images + stress & `visual_audit` arms; full tables in
   (Strata `/v1/vram` + `/v1/unload`, plus LM Studio and Ollama logic moved from
   `run_service.py`; skip remote APIs). Verify Strata's `/v1/vram` contract first and treat
   shrink defensively with `torch.cuda.mem_get_info()` fallback to `/v1/unload?wait=1` and
-  startup/shutdown `reserve_mib: 0` reset.
+  startup/shutdown `reserve_mib: null` reset (never `0`).
 - Wire an async pre-load hook into `backend/ml/model_manager.py` (never inside sync
   `_evict_lru` on the GPU thread, and always after HF weight downloads), keep
   `llm_gpu_handoff` opt-in by default (Decision 10), offload `.cpu()` / `empty_cache()`
@@ -194,7 +194,9 @@ when each phase starts:
 1. ~~Exact measured accuracy/throughput thresholds for `1×1` vs. `N×1` vs. `2×2`/`3×3` and
    `response_format` modes on thinking models~~ — **settled by Phase 1**
    (`backend/scripts/attribute_trials_report.md` § 5).
-2. Strata `/v1/vram` exact contract across `/v1/unload` + `auto_load`, failure status codes,
-   and in-flight wait behavior (verify against local Strata before Phase 2).
+2. ~~Strata `/v1/vram` exact contract across `/v1/unload` + `auto_load`, failure status codes,
+   and in-flight wait behavior (verify against local Strata before Phase 2)~~ — **verified
+   in Phase 2** against Strata 0.2.28 (`docs/dev/comfyui/gpu-handoff.md` § Verified Strata
+   contract).
 3. Formal Decision record for optional Tier 1 auto-execution in Plan-and-Run (Phase 4).
 4. Final AI-Toolkit sample filename variants and optional CSV loss schema (Phase 5).

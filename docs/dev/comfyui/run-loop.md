@@ -95,8 +95,9 @@ the pass twice. `test_the_pass_cap_stops_the_loop_and_next_pass_is_idempotent` h
 - **`rewrite`**, below.
 - **`free_rewrite_model`**: a `run_handoff` job, direction `after_rewrite`. It unloads the
   rewrite model through `_free_llm` (§4's `_free_caption_model`, generalised; the old
-  name stays as an alias). The handoff to ComfyUI leaves an LLM alone, so without this a
-  local LLM would sit in VRAM through generating.
+  name stays as an alias). When `llm_gpu_handoff` is off (the default), `handoff_to_comfy`
+  leaves local LLMs alone, so without this a local rewrite model would sit in VRAM through
+  generating.
 - **`generate`** runs this pass's rows only, and **drops rows still waiting for a rewrite**
   first, before its reset loop. It uses `select_targets` with no scenario filter: no row
   of any rewrite-enabled scenario may run as template text. The list is checked again for

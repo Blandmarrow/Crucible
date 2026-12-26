@@ -39,6 +39,24 @@ def _release_to_cpu(model: Any) -> None:
             pass
 
 
+def _release_entries_sync(entries: list["ModelEntry"]) -> None:
+    """Move each victim's weights to CPU and flush the accelerator cache.
+
+    Runs on `device.run_on_gpu` (never asyncio's default pool or the event loop, PM-035)
+    so CUDA weight frees stay on the single GPU thread and never block FastAPI requests.
+    """
+    for entry in entries:
+        _release_to_cpu(entry.model)
+        del entry.model
+        del entry.processor
+    if entries:
+        _device.empty_cache()
+
+
+# Models that require the full GPU card (never share VRAM with a shrunk local Strata).
+EXCLUSIVE_MODEL_IDS = frozenset({"joycaption_alpha", "joycaption_beta", "sam3"})
+
+
 class ModelInUseError(RuntimeError):
     """An unload refused because something holds a lease on the model.
 
@@ -53,7 +71,14 @@ class ModelInUseError(RuntimeError):
 
 
 class ModelEntry:
-    def __init__(self, model: Any, processor: Any, vram_mb: int) -> None:
+    def __init__(
+        self,
+        model: Any,
+        processor: Any,
+        vram_mb: int,
+        *,
+        exclusive_reason: str | None = None,
+    ) -> None:
         self.model = model
         self.processor = processor
         self.vram_mb = vram_mb
@@ -69,6 +94,11 @@ class ModelEntry:
         # fails once, loudly, instead of every later image failing on missing
         # weights.
         self.released = False
+        # When set (for EXCLUSIVE_MODEL_IDS or any model whose load forced local
+        # Strata to UNLOADED), holding a lease also holds an exclusive GPU claim
+        # in `services/llm_server.py` so Analyst chat fails fast with HTTP 409.
+        self.exclusive_reason: str | None = exclusive_reason
+        self._exclusive_hold_token: int | None = None
 
     @property
     def in_use(self) -> bool:
@@ -76,7 +106,11 @@ class ModelEntry:
 
 
 class ModelManager:
-    def __init__(self, max_vram_mb: int = 20000) -> None:
+    def __init__(self, max_vram_mb: int | None = None) -> None:
+        if max_vram_mb is None:
+            from backend.config import settings
+
+            max_vram_mb = settings.max_vram_mb
         self._registry: dict[str, ModelEntry] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._global_lock = asyncio.Lock()
@@ -84,6 +118,11 @@ class ModelManager:
         # on the single GPU thread (`device.run_on_gpu`), but this lock still guards the
         # registry against the event-loop thread (lease/unload/evict_all).
         self._sync_lock = threading.Lock()
+        # Ref-counted model ids pinned across a multi-image job (e.g. `upscaler_gpu_scope`),
+        # preventing `unload`/`evict_all`/`_select_lru_victims` from evicting between images.
+        self._pinned_models: dict[str, int] = {}
+        # Strong refs to background restore tasks scheduled from the GPU thread after a cancel.
+        self._bg_tasks: set[asyncio.Task] = set()
         self.max_vram_mb = max_vram_mb
 
     def _get_lock(self, model_id: str) -> asyncio.Lock:
@@ -94,17 +133,48 @@ class ModelManager:
     def _used_vram(self) -> int:
         return sum(e.vram_mb for e in self._registry.values())
 
-    def _evict_lru(self, needed_mb: int) -> None:
-        # Choose and detach the victims under the lock; move their weights after
-        # it drops, as `unload` does. Moving several GB to the CPU takes seconds,
-        # and `lease`/`_release_lease` take this lock on the event-loop thread, so
-        # holding it through the move would freeze every request and SSE stream.
-        # Detached and `released` first, an entry can no longer be leased.
+    def _pin_model(self, model_id: str) -> None:
+        with self._sync_lock:
+            self._pinned_models[model_id] = self._pinned_models.get(model_id, 0) + 1
+
+    def _unpin_model(self, model_id: str) -> None:
+        with self._sync_lock:
+            count = self._pinned_models.get(model_id, 0) - 1
+            if count > 0:
+                self._pinned_models[model_id] = count
+            else:
+                self._pinned_models.pop(model_id, None)
+
+    def _is_busy_locked(self, model_id: str, entry: ModelEntry) -> bool:
+        return entry.in_use or self._pinned_models.get(model_id, 0) > 0
+
+    def has_resident_models(self) -> bool:
+        """True if any model is currently in the registry (resident or leased)."""
+        with self._sync_lock:
+            return bool(self._registry)
+
+    def _display_name(self, model_id: str) -> str:
+        for m in self.list_models():
+            if m["id"] == model_id:
+                return str(m["name"])
+        if model_id == "sam2:gdino":
+            return "Grounding DINO (SAM2)"
+        if model_id.startswith("upscale:"):
+            return "Upscaler"
+        return model_id
+
+    def _select_lru_victims(self, needed_mb: int) -> list[ModelEntry]:
+        """Choose and detach LRU victims under `_sync_lock`.
+
+        If every resident entry is leased or pinned (`candidates` empties while still over
+        `max_vram_mb`), eviction stops best-effort and lets the load proceed so an
+        over-budget ceiling never deadlocks small requests.
+        """
         victims: list[ModelEntry] = []
         with self._sync_lock:
             candidates = [
                 (mid, entry) for mid, entry in self._registry.items()
-                if not entry.in_use
+                if not self._is_busy_locked(mid, entry)
             ]
             candidates.sort(key=lambda x: x[1].last_used)
             # keep evicting until we have enough headroom or run out of candidates
@@ -115,12 +185,142 @@ class ModelManager:
                 del self._registry[mid]
                 self._locks.pop(mid, None)
                 victims.append(entry)
-        for entry in victims:
-            _release_to_cpu(entry.model)
-            del entry.model
-            del entry.processor
+        return victims
+
+    def _evict_lru(self, needed_mb: int) -> None:
+        """Sync LRU eviction — safe only on the GPU thread (e.g. `_ensure_upscaler_loaded`)
+        or in sync unit tests. Async loaders use `_evict_lru_async` instead."""
+        victims = self._select_lru_victims(needed_mb)
+        _release_entries_sync(victims)
+
+    async def _evict_lru_async(self, needed_mb: int) -> None:
+        """Async LRU eviction: detaches under `_sync_lock` and frees weights on `run_on_gpu`."""
+        victims = self._select_lru_victims(needed_mb)
         if victims:
-            _device.empty_cache()
+            await _device.run_on_gpu(_release_entries_sync, victims)
+
+    async def _prepare_for_load(
+        self, model_id: str, needed_mb: int, *, exclusive: bool = False
+    ) -> str | None:
+        """Async pre-load hook run on the event loop after HF weight downloads and before
+        `run_on_gpu` allocates VRAM.
+
+        1. Evicts idle PyTorch models on the GPU thread if `needed_mb` exceeds `max_vram_mb`.
+        2. Coordinates local LLM VRAM handoff (`llm_server.prepare_gpu_for_pytorch`).
+        Returns an `exclusive_reason` label if this model should hold an exclusive GPU claim
+        while leased (`exclusive` models or any load that forced Strata to `UNLOADED`).
+        """
+        await self._evict_lru_async(needed_mb)
+        from backend.services import llm_server
+
+        label = self._display_name(model_id)
+        with self._sync_lock:
+            used_mb = self._used_vram()
+        _notes, forced_unload = await llm_server.prepare_gpu_for_pytorch(
+            needed_mb, used_pytorch_mb=used_mb, exclusive=exclusive, reason=label,
+        )
+        return label if (exclusive or forced_unload) else None
+
+    async def _restore_llm_if_idle(self) -> None:
+        if self.has_resident_models():
+            return
+        from backend.services import llm_server
+
+        await llm_server.restore_strata_vram_if_idle()
+
+    def _schedule_restore_llm_if_idle(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Schedule `_restore_llm_if_idle()` on `loop` from a worker thread."""
+        if loop.is_closed():
+            return
+
+        async def _safe_restore() -> None:
+            try:
+                await self._restore_llm_if_idle()
+            except Exception:
+                logger.debug("Deferred Strata VRAM restore failed", exc_info=True)
+
+        def _spawn() -> None:
+            task = asyncio.ensure_future(_safe_restore())
+            self._bg_tasks.add(task)
+            task.add_done_callback(self._bg_tasks.discard)
+
+        try:
+            loop.call_soon_threadsafe(_spawn)
+        except RuntimeError:
+            pass
+
+    async def prepare_upscaler(self, model_path: str) -> str | None:
+        """Async pre-load hook for spandrel upscalers (called before `run_on_gpu`).
+        Returns an exclusive GPU reason label if local Strata was forced `UNLOADED`."""
+        model_id = f"upscale:{model_path}"
+        if self.is_loaded(model_id):
+            with self._sync_lock:
+                entry = self._registry.get(model_id)
+                if entry is not None and entry.exclusive_reason:
+                    return entry.exclusive_reason
+            from backend.services import llm_server
+
+            if llm_server.server_was_unloaded():
+                return self._display_name(model_id)
+            return None
+        return await self._prepare_for_load(model_id, 3000)
+
+    @contextlib.asynccontextmanager
+    async def upscaler_gpu_scope(self, model_path: str):
+        """Coordinate GPU handoff, job-long GPU claim/pin, exclusive-GPU 409 hold, and
+        idle Strata restoration around an upscaler run (`batch_upscale` or `crop_upscale`)."""
+        from backend.services import llm_server
+
+        model_id = f"upscale:{model_path}"
+        gpu_claim = llm_server.acquire_gpu_claim("Upscaler")
+        self._pin_model(model_id)
+        exclusive_reason: str | None = None
+        token: int | None = None
+        try:
+            exclusive_reason = await self.prepare_upscaler(model_path)
+            token = llm_server.acquire_exclusive_hold(exclusive_reason) if exclusive_reason else None
+            yield
+        finally:
+            if exclusive_reason:
+                with self._sync_lock:
+                    entry = self._registry.get(model_id)
+                    if entry is not None and entry.exclusive_reason is None:
+                        entry.exclusive_reason = exclusive_reason
+            llm_server.release_exclusive_hold(token)
+            self._unpin_model(model_id)
+            llm_server.release_gpu_claim(gpu_claim)
+            try:
+                await asyncio.shield(self._restore_llm_if_idle())
+            except BaseException:
+                pass
+
+    async def prepare_sam2_gdino(
+        self,
+        entry: ModelEntry,
+        *,
+        job_id: str | None = None,
+        loop: asyncio.AbstractEventLoop | None = None,
+        dataset_id: str | None = None,
+    ) -> None:
+        """Async pre-load hook for Grounding DINO (~700 MB), lazily added to `sam2`.
+        Warms HF cache when `job_id` is set and promotes `entry` to hold an exclusive GPU
+        claim if loading GDINO forced local Strata to `UNLOADED`."""
+        if isinstance(entry.model, dict) and entry.model.get("gdino_model") is not None:
+            return
+        if job_id:
+            from backend.ml.download_progress import warm_hf_cache
+
+            await warm_hf_cache(
+                "IDEA-Research/grounding-dino-tiny", job_id=job_id, loop=loop, dataset_id=dataset_id,
+            )
+        reason = await self._prepare_for_load("sam2:gdino", 700)
+        if reason:
+            from backend.services import llm_server
+
+            with self._sync_lock:
+                entry.exclusive_reason = reason
+                if entry.leases > 0 and entry._exclusive_hold_token is None:
+                    entry._exclusive_hold_token = llm_server.acquire_exclusive_hold(reason)
 
     @contextlib.contextmanager
     def lease(self, entry: ModelEntry) -> Iterator[ModelEntry]:
@@ -163,18 +363,30 @@ class ModelManager:
             raise RuntimeError(
                 "The model was unloaded before it could be used; run it again."
             )
+        if entry.leases == 0 and entry.exclusive_reason:
+            from backend.services import llm_server
+
+            entry._exclusive_hold_token = llm_server.acquire_exclusive_hold(entry.exclusive_reason)
         entry.leases += 1
 
     def _release_lease(self, entry: ModelEntry) -> None:
         """Release one lease taken by `lease` or `_acquire_locked`."""
+        token: int | None = None
         with self._sync_lock:
             entry.leases -= 1
             entry.last_used = time.time()
+            if entry.leases <= 0 and entry._exclusive_hold_token is not None:
+                token = entry._exclusive_hold_token
+                entry._exclusive_hold_token = None
+        if token is not None:
+            from backend.services import llm_server
+
+            llm_server.release_exclusive_hold(token)
 
     def leased_ids(self) -> list[str]:
-        """Registry ids that something currently holds a lease on."""
+        """Registry ids that something currently holds a lease or scope pin on."""
         with self._sync_lock:
-            return sorted(mid for mid, e in self._registry.items() if e.in_use)
+            return sorted(mid for mid, e in self._registry.items() if self._is_busy_locked(mid, e))
 
     def is_loaded(self, model_id: str) -> bool:
         """Whether `model_id` is resident now. A snapshot: a loader or an eviction may
@@ -189,6 +401,137 @@ class ModelManager:
             return entry
         raise KeyError(f"Model {model_id} not registered or loaded")
 
+    async def _run_loader(
+        self,
+        model_id: str,
+        needed_mb: int,
+        sync_fn,
+        *args,
+        hf_repo: str | None = None,
+        hf_sentinel: str = "config.json",
+        hf_allow_patterns: list[str] | tuple[str, ...] | None = None,
+        job_id: str | None = None,
+        loop: asyncio.AbstractEventLoop | None = None,
+        dataset_id: str | None = None,
+    ) -> ModelEntry:
+        """Common async load path: warm HF cache (when `job_id` is set), claim the GPU
+        before the pre-load VRAM/LLM handoff so concurrent chats cannot expand a shrunk
+        Strata mid-load, hold any exclusive GPU claim across `run_on_gpu`, and release
+        holds + discard weights cleanly even if the awaiting task is cancelled (waiting
+        until the GPU thread actually exits when cancelled mid-load)."""
+        if hf_repo and job_id:
+            from backend.ml.download_progress import warm_hf_cache
+
+            await warm_hf_cache(
+                hf_repo,
+                sentinel=hf_sentinel,
+                allow_patterns=hf_allow_patterns,
+                job_id=job_id,
+                loop=loop,
+                dataset_id=dataset_id,
+            )
+        from backend.services import llm_server
+
+        label = self._display_name(model_id)
+        is_exclusive = model_id in EXCLUSIVE_MODEL_IDS
+        gpu_claim = llm_server.acquire_gpu_claim(label)
+        load_hold: int | None = llm_server.acquire_exclusive_hold(label) if is_exclusive else None
+        try:
+            exclusive_reason = await self._prepare_for_load(
+                model_id, needed_mb, exclusive=is_exclusive,
+            )
+        except BaseException:
+            llm_server.release_exclusive_hold(load_hold)
+            llm_server.release_gpu_claim(gpu_claim)
+            try:
+                await asyncio.shield(self._restore_llm_if_idle())
+            except BaseException:
+                pass
+            raise
+        if exclusive_reason and load_hold is None:
+            load_hold = llm_server.acquire_exclusive_hold(exclusive_reason)
+
+        # Shared handoff state between the event loop (which may cancel the await) and
+        # the single GPU thread (which cannot be interrupted once `sync_fn` starts).
+        state_lock = threading.Lock()
+        state: dict[str, Any] = {
+            "started": False,
+            "thread_done": False,
+            "cancelled": False,
+            "holds_released": False,
+            "entry": None,
+        }
+        running_loop = asyncio.get_running_loop()
+
+        def _release_holds_once() -> bool:
+            with state_lock:
+                if state["holds_released"]:
+                    return False
+                state["holds_released"] = True
+            llm_server.release_exclusive_hold(load_hold)
+            llm_server.release_gpu_claim(gpu_claim)
+            return True
+
+        def _wrapped_sync():
+            with state_lock:
+                if state["cancelled"]:
+                    state["thread_done"] = True
+                    return None
+                state["started"] = True
+            loaded = None
+            try:
+                loaded = sync_fn(*args)
+                with state_lock:
+                    if state["cancelled"]:
+                        discard = True
+                    else:
+                        state["entry"] = loaded
+                        discard = False
+                if discard and loaded is not None:
+                    _release_entries_sync([loaded])
+                    return None
+                return loaded
+            finally:
+                should_cleanup = False
+                with state_lock:
+                    state["thread_done"] = True
+                    if state["cancelled"] and not state["holds_released"]:
+                        should_cleanup = True
+                if should_cleanup:
+                    _release_holds_once()
+                    self._schedule_restore_llm_if_idle(running_loop)
+
+        try:
+            entry = await _device.run_on_gpu(_wrapped_sync)
+        except BaseException:
+            with state_lock:
+                state["cancelled"] = True
+                started = state["started"]
+                done = state["thread_done"]
+                orphan_entry = state["entry"] if done else None
+                state["entry"] = None
+            if not started or done:
+                _release_holds_once()
+                if orphan_entry is not None:
+                    try:
+                        await asyncio.shield(_device.run_on_gpu(_release_entries_sync, [orphan_entry]))
+                    except BaseException:
+                        pass
+                try:
+                    await asyncio.shield(self._restore_llm_if_idle())
+                except BaseException:
+                    pass
+            raise
+        if exclusive_reason and entry.exclusive_reason is None:
+            entry.exclusive_reason = exclusive_reason
+        with self._sync_lock:
+            self._registry[model_id] = entry
+        # Released right after registering (so `has_resident_models()` is already True;
+        # callers take `model_manager.lease(entry)` with no `await` in between, which
+        # acquires the lease's own exclusive hold).
+        _release_holds_once()
+        return entry
+
     async def load_florence2(
         self,
         variant: str = "large",
@@ -197,6 +540,10 @@ class ModelManager:
         dataset_id: str | None = None,
     ) -> ModelEntry:
         model_id = f"florence2_{variant}"
+        repo_map = {
+            "large": "microsoft/Florence-2-large",
+            "promptgen": "MiaoshouAI/Florence-2-large-PromptGen-v2.0",
+        }
         async with self._get_lock(model_id):
             if model_id in self._registry:
                 entry = self._registry[model_id]
@@ -204,12 +551,12 @@ class ModelManager:
                 return entry
 
             _loop = loop or asyncio.get_event_loop()
-            entry = await _device.run_on_gpu(
-                self._load_florence2_sync, model_id, variant, job_id, _loop, dataset_id,
+            return await self._run_loader(
+                model_id, 5500, self._load_florence2_sync,
+                model_id, variant, job_id, _loop, dataset_id,
+                hf_repo=repo_map.get(variant, repo_map["large"]),
+                job_id=job_id, loop=_loop, dataset_id=dataset_id,
             )
-            with self._sync_lock:
-                self._registry[model_id] = entry
-            return entry
 
     def _load_florence2_sync(
         self,
@@ -237,8 +584,6 @@ class ModelManager:
                 if needs_download else f"Loading {model_name} into VRAM..."
             )
             emit_sync(job_id, loop, msg, -1.0, dataset_id)
-
-        self._evict_lru(5500)
 
         vram_before = _device.memory_allocated_bytes() if _device.is_gpu_available() else 0
         _fl_dtype = _device.safe_dtype_for_device(torch.bfloat16)
@@ -318,12 +663,12 @@ class ModelManager:
                 return entry
 
             _loop = loop or asyncio.get_event_loop()
-            entry = await _device.run_on_gpu(
-                self._load_paligemma2_sync, job_id, _loop, dataset_id,
+            return await self._run_loader(
+                model_id, 6000, self._load_paligemma2_sync,
+                job_id, _loop, dataset_id,
+                hf_repo="google/paligemma2-3b-pt-448",
+                job_id=job_id, loop=_loop, dataset_id=dataset_id,
             )
-            with self._sync_lock:
-                self._registry[model_id] = entry
-            return entry
 
     def _load_paligemma2_sync(
         self,
@@ -351,8 +696,6 @@ class ModelManager:
                 if needs_download else f"Loading {model_name} into VRAM..."
             )
             emit_sync(job_id, loop, msg, -1.0, dataset_id)
-
-        self._evict_lru(6000)
 
         vram_before = _device.memory_allocated_bytes() if _device.is_gpu_available() else 0
         _pg_dtype = _device.safe_dtype_for_device(torch.bfloat16)
@@ -399,6 +742,10 @@ class ModelManager:
         dataset_id: str | None = None,
     ) -> ModelEntry:
         model_id = f"joycaption_{variant}"
+        repo_map = {
+            "alpha": "fancyfeast/llama-joycaption-alpha-two-hf-llava",
+            "beta": "fancyfeast/llama-joycaption-beta-one-hf-llava",
+        }
         async with self._get_lock(model_id):
             if model_id in self._registry:
                 entry = self._registry[model_id]
@@ -406,12 +753,12 @@ class ModelManager:
                 return entry
 
             _loop = loop or asyncio.get_event_loop()
-            entry = await _device.run_on_gpu(
-                self._load_joycaption_sync, model_id, variant, job_id, _loop, dataset_id,
+            return await self._run_loader(
+                model_id, 17000, self._load_joycaption_sync,
+                model_id, variant, job_id, _loop, dataset_id,
+                hf_repo=repo_map.get(variant, repo_map["alpha"]),
+                job_id=job_id, loop=_loop, dataset_id=dataset_id,
             )
-            with self._sync_lock:
-                self._registry[model_id] = entry
-            return entry
 
     def _load_joycaption_sync(
         self,
@@ -439,8 +786,6 @@ class ModelManager:
                 if needs_download else f"Loading {model_name} into VRAM..."
             )
             emit_sync(job_id, loop, msg, -1.0, dataset_id)
-
-        self._evict_lru(17000)
 
         vram_before = _device.memory_allocated_bytes() if _device.is_gpu_available() else 0
         _jc_dtype = _device.safe_dtype_for_device(torch.bfloat16)
@@ -489,12 +834,11 @@ class ModelManager:
                 entry.last_used = time.time()
                 return entry
             _loop = loop or asyncio.get_event_loop()
-            entry = await _device.run_on_gpu(
-                self._load_aesthetic_sync, job_id, _loop, dataset_id,
+            return await self._run_loader(
+                model_id, 3500, self._load_aesthetic_sync,
+                job_id, _loop, dataset_id,
+                job_id=job_id, loop=_loop, dataset_id=dataset_id,
             )
-            with self._sync_lock:
-                self._registry[model_id] = entry
-            return entry
 
     def _load_aesthetic_sync(
         self,
@@ -526,8 +870,6 @@ class ModelManager:
                 emit_sync(job_id, loop, "Downloading aesthetic predictor model (first run)...", -1.0, dataset_id)
             else:
                 emit_sync(job_id, loop, "Loading aesthetic predictor into VRAM...", -1.0, dataset_id)
-
-        self._evict_lru(3500)
 
         vram_before = _device.memory_allocated_bytes() if _device.is_gpu_available() else 0
         clip_model = None
@@ -587,12 +929,12 @@ class ModelManager:
                 entry.last_used = time.time()
                 return entry
             _loop = loop or asyncio.get_event_loop()
-            entry = await _device.run_on_gpu(
-                self._load_aesthetic_v2_5_sync, job_id, _loop, dataset_id,
+            return await self._run_loader(
+                model_id, 2000, self._load_aesthetic_v2_5_sync,
+                job_id, _loop, dataset_id,
+                hf_repo="google/siglip-so400m-patch14-384",
+                job_id=job_id, loop=_loop, dataset_id=dataset_id,
             )
-            with self._sync_lock:
-                self._registry[model_id] = entry
-            return entry
 
     def _load_aesthetic_v2_5_sync(
         self,
@@ -622,10 +964,8 @@ class ModelManager:
             )
 
         # ~428M params in SigLIP-so400m's vision tower. Measured on the dev box;
-        # the floor is the figure `_evict_lru` reserves before the load, not a
+        # the floor is the figure `_prepare_for_load` reserves before the load, not a
         # cap on what the entry reports afterwards.
-        self._evict_lru(2000)
-
         vram_before = _device.memory_allocated_bytes() if _device.is_gpu_available() else 0
         model = None
         try:
@@ -667,12 +1007,12 @@ class ModelManager:
                 entry.last_used = time.time()
                 return entry
             _loop = loop or asyncio.get_event_loop()
-            entry = await _device.run_on_gpu(
-                self._load_dino_sync, job_id, _loop, dataset_id,
+            return await self._run_loader(
+                model_id, 1200, self._load_dino_sync,
+                job_id, _loop, dataset_id,
+                hf_repo="facebook/dinov2-base",
+                job_id=job_id, loop=_loop, dataset_id=dataset_id,
             )
-            with self._sync_lock:
-                self._registry[model_id] = entry
-            return entry
 
     def _load_dino_sync(
         self,
@@ -694,8 +1034,6 @@ class ModelManager:
                 if needs_download else f"Loading {model_name} into VRAM..."
             )
             emit_sync(job_id, loop, msg, -1.0, dataset_id)
-
-        self._evict_lru(1200)
 
         vram_before = _device.memory_allocated_bytes() if _device.is_gpu_available() else 0
         _dino_dtype = _device.safe_dtype_for_device(torch.float16)
@@ -735,12 +1073,12 @@ class ModelManager:
                 entry.last_used = time.time()
                 return entry
             _loop = loop or asyncio.get_event_loop()
-            entry = await _device.run_on_gpu(
-                self._load_nsfw_sync, job_id, _loop, dataset_id,
+            return await self._run_loader(
+                model_id, 1000, self._load_nsfw_sync,
+                job_id, _loop, dataset_id,
+                hf_repo="Marqo/nsfw-image-detection-384",
+                job_id=job_id, loop=_loop, dataset_id=dataset_id,
             )
-            with self._sync_lock:
-                self._registry[model_id] = entry
-            return entry
 
     def _load_nsfw_sync(
         self,
@@ -761,8 +1099,6 @@ class ModelManager:
                 if needs_download else f"Loading {model_name} into VRAM..."
             )
             emit_sync(job_id, loop, msg, -1.0, dataset_id)
-
-        self._evict_lru(1000)
 
         vram_before = _device.memory_allocated_bytes() if _device.is_gpu_available() else 0
         processor = None
@@ -810,13 +1146,15 @@ class ModelManager:
                 return entry
             _loop = loop or asyncio.get_event_loop()
             from backend.ml.sam2_predictor import _load_sam2_sync
-            self._evict_lru(1800)
-            entry = await _device.run_on_gpu(
-                _load_sam2_sync, job_id, _loop, dataset_id,
+
+            return await self._run_loader(
+                model_id, 1800, _load_sam2_sync,
+                job_id, _loop, dataset_id,
+                hf_repo="facebook/sam2.1-hiera-large",
+                hf_sentinel="sam2.1_hiera_large.pt",
+                hf_allow_patterns=("sam2.1_hiera_large.pt",),
+                job_id=job_id, loop=_loop, dataset_id=dataset_id,
             )
-            with self._sync_lock:
-                self._registry[model_id] = entry
-            return entry
 
     async def load_sam3(
         self,
@@ -832,13 +1170,12 @@ class ModelManager:
                 return entry
             _loop = loop or asyncio.get_event_loop()
             from backend.ml.sam3_predictor import _load_sam3_sync
-            self._evict_lru(3500)
-            entry = await _device.run_on_gpu(
-                _load_sam3_sync, job_id, _loop, dataset_id,
+
+            return await self._run_loader(
+                model_id, 3500, _load_sam3_sync,
+                job_id, _loop, dataset_id,
+                job_id=job_id, loop=_loop, dataset_id=dataset_id,
             )
-            with self._sync_lock:
-                self._registry[model_id] = entry
-            return entry
 
     async def load_lama(
         self,
@@ -854,16 +1191,15 @@ class ModelManager:
                 return entry
             _loop = loop or asyncio.get_event_loop()
             from backend.ml.lama_inpainter import _load_lama_sync
-            self._evict_lru(2000)
-            entry = await _device.run_on_gpu(
-                _load_lama_sync, job_id, _loop, dataset_id,
+
+            return await self._run_loader(
+                model_id, 2000, _load_lama_sync,
+                job_id, _loop, dataset_id,
+                job_id=job_id, loop=_loop, dataset_id=dataset_id,
             )
-            with self._sync_lock:
-                self._registry[model_id] = entry
-            return entry
 
     async def unload(self, model_id: str) -> None:
-        """Release `model_id`'s weights. A no-op for an id that is not resident.
+        """Release `model_id`'s weights on the single GPU thread. A no-op if not resident.
 
         Raises `ModelInUseError` while a lease is held: `del entry.model` under a
         running job fails every image it has left (GPT-032). The check and the
@@ -873,14 +1209,12 @@ class ModelManager:
             with self._sync_lock:
                 if model_id not in self._registry:
                     return
-                if self._registry[model_id].in_use:
+                if self._is_busy_locked(model_id, self._registry[model_id]):
                     raise ModelInUseError(model_id)
                 entry = self._registry.pop(model_id)
                 entry.released = True
-            _release_to_cpu(entry.model)
-            del entry.model
-            del entry.processor
-            _device.empty_cache()
+            await _device.run_on_gpu(_release_entries_sync, [entry])
+        await self._restore_llm_if_idle()
 
     async def evict_all(self) -> list[str]:
         """Unload every registered model nothing holds; return the ids unloaded.
@@ -898,7 +1232,11 @@ class ModelManager:
                 logger.info("evict_all: %s is leased; leaving it resident", model_id)
                 continue
             unloaded.append(model_id)
-        _device.empty_cache()
+        # Each `unload()` already ran `_release_entries_sync` (including `empty_cache`) on
+        # the GPU thread. Do not submit an extra `run_on_gpu(empty_cache)` when nothing was
+        # unloaded, or `POST /models/unload-all` while a job is mid-inference would queue
+        # behind that inference on the single GPU thread.
+        await self._restore_llm_if_idle()
         return unloaded
 
     async def load_tag_embedder(
@@ -914,12 +1252,14 @@ class ModelManager:
                 entry.last_used = time.time()
                 return entry
             _loop = loop or asyncio.get_event_loop()
-            entry = await _device.run_on_gpu(
-                self._load_tag_embedder_sync, job_id, _loop, dataset_id,
+            from backend.ml.tag_embedder import MODEL_NAME
+
+            return await self._run_loader(
+                model_id, 500, self._load_tag_embedder_sync,
+                job_id, _loop, dataset_id,
+                hf_repo=MODEL_NAME,
+                job_id=job_id, loop=_loop, dataset_id=dataset_id,
             )
-            with self._sync_lock:
-                self._registry[model_id] = entry
-            return entry
 
     def _load_tag_embedder_sync(
         self,
@@ -941,8 +1281,6 @@ class ModelManager:
                 else "Downloading tag embedder model (first run)...",
                 -1.0, dataset_id,
             )
-
-        self._evict_lru(500)
 
         vram_before = _device.memory_allocated_bytes() if _device.is_gpu_available() else 0
         model = SentenceTransformer(MODEL_NAME, device=_device.get_device())

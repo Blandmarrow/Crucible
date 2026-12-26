@@ -62,6 +62,11 @@ async def start_upscale_job(
         extra = {"target_short_side": target_short_side} if target_short_side else {}
         return upscaler.upscale_image_sync(src, dest, model_path, replace, target_width, target_height, **extra)
 
+    def _scope():
+        from backend.ml.model_manager import model_manager
+
+        return model_manager.upscaler_gpu_scope(model_path)
+
     spec = EditSpec(
         job_type="batch_upscale",
         context="Upscale",
@@ -72,6 +77,7 @@ async def start_upscale_job(
         history_op="upscale",
         history_params={"model": Path(model_path).name,
                         **({"target_short_side": target_short_side} if target_short_side else {})},
+        scope=_scope,
     )
     await job_queue.enqueue(job, run_image_edit_job, image_ids=image_ids, replace=replace, spec=spec)
     return job

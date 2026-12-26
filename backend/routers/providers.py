@@ -41,6 +41,7 @@ async def create_provider(body: OpenAIProviderCreate, db: AsyncSession = Depends
     db.add(row)
     await db.commit()
     await db.refresh(row)
+    llm_limiter.sync_provider(row.id, row.base_url, row.max_concurrent)
     return OpenAIProviderOut.from_orm_row(row)
 
 
@@ -79,8 +80,8 @@ async def update_provider(provider_id: str, body: OpenAIProviderUpdate, db: Asyn
         # A typed context size described the old server's model, like `send_images`.
         row.context_tokens = None
     await db.commit()
-    # The shared limit in use, if any, takes the new size now (services/llm_limiter.py).
-    llm_limiter.resize(row.id, row.max_concurrent)
+    # The shared limit in use, if any, takes the new size/server root now (services/llm_limiter.py).
+    llm_limiter.sync_provider(row.id, row.base_url, row.max_concurrent, old_base_url=was[0])
     # A cached context size may describe the old address or the old typed value.
     context_window.forget(row.id)
     await db.refresh(row)
@@ -150,5 +151,7 @@ async def delete_provider(provider_id: str, db: AsyncSession = Depends(get_db)):
     row = await db.get(OpenAIProvider, provider_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Provider not found")
+    base_url = row.base_url
     await db.delete(row)
     await db.commit()
+    llm_limiter.forget_provider(provider_id, base_url=base_url)

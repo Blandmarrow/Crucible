@@ -147,6 +147,10 @@ async def update_thresholds(body: ThresholdsUpdate, db: AsyncSession = Depends(g
 
     await db.commit()
     await db.refresh(row)
+    if body.llm_gpu_handoff is False:
+        from backend.services import llm_server
+
+        await llm_server.restore_and_clear_server_states()
     return row
 
 

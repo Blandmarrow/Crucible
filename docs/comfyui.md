@@ -6,11 +6,11 @@ Open **ComfyUI** from any dataset's sidebar. Click **`? Guide`** in the page hea
 
 ## Setup
 
-Open **Settings → ComfyUI** to configure three global settings shared by every dataset. **Server URL** and **Workflow folder** require **Save**; the Strata checkbox saves immediately.
+Open **Settings → ComfyUI** to configure ComfyUI's server address and workflow folder (both require **Save**):
 
 - **Server URL** — base URL of your ComfyUI server, default port 8188 (for example, `http://127.0.0.1:8188`). **Test connection** checks reachability before you save. Crucible's backend contacts the server (not your browser), so a ComfyUI on another machine or in a container needs an address reachable from the Crucible host.
 - **Workflow folder** — default folder searched by **Scan folder…**. Use **Browse…** to pick it. This path is on the machine running Crucible.
-- **Unload local Strata server before ComfyUI generates** — off by default, saves immediately (click its **?** tip for a summary). Enable this when **Strata** (a local LLM server) shares a GPU too small for both Strata and ComfyUI (Strata fills most of a 16 GB card). Before any manual or automated generation, Crucible unloads local Strata models (`localhost` or `127.0.0.1`); other LLM servers are untouched. Strata stays running and reloads automatically on the next request (~1 minute), so set that provider's timeout to at least `600` s. Leave off if your GPU fits both.
+- **Local LLM GPU handoff** — click **Open LLM Providers** to toggle **Share GPU between local LLMs, ComfyUI, and local ML models** (off by default, saves immediately) when a local LLM server (Strata, LM Studio, or Ollama) shares one GPU with ComfyUI. See [LLM Providers](llm-providers.md#local-gpu-handoff).
 
 Optionally, install the **CrucibleBridge** extension in ComfyUI so **Sync from canvas** can pull your currently open workflow—see [extras/ComfyUI-CrucibleBridge/README.md](../extras/ComfyUI-CrucibleBridge/README.md). Without it, syncing falls back to the last prompt queued in ComfyUI.
 

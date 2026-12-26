@@ -16,16 +16,23 @@ rationale in [decisions.md](decisions.md).
 
 Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **Landed**.
 
-## Next session (updated 2026-12-26, M13 Phase 1 done)
+## Next session (updated 2026-12-26, M13 Phase 2 done)
 
-1. **Kick off M13 Phase 2 (provider-aware GPU handoff & chat priority):** verify local
-   Strata's `/v1/vram` + `/v1/unload` + `auto_load` contract first, then consolidate local
-   unload control in `backend/services/llm_server.py`, wire the async pre-load hook +
-   `device.run_on_gpu` eviction in `backend/ml/model_manager.py`, fix `device.empty_cache()` /
-   dead `max_vram_mb` / loader bypasses, and upgrade `backend/services/llm_limiter.py` to
-   2-tier priority + KV-cache grace + `server_root` keying
+1. **Kick off M13 Phase 3 (First-class Attributes, Batch Tagger & Multi-Axis Quota Solver):**
+   add `attribute_axes` / `image_attributes` + `Image.pixel_tag` staleness + nullable
+   `VersionImageState.attributes` mirror (Pass 3b reconcile + PM-029 cross-dataset merge),
+   build the resumable multi-axis vision tagger with stratified calibration and unified
+   `LlmUsage` (`source="batch_job"`), implement the pure-Python + NumPy MRV quota solver
+   with immutable child-set backfill, fold attributes into `breakdown(by="attributes")`,
+   and fix the `analyst_guides.py` non-action seam before adding `get_guide("attributes")`
    ([analyst-next-plan/README.md](analyst-next-plan/README.md),
    [design-review-2026-12-26.md](analyst-next-plan/design-review-2026-12-26.md)).
+2. **Optional live GPU check for M13 Phase 2:** once you are ready to occupy the GPU with
+   Strata, check the real-server edge cases (`docs/dev/comfyui/gpu-handoff.md`): Strata
+   `/v1/vram` `reserve_mib` accounting (whether `reserve_mib` already measures free VRAM),
+   whether LM Studio's `/api/v1/models/unload` cuts off an in-flight reply during general
+   handoff, ComfyUI runs with handoff on/off, the `409` guard during ComfyUI, and chat
+   jumping ahead of a caption job.
 
 Earlier handoffs: [roadmap-archive/handoff-2026-12-26.md](roadmap-archive/handoff-2026-12-26.md).
 
@@ -35,7 +42,7 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-26.md](roadmap-archive/handof
 
 | Milestone | Goal | Design / Plan | Status |
 |---|---|---|---|
-| **M13 — Autonomous Analyst & Dataset Attributes** | Start-to-finish curation across 1,000–10,000+ images across all LLM providers: GPU handoff, first-class Attributes, batch multi-axis tagger, quota solver, Plan-and-Run Auto Mode | [analyst-next-plan/README.md](analyst-next-plan/README.md) | **In progress (Phase 1 done; Phase 2 next)** |
+| **M13 — Autonomous Analyst & Dataset Attributes** | Start-to-finish curation across 1,000–10,000+ images across all LLM providers: GPU handoff, first-class Attributes, batch multi-axis tagger, quota solver, Plan-and-Run Auto Mode | [analyst-next-plan/README.md](analyst-next-plan/README.md) | **In progress (Phases 1–2 done; Phase 3 next)** |
 | **M14 — LoRA Training Iteration Loop** | Track external LoRA runs (AI-Toolkit and other trainers — configs, linked Snapshots/Exports, checkpoint samples, notes) so the Analyst can guide `v1 → v2` dataset iteration | [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14) | Queued after M13 |
 
 ### M13 — Autonomous Analyst & Dataset Attributes
@@ -50,12 +57,14 @@ LLM providers (Strata, LM Studio, llama.cpp, Ollama, and billed remote APIs).
   Strata 0.2.28, and llama.cpp 2.89 (30 human-labeled smoke + 250 full + stress +
   `visual_audit`); confirmed 5/5 two-point `vision_probe` regimes and locked Phase 3–5
   batching/format defaults (`backend/scripts/attribute_trials_report.md`).
-- [ ] **Phase 2 — Provider-aware GPU handoff & chat priority:** unify local unload/VRAM
-  control in `backend/services/llm_server.py` (verify Strata `/v1/vram` contract first;
-  `409` chat guard during exclusive GPU jobs; Decision 10 opt-in default), wire async
-  pre-load hook + `device.run_on_gpu` eviction in `backend/ml/model_manager.py`, fix
-  `device.empty_cache()` / dead `max_vram_mb` / loader bypasses, and add 2-tier priority +
-  KV-cache grace + `server_root` keying in `backend/services/llm_limiter.py`.
+- [x] **Phase 2 — Provider-aware GPU handoff & chat priority (2026-12-26):** verified
+  Strata 0.2.28 `/v1/status` + `/v1/vram` (`reserve_mib: null` reset) + `/v1/unload?wait=1`
+  contract; unified Strata/LM Studio/Ollama unload & exclusive-GPU `409` chat guard in
+  `backend/services/llm_server.py`; wired `ModelManager` async pre-load hook, GPU-thread
+  eviction, `settings.max_vram_mb`, `device.empty_cache()` / `mem_free_mb()`, and
+  upscaler/GDINO pre-load; upgraded `backend/services/llm_limiter.py` to 2-tier priority +
+  `server_root` keying + KV-cache grace + `waiting_for_slot` SSE + `prompt_generator.py`
+  coverage; moved Local GPU Handoff to Settings → LLM Providers.
 - [ ] **Phase 3 — First-class Attributes, Batch Tagger & Multi-Axis Quota Solver:**
   `single`/`multi` dataset attributes (`Image.pixel_tag` staleness, nullable snapshot
   mirror + Pass 3b reconcile), resumable multi-axis tagger with stratified calibration and

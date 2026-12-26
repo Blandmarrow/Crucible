@@ -738,10 +738,7 @@ def test_only_shared_categories_reach_the_provider(fake_llm, tmp_path):
 
 def _waiting(provider_id: str) -> int:
     """Waiters queued on the provider's limiter on this loop (mirrors `llm_limiter.in_use`)."""
-    current = llm_limiter._limits.get(provider_id)
-    if current is None or current[0] is not asyncio.get_running_loop():
-        return 0
-    return len(current[1].waiters)
+    return llm_limiter.waiting(provider_id)
 
 
 def test_a_chat_and_a_caption_job_share_the_providers_limit(fake_llm, tmp_path, monkeypatch):
@@ -836,5 +833,182 @@ def test_a_caption_stop_with_every_request_waiting_still_ends_cancelled(fake_llm
             async with env.Session() as db:
                 assert (await db.get(Image, img["id"])).caption_text in ("", None)
             await chat_runner.cancel(run_.message_id)
+
+    run(scenario())
+
+
+def test_chat_emits_waiting_for_slot_event_when_queued_behind_background(fake_llm, tmp_path, monkeypatch):
+    monkeypatch.setattr(llm_limiter, "DEFAULT_WAIT_NOTIFY_S", 0.03)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, prov, chat_id = await _setup(env, max_concurrent=1)
+            fake_llm.replies.append(Reply(text="Done after wait."))
+            bg_release = asyncio.Event()
+
+            async def bg_holder():
+                async with llm_limiter.slot(
+                    prov["id"], 1, base_url=prov["base_url"], priority=llm_limiter.BACKGROUND,
+                ):
+                    await bg_release.wait()
+
+            bg = asyncio.create_task(bg_holder())
+            await asyncio.sleep(0.01)
+
+            async with env.Session() as db:
+                from backend.models import Chat
+                run_ = await chat_runner.start(db, await db.get(Chat, chat_id), "Hello")
+            q = chat_runner.listen(run_)
+            seen_events: list[tuple[str, dict]] = []
+
+            async def release_later():
+                await asyncio.sleep(0.08)
+                bg_release.set()
+
+            releaser = asyncio.create_task(release_later())
+            try:
+                while True:
+                    ev, data = await asyncio.wait_for(q.get(), timeout=5.0)
+                    seen_events.append((ev, data))
+                    if ev in chat_runner.TERMINAL_EVENTS:
+                        break
+            finally:
+                chat_runner.stop_listening(run_, q)
+                await asyncio.gather(bg, releaser)
+
+            names = [ev for ev, _ in seen_events]
+            assert "waiting_for_slot" in names, names
+            wait_events = [d["reason"] for ev, d in seen_events if ev == "waiting_for_slot"]
+            assert any("Waiting" in r for r in wait_events)
+            # Cleared immediately once the slot is acquired (before waiting on first token).
+            assert wait_events[-1] == ""
+            assert seen_events[-1][0] == "done"
+
+    run(scenario())
+
+
+def test_chat_refuses_with_409_when_local_strata_is_unloaded_for_exclusive_gpu_job(fake_llm, tmp_path):
+    from backend.services import llm_server
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, local_prov, local_chat = await _setup(env, max_concurrent=1)
+            assert (await env.client.patch(
+                f"{API}/settings/thresholds", json={"llm_gpu_handoff": True},
+            )).status_code == 200
+            llm_server._set_server_state(local_prov["base_url"], "unloaded", label="Strata")
+            async with llm_server.exclusive_gpu_hold("ComfyUI generation (Test Plan)"):
+                r = await env.client.post(f"{API}/chats/{local_chat}/messages", json={"content": "Hi"})
+                assert r.status_code == 409, r.text
+                assert "ComfyUI generation (Test Plan)" in r.json()["detail"]
+                detail = (await env.client.get(f"{API}/chats/{local_chat}")).json()
+                assert detail["messages"] == []
+
+                # A remote provider is never blocked by the local GPU hold.
+                r_rem = await env.client.post(f"{API}/providers/", json={
+                    "name": "Remote", "base_url": "https://api.example.com/v1", "default_model": "m",
+                })
+                assert r_rem.status_code == 201
+                assert llm_server.active_exclusive_gpu_reason("https://api.example.com/v1") is None
+
+                # Turning llm_gpu_handoff OFF clears server states so no stale 409 persists.
+                assert (await env.client.patch(
+                    f"{API}/settings/thresholds", json={"llm_gpu_handoff": False},
+                )).status_code == 200
+                assert llm_server.active_exclusive_gpu_reason(local_prov["base_url"]) is None
+            assert llm_server.active_exclusive_gpu_reason(local_prov["base_url"]) is None
+
+    run(scenario())
+
+
+def test_running_tool_reply_stops_without_sending_when_exclusive_job_unloads_strata(fake_llm, tmp_path, monkeypatch):
+    """Finding 2: if an exclusive GPU job starts between tool rounds and unloads Strata,
+    the running reply ends cleanly without sending another request to Strata."""
+    from backend.services import llm_server
+    from backend.tests.test_chat_tools import SHARE_ALL, _call, _chat_requests, _setup as _setup_tools
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, prov, chat_id = await _setup_tools(env, privacy=SHARE_ALL)
+            assert (await env.client.patch(
+                f"{API}/settings/thresholds", json={"llm_gpu_handoff": True},
+            )).status_code == 200
+            fake_llm.replies.append(_call("list_snapshots"))
+            real_run_tools = chat_runner._run_tools
+            hold_token: list[int] = []
+
+            async def _tools_with_exclusive_job(*args, **kwargs):
+                hold_token.append(llm_server.acquire_exclusive_hold("JoyCaption Beta One"))
+                llm_server._set_server_state(prov["base_url"], "unloaded", label="Strata")
+                return await real_run_tools(*args, **kwargs)
+
+            monkeypatch.setattr(chat_runner, "_run_tools", _tools_with_exclusive_job)
+            try:
+                r, events = await _send(env, chat_id, "Snapshots?")
+                assert r.status_code == 200
+                assert len(_chat_requests(fake_llm)) == 1
+                final_ev, final_data = events[-1]
+                assert final_ev == "error"
+                assert final_data["error_kind"] == "gpu_busy"
+                assert "JoyCaption Beta One" in (final_data["error_detail"] or "")
+            finally:
+                for tok in hold_token:
+                    llm_server.release_exclusive_hold(tok)
+
+    run(scenario())
+
+
+def test_reconnect_mid_wait_replays_waiting_reason_in_start_event(fake_llm, tmp_path, monkeypatch):
+    """Small Issue 2: reconnecting via listen() while queued replays waiting_reason."""
+    from backend.models import Chat
+
+    monkeypatch.setattr(llm_limiter, "DEFAULT_WAIT_NOTIFY_S", 0.03)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, prov, chat_id = await _setup(env, max_concurrent=1)
+            async with llm_limiter.slot(prov["id"], 1, base_url=prov["base_url"]):
+                async with env.Session() as db:
+                    reply = await chat_runner.start(db, await db.get(Chat, chat_id), "Hello")
+                for _ in range(100):
+                    if reply.waiting_reason:
+                        break
+                    await asyncio.sleep(0.01)
+                q = chat_runner.listen(reply)
+                ev_name, ev_data = q.get_nowait()
+                chat_runner.stop_listening(reply, q)
+                assert ev_name == "start"
+                assert "Waiting for another LLM request" in ev_data.get("waiting_reason", "")
+            await chat_runner.cancel(reply.message_id)
+
+    run(scenario())
+
+
+def test_probes_call_prepare_gpu_for_local_llm(fake_llm, tmp_path, monkeypatch):
+    """Small Issue 3: tool, vision, and logprobs probes call prepare_gpu_for_local_llm."""
+    from backend.services import llm_server
+
+    prepared: list[str] = []
+
+    async def _track_prepare(base_url: str) -> None:
+        prepared.append(base_url)
+
+    monkeypatch.setattr(llm_server, "prepare_gpu_for_local_llm", _track_prepare)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            r = await env.client.post(f"{API}/providers/", json={
+                "name": "Local",
+                "base_url": "http://localhost:9/v1",
+                "default_model": "fake-vision",
+                "sends_images": True,
+            })
+            assert r.status_code == 201, r.text
+            pid = r.json()["id"]
+
+            assert (await env.client.post(f"{API}/providers/{pid}/probe-tools", json={})).status_code == 200
+            assert (await env.client.post(f"{API}/providers/{pid}/probe-vision", json={})).status_code == 200
+            assert (await env.client.post(f"{API}/providers/{pid}/probe-logprobs", json={})).status_code == 200
+            assert prepared == ["http://localhost:9/v1"] * 3
 
     run(scenario())

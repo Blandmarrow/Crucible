@@ -38,7 +38,7 @@ This file covers OpenAI-compatible provider configuration: the `/providers` CRUD
 
 ## Local servers and the GPU
 
-A local provider whose `/health` says it is Strata can be unloaded around ComfyUI work; LM Studio and Ollama models are unloaded after a run's LLM stages. Both live in `backend/services/run_service.py`'s `_free_llm`; the Strata side is `docs/dev/comfyui/gpu-handoff.md`.
+Unified local GPU handoff for Strata (`/v1/status`, `/v1/vram`, `/v1/unload?wait=1`), LM Studio, and Ollama lives in `backend/services/llm_server.py` (which `run_service._free_llm` delegates to); see `docs/dev/comfyui/gpu-handoff.md`.
 
 ## Model ID format in captioning
 

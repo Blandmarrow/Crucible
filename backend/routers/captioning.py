@@ -713,8 +713,15 @@ async def start_caption_job(
         # in input order on the one session. See docs/dev/captioning/jobs.md
         # § Requests in flight.
         if is_openai_compat:
+            from backend.services import llm_server
+
+            await llm_server.prepare_gpu_for_local_llm(openai_provider.base_url)
             bound = _clamp_bound(openai_provider.max_concurrent)
         elif is_ollama:
+            from backend.config import settings as _app_settings
+            from backend.services import llm_server
+
+            await llm_server.prepare_gpu_for_local_llm(_app_settings.ollama_base_url)
             bound = _clamp_bound(await _ollama_bound())
         else:
             bound = 1
@@ -755,6 +762,8 @@ async def start_caption_job(
                     # (services/llm_limiter.py); `bound` above stays this job's window.
                     async with llm_limiter.slot(
                         openai_provider.id, openai_provider.max_concurrent,
+                        base_url=openai_provider.base_url,
+                        priority=llm_limiter.BACKGROUND,
                         stop=lambda: job_queue.cancel_requested(job_id),
                     ):
                         return await _oi(
@@ -1347,8 +1356,15 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
 
             # Up to `bound` requests at once, finished in input order: see /run's loop.
             if is_openai_compat:
+                from backend.services import llm_server
+
+                await llm_server.prepare_gpu_for_local_llm(openai_provider.base_url)
                 bound = _clamp_bound(openai_provider.max_concurrent)
             elif is_ollama:
+                from backend.config import settings as _app_settings
+                from backend.services import llm_server
+
+                await llm_server.prepare_gpu_for_local_llm(_app_settings.ollama_base_url)
                 bound = _clamp_bound(await _ollama_bound())
             else:
                 bound = 1
@@ -1386,6 +1402,8 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
                         # The provider's slots are shared with other jobs and chats.
                         async with llm_limiter.slot(
                             openai_provider.id, openai_provider.max_concurrent,
+                            base_url=openai_provider.base_url,
+                            priority=llm_limiter.BACKGROUND,
                             stop=lambda: job_queue.cancel_requested(job_id),
                         ):
                             return await _oi(

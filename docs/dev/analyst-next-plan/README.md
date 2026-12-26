@@ -40,10 +40,12 @@ against the resulting checkpoint samples and help build `v2`.
    resident for visual tagging and synthesis.
 4. **Artifacts over prose.** Background steps write durable records (Attributes, Image
    Sets, structured JSON manifests) and hand back compact summaries rather than dumping
-   long transcripts into the main chat. Similarly, register new M13/M14 multi-step
-   workflows and specialized block grammars as on-demand guides in
-   `backend/services/analyst_guides.py` (`get_guide(topic)`) rather than growing
-   `SYSTEM_PROMPT`.
+   long transcripts into the main chat. Similarly, preserve PR #311's ~7,305-token fixed
+   prompt baseline by keeping tool schemas lean and flat, gating M14 tools on
+   `has_training_runs`, keeping tool specs KV-cache-stable across turns and wakeups, and
+   registering new M13/M14 multi-step workflows as concise on-demand guides
+   (`≤ 1,500` chars) in `backend/services/analyst_guides.py` (`get_guide(topic)`) rather
+   than growing `SYSTEM_PROMPT`.
 5. **Reuse shipped primitives.** Build on what Crucible already has instead of duplicating
    it:
    - CPU near-duplicate grouping (`backend/services/near_duplicate_service.py`),
@@ -114,22 +116,31 @@ throughput cliffs (full protocol in
   CI tests run 100%) enforcing ≤1 pick per `near_duplicate` group jointly with deficits +
   vectorized incremental FPS diversity, extending `ChatImageSet` with `kind="quota_set"`
   and `part="runner_up"` (emitting immutable child sets on backfill).
+- **Lean Analyst surface:** reuse `breakdown(by="attributes")` (no separate summary tool),
+  keep `attr_filter` compact, register `get_guide("attributes")` (`≤ 1,500` chars), and
+  fix the `analyst_guides.py` non-action seam (`privacy` propagation + action vs. workflow
+  wording) before adding the first `action=None` guide.
 - **Phase 3b — Durable export provenance (ahead of M14):** lightweight `dataset_exports`
   table + `.crucible-export.json` sidecar written by `export_service.py` so M13 exports
   survive 30-day job pruning and auto-link when M14 lands.
 
 ### Phase 4 — Plan-and-Run Auto Mode (M13)
 
-- **Plan-first approval (`propose_plan` tool):** the Analyst validates a closed-enum plan
-  via a read-only `propose_plan` tool (checking VRAM phase order, `clip_embedding` coverage,
-  and unified `LlmUsage` token estimates) and posts a structured **Plan Card** in chat.
+- **Plan-first approval (`propose_plan` tool, tools-only):** Plan-and-Run requires tool
+  calling (no `--no-tools` inline fallback). Keep `propose_plan`'s JSON schema flat and
+  put step recipes in `get_guide("plan")` (`≤ 1,500` chars, fetched on the drafting turn so
+  single-turn digesting and `BILLED_MAX_TOOL_ROUNDS = 4` stay clean); validate a
+  closed-enum plan (VRAM phase order, `clip_embedding` coverage, unified `LlmUsage` token
+  estimates), post a structured **Plan Card** in chat, and gate prompt/guide changes with
+  `scripts/analyst_trials.py`.
 - **Approve once, run freely (tiered safety):** dedicated `analyst_plans` +
   `analyst_plan_steps` tables (separate from ComfyUI `runs`, covered by `dataset_busy`),
   chaining deterministic steps in Python and waking the Analyst asynchronously only at
-  decision boundaries (including post-calibration shortfall extrapolation). Auto-run Tier 0
-  (read-only / derived artifacts) by default; make Tier 1 reversible edits opt-in (**OFF by
-  default**, keeping `ChatAction` Undo + pre-plan snapshot, recorded as a formal Decision);
-  always confirm Tier 2 destructive ops.
+  decision boundaries (including post-calibration shortfall extrapolation), keeping wakeup
+  turns on the exact same tool schema list as chat turns to preserve the ~7.3k-token prompt
+  KV cache. Auto-run Tier 0 (read-only / derived artifacts) by default; make Tier 1
+  reversible edits opt-in (**OFF by default**, keeping `ChatAction` Undo + pre-plan
+  snapshot, recorded as a formal Decision); always confirm Tier 2 destructive ops.
 - **Unified billing & resumable visual audit:** separate `LlmUsage.source`
   (`chat` | `plan_job` | `batch_job`) so batch jobs never lock out chat, with
   `paused_budget` / `paused_error` + **Extend / Resume**. Run `visual_audit` as a resumable
@@ -143,9 +154,13 @@ throughput cliffs (full protocol in
   and `GenericFolderImporter` (auto-linking via `.crucible-export.json`, copying selected
   samples to `{dataset}/.training_runs/{run_id}/samples/` using relative paths +
   `contained_path` + `unlink_retrying`).
-- Expose `list_training_runs`, `compare_training_runs` (per-field `ContextItem` privacy
-  categories), `view_training_samples` (shared Phase 1 batching contract), and a **CLIP
-  nearest-neighbor memorization check** against the linked training set's embeddings.
+- Expose 3 consolidated, tools-only M14 tools — `list_training_runs`,
+  `compare_training_runs` (per-field `ContextItem` privacy categories + optional **CLIP
+  nearest-neighbor memorization check** against the linked training set's embeddings), and
+  `view_training_samples` (single-run or cross-run comparison via the shared Phase 1
+  batching contract) — plus `get_guide("training")` (`≤ 1,500` chars), offered only when
+  `has_training_runs` is true (behind `numbers`). Update `OTHER_PAGES` in
+  `backend/services/analyst_context.py` when the **Training** sidebar page ships.
 
 ### UI placement pass (deferred, baseline proposed)
 

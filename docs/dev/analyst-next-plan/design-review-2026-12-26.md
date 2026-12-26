@@ -24,6 +24,14 @@ are dropped.
 4. **Early export provenance (post-Phase 3, ahead of M14):** Ship `dataset_exports` +
    `.crucible-export.json` right after Phase 3 (~150 lines, zero M14 UI) so exports made
    during M13 survive the 30-day `BackgroundJob` prune and auto-link when M14 ships.
+5. **Prompt budget, `get_guide`, and tools-only boundary (Phases 3–5, post-PR #311):**
+   Preserve PR #311's ~7,305-token fixed baseline (29,222 chars total; ~4,700 tokens across
+   15 tool JSON schemas). Keep M13/M14 tool schemas lean and flat, move multi-step recipes
+   into on-demand `get_guide(topic)` guides (`≤ TOOL_RESULT_MIN_CHARS = 1,500` chars),
+   treat Plan-and-Run (Phase 4) and M14 training analysis (Phase 5) as **tools-only** (no
+   `--no-tools` inline fallback), gate M14 tools on `has_training_runs` under `numbers`,
+   and keep tool specs byte-identical across turns (including Phase 4 wakeups) to protect
+   prompt KV caches.
 
 ## 2. Prioritized Recommendation Table
 
@@ -37,12 +45,15 @@ are dropped.
 | **Must-fix** | Keep `ChatImageSet` **immutable** (emit child set on visual-audit backfill) and key tagger results by `(tag_run_id, image_id)` (never `job_id`, never `config["run_id"]`) | P3–P4 | Preserves `[[filter:N]]` chat history integrity, `job_retry`, calibration-to-full continuation, and budget-extend resumability. |
 | **Must-fix** | Record a formal Decision for Tier 1 plan auto-execution, keep `ChatAction`/`ChatActionChange` rows for Undo, bind `propose_plan` drafts to message commit, and cover active plans in `dataset_busy` | P4 | Preserves Analyst Invariant #2 auditability/Undo and blocks mid-plan dataset mutations/restores during inter-step wakeups. |
 | **Must-fix** | Enforce per-field `ContextItem` privacy categories on attribute rubrics, `quota_set`s, and M14 `dataset_summary_json`; use relative paths + `contained_path` + `unlink_retrying` for `.training_runs/` | P3–P5 | Preserves Analyst Invariant #1 (256-combo matrix), PM-014, PM-015, PM-021, and PM-025. |
+| **Must-fix** | Fix the `backend/services/analyst_guides.py` non-action guide seam (pass `privacy` into `guide_index_prompt`, split action-guide vs. workflow-guide wording, and generalize `get_guide`'s tool description in `backend/services/analyst_tools.py`) before adding the first `action=None` guide | P3–P5 | Prevents advertising privacy-withheld workflow guides via `analyst_actions.prompt_section`'s current `privacy=None` call and removes the `"they are actions, not tools"` contradiction for `propose_plan` / M14 tools. |
 | **High-ROI** | Add **`N×1` multi-image single-call arm**, **visual-audit arm**, and **30-image smoke gate** to Phase 1; drive batch mode (`1x1` / `multi_part` / `contact_sheet`) from **two-point `vision_probe`** | P1–P5 | Prevents crushing low-ceiling local models (260–291 tok) into unreadable contact sheets while keeping 4× savings on flat-cost APIs (Gemini ~1,089 tok). |
 | **High-ROI** | Add 2-tier priority (`INTERACTIVE` / `BACKGROUND`), `server_root` local keying, and `interactive_turn(grace_s=2.0)` KV-cache shield to `backend/services/llm_limiter.py` | P2 | Stops 15–45 s inter-round chat stalls and avoids evicting 15k–30k token prompt caches on single-slot local servers. |
 | **High-ROI** | **Stratified CLIP/video calibration sampling**, **click-to-correct disagreement matrix**, and **post-calibration shortfall extrapolation** | P3–P4 | Catches bad rubrics and infeasible quotas on 30 images instead of after tagging 10,000. |
 | **High-ROI** | **Incremental per-axis tagging** (`axes_needed` diffing via `pixel_tag` + `rubric_hash`) + unified pre-run token/time estimator | P3–P4 | Zero wasted re-tagging when adding a new axis later; consistent upfront cost previews. |
 | **High-ROI** | **Pure-Python + NumPy MRV quota solver** (zero `scipy`) enforcing 1-per-`near_duplicate` group jointly with deficits + incremental FPS diversity | P3 | Runs in <100 ms, stays 100% CI-tested (`backend/requirements-ci.txt` lacks `scipy`), and avoids pre-pruning rare buckets. |
 | **High-ROI** | Ship **`dataset_exports` + `.crucible-export.json`** right after Phase 3 and add **CLIP nearest-neighbor memorization check** in M14 | P3b / P5 | Captures real `v1` export lineage before 30-day job pruning and flags exact training-image memorization objectively. |
+| **High-ROI** | Enforce a **lean tool-schema budget & KV-cache prefix stability** (fold attributes into `breakdown`, flat `propose_plan` schema + `get_guide`, 3 consolidated M14 tools gated by `has_training_runs` under `numbers`, identical tool specs on Phase 4 wakeups) | P3–P5 | Preserves PR #311's ~2,900-token fixed-prompt savings on ordinary chats and avoids re-prefilling ~7.3k fixed tokens on wakeup turns. |
+| **High-ROI** | Keep every new M13/M14 `get_guide` entry `≤ TOOL_RESULT_MIN_CHARS` (1,500 chars), parallel-fetchable inside `BILLED_MAX_TOOL_ROUNDS = 4`, and tolerant of single-turn digest compression (`- Guide: <topic>`), gated via `scripts/analyst_trials.py` | P3–P5 | Keeps guides untruncated on tight windows (`backend/tests/test_analyst_guides.py`), avoids burning billed rounds, and prevents multi-turn planning drift. |
 | **Defer / Skip** | `number` & standalone `boolean` attribute kinds, IPF/Sinkhorn + 1-opt solver polish, `/app-data` axis templates, `KohyaImporter` & `tfevents` parser, 3rd limiter tier (`AUTO_AGENT`), standalone Tasks/Runs sidebar page | All | YAGNI bloat; lean alternatives cover ~95% of M13–M14 value with clean extension seams. |
 
 ## 3. Existing Shipped Bugs & Gaps Uncovered
@@ -71,6 +82,16 @@ fixes where noted):
 6. **No persistent export record (Phase 3b / M14):** `backend/services/export_service.py`
    writes only a `BackgroundJob` pruned after 30 days, losing exported `image_ids` and
    linked `DatasetVersion` lineage.
+7. **Latent `analyst_guides.py` non-action seam (Phase 3–4):**
+   `backend/services/analyst_actions.py::prompt_section` calls
+   `analyst_guides.guide_index_prompt(action_names=all_names)` with `privacy=None`. That is
+   safe today only because both shipped guides (`recaption`, `content_groups`) have
+   `action != None` and inherit filtering from `action_names`. Adding any `action=None`
+   workflow guide whose `needs` goes beyond `numbers` (e.g., `identity`) would advertise it
+   in the system prompt even while `tool_specs(privacy)` withholds it — and both
+   `guide_index_prompt` and `get_guide`'s tool description in
+   `backend/services/analyst_tools.py` currently describe all guides as text-block actions
+   (`"they are actions, not tools — never call them as tools"`).
 
 ## 4. Phase-by-Phase Technical Notes
 
@@ -100,6 +121,10 @@ fixes where noted):
   with a two-point check (`512 px` + `max_image_px`) to classify models automatically into
   `1x1` | `multi_part` | `contact_sheet`, consumed identically by the Phase 3 tagger,
   Phase 4 `visual_audit`, and Phase 5 `view_training_samples`.
+- **Chat prompt baseline (unaffected by PR #311):** Offline Phase 1 trials use a standalone
+  classification prompt rather than the Analyst chat prompt, so PR #311 does not alter the
+  Phase 1 protocol. PR #311's 41-conversation `scripts/analyst_trials.py` sweep serves as
+  the live regression gate whenever Phases 3–5 touch Analyst prompts, guides, or tools.
 
 ### Phase 2 — Provider-Aware GPU Handoff & Chat Priority
 
@@ -170,6 +195,14 @@ fixes where noted):
   - Extend `ChatImageSet` with `kind="quota_set"` and `part="runner_up"`. Emit a **new
     immutable child `ChatImageSet`** on backfill so earlier `[[filter:N]]` chips stay stable.
     Add one-click **"Save as Label"** and **"Export this Set"**.
+- **Analyst surface & prompt budget (PR #311 alignment):** Reuse
+  `breakdown(by="attributes")` for aggregate attribute summaries rather than adding a
+  separate summary tool, and keep `attr_filter` clauses concise inside `_FILTER_SCHEMA`.
+  Register compact `get_guide("attributes")` (`≤ TOOL_RESULT_MIN_CHARS = 1,500` chars) for
+  rubric, tagging, and quota guidance instead of expanding `SYSTEM_PROMPT` / `TOOLS_PROMPT`,
+  and fix the `analyst_guides.py` non-action seam (`privacy` propagation + action vs.
+  workflow wording in `guide_index_prompt` and `get_guide`'s tool description) before
+  landing the first `action=None` guide.
 
 ### Phase 4 — Plan-and-Run Auto Mode
 
@@ -179,15 +212,25 @@ fixes where noted):
   cancellations immediately in `DELETE /jobs/{id}`, add `reconcile_interrupted_plans()` in
   `main.py` lifespan, and include active (`running` / `waking`) plans in `dataset_busy`.
   Auto-pause immediately on provider, privacy, or pinned `axes_rubric_hashes` drift.
-- **`propose_plan` read-only tool:** Validate closed-enum steps (~7–8 kinds), VRAM phase
-  ordering (checking `clip_embedding` coverage as well as `scores_stale`), and dry-run
-  counts/token estimates inside the tool loop so the model self-corrects in-turn; persist a
-  single draft bound to `(chat_id, message_id)` on message commit.
+- **`propose_plan` read-only tool (tools-only, flat schema + `get_guide("plan")`):**
+  Plan-and-Run requires tool calling (no `--no-tools` inline fallback). Keep
+  `propose_plan`'s JSON schema flat and concise to preserve PR #311's ~7.3k-token fixed
+  baseline, moving step recipes, VRAM ordering rules, and shortfall guidance into
+  `get_guide("plan")` (`≤ TOOL_RESULT_MIN_CHARS = 1,500` chars). Validate closed-enum steps
+  (~7–8 kinds), VRAM phase ordering (checking `clip_embedding` coverage as well as
+  `scores_stale`), and dry-run counts/token estimates inside the tool loop so the model
+  self-corrects in-turn; persist a single draft bound to `(chat_id, message_id)` on message
+  commit. Because earlier tool results compress to a digest (`- Guide: plan`) on later
+  turns, guide/index wording and new `scripts/analyst_trials.py` cases must ensure the
+  model fetches `get_guide("plan")` on the turn it calls `propose_plan` (pairing it in
+  parallel with discovery calls in Round 1 to stay inside `BILLED_MAX_TOOL_ROUNDS = 4`).
 - **Deterministic chaining + selective async wakeups:** Chain `ensure_scores` → `deduplicate`
   → `tag_attributes` → `solve_quota` in Python; wake the Analyst via `asyncio.create_task`
   (never awaited in `_after_terminal`) only at decision boundaries (post-calibration
   shortfall extrapolation, severe shortfall, visual audit summary, error, completion) with
-  a `≤2 KB` manifest via `analyst_context.build_context`.
+  a `≤2 KB` manifest via `analyst_context.build_context`. Keep wakeup turns on the exact
+  same system prompt and tool schema list as interactive turns so local servers reuse the
+  ~7.3k-token prompt KV cache instead of re-prefilling it.
 - **Resumable `visual_audit` step:** Background job using the shared Phase 1 batching
   contract (`A1..C3` headers when sheets are used), strict per-item JSON
   (`keep | drop | flag_retag`), immutable child `ChatImageSet` backfill (max 2 rounds).
@@ -216,11 +259,17 @@ fixes where noted):
   `GenericFolderImporter` (step-regex preview + optional YAML/JSON/manual hyperparams +
   optional CSV loss + selective checkpoint import). Always preview before copying samples.
   Defer `KohyaImporter` and `tfevents` parsing until requested.
-- **Analyst M14 tools:** `list_training_runs`, `compare_training_runs` (emitting `numbers`,
-  `identity`, `tags`, `notes`, `prompts` under separate `ContextItem` categories),
-  `view_training_samples` / `compare_samples` (using the shared Phase 1 batching contract),
-  and a **CLIP nearest-neighbor memorization check** against the linked training set's
-  vectors (flagging cosine > 0.92 with culprit `[[image:N]]` links).
+- **Analyst M14 tools (tools-only, consolidated & dataset-gated):** Consolidate M14 to 3
+  tools — `list_training_runs`, `compare_training_runs` (emitting `numbers`, `identity`,
+  `tags`, `notes`, `prompts` under separate `ContextItem` categories, plus an optional
+  **CLIP nearest-neighbor memorization check** against the linked training set's vectors
+  flagging cosine > 0.92 with culprit `[[image:N]]` links), and `view_training_samples`
+  (supporting both single-run inspection and cross-run comparison using the shared Phase 1
+  batching contract). Offer M14 tools and `get_guide("training")` (`≤ 1,500` chars) only
+  when `has_training_runs` is true (behind `numbers`) so datasets with 0 runs pay zero
+  schema overhead while active chats retain a stable KV-cache prefix. Update `OTHER_PAGES`
+  in `backend/services/analyst_context.py` when the **Training** sidebar page ships, and
+  gate the additions with `scripts/analyst_trials.py` cases.
 - **UI placement baseline (+1 sidebar item total):** Attributes browse/filter/edit in
   **Gallery** / `ImageDetailPage` / `SelectionToolbar`, aggregate matrices + schema in a
   second tab on **Health** (`Findings` | `Attributes & Groups`); Plan-and-Run chat-first in

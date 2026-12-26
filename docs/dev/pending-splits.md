@@ -61,21 +61,6 @@ Executed splits, and what each one taught, are recorded newest first in
 [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md). Executing a split
 deletes its entry below and adds a paragraph to the top of that record.
 
-## docs/dev/gallery/drag-drop.md
-
-- **Moves:** § Reading the drop target, § Dragging a subfolder onto another, § Dropping cards
-  onto the analyst chat
-- **New file:** docs/dev/gallery/drag-gestures.md, with a row in `docs/dev/gallery.md`'s
-  routing table (the gallery family is hubbed, so no CLAUDE.md row)
-- **Why here:** what stays is the base every gesture builds on: the one `DndContext`, the
-  id namespaces, collision detection, the overlay, manual ordering and the file-upload drop.
-  What moves is the gestures layered on it, each a second droppable kind with its own
-  overlay chip. Measured 2026-12-12 at 3,563 words: about 1,800 stay and 1,740 move, both
-  near 50%. F4 (the chat drop) tipped it over.
-- **Watch for:** `docs/dev/gallery/subfolder-rename.md` and `docs/dev/analyst/images-chat.md`
-  (twice) cite the moving sections by name; collision detection's step list in § Drag
-  images onto subfolders refers to "§ Dragging a subfolder onto another" and the chat step,
-  and those pointers become cross-file. The hub's `GalleryPage.tsx` row names
-  `drag-drop.md` "for the `DndContext` and every drop".
+*(Queue empty.)*
 
 

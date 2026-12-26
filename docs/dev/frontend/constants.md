@@ -29,7 +29,7 @@ Ollama and OpenAI-compat have no entry, so the style picker is hidden for them. 
 
 ## `constants/galleryOptions.ts`
 
-`frontend/src/constants/galleryOptions.ts` — `SORT_OPTIONS` (`as const` array of `{ label, sort, order }` objects). Shared by `GalleryPage` (sort dropdown and `sortOpt` derivation), `SettingsPage` (gallery defaults sort picker), and `storage.ts` (`getGalleryDefaultSort` bounds-check). Do not redefine the array locally in any of these files. Also `MISSING_LICENSE` (`"__missing__"`) — the gallery license dropdown's sentinel for "no license at either level", which `GalleryPage` translates into `license_missing=true` rather than a `license_filter` entry (see `docs/dev/gallery/filters.md` § Gallery filters), plus the subfolder drag-and-drop id helpers — the `subfolder:` droppable namespace and the `folder-drag:` draggable one, with `canDropFolderOn` (see `docs/dev/gallery/drag-drop.md`).
+`frontend/src/constants/galleryOptions.ts` — `SORT_OPTIONS` (`as const` array of `{ label, sort, order }` objects). Shared by `GalleryPage` (sort dropdown and `sortOpt` derivation), `SettingsPage` (gallery defaults sort picker), and `storage.ts` (`getGalleryDefaultSort` bounds-check). Do not redefine the array locally in any of these files. Also `MISSING_LICENSE` (`"__missing__"`) — the gallery license dropdown's sentinel for "no license at either level", which `GalleryPage` translates into `license_missing=true` rather than a `license_filter` entry (see `docs/dev/gallery/filters.md` § Gallery filters), plus the subfolder drag-and-drop id helpers — the `subfolder:` droppable namespace (`docs/dev/gallery/drag-drop.md`) and the `folder-drag:` draggable one with `canDropFolderOn` (`docs/dev/gallery/drag-gestures.md`).
 
 ## `constants/licenses.ts`
 

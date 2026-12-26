@@ -98,7 +98,7 @@ The box as it stood in the roadmap's M12 section when that was archived, word fo
       thumbnails in a tool call's details (record: `docs/dev/analyst/images-chat.md`
       § view_images): PR #250 into `feat/analyst`, 2026-12-12.
     - [x] F4, a drop onto the chat, the trials on Qwen 4, Gemma 4 12B and Gemini 2.5 Flash,
-      a live check and the doc audit (record: `docs/dev/gallery/drag-drop.md` § Dropping
+      a live check and the doc audit (record: `docs/dev/gallery/drag-gestures.md` § Dropping
       cards onto the analyst chat; `docs/dev/analyst/trial-runs-m12.md` § Batch F, images):
       PR #251 into `feat/analyst`, 2026-12-12.
     - [x] After F4, Gemma 4 12B's darker colours found to be flat one-colour images only, the

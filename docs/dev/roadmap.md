@@ -16,7 +16,7 @@ rationale in [decisions.md](decisions.md).
 
 Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **Landed**.
 
-## Next session (updated 2026-12-26, Analyst Next design pass)
+## Next session (updated 2026-12-26, housekeeping cleared)
 
 1. **Kick off M13 Phase 1 (measurement trials):** run the 30-image smoke gate + 250–300
    image offline 4-arm sweep (`1×1`, `N×1` multi-image parts, `2×2`/`3×3` sheets +
@@ -28,11 +28,6 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
    models should run **Check vision** again to measure), Step 5's `search`
    matching `Image.filename`, and the pre-`v1.2.2` upgrade note (update to `v1.3`–`v1.7`
    first; browser-storage import was retired in M5 cleanup).
-3. **Doc split queue:** split `docs/dev/gallery/drag-drop.md` first when next appending to
-   it (`docs/dev/pending-splits.md`).
-4. **Optional leftover checks:** Gemma 4 31B batch-F retry at 32k context (only with GPU
-   free and user go-ahead), and advisory `backend-tests-windows` run `50006541531` from
-   PR #271 if not yet reviewed.
 
 Earlier handoffs: [roadmap-archive/handoff-2026-12-26.md](roadmap-archive/handoff-2026-12-26.md).
 
@@ -141,8 +136,7 @@ items here are unlikely to be built soon and may be cut. Long entries live in
   crop EXIF ([details](roadmap-later.md#crop-box-and-exif-orientation-in-png-and-webp));
   four routes widening `image_ids: []`
   ([details](roadmap-later.md#four-routes-widen-an-empty-id-list)); fixed Tailwind colour
-  guard ([details](roadmap-later.md#no-guard-against-fixed-palette-colours)); queued doc
-  split (`docs/dev/pending-splits.md`).
+  guard ([details](roadmap-later.md#no-guard-against-fixed-palette-colours)).
 
 ## Landed
 

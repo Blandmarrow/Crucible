@@ -124,4 +124,4 @@ selected, while pending, or when the composed path already exists (a client-side
 the 409). `MoveToDatasetModal` is not reused: it is about *datasets*, carries copy-mode and
 cross-dataset provenance, and has four call sites.
 
-The drag half is in `docs/dev/gallery/drag-drop.md` § Dragging a subfolder onto another.
+The drag half is in `docs/dev/gallery/drag-gestures.md` § Dragging a subfolder onto another.

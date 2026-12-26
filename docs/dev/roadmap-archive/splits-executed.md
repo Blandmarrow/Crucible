@@ -13,6 +13,19 @@ Splits executed before 2026-11-14 are in
 
 ## December 2026
 
+One gallery doc split ran on 2026-12-26 during pre-M13 housekeeping.
+`docs/dev/gallery/drag-drop.md` (3,563 words) → `docs/dev/gallery/drag-gestures.md` (1,849
+words, 53%, moving `§ Reading the drop target`, `§ Dragging a subfolder onto another`, and
+`§ Dropping cards onto the analyst chat`), leaving `drag-drop.md` at 1,858 words (53%): the
+recorded seam held as written, registered in `docs/dev/gallery.md`, with inbound pointers
+updated across `docs/dev/gallery.md`, `docs/dev/gallery/drag-drop.md`,
+`docs/dev/gallery/subfolder-rename.md`, `docs/dev/gallery/subfolders.md`,
+`docs/dev/analyst/images-chat.md`, `docs/dev/frontend/constants.md`,
+`docs/dev/roadmap-archive/m12-dataset-analyst-followups.md`, and
+`frontend/e2e/gallery-subfolders.spec.ts` (Watch-for had not listed
+`docs/dev/gallery/subfolders.md`, `docs/dev/frontend/constants.md`,
+`docs/dev/roadmap-archive/m12-dataset-analyst-followups.md`, or the e2e spec comment).
+
 One analyst doc split ran on 2026-12-26 on `feat/measure-image-tokens` ahead of adding
 per-model `image_tokens` measurement in Check vision.
 `docs/dev/analyst/images.md` (3,536 words) → `docs/dev/analyst/images-chat.md` (2,320

@@ -16,7 +16,8 @@ filter sends is `docs/dev/image-filters.md`.
 | [subfolders.md](gallery/subfolders.md) | The subfolder sidebar: the `(root)` row, create/delete/move/copy, the upload target, expand/collapse and its persistence, the row context menu |
 | [subfolder-rename.md](gallery/subfolder-rename.md) | `PATCH /datasets/{id}/subfolders`, `repath_subfolder`, `repathSubfolderMutation`'s path-keyed bookkeeping, the inline rename, `MoveSubfolderModal` |
 | [filters.md](gallery/filters.md) | The toolbar's two flex groups, every filter control and what it persists, `SORT_OPTIONS` and the server's sort allowlist |
-| [drag-drop.md](gallery/drag-drop.md) | The `DndContext`, droppable-id namespaces and collision detection, dragging cards and folders onto subfolder rows, dropping cards onto the analyst chat beside (`chatDrop.ts`), manual `sort_order` ordering |
+| [drag-drop.md](gallery/drag-drop.md) | The `DndContext`, droppable-id namespaces and collision detection, dragging cards onto subfolder rows, manual `sort_order` ordering, file-upload drops |
+| [drag-gestures.md](gallery/drag-gestures.md) | Reading the drop target (`dropTargetPath` + preview fade/chip), dragging subfolders onto subfolders (`SubfolderRowDnd`), dropping cards onto the analyst chat beside (`chatDrop.ts`) |
 | [state.md](gallery/state.md) | The `gallery-state-*` blob, the debounce rules (PM-012), the save effect and unmount flush, **Reset filters**, the `?filter=` deep link, its chip, and **Back to my filters** |
 | [nav.md](gallery/nav.md) | The `gallery-nav-*` context the detail view's arrows walk, `injectNavId`, `atEnd`, the live refresh and live total |
 | [compare.md](gallery/compare.md) | The Compare page the selection toolbar opens: routing by id list, opening beside the gallery (`neighbourLeafId`), `POST /images/by-ids`, the actions in the view and what was left unbuilt |
@@ -45,13 +46,14 @@ not a see-also, and says which part of the code it owns.
 
 | Editing… | Read |
 |---|---|
-| `frontend/src/pages/GalleryPage.tsx` | `docs/dev/gallery/selection.md` for `handleSelect`, select-all and the pagination row; + `docs/dev/gallery/subfolders.md` for the sidebar, `expandedPaths` and the row menu; + `docs/dev/gallery/subfolder-rename.md` for `repathSubfolderMutation` and the inline rename; + `docs/dev/gallery/filters.md` for the toolbar, the filter state and the sort dropdown; + `docs/dev/gallery/drag-drop.md` for the `DndContext` and every drop; + `docs/dev/gallery/state.md` for the persisted blob, **Reset filters** and the `?filter=` deep link; + `docs/dev/gallery/nav.md` § The stored context for the `writeNavContext` effect, whose memo a new filter must join |
+| `frontend/src/pages/GalleryPage.tsx` | `docs/dev/gallery/selection.md` for `handleSelect`, select-all and the pagination row; + `docs/dev/gallery/subfolders.md` for the sidebar, `expandedPaths` and the row menu; + `docs/dev/gallery/subfolder-rename.md` for `repathSubfolderMutation` and the inline rename; + `docs/dev/gallery/filters.md` for the toolbar, the filter state and the sort dropdown; + `docs/dev/gallery/drag-drop.md` for the `DndContext`, card-onto-subfolder drops, reordering and file drops; + `docs/dev/gallery/drag-gestures.md` for target feedback, folder-onto-folder drags and chat drops; + `docs/dev/gallery/state.md` for the persisted blob, **Reset filters** and the `?filter=` deep link; + `docs/dev/gallery/nav.md` § The stored context for the `writeNavContext` effect, whose memo a new filter must join |
 | `frontend/src/components/gallery/ImageCard.tsx` | `docs/dev/gallery/selection.md` for `onSelect`, the memo and selectors, the checkbox click target and the overlay z-order; + `docs/dev/quality/style-match.md` for the style meter; + `docs/dev/image-detail.md` § Gallery generation metadata for the `<Cpu>` button |
 | `frontend/src/components/gallery/GalleryCheckbox.tsx` | `docs/dev/gallery/selection.md` |
 | `frontend/src/components/gallery/MoveSubfolderModal.tsx` | `docs/dev/gallery/subfolder-rename.md` |
-| `frontend/src/components/gallery/SubfolderRowDnd.tsx`, `frontend/src/components/gallery/DropZone.tsx` | `docs/dev/gallery/drag-drop.md` |
+| `frontend/src/components/gallery/DropZone.tsx` | `docs/dev/gallery/drag-drop.md` |
+| `frontend/src/components/gallery/SubfolderRowDnd.tsx`, `frontend/src/components/chat/chatDrop.ts`, `frontend/e2e/chat-drop.spec.ts` | `docs/dev/gallery/drag-gestures.md` |
 | `frontend/src/components/gallery/SelectionToolbar.tsx` | outside this family: `docs/dev/frontend/core.md` § Frontend state; + `docs/dev/gallery/compare.md` for the Compare button |
-| `frontend/src/constants/galleryOptions.ts` | `docs/dev/gallery/filters.md` for `SORT_OPTIONS` (append only) and `MISSING_LICENSE`; + `docs/dev/gallery/drag-drop.md` for the droppable and draggable id helpers |
+| `frontend/src/constants/galleryOptions.ts` | `docs/dev/gallery/filters.md` for `SORT_OPTIONS` (append only) and `MISSING_LICENSE`; + `docs/dev/gallery/drag-drop.md` for the `subfolder:` droppable id helpers; + `docs/dev/gallery/drag-gestures.md` for `folder-drag:` and `canDropFolderOn` |
 | `frontend/src/store/selectionStore.ts` | `docs/dev/frontend/core.md` § Frontend state; + `docs/dev/gallery/selection.md` for the additive bulk-select rule and `clearDataset` |
 | `frontend/src/hooks/usePaneDatasetId.ts` (`usePaneGallerySubfolder`, `usePaneGalleryFilter`) | `docs/dev/panes-routing.md`; + `docs/dev/gallery/subfolders.md` for why a deep link seeds `seenSubfolder` as an arrival; + `docs/dev/gallery/state.md` for the `?filter=` link |
 | `frontend/src/utils/filterLink.ts` | `docs/dev/gallery/state.md` § The `?filter=` deep link |
@@ -59,7 +61,7 @@ not a see-also, and says which part of the code it owns.
 | `frontend/src/components/gallery/LookForDialog.tsx`, `AddToContentGroupModal.tsx`, `frontend/src/components/content/ContentGroupsModal.tsx`, `ExamplePickerPanel.tsx` | `docs/dev/analyst/look-for.md`; `docs/dev/analyst/content-groups-ui.md` |
 | `frontend/src/utils/galleryNav.ts`, `frontend/src/pages/ImageDetailPage.tsx` (the arrows) | `docs/dev/gallery/nav.md` |
 | `frontend/e2e/gallery-select-all.spec.ts` | `docs/dev/gallery/selection.md`; + `docs/dev/frontend/core.md` § Frontend state for the docked `SelectionToolbar`'s regression |
-| `frontend/e2e/gallery-subfolders.spec.ts` | `docs/dev/gallery/subfolder-rename.md`; + `docs/dev/gallery/drag-drop.md` for why the drag is verified by hand |
+| `frontend/e2e/gallery-subfolders.spec.ts` | `docs/dev/gallery/subfolder-rename.md`; + `docs/dev/gallery/drag-gestures.md` for why the drag is verified by hand |
 | `frontend/e2e/gallery-restore.spec.ts` | `docs/dev/gallery/state.md`; + `docs/dev/gallery/subfolders.md` for the expand/collapse round trips |
 | `frontend/e2e/gallery-nav-filters.spec.ts` | `docs/dev/gallery/nav.md` |
 | `frontend/src/components/compare/` (`ComparePane`, `ABView`, `MetaStrip`), `frontend/src/hooks/useLinkedViewport.ts` | `docs/dev/gallery/compare-viewer.md`; + `docs/dev/gallery/contact-sheet.md` for `CompareGrid` and `ContactSheetDialog` |

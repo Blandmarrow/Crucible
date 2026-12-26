@@ -24,8 +24,8 @@ the tool loop lives in [tool-loop.md](tool-loop.md); the family hub is
   thumbnails.
 - The drop (F4): `frontend/src/components/chat/chatDrop.ts`, `chatStore.dropHover`, and
   the chat branch of `GalleryPage`'s drag
-  ([../gallery/drag-drop.md](../gallery/drag-drop.md) § Dropping cards onto the analyst
-  chat).
+  ([../gallery/drag-gestures.md](../gallery/drag-gestures.md) § Dropping cards onto the
+  analyst chat).
 
 ## Attachments
 
@@ -86,7 +86,7 @@ of the chat's dataset to a message; the model sees their pixels with that messag
   dataset. **Dragging gallery cards onto a chat pane beside** (F4) adds to it too, with the
   drag's selection rule; a chat on another dataset refuses the drop (ruling 5). It needs no
   shared drag context: the chat pane marks itself as a zone and the gallery's drag
-  hit-tests the pointer ([../gallery/drag-drop.md](../gallery/drag-drop.md) § Dropping
+  hit-tests the pointer ([../gallery/drag-gestures.md](../gallery/drag-gestures.md) § Dropping
   cards onto the analyst chat). The composer shows the chips, "N / 8" and, when the gate is
   shut, "Sent as numbers only"; a sent message shows its attachments as image chips.
 

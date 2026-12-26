@@ -293,6 +293,68 @@ def test_insufficient_free_vram_after_shrink_resets_null_and_falls_back_to_unloa
         llm_server.reset_state_for_tests()
 
 
+def test_partial_shrink_retries_once_to_cover_wddm_accounting_gap(tmp_path, monkeypatch):
+    from backend.ml import device as _device
+
+    llm_server.reset_state_for_tests()
+
+    async def go():
+        async with api_env(tmp_path) as env:
+            await _handoff(env, True)
+            strata = ElasticFakeStrata(elastic=True)
+            monkeypatch.setattr(run_service, "_LLM_TRANSPORT", strata.transport())
+            # Initial 2665 MiB -> first shrink (4524) frees ~970 MiB to 3635 (< 4012)
+            # -> one adaptive retry (+889 shortfall => 5413) reaches 4700 (>= 4012) with no unload.
+            free_seq = iter([2665, 3635, 4700])
+            monkeypatch.setattr(_device, "mem_free_mb", lambda: next(free_seq, 4700))
+            await _provider(env, "Strata", "http://127.0.0.1:8080/v1")
+
+            notes, forced = await llm_server.prepare_gpu_for_pytorch(3500, used_pytorch_mb=0)
+            assert forced is False
+            assert strata.unloads() == 0
+            assert strata.loaded is True
+            assert strata.vram_requests == [{"reserve_mib": 4524}, {"reserve_mib": 5413}]
+            assert any("Shrank Strata" in n and "5413" in n for n in notes)
+
+            await llm_server.restore_strata_vram_if_idle()
+            assert strata.vram_requests[-1] == {"reserve_mib": None}
+    try:
+        run(go())
+    finally:
+        llm_server.reset_state_for_tests()
+
+
+def test_partial_shrink_still_falls_back_to_unload_if_retry_stays_short(tmp_path, monkeypatch):
+    from backend.ml import device as _device
+
+    llm_server.reset_state_for_tests()
+
+    async def go():
+        async with api_env(tmp_path) as env:
+            await _handoff(env, True)
+            strata = ElasticFakeStrata(elastic=True)
+            monkeypatch.setattr(run_service, "_LLM_TRANSPORT", strata.transport())
+            # First shrink makes slight progress (1000 -> 2000), retry still lands at 2500 (< 4012).
+            free_seq = iter([1000, 2000, 2500])
+            monkeypatch.setattr(_device, "mem_free_mb", lambda: next(free_seq, 2500))
+            await _provider(env, "Strata", "http://127.0.0.1:8080/v1")
+
+            notes, forced = await llm_server.prepare_gpu_for_pytorch(3500, used_pytorch_mb=0)
+            assert forced is True
+            assert strata.unloads() == 1
+            assert strata.loaded is False
+            assert strata.vram_requests == [
+                {"reserve_mib": 4524},
+                {"reserve_mib": 7048},
+                {"reserve_mib": None},
+            ]
+            assert any("Unloaded Strata" in n for n in notes)
+    try:
+        run(go())
+    finally:
+        llm_server.reset_state_for_tests()
+
+
 def test_non_elastic_strata_falls_back_to_unload(tmp_path, monkeypatch):
     from backend.ml import device as _device
 

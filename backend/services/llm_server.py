@@ -737,15 +737,46 @@ async def prepare_gpu_for_pytorch(
                 _set_server_state(base_url, "unloaded", reserve_mib=None, api_key=api_key, label=name)
                 return None, exclusive
             if not exclusive and _strata_is_elastic(status):
-                ok, _body = await set_strata_vram(base_url, api_key, reserve_mib=target_reserve)
+                min_free_needed = needed_mb + _SHRINK_VERIFY_MARGIN_MB
+                desired_free = needed_mb + _VRAM_HEADROOM_MB
+                applied_reserve = target_reserve
+                ok, body = await set_strata_vram(base_url, api_key, reserve_mib=applied_reserve)
                 if ok:
                     free_after = await _device.run_on_gpu(_device.mem_free_mb)
-                    if free_after is None or free_after >= needed_mb + _SHRINK_VERIFY_MARGIN_MB:
+                    # On Windows WDDM, Strata's internal CUDA free counter can sit ~700 MiB
+                    # above nvidia-smi dedicated free VRAM, causing the first shrink to
+                    # undershoot `min_free_needed` even while Strata still has shrinkable
+                    # expert cache. Compensate with one adaptive retry before unloading.
+                    if free_after is not None and free_after < min_free_needed:
+                        reported_free = body.get("vram_free_mib") if isinstance(body, dict) else None
+                        expert_slots = body.get("expert_slots") if isinstance(body, dict) else None
+                        has_more_cache = expert_slots is None or (
+                            isinstance(expert_slots, int) and expert_slots > 0
+                        )
+                        made_progress = free_mb is not None and free_after > free_mb
+                        has_wddm_gap = (
+                            isinstance(reported_free, (int, float))
+                            and reported_free > free_after
+                            and isinstance(expert_slots, int)
+                            and expert_slots > 0
+                        )
+                        if has_more_cache and (made_progress or has_wddm_gap):
+                            shortfall = max(1, desired_free - free_after)
+                            retry_reserve = applied_reserve + shortfall
+                            if isinstance(reported_free, (int, float)):
+                                retry_reserve = max(retry_reserve, int(reported_free) + shortfall)
+                            ok2, _body2 = await set_strata_vram(
+                                base_url, api_key, reserve_mib=retry_reserve,
+                            )
+                            if ok2:
+                                applied_reserve = retry_reserve
+                                free_after = await _device.run_on_gpu(_device.mem_free_mb)
+                    if free_after is None or free_after >= min_free_needed:
                         _set_server_state(
-                            base_url, "shrunk", reserve_mib=target_reserve,
+                            base_url, "shrunk", reserve_mib=applied_reserve,
                             api_key=api_key, label=name,
                         )
-                        return f"Shrank {name}'s VRAM cache (reserve {target_reserve} MiB)", False
+                        return f"Shrank {name}'s VRAM cache (reserve {applied_reserve} MiB)", False
                     logger.info(
                         "Strata shrink at %s left only %d MiB free (needed %d + %d); falling back to unload",
                         base_url, free_after, needed_mb, _SHRINK_VERIFY_MARGIN_MB,

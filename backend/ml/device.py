@@ -185,10 +185,65 @@ def memory_reserved_mb() -> int:
     return 0
 
 
+def _nvidia_smi_free_mb(device_index: int = 0, device_uuid: str | None = None) -> int | None:
+    """Query card-wide dedicated free VRAM in MiB via `nvidia-smi`.
+
+    On Windows WDDM, `torch.cuda.mem_get_info()` includes evictable shared budget and can
+    report tens of GiB free while another process (Strata, LM Studio, Ollama, ComfyUI) fills
+    dedicated VRAM. Returns None if `nvidia-smi` is absent, fails, or times out.
+    """
+    import subprocess
+
+    try:
+        kwargs: dict[str, Any] = {
+            "capture_output": True,
+            "text": True,
+            "timeout": 5.0,
+        }
+        create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if create_no_window:
+            kwargs["creationflags"] = create_no_window
+        proc = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=uuid,memory.free",
+                "--format=csv,noheader,nounits",
+            ],
+            **kwargs,
+        )
+        if proc.returncode != 0:
+            return None
+        rows: list[tuple[str, int]] = []
+        for raw in proc.stdout.splitlines():
+            parts = [p.strip() for p in raw.split(",")]
+            if len(parts) < 2:
+                continue
+            try:
+                rows.append((parts[0], int(parts[1])))
+            except ValueError:
+                continue
+        if not rows:
+            return None
+        if device_uuid:
+            target = device_uuid.lower()
+            target_prefixed = target if target.startswith("gpu-") else f"gpu-{target}"
+            for row_uuid, free_mb in rows:
+                low = row_uuid.lower()
+                if low == target or low == target_prefixed:
+                    return free_mb
+        if 0 <= device_index < len(rows):
+            return rows[device_index][1]
+        return rows[0][1]
+    except Exception:
+        return None
+
+
 def mem_free_mb() -> int | None:
     """
     Free VRAM on the active CUDA device in MiB, or None when unavailable.
-      cuda → torch.cuda.mem_get_info()[0] // 1024 // 1024
+      cuda (NVIDIA) → min(torch.cuda.mem_get_info(), nvidia-smi memory.free) in MiB,
+                      falling back to torch.cuda.mem_get_info() if nvidia-smi is absent
+      cuda (ROCm)   → torch.cuda.mem_get_info()[0] // 1024 // 1024
       mps / cpu / torch-free → None
     """
     try:
@@ -196,7 +251,23 @@ def mem_free_mb() -> int | None:
 
         if get_device() == "cuda":
             free_bytes, _total_bytes = torch.cuda.mem_get_info()
-            return int(free_bytes) // (1024 * 1024)
+            torch_free_mb = int(free_bytes) // (1024 * 1024)
+            # ROCm exposes torch.cuda.* with torch.version.hip set; nvidia-smi is NVIDIA-only.
+            if not getattr(getattr(torch, "version", None), "hip", None):
+                dev_idx = 0
+                dev_uuid: str | None = None
+                try:
+                    dev_idx = int(torch.cuda.current_device())
+                    props = torch.cuda.get_device_properties(dev_idx)
+                    raw_uuid = getattr(props, "uuid", None)
+                    if raw_uuid is not None:
+                        dev_uuid = str(raw_uuid)
+                except Exception:
+                    pass
+                smi_free_mb = _nvidia_smi_free_mb(device_index=dev_idx, device_uuid=dev_uuid)
+                if smi_free_mb is not None:
+                    return min(torch_free_mb, smi_free_mb)
+            return torch_free_mb
     except Exception:
         pass
     return None

@@ -15,16 +15,141 @@ from backend.tests.conftest import run
 
 def test_device_empty_cache_and_mem_free_mb_are_torch_free_safe(monkeypatch):
     real_import = builtins.__import__
+    smi_called = False
 
     def _no_torch(name, *args, **kwargs):
         if name == "torch" or name.startswith("torch."):
             raise ModuleNotFoundError("No module named 'torch'")
         return real_import(name, *args, **kwargs)
 
+    def _fail_smi(*args, **kwargs):
+        nonlocal smi_called
+        smi_called = True
+        return 1000
+
     monkeypatch.setattr(builtins, "__import__", _no_torch)
+    monkeypatch.setattr(_device, "_nvidia_smi_free_mb", _fail_smi)
     # Neither helper may raise ModuleNotFoundError on a torch-free CI install.
     _device.empty_cache()
     assert _device.mem_free_mb() is None
+    assert smi_called is False
+
+
+def _make_fake_torch(*, free_mb: int, total_mb: int = 32606, device_index: int = 0, uuid: str | None = None, hip: str | None = None):
+    import types
+
+    props = types.SimpleNamespace(uuid=uuid)
+    cuda = types.SimpleNamespace(
+        is_available=lambda: True,
+        mem_get_info=lambda: (free_mb * 1024 * 1024, total_mb * 1024 * 1024),
+        current_device=lambda: device_index,
+        get_device_properties=lambda _idx: props,
+    )
+    return types.SimpleNamespace(cuda=cuda, version=types.SimpleNamespace(hip=hip))
+
+
+def test_mem_free_mb_uses_nvidia_smi_min_for_windows_wddm_accuracy(monkeypatch):
+    import subprocess
+    import sys
+    import types
+
+    fake_torch = _make_fake_torch(free_mb=27018, device_index=0, uuid="873bb9cc-1e3a-8aa0-c406-128499137974")
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setattr(_device, "_DEVICE", "cuda")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: types.SimpleNamespace(
+            returncode=0,
+            stdout="GPU-873bb9cc-1e3a-8aa0-c406-128499137974, 2494\n",
+        ),
+    )
+    # Windows WDDM inflates torch.cuda.mem_get_info; mem_free_mb returns the lower nvidia-smi reading.
+    assert _device.mem_free_mb() == 2494
+
+    # Conversely, a lower per-process CUDA limit (mem_get_info < nvidia-smi) is still respected.
+    fake_capped = _make_fake_torch(free_mb=1500, device_index=0, uuid="873bb9cc-1e3a-8aa0-c406-128499137974")
+    monkeypatch.setitem(sys.modules, "torch", fake_capped)
+    assert _device.mem_free_mb() == 1500
+
+
+def test_mem_free_mb_matches_multi_gpu_by_uuid_and_preserves_zero(monkeypatch):
+    import subprocess
+    import sys
+    import types
+
+    # Under CUDA_VISIBLE_DEVICES=1, PyTorch reports device 0 with physical GPU 1's UUID.
+    fake_torch = _make_fake_torch(free_mb=20000, device_index=0, uuid="bbbbbbbb-2222-2222-2222-222222222222")
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setattr(_device, "_DEVICE", "cuda")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: types.SimpleNamespace(
+            returncode=0,
+            stdout=(
+                "GPU-aaaaaaaa-1111-1111-1111-111111111111, 28000\n"
+                "GPU-bbbbbbbb-2222-2222-2222-222222222222, 1100\n"
+            ),
+        ),
+    )
+    assert _device.mem_free_mb() == 1100
+
+    # Zero MiB free from nvidia-smi must return 0, not fall back to torch_free_mb.
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: types.SimpleNamespace(
+            returncode=0,
+            stdout="GPU-bbbbbbbb-2222-2222-2222-222222222222, 0\n",
+        ),
+    )
+    assert _device.mem_free_mb() == 0
+
+
+def test_mem_free_mb_falls_back_when_nvidia_smi_unavailable_or_on_rocm(monkeypatch):
+    import subprocess
+    import sys
+    import types
+
+    fake_torch = _make_fake_torch(free_mb=9500, device_index=0, uuid="873bb9cc-1e3a-8aa0-c406-128499137974")
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setattr(_device, "_DEVICE", "cuda")
+
+    def _missing(*a, **kw):
+        raise FileNotFoundError("nvidia-smi")
+
+    monkeypatch.setattr(subprocess, "run", _missing)
+    assert _device.mem_free_mb() == 9500
+
+    # Non-zero exit or [N/A] output also falls back cleanly.
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: types.SimpleNamespace(returncode=1, stdout=""),
+    )
+    assert _device.mem_free_mb() == 9500
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: types.SimpleNamespace(returncode=0, stdout="GPU-873bb9cc, [N/A]\n"),
+    )
+    assert _device.mem_free_mb() == 9500
+
+    # On AMD ROCm (torch.version.hip set), nvidia-smi is skipped entirely.
+    called = False
+
+    def _should_not_run(*a, **kw):
+        nonlocal called
+        called = True
+        return types.SimpleNamespace(returncode=0, stdout="GPU-0, 100\n")
+
+    fake_rocm = _make_fake_torch(free_mb=12345, hip="6.2.41133")
+    monkeypatch.setitem(sys.modules, "torch", fake_rocm)
+    monkeypatch.setattr(subprocess, "run", _should_not_run)
+    assert _device.mem_free_mb() == 12345
+    assert called is False
 
 
 def test_model_manager_singleton_reads_settings_max_vram_mb():

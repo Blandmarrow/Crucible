@@ -53,6 +53,8 @@ and Ollama `keep_alive: 0` moved out of `run_service.py` in M13 Phase 2). Remote
 | `prepare_gpu_for_local_llm(base_url)` | Before local LLM chat, provider probes (`tool_probe`, `vision_probe`, `logprobs_probe`), captioning, caption check, Look For, or prompt generation starts: when handoff is on and no exclusive GPU hold or active GPU claim is running, evicts idle PyTorch models via `model_manager.evict_all()` and restores Strata's startup reserve |
 | `restore_strata_vram_if_idle()` + `restore_and_clear_server_states()` + `on_startup()` / `on_shutdown()` | Restores `{"reserve_mib": null}` once `model_manager` holds zero models and no GPU claims/holds remain, unconditionally when `llm_gpu_handoff` is turned off, in a background task at app startup (including unloaded elastic servers), and on graceful shutdown |
 
+**Windows WDDM free-VRAM reporting:** `device.mem_free_mb()` takes `min(torch.cuda.mem_get_info(), nvidia-smi memory.free)` on NVIDIA CUDA (matched by GPU UUID) rather than trusting `torch.cuda.mem_get_info()` alone, because Windows WDDM includes evictable shared budget and can report ~27 GiB free while Strata holds ~30 GiB of dedicated VRAM. Because Strata's own CUDA free-VRAM counter can also read ~700 MiB above `nvidia-smi` dedicated free memory on Windows, `prepare_gpu_for_pytorch` performs one adaptive `/v1/vram` retry (`target_reserve + shortfall`) when the first shrink made progress or Strata still holds shrinkable expert cache before falling back to `{"reserve_mib": null}` + `/v1/unload?wait=1`.
+
 ## GPU claims, exclusive holds & `409` guard
 
 Two layers track active GPU occupancy under `_state_lock`:

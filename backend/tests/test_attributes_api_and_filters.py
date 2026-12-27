@@ -301,7 +301,7 @@ def test_attr_filter_validation_and_export_with_attr_and_image_set(tmp_path):
                 json.dumps([{"axis": "subject_type", "op": "bogus", "values": ["x"]}]),
                 json.dumps([{"axis": "subject_type", "op": "missing", "values": ["x"]}]),
                 json.dumps([{"axis": "subject_type", "op": "in", "values": [""]}]),
-                json.dumps([{"axis": "subject_type", "op": "in", "values": [f"v{k}" for k in range(51)]}]),
+                json.dumps([{"axis": "subject_type", "op": "in", "values": [f"v{k}" for k in range(65)]}]),
                 json.dumps([{"axis": f"a{k}", "op": "present"} for k in range(21)]),
             ]
             for bad in bad_payloads:
@@ -379,5 +379,147 @@ def test_attr_filter_validation_and_export_with_attr_and_image_set(tmp_path):
             job2 = await wait_for_job(env, r_exp_set.json()["job_id"])
             assert job2["status"] == "completed"
             assert job2["result_data"]["exported"] == 1
+
+    run(scenario())
+
+
+def test_attr_filter_all_uses_single_subquery_and_matches_exact_set(tmp_path):
+    """Finding 4: `op="all"` matches images carrying every requested value and does not
+    blow SQLite's 1000-node expression-tree limit at max clauses (20) x max values (64)."""
+    async def scenario():
+        async with api_env(tmp_path, foreign_keys=True) as env:
+            ds_id = (await env.create_dataset("attr-all-depth"))["id"]
+            i1 = (await upload_image(env, ds_id, "a.png"))["id"]
+            i2 = (await upload_image(env, ds_id, "b.png"))["id"]
+
+            r_ax = await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/axes",
+                json={
+                    "key": "tags",
+                    "display_name": "Tags",
+                    "kind": "multi",
+                    "allowed_values": [{"key": f"v{n}", "label": f"V{n}", "desc": ""} for n in range(64)],
+                },
+            )
+            assert r_ax.status_code == 201, r_ax.text
+            ax_id = r_ax.json()["id"]
+
+            await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/assign",
+                json={"image_ids": [i1], "axis_id": ax_id, "set_values": ["v0", "v1"]},
+            )
+            await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/assign",
+                json={"image_ids": [i2], "axis_id": ax_id, "set_values": ["v0"]},
+            )
+
+            # Functional check: `all` requires every value in the clause.
+            r_match = await env.client.get(
+                f"{API}/images/ids",
+                params={"dataset_id": ds_id, "attr_filter": json.dumps([
+                    {"axis": "tags", "op": "all", "values": ["v0", "v1"]}
+                ])},
+            )
+            assert r_match.status_code == 200, r_match.text
+            assert r_match.json()["ids"] == [i1]
+
+            # Stress check: 20 `all` clauses x 64 values (1,280 values total) succeeds cleanly.
+            clause = {"axis": "tags", "op": "all", "values": [f"v{n}" for n in range(64)]}
+            payload = json.dumps([clause] * 20)
+            r_cnt = await env.client.get(
+                f"{API}/images/count",
+                params={"dataset_id": ds_id, "attr_filter": payload},
+            )
+            assert r_cnt.status_code == 200, r_cnt.text
+            assert r_cnt.json()["count"] == 0
+
+            r_prev = await env.client.get(
+                f"{API}/export/preview/{ds_id}",
+                params={"attr_filter": payload},
+            )
+            assert r_prev.status_code == 200, r_prev.text
+            assert r_prev.json()["will_export"] == 0
+
+    run(scenario())
+
+
+def test_attribute_404_messages_have_no_stray_quotes(tmp_path):
+    """Finding 5: `KeyError` 404 details must not carry Python's `str(KeyError)` quotes."""
+    async def scenario():
+        async with api_env(tmp_path, foreign_keys=True) as env:
+            ds_id = (await env.create_dataset("attr-404"))["id"]
+            r1 = await env.client.get(
+                f"{API}/datasets/{ds_id}/attributes/summary",
+                params={"axis_a": "x", "axis_b": "y"},
+            )
+            assert r1.status_code == 404
+            assert not r1.json()["detail"].startswith("'"), r1.json()["detail"]
+
+            r2 = await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/assign",
+                json={"image_ids": ["nope"], "axis_id": "missing-axis", "clear": True},
+            )
+            assert r2.status_code == 404
+            assert not r2.json()["detail"].startswith("'"), r2.json()["detail"]
+
+    run(scenario())
+
+
+def test_export_rejects_unknown_attr_axis_or_value_while_gallery_stays_lenient(tmp_path):
+    """Decision A: Export preview and export start return 400 on unknown axis/value keys
+    so typos in `not_in`/`missing` cannot silently export excluded images; gallery stays lenient."""
+    async def scenario():
+        async with api_env(tmp_path, foreign_keys=True) as env:
+            ds_id = (await env.create_dataset("attr-strict-export"))["id"]
+            i1 = (await upload_image(env, ds_id, "a.png"))["id"]
+            await upload_image(env, ds_id, "b.png")
+            r_ax = await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/axes",
+                json={
+                    "key": "rating",
+                    "display_name": "Rating",
+                    "kind": "single",
+                    "allowed_values": [
+                        {"key": "explicit", "label": "Explicit", "desc": ""},
+                        {"key": "safe", "label": "Safe", "desc": ""},
+                    ],
+                },
+            )
+            assert r_ax.status_code == 201, r_ax.text
+            await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/assign",
+                json={"image_ids": [i1], "axis_id": r_ax.json()["id"], "set_values": ["explicit"]},
+            )
+
+            bad_clauses_list = [
+                [{"axis": "ratng", "op": "not_in", "values": ["explicit"]}],
+                [{"axis": "rating", "op": "not_in", "values": ["explict"]}],
+                [{"axis": "ratng", "op": "missing"}],
+            ]
+            for clauses in bad_clauses_list:
+                # Gallery stays lenient (200)
+                r_gal = await env.client.get(
+                    f"{API}/images/count",
+                    params={"dataset_id": ds_id, "attr_filter": json.dumps(clauses)},
+                )
+                assert r_gal.status_code == 200, (clauses, r_gal.text)
+
+                # Export preview rejects with 400
+                r_prev = await env.client.get(
+                    f"{API}/export/preview/{ds_id}",
+                    params={"attr_filter": json.dumps(clauses)},
+                )
+                assert r_prev.status_code == 400, (clauses, r_prev.status_code, r_prev.text)
+
+                # Export start rejects with 400 before queueing a job
+                r_exp = await env.client.post(
+                    f"{API}/export/plain",
+                    json={
+                        "dataset_id": ds_id,
+                        "output_dir": str(tmp_path / "out-strict"),
+                        "attr_filter": clauses,
+                    },
+                )
+                assert r_exp.status_code == 400, (clauses, r_exp.status_code, r_exp.text)
 
     run(scenario())

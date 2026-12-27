@@ -143,7 +143,7 @@ async def attribute_summary(
             ct = await attribute_service.dataset_crosstab(db, dataset_id, axis_a, axis_b)
             crosstab = AttributeCrosstabOut.model_validate(ct)
         except KeyError as exc:
-            raise HTTPException(404, str(exc)) from exc
+            raise HTTPException(404, str(exc.args[0]) if exc.args else str(exc)) from exc
     return AttributeSummaryOut(
         dataset_id=dataset_id,
         total_images=total,
@@ -178,7 +178,7 @@ async def assign_attributes(
         await db.commit()
     except KeyError as exc:
         await db.rollback()
-        raise HTTPException(404, str(exc)) from exc
+        raise HTTPException(404, str(exc.args[0]) if exc.args else str(exc)) from exc
     except ValueError as exc:
         await db.rollback()
         raise HTTPException(400, str(exc)) from exc

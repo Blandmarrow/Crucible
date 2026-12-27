@@ -12,6 +12,7 @@ Mirrors `test_labels_survive_rebuild_paths.py` and `test_detections_snapshot.py`
 """
 import ast
 import inspect
+import logging
 import textwrap
 from pathlib import Path
 
@@ -421,5 +422,224 @@ def test_copy_mode_crop_derivative_copies_attributes_as_stale(tmp_path):
             assert parent_attrs["subject_type"][0]["stale"] is False
             assert child_attrs["subject_type"][0]["value_key"] == "character"
             assert child_attrs["subject_type"][0]["stale"] is True
+
+    run(scenario())
+
+
+def test_copy_and_duplicate_keep_tags_fresh_for_tagged_and_null_pixel_tag(tmp_path):
+    """Finding 1 + rebuild-path staleness gap: copy-dataset, duplicate from disk, and
+    duplicate from snapshot must keep copied tags fresh (`stale=False`) for both
+    post-migration images (non-NULL `pixel_tag`) and pre-migration images (`pixel_tag=None`),
+    while copy-mode derivatives of a pre-migration image still mark tags stale."""
+    async def scenario():
+        async with api_env(tmp_path, foreign_keys=True) as env:
+            src = await env.create_dataset("fresh-src")
+            img_tagged = (await upload_image(env, src["id"], "tagged.png"))["id"]
+            img_legacy = (await upload_image(env, src["id"], "legacy.png"))["id"]
+            async with env.Session() as db:
+                await db.execute(
+                    update(Image).where(Image.id == img_legacy).values(pixel_tag=None)
+                )
+                await db.commit()
+
+            ax = await _create_axis(env, src["id"], "subject_type")
+            await _assign(env, src["id"], ax["id"], [img_tagged, img_legacy], ["character"])
+
+            async def _all_stale_flags(dataset_id: str) -> list[bool]:
+                rows = (await env.client.get(f"{API}/images/", params={"dataset_id": dataset_id})).json()
+                flags: list[bool] = []
+                for row in rows:
+                    attrs = await _img_attrs(env, row["id"])
+                    flags.extend(e["stale"] for entries in attrs.values() for e in entries)
+                return flags
+
+            assert await _all_stale_flags(src["id"]) == [False, False]
+
+            # 1. Cross-dataset copy
+            dst = await env.create_dataset("fresh-copy-dst")
+            rc = await env.client.post(
+                f"{API}/images/batch/copy-dataset",
+                json={"image_ids": [img_tagged, img_legacy], "target_dataset_id": dst["id"], "subfolder": ""},
+            )
+            assert rc.status_code == 200, rc.text
+            assert await _all_stale_flags(dst["id"]) == [False, False]
+            assert (await env.client.get(
+                f"{API}/images/ids", params={"dataset_id": dst["id"], "attr_stale": "true"}
+            )).json()["ids"] == []
+
+            # 2. Duplicate from disk
+            async with env.Session() as db:
+                src_ds = await db.get(Dataset, src["id"])
+                res_disk = await dataset_service.duplicate_dataset(
+                    db, src_ds, "fresh-dup-disk", job_id="j-fresh-disk"
+                )
+            assert await _all_stale_flags(res_disk["dataset_id"]) == [False, False]
+
+            # 3. Duplicate from snapshot
+            async with env.Session() as db:
+                ver = await version_service.create_snapshot(db, src["id"], "v1", "")
+                src_ds = await db.get(Dataset, src["id"])
+                res_snap = await dataset_service.duplicate_dataset(
+                    db, src_ds, "fresh-dup-snap", source_version_id=ver.id, job_id="j-fresh-snap"
+                )
+            assert await _all_stale_flags(res_snap["dataset_id"]) == [False, False]
+
+            # 4. Copy-mode derivative of a pre-migration (NULL pixel_tag) image still gets a
+            # fresh default pixel_tag and marks its copied attributes stale.
+            r_crop = await env.client.post(
+                f"{API}/images/{img_legacy}/crop",
+                json={"x": 0, "y": 0, "width": 8, "height": 8, "replace": False},
+            )
+            assert r_crop.status_code == 200, r_crop.text
+            child_attrs = await _img_attrs(env, r_crop.json()["id"])
+            assert child_attrs["subject_type"][0]["stale"] is True
+
+    run(scenario())
+
+
+def test_restore_after_crop_freshness_normal_and_pre_phase3_snapshot(tmp_path):
+    """Restore staleness gap: cropping in place rotates `pixel_tag`, then restoring a
+    normal snapshot restores both `pixel_tag` and attributes (`stale=False`), whereas
+    restoring a pre-Phase-3 snapshot (`attributes=None`) over replaced pixels rotates
+    `pixel_tag` in `_forget_unrecorded_verdict` so live attributes become `stale=True`."""
+    async def scenario():
+        async with api_env(tmp_path, foreign_keys=True) as env:
+            ds = await env.create_dataset("restore-stale-gap")
+            img_id = (await upload_image(env, ds["id"], "a.png"))["id"]
+            ax = await _create_axis(env, ds["id"], "subject_type")
+            await _assign(env, ds["id"], ax["id"], [img_id], ["character"])
+
+            # Manual mode so snapshots store file hashes in the object store.
+            assert (await env.client.patch(
+                f"{API}/settings/thresholds", json={"versioning_mode": "manual"}
+            )).status_code == 200
+            async with env.Session() as db:
+                v1 = await version_service.create_snapshot(db, ds["id"], "v1", "")
+
+            # Crop in place: replaces bytes and rotates pixel_tag -> live tag becomes stale.
+            rc = await env.client.post(
+                f"{API}/images/{img_id}/crop",
+                json={"x": 0, "y": 0, "width": 8, "height": 8, "replace": True},
+            )
+            assert rc.status_code == 200, rc.text
+            assert (await _img_attrs(env, img_id))["subject_type"][0]["stale"] is True
+
+            # Normal restore puts original bytes, attributes, and pixel_tag back -> fresh!
+            async with env.Session() as db:
+                res = await version_service.restore_snapshot(
+                    db, ds["id"], v1.id, pre_restore_snapshot=False
+                )
+            assert res["files_restored"] == 1
+            attrs_normal = await _img_attrs(env, img_id)
+            assert attrs_normal["subject_type"][0]["value_key"] == "character"
+            assert attrs_normal["subject_type"][0]["stale"] is False
+
+            # Crop in place again, then re-tag on the cropped pixels (so tag is fresh).
+            rc2 = await env.client.post(
+                f"{API}/images/{img_id}/crop",
+                json={"x": 0, "y": 0, "width": 6, "height": 6, "replace": True},
+            )
+            assert rc2.status_code == 200, rc2.text
+            await _assign(env, ds["id"], ax["id"], [img_id], ["scenery"])
+            assert (await _img_attrs(env, img_id))["subject_type"][0]["stale"] is False
+
+            # Simulate a pre-Phase-3 snapshot (`attributes IS NULL`, `pixel_tag IS NULL`).
+            async with env.Session() as db:
+                await db.execute(
+                    update(VersionImageState)
+                    .where(VersionImageState.version_id == v1.id)
+                    .values(attributes=None, pixel_tag=None)
+                )
+                await db.commit()
+                res2 = await version_service.restore_snapshot(
+                    db, ds["id"], v1.id, pre_restore_snapshot=False
+                )
+            assert res2["files_restored"] == 1
+            attrs_legacy = await _img_attrs(env, img_id)
+            assert attrs_legacy["subject_type"][0]["value_key"] == "scenery"
+            assert attrs_legacy["subject_type"][0]["stale"] is True
+
+    run(scenario())
+
+
+def test_move_and_copy_past_64_value_cap_leave_no_undefined_value(tmp_path):
+    """Finding 2: when merging an axis hits the 64-value cap, move and copy drop/skip
+    assignments for values that did not fit so no row carries an undefined `value_key`."""
+    async def scenario():
+        for route in ("copy-dataset", "move-dataset"):
+            async with api_env(tmp_path / route, foreign_keys=True) as env:
+                src = await env.create_dataset("cap-src")
+                dst = await env.create_dataset("cap-dst")
+                img_id = (await upload_image(env, src["id"], "a.png"))["id"]
+                src_ax = await _create_axis(
+                    env, src["id"], "k", "single", [{"key": "extra", "label": "Extra", "desc": ""}]
+                )
+                await _assign(env, src["id"], src_ax["id"], [img_id], ["extra"])
+                dst_ax = await _create_axis(
+                    env,
+                    dst["id"],
+                    "k",
+                    "single",
+                    [{"key": f"v{n}", "label": f"V{n}", "desc": ""} for n in range(64)],
+                )
+                r = await env.client.post(
+                    f"{API}/images/batch/{route}",
+                    json={"image_ids": [img_id], "target_dataset_id": dst["id"], "subfolder": ""},
+                )
+                assert r.status_code == 200, r.text
+                assert any("could not be merged" in m for m in r.json()["attribute_conflicts"])
+                async with env.Session() as db:
+                    left = (await db.scalars(
+                        select(ImageAttribute.value_key).where(ImageAttribute.axis_id == dst_ax["id"])
+                    )).all()
+                assert left == [], f"{route} left undefined value(s): {left}"
+
+    run(scenario())
+
+
+def test_restore_reports_dropped_values_and_deleted_axes(tmp_path, caplog):
+    """Finding 3: restoring a snapshot whose axis or allowed value was removed logs a
+    warning and reports the dropped row count in `restore_snapshot`'s result."""
+    async def scenario():
+        async with api_env(tmp_path, foreign_keys=True) as env:
+            ds = await env.create_dataset("restore-drop")
+            img_id = (await upload_image(env, ds["id"], "a.png"))["id"]
+            ax_subj = await _create_axis(env, ds["id"], "subject", "single", [
+                {"key": "character", "label": "Character", "desc": ""},
+                {"key": "scenery", "label": "Scenery", "desc": ""},
+            ])
+            ax_mood = await _create_axis(env, ds["id"], "mood", "single", [
+                {"key": "calm", "label": "Calm", "desc": ""},
+            ])
+            await _assign(env, ds["id"], ax_subj["id"], [img_id], ["scenery"])
+            await _assign(env, ds["id"], ax_mood["id"], [img_id], ["calm"])
+
+            async with env.Session() as db:
+                ver = await version_service.create_snapshot(db, ds["id"], "v1", "")
+
+            # Prune `scenery` from `subject`, and delete `mood` altogether.
+            r_prune = await env.client.patch(
+                f"{API}/datasets/{ds['id']}/attributes/axes/{ax_subj['id']}",
+                json={"allowed_values": [{"key": "character", "label": "Character", "desc": ""}], "prune_removed": True},
+            )
+            assert r_prune.status_code == 200, r_prune.text
+            assert r_prune.json()["pruned_assignments"] == 1
+            assert (await env.client.delete(
+                f"{API}/datasets/{ds['id']}/attributes/axes/{ax_mood['id']}"
+            )).status_code == 204
+
+            caplog.clear()
+            with caplog.at_level(logging.WARNING):
+                async with env.Session() as db:
+                    res = await version_service.restore_snapshot(
+                        db, ds["id"], ver.id, pre_restore_snapshot=False
+                    )
+            assert res["attributes_dropped"] == 2
+            msgs = [
+                rec.getMessage() for rec in caplog.records
+                if rec.name == "backend.services.attribute_service"
+            ]
+            assert any("deleted axis" in m for m in msgs), msgs
+            assert any("no longer allowed" in m for m in msgs), msgs
 
     run(scenario())

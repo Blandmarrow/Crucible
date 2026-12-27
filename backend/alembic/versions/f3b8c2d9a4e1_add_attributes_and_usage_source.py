@@ -9,8 +9,9 @@
   for zero-SQL attribute staleness.
 - `version_image_states.attributes`: nullable JSON mirror (no server default — NULL means
   pre-Phase-3 snapshot).
-- `llm_usage.{source, job_id, plan_id}`: separates interactive chat budgets from background
-  batch/plan jobs while keeping unified daily billing.
+- `llm_usage.{source, job_id, plan_id}`: schema groundwork for PR 2's batch tagger,
+  which will separate interactive chat budgets from background batch/plan jobs while
+  keeping unified daily billing.
 
 Revision ID: f3b8c2d9a4e1
 Revises: e1a9c5b3d7f2

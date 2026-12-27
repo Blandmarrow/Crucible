@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import json
@@ -149,17 +150,19 @@ def attr_filter_clauses(dataset_id: str, clauses: Sequence[dict]) -> list:
             )
             sql_clauses.append(Image.id.in_(subq))
         elif op == "all":
-            for v in vals:
-                subq = (
-                    select(ImageAttribute.image_id)
-                    .join(AttributeAxis, AttributeAxis.id == ImageAttribute.axis_id)
-                    .where(
-                        AttributeAxis.dataset_id == dataset_id,
-                        AttributeAxis.key == axis_key,
-                        ImageAttribute.value_key == v,
-                    )
+            unique_vals = list(dict.fromkeys(vals))
+            subq = (
+                select(ImageAttribute.image_id)
+                .join(AttributeAxis, AttributeAxis.id == ImageAttribute.axis_id)
+                .where(
+                    AttributeAxis.dataset_id == dataset_id,
+                    AttributeAxis.key == axis_key,
+                    ImageAttribute.value_key.in_(unique_vals),
                 )
-                sql_clauses.append(Image.id.in_(subq))
+                .group_by(ImageAttribute.image_id)
+                .having(func.count() == len(unique_vals))
+            )
+            sql_clauses.append(Image.id.in_(subq))
         elif op == "not_in":
             ex = (
                 select(ImageAttribute.id)
@@ -213,6 +216,36 @@ def attr_stale_clause(dataset_id: str, stale: bool):
         .exists()
     )
     return ex if stale else ~ex
+
+
+async def validate_attr_filter_for_dataset(
+    db: AsyncSession,
+    dataset_id: str,
+    clauses: Sequence[dict],
+) -> None:
+    """Verify every axis and value named in `clauses` exists on `dataset_id`.
+
+    Raises `ValueError` on unknown axis or value keys so Export rejects typos and
+    deleted axes with HTTP 400 rather than letting `not_in`/`missing` silently exclude
+    nothing. Gallery routes stay lenient and do not call this helper.
+    """
+    if not clauses:
+        return
+    axes = {a.key: a for a in await list_axes(db, dataset_id)}
+    for clause in clauses:
+        axis_key = clause["axis"]
+        axis = axes.get(axis_key)
+        if axis is None:
+            raise ValueError(f"Unknown attribute axis {axis_key!r} for this dataset")
+        valid_keys = {
+            v["key"] for v in (axis.allowed_values or [])
+            if isinstance(v, dict) and v.get("key")
+        }
+        unknown_vals = [v for v in (clause.get("values") or []) if v not in valid_keys]
+        if unknown_vals:
+            raise ValueError(
+                f"Unknown value(s) for attribute axis {axis_key!r}: {', '.join(unknown_vals)}"
+            )
 
 
 # ── Axis CRUD & dataset summary ───────────────────────────────────────────────
@@ -561,8 +594,9 @@ async def image_attributes_summary_bulk(
 ) -> dict[str, dict[str, list[str]]]:
     """Return `{image_id: {axis_key: [sorted value_keys]}}` in one chunked query.
 
-    Fast-paths to `{}` immediately when the dataset has 0 axes so datasets without
-    attributes pay zero extra query overhead on gallery paging.
+    Short-circuits to `{}` after one lightweight existence check (`SELECT id ... LIMIT 1`)
+    when the dataset has 0 axes so datasets without attributes skip the join query on
+    gallery paging.
     """
     ids = list(dict.fromkeys(image_ids))
     if not ids:
@@ -862,12 +896,16 @@ async def set_attributes_from_snapshot(
     db: AsyncSession,
     dataset_id: str,
     wanted_by_image_id: dict[str, dict],
-) -> None:
+) -> int:
     """Authoritative replace of `image_attributes` for the named `image_id`s from snapshot
-    mirror dicts. Resolves `axis_key` against live `AttributeAxis` rows of `dataset_id`,
-    dropping assignments for axes deleted since the snapshot with one aggregate warning."""
+    mirror dicts. Resolves `axis_key` and `value_key` against live `AttributeAxis` rows of
+    `dataset_id`, dropping assignments for deleted axes or values removed since the
+    snapshot (and any excess values if an axis is single-valued) with aggregate warnings.
+
+    Returns the total number of dropped attribute assignments.
+    """
     if not wanted_by_image_id:
-        return
+        return 0
     live_axes = {a.key: a for a in await list_axes(db, dataset_id)}
     image_ids = list(wanted_by_image_id.keys())
     for chunk in chunked(image_ids):
@@ -876,7 +914,9 @@ async def set_attributes_from_snapshot(
     now = datetime.utcnow()
     to_insert: list[dict] = []
     dropped_axes: set[str] = set()
-    dropped_rows = 0
+    dropped_axis_rows = 0
+    dropped_values: dict[str, set[str]] = defaultdict(set)
+    dropped_value_rows = 0
 
     for iid, raw_map in wanted_by_image_id.items():
         canon = canonical_attributes(raw_map)
@@ -884,11 +924,20 @@ async def set_attributes_from_snapshot(
             axis = live_axes.get(axis_key)
             if axis is None:
                 dropped_axes.add(axis_key)
-                dropped_rows += len(items)
+                dropped_axis_rows += len(items)
                 continue
             valid_keys = {v["key"] for v in (axis.allowed_values or []) if isinstance(v, dict) and v.get("key")}
-            kept = [it for it in items if it["value_key"] in valid_keys]
+            kept: list[dict] = []
+            for it in items:
+                if it["value_key"] in valid_keys:
+                    kept.append(it)
+                else:
+                    dropped_values[axis_key].add(it["value_key"])
+                    dropped_value_rows += 1
             if axis.kind == "single" and len(kept) > 1:
+                for extra_it in kept[1:]:
+                    dropped_values[axis_key].add(extra_it["value_key"])
+                    dropped_value_rows += 1
                 kept = kept[:1]
             for it in kept:
                 src = it["source"] if it["source"] in ATTRIBUTE_SOURCES else "manual"
@@ -908,34 +957,55 @@ async def set_attributes_from_snapshot(
     if dropped_axes:
         logger.warning(
             "restore: %d snapshotted attribute assignment(s) name %d deleted axis/axes (%s); dropping them",
-            dropped_rows,
+            dropped_axis_rows,
             len(dropped_axes),
             ", ".join(sorted(dropped_axes)[:5]),
+        )
+    if dropped_values:
+        summary = ", ".join(
+            f"{ak}: {', '.join(sorted(vs)[:3])}"
+            for ak, vs in sorted(dropped_values.items())[:5]
+        )
+        logger.warning(
+            "restore: %d snapshotted attribute assignment(s) name value(s) no longer allowed on their axis (%s); dropping them",
+            dropped_value_rows,
+            summary,
         )
 
     for start in range(0, len(to_insert), _INSERT_CHUNK):
         await db.execute(insert(ImageAttribute), to_insert[start:start + _INSERT_CHUNK])
     await db.flush()
+    return dropped_axis_rows + dropped_value_rows
 
 
 # ── Cross-dataset merge/copy/clone & same-dataset derivatives ─────────────────
+
+
+@dataclass(frozen=True)
+class _AxisMergeResult:
+    axis_map: dict[str, str]
+    allowed_by_target_axis: dict[str, set[str]]
+    conflicts: list[str]
 
 
 async def _merge_axes_into_target(
     db: AsyncSession,
     source_axes: Sequence[AttributeAxis],
     target_dataset_id: str,
-) -> tuple[dict[str, str], list[str]]:
+) -> _AxisMergeResult:
     """Merge `source_axes` into `target_dataset_id` by `key`.
 
-    Returns `(old_axis_id -> target_axis_id, conflict_messages)`:
+    Returns `_AxisMergeResult(axis_map, allowed_by_target_axis, conflicts)`:
     - Missing axis in target -> creates a matching copy in target.
-    - Existing axis with same `kind` -> appends any missing `allowed_values` entries.
+    - Existing axis with same `kind` -> appends any missing `allowed_values` entries
+      up to `MAX_VALUES_PER_AXIS` (64).
     - Existing axis with conflicting `kind` (`single` vs `multi`) -> skips that axis and
-      appends a human-readable warning to `conflict_messages`.
+      appends a human-readable warning to `conflicts`.
+    - `allowed_by_target_axis` holds the final allowed `value_key` set on each mapped
+      target axis so callers drop/skip any assignment whose value did not fit.
     """
     if not source_axes:
-        return {}, []
+        return _AxisMergeResult({}, {}, [])
     target_axes = {a.key: a for a in await list_axes(db, target_dataset_id)}
     max_order = max((a.sort_order for a in target_axes.values()), default=-1)
     axis_map: dict[str, str] = {}
@@ -988,8 +1058,18 @@ async def _merge_axes_into_target(
                     dst.updated_at = datetime.utcnow()
             axis_map[src.id] = dst.id
 
+    target_by_id = {a.id: a for a in target_axes.values()}
+    allowed_by_target_axis = {
+        new_aid: {
+            v["key"] for v in (target_by_id[new_aid].allowed_values or [])
+            if isinstance(v, dict) and v.get("key")
+        }
+        for new_aid in set(axis_map.values())
+        if new_aid in target_by_id
+    }
+
     await db.flush()
-    return axis_map, conflicts
+    return _AxisMergeResult(axis_map, allowed_by_target_axis, conflicts)
 
 
 async def merge_and_remap_attributes_for_move(
@@ -1001,8 +1081,9 @@ async def merge_and_remap_attributes_for_move(
 
     Because `batch_move_dataset` UPDATEs `Image.dataset_id` in place without changing
     `Image.id`, any `ImageAttribute` rows on those images must be remapped to axes owned
-    by `target_dataset_id` (or deleted on a `kind` conflict so no row ever points at a
-    foreign dataset's axis).
+    by `target_dataset_id` (or deleted on a `kind` conflict or when a value could not be
+    merged past `MAX_VALUES_PER_AXIS` so no row ever points at a foreign or undefined
+    target axis value).
     """
     ids = list(dict.fromkeys(moved_image_ids))
     if not ids:
@@ -1023,22 +1104,37 @@ async def merge_and_remap_attributes_for_move(
         .where(AttributeAxis.id.in_(sorted(src_axis_ids)))
         .order_by(AttributeAxis.sort_order, AttributeAxis.created_at, AttributeAxis.id)
     )).scalars().all())
-    axis_map, conflicts = await _merge_axes_into_target(db, source_axes, target_dataset_id)
+    merged = await _merge_axes_into_target(db, source_axes, target_dataset_id)
 
-    for old_aid, new_aid in axis_map.items():
-        if old_aid == new_aid:
-            continue
+    for old_aid, new_aid in merged.axis_map.items():
+        allowed_keys = sorted(merged.allowed_by_target_axis.get(new_aid, set()))
         for chunk in chunked(ids):
-            await db.execute(
-                update(ImageAttribute)
-                .where(
-                    ImageAttribute.image_id.in_(chunk),
-                    ImageAttribute.axis_id == old_aid,
+            if allowed_keys:
+                await db.execute(
+                    delete(ImageAttribute).where(
+                        ImageAttribute.image_id.in_(chunk),
+                        ImageAttribute.axis_id == old_aid,
+                        ImageAttribute.value_key.notin_(allowed_keys),
+                    )
                 )
-                .values(axis_id=new_aid)
-            )
+            else:
+                await db.execute(
+                    delete(ImageAttribute).where(
+                        ImageAttribute.image_id.in_(chunk),
+                        ImageAttribute.axis_id == old_aid,
+                    )
+                )
+            if old_aid != new_aid and allowed_keys:
+                await db.execute(
+                    update(ImageAttribute)
+                    .where(
+                        ImageAttribute.image_id.in_(chunk),
+                        ImageAttribute.axis_id == old_aid,
+                    )
+                    .values(axis_id=new_aid)
+                )
 
-    dropped_axis_ids = [a.id for a in source_axes if a.id not in axis_map]
+    dropped_axis_ids = [a.id for a in source_axes if a.id not in merged.axis_map]
     if dropped_axis_ids:
         for chunk in chunked(ids):
             await db.execute(
@@ -1048,7 +1144,7 @@ async def merge_and_remap_attributes_for_move(
                 )
             )
     await db.flush()
-    return conflicts
+    return merged.conflicts
 
 
 async def copy_attributes_cross_dataset(
@@ -1057,7 +1153,8 @@ async def copy_attributes_cross_dataset(
     target_dataset_id: str,
 ) -> list[str]:
     """Copy `ImageAttribute` rows across datasets (PM-029 multi-source safe), merging
-    axes into `target_dataset_id` by `key` and preserving `pixel_tag`."""
+    axes into `target_dataset_id` by `key`, preserving `pixel_tag`, and skipping any
+    values that could not be merged past `MAX_VALUES_PER_AXIS`."""
     if not id_map:
         return []
     src_ids = list(id_map.keys())
@@ -1075,13 +1172,13 @@ async def copy_attributes_cross_dataset(
         .where(AttributeAxis.id.in_(src_axis_ids))
         .order_by(AttributeAxis.sort_order, AttributeAxis.created_at, AttributeAxis.id)
     )).scalars().all())
-    axis_map, conflicts = await _merge_axes_into_target(db, source_axes, target_dataset_id)
+    merged = await _merge_axes_into_target(db, source_axes, target_dataset_id)
 
     now = datetime.utcnow()
     payload = [
         {
             "image_id": id_map[r.image_id],
-            "axis_id": axis_map[r.axis_id],
+            "axis_id": merged.axis_map[r.axis_id],
             "value_key": r.value_key,
             "source": r.source,
             "confidence": r.confidence,
@@ -1092,12 +1189,16 @@ async def copy_attributes_cross_dataset(
             "updated_at": now,
         }
         for r in attr_rows
-        if r.axis_id in axis_map and r.image_id in id_map
+        if (
+            r.axis_id in merged.axis_map
+            and r.image_id in id_map
+            and r.value_key in merged.allowed_by_target_axis.get(merged.axis_map[r.axis_id], set())
+        )
     ]
     for start in range(0, len(payload), _INSERT_CHUNK):
         await db.execute(insert(ImageAttribute), payload[start:start + _INSERT_CHUNK])
     await db.flush()
-    return conflicts
+    return merged.conflicts
 
 
 async def clone_dataset_axes_and_attributes(
@@ -1110,7 +1211,8 @@ async def clone_dataset_axes_and_attributes(
     src_axes = await list_axes(db, src_dataset_id)
     if not src_axes:
         return {}
-    axis_map, _ = await _merge_axes_into_target(db, src_axes, dst_dataset_id)
+    merged = await _merge_axes_into_target(db, src_axes, dst_dataset_id)
+    axis_map = merged.axis_map
     if not image_id_map:
         return axis_map
 

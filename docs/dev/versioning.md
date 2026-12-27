@@ -16,7 +16,7 @@ docs — `docs/dev/provenance.md`, `docs/dev/labels/consumers.md`, `docs/dev/det
 | [storage.md](versioning/storage.md) | The object store and `_store_object`, prune/GC, the three tables, the `is_present` invariant, absolute snapshot paths and their rebase, `DatasetVersion` and `passive_deletes`, `create_snapshot`, the version delete's head reassignment |
 | [hooks.md](versioning/hooks.md) | `protect_file_before_overwrite`, `mark_image_deleted_in_versions`, `_store_row_bytes` containment and the call-site gates, `_backup_and_record_hash`, the table of every site that fires a hook |
 | [restore.md](versioning/restore.md) | `restore_snapshot`'s four passes, the complete-or-abort safety snapshot, Pass 3's failure contract and `result_data`, phash and geometry measured rather than mirrored (GPT-016), `duplicate_dataset`'s read-side twin |
-| [mirrors.md](versioning/mirrors.md) | What `VersionImageState` mirrors and why — scores, lineage, `label_ids`, `detections`, `scores_stale`, `aesthetic_model`, provenance — and `diff_versions` |
+| [mirrors.md](versioning/mirrors.md) | What `VersionImageState` mirrors and why — scores, lineage, `label_ids`, `detections`, `attributes`, `scores_stale`, `aesthetic_model`, `flag_thresholds`, `pixel_tag`, provenance — and `diff_versions` |
 | [frontend.md](versioning/frontend.md) | `VersionsPage`, the snapshot/restore/diff modals, `BranchSelector`, `versioningApi`, the sidebar panel, the query keys |
 | [tests.md](versioning/tests.md) | Which backend test file pins which part |
 

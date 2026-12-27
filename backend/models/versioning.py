@@ -194,7 +194,7 @@ class VersionImageState(Base):
     caption_match: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     # First-class dataset attributes mirror (M13 Phase 3): keyed canonically by
-    # `axis_key` -> sorted list of serialized value dicts (`attribute_service.serialize_attributes`).
+    # `axis_key` -> sorted list of serialized value dicts (`attribute_service.serialize_attr_row`).
     # **Nullable with no server default**: NULL means a pre-Phase-3 snapshot (restore
     # leaves live attributes alone); every snapshot written since records a dict (`{}`
     # when an image has no attributes). Reconciled in Pass 3b on failed content writes

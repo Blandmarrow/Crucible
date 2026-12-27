@@ -151,7 +151,7 @@ class Image(Base):
     # new rows receive a fresh token on creation so copy-mode derivatives diverge from
     # their parent's copied attributes automatically.
     pixel_tag: Mapped[str | None] = mapped_column(
-        String(16), nullable=True, default=lambda: secrets.token_hex(8)
+        String(16).evaluates_none(), nullable=True, default=lambda: secrets.token_hex(8)
     )
 
     # Manual sort order (NULL = no custom order set; NULLS LAST when sorting)

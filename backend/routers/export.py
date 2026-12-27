@@ -18,6 +18,7 @@ from backend.utils import (
     sanitize_abs_path,
     validate_label_filter_params,
 )
+from backend.services import attribute_service
 from backend.services.export_service import (
     export_aitoolkit,
     export_kohya,
@@ -267,18 +268,27 @@ EXPORT_REQUESTS: dict[str, type[BaseModel]] = {
 _KIND_LABELS = {"kohya": "kohya", "aitoolkit": "ai-toolkit", "plain": "plain"}
 
 
-def check_export_request(body: KohyaExportRequest | AIToolkitExportRequest | PlainExportRequest) -> dict:
+async def check_export_request(
+    db: AsyncSession,
+    body: KohyaExportRequest | AIToolkitExportRequest | PlainExportRequest,
+) -> dict:
     """Every request-path check an export runs, and the normalised filters they yield.
 
     Raises the HTTPExceptions the routes always raised (400 on an unknown flag, a bad
-    path or a bad label/attribute filter; 507 on a full disk). Kept separate so an
-    automated run can run them when it is started, not first at its export stage.
+    path or a bad label/attribute filter, including unknown attribute axes/values for
+    the dataset; 507 on a full disk). Kept separate so an automated run can run them
+    when it is started, not first at its export stage.
     """
     exclude_flags = _parse_flags(body.exclude_flags)
     _check_output_dir(body.output_dir)
     norm_image_set = (body.image_set or "").strip() or None
     if body.image_set_part is not None and not norm_image_set:
         raise HTTPException(400, "image_set_part needs image_set")
+    attr_clauses = parse_and_validate_attr_filter(body.attr_filter)
+    try:
+        await attribute_service.validate_attr_filter_for_dataset(db, body.dataset_id, attr_clauses)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return {
         "exclude_flags": exclude_flags,
         "mask_labels": _normalize_mask_labels(body.mask_labels),
@@ -288,7 +298,7 @@ def check_export_request(body: KohyaExportRequest | AIToolkitExportRequest | Pla
         # a filter shape the gallery 400s must not be smuggled in here and fail an
         # already-enqueued job instead.
         "label_filter": validate_label_filter_params(body.label_filter, body.label_match, body.label_missing),
-        "attr_filter": parse_and_validate_attr_filter(body.attr_filter),
+        "attr_filter": attr_clauses,
         "image_set": norm_image_set,
     }
 
@@ -308,7 +318,7 @@ async def start_export_job(
     the automated run passes `None` on purpose and never an id list.
     """
     from pathlib import Path as _Path
-    checked = check_export_request(body)
+    checked = await check_export_request(db, body)
     exclude_flags = checked["exclude_flags"]
     mask_labels = checked["mask_labels"]
     mask_exclude_labels = checked["mask_exclude_labels"]
@@ -415,6 +425,11 @@ async def preview(
     subfolder_list = _parse_subfolders_param(subfolders)
     label_list = _parse_labels_json_param(mask_labels, "mask_labels")
     exclude_label_list = _parse_labels_json_param(mask_exclude_labels, "mask_exclude_labels")
+    attr_clauses = parse_and_validate_attr_filter(attr_filter)
+    try:
+        await attribute_service.validate_attr_filter_for_dataset(db, dataset_id, attr_clauses)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return await preview_export(
         db,
         dataset_id,
@@ -436,7 +451,7 @@ async def preview(
         ),
         label_match=label_match,
         label_missing=label_missing,
-        attr_filter=parse_and_validate_attr_filter(attr_filter),
+        attr_filter=attr_clauses,
         attr_stale=attr_stale,
         image_set=norm_image_set,
         image_set_part=image_set_part,

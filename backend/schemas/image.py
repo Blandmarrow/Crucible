@@ -165,7 +165,7 @@ class ImageListItem(BaseModel):
     # bucketed query for the whole page, not per row.
     label_ids: list[str] = []
     # Compact `{axis_key: [value_keys]}` map when the dataset has attribute axes
-    # (M13 Phase 3); empty dict with zero extra query cost on datasets without axes.
+    # (M13 Phase 3); empty dict after one lightweight axis-existence check on datasets without axes.
     attr_summary: dict[str, list[str]] = {}
 
     model_config = {"from_attributes": True}

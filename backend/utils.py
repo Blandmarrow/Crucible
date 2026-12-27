@@ -603,7 +603,7 @@ def parse_id_list_param(value: str | None, param_name: str) -> list[str] | None:
 MAX_LABEL_FILTER_IDS = 100
 
 MAX_ATTR_FILTER_CLAUSES = 20
-MAX_ATTR_FILTER_VALUES = 50
+MAX_ATTR_FILTER_VALUES = 64
 ATTR_FILTER_OPS = frozenset({"in", "all", "not_in", "missing", "present"})
 _ATTR_CLAUSE_KEYS = frozenset({"axis", "op", "values"})
 
@@ -613,7 +613,8 @@ def parse_and_validate_attr_filter(raw: str | list | None) -> list[dict]:
 
     The single validator shared by `GET /images/`, `/images/count`, `/images/ids`,
     `FilterSpec`, and Export so every surface accepts and rejects the exact same
-    shape with HTTP 400.
+    shape (HTTP 400 on query/export routes; HTTP 422 when validated inside a
+    Pydantic `FilterSpec` request body).
 
     Each clause is ``{"axis": "<axis_key>", "op": "in"|"all"|"not_in"|"missing"|"present", "values": [...]}``
     (``op`` defaults to ``"in"``; ``values`` is required and non-empty for ``in``/``all``/``not_in``
@@ -1142,10 +1143,11 @@ def clear_embeddings(img: "Image") -> None:
 
 
 def record_in_place(img: "Image", op: str, **params) -> None:
-    """Record that an operation overwrote an image's file, in the two columns that carry it.
+    """Record that an operation overwrote an image's file, in `processing_history`,
+    `scores_stale`, and `pixel_tag` (and clearing `caption_match_hash` / embeddings).
 
-    **The single writer of both `Image.processing_history` and
-    `Image.scores_stale`.** Every path that rewrites an image's pixels in place —
+    **The single writer of `Image.processing_history`, `Image.scores_stale`, and
+    in-place `Image.pixel_tag` rotation.** Every path that rewrites an image's pixels in place —
     batch and single resize, batch and single crop, LUT, upscale, crop-to-detection,
     video frame re-extraction — must go through this and nothing else. That is what
     keeps the two columns from drifting: a site that appends history by hand records

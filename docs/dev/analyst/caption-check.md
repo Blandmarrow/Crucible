@@ -82,7 +82,8 @@ columns sit in `NOT_MIRRORED` naming this mirror; `caption_hash` sits beside
 
 - **Restore** writes the mirror back after `caption_text`, through `caption_match_columns`.
   A NULL mirror leaves the verdict, which then reads as stale if the restore changed the
-  caption; if it wrote other pixels, `_forget_unrecorded_verdict` NULLs the hash beside
+  caption; if it wrote other pixels, `_forget_unrecorded_verdict` NULLs `caption_match_hash`
+  (and rotates `pixel_tag` when `state.attributes` is NULL, `docs/dev/attributes.md`) beside
   `clear_embeddings`, as `record_in_place` would.
 - **The five columns are `_PIXEL_QUALIFIERS`**, so a restore whose file write failed puts
   the pre-restore verdict back with the pixels it describes (PM-032's class). The caption

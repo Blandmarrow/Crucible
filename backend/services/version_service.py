@@ -2182,8 +2182,9 @@ async def restore_snapshot(
             continue
         wanted_attributes[p.img.id] = snap_attrs
         p.attributes_written = True
+    attributes_dropped = 0
     if wanted_attributes:
-        await set_attributes_from_snapshot(db, dataset_id, wanted_attributes)
+        attributes_dropped = await set_attributes_from_snapshot(db, dataset_id, wanted_attributes)
 
     await db.commit()
 
@@ -2501,6 +2502,7 @@ async def restore_snapshot(
         "thumbnails_stale": thumbnails_stale,
         "images_re_created": images_re_created,
         "images_removed": images_removed,
+        "attributes_dropped": attributes_dropped,
         "pre_restore_version_id": pre_restore_version_id,
         "failed_count": failed_count,
         "failure_summary": _failure_summary(failed_count, failures),

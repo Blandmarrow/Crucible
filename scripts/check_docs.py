@@ -131,8 +131,10 @@ MAINTENANCE_RULES = ".claude/skills/doc-maintenance/SKILL.md"
 # 90%-full files added six flat topic files (provenance-api, image-edit-job,
 # frontend-constants, job-invalidation, server-start, dataset-operations), each needing a
 # Map row, with ~215 words of headroom left.
-MAX_CLAUDE_WORDS = 6500
-NOTE_CLAUDE_WORDS = 6500   # = MAX: no NOTE tier (2026-10-29); the queue does that job
+# Raised 6500 -> 6700 (2026-12-27, the user's call): adds the Map row for
+# docs/dev/attributes.md and M13 Phase 3 invariant updates to CLAUDE.md.
+MAX_CLAUDE_WORDS = 6700
+NOTE_CLAUDE_WORDS = 6700   # = MAX: no NOTE tier (2026-10-29); the queue does that job
 # Topic files load on demand: one subsystem per file.
 MAX_TOPIC_WORDS = 3500
 NOTE_TOPIC_WORDS = 3500    # = MAX: no NOTE tier (2026-10-29)

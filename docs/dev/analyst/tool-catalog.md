@@ -22,7 +22,7 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
 
 ## `ToolFilter` and sampling
 
-- **The model's filter is a flat `ToolFilter`, not the full 46-field `FilterSpec`.** It
+- **The model's filter is a flat `ToolFilter`, not the full 48-field `FilterSpec`.** It
   exposes all simple flat gallery filters (`min_score`, `max_score`, `file_size_*`,
   `mp_*`, `ar_*`, `format_filter`, `caption_words_*`, `detection_label`,
   `detection_score_*`, `detection_count_*`, `mask_coverage_*`, `label_match`,
@@ -33,7 +33,7 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
   `label_filter`, `detection_label_exact`, `license_filter`, `score_filters`, and active
   `content_group` IDs. It refuses raw keys (`label_filter`, `detection_label_exact`,
   `license_filter`, `score_filters`), `source_video_id`, `look_for_run`/`look_for_answer`,
-  `image_set`/`image_set_part`, and raw UUID strings in `content_group`. Passing a `ToolFilter` key at the top level of
+  `image_set`/`image_set_part`, `attr_filter`/`attr_stale`, and raw UUID strings in `content_group`. Passing a `ToolFilter` key at the top level of
   `count_images` returns a validation hint telling the model to nest filter fields inside
   `"filter": {...}`, and passing `"filter_number"` inside `"filter"` hints to put it at the
   top level. In Decision 25 Step 8, `sample_captions` dropped its inline `filter` argument
@@ -66,7 +66,7 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
   (`LIKE`, so `%` and `_` match any text) — with either toggle off, a model could otherwise
   spell out hidden text one guess at a time from match counts; non-constant
   `content_group` names need `identity`, `tags`, or `captions` (with per-group privacy
-  enforced inside `resolve_filter`); and any `image_set` filter checks the set's stored
+  enforced inside `resolve_filter`); a stored `attr_filter` needs `identity`; and any `image_set` filter checks the set's stored
   `ChatImageSet.privacy_categories` (which transitively records every source filter's
   query-gating categories) so tightening chat privacy blocks reuse of an opaque set ID.
   `count_images`'s line of words uses `describe_filter_for_model` to leave redacted names

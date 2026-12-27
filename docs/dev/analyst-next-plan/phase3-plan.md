@@ -67,10 +67,14 @@ once M13/M14 ship.
      - `GalleryPage`: faceted Attributes popover (hidden when dataset has 0 axes) + one-click
        **Save as Label** and **Export this Set** on active `image_set` chips.
      - `ImageDetailPage`: `AttributesPanel` beside `LabelsPanel` (hidden when 0 axes).
-     - `SelectionToolbar`: `AttributesBulkModal`.
+     - `SelectionToolbar`: `AttributesBulkModal`, plus surface `attribute_conflicts` returned
+       by cross-dataset move/copy (`MoveToDatasetModal` / toast) so dropped tags on kind or
+       64-value-cap conflicts are visible.
      - `ExportPage`: `attr_filter` / `attr_stale` / `image_set` + pre-selection from
        **Export this Set**.
      - `VisionCheck`: display two-point `vision_regime` and `recommended_batch_mode`.
+     - Frontend `image_set_part` types: accept `runner_up` alongside `keep` and `extra` in
+       `frontend/src/api/images.ts` and `frontend/src/utils/filterLink.ts`.
 
 4. **Follow-up PR — Phase 3b (~150 lines, zero UI):** `dataset_exports` table +
    `.crucible-export.json` sidecar in `backend/services/export_service.py` ahead of Phase 4

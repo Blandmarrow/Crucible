@@ -2,7 +2,7 @@
 
 A `ChatImageSet` stores a fixed collection of image members (potentially tens of
 thousands) behind an ordinary `[[filter:N]]` ref (`{"image_set": id}` or
-`{"image_set": id, "image_set_part": "keep" | "extra"}`).
+`{"image_set": id, "image_set_part": "keep" | "extra" | "runner_up"}`).
 
 - **Flushed, never committed:** `create_set` flushes rows so the tool loop
   (`chat_runner._run_tools`) commits them with the tool's `ChatRef` numbers and rolls

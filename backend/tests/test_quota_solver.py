@@ -2,16 +2,20 @@
 and Analyst attribute tools / breakdown / guides."""
 from __future__ import annotations
 
+import contextlib
+import importlib.util
 import json
 import os
 import pathlib
 import sqlite3
 import subprocess
 import sys
+import types
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import sqlalchemy as sa
 from sqlalchemy import select
 
 from backend.models import ChatToolCall, Dataset, Image, ImageAttribute
@@ -777,10 +781,96 @@ def test_balance_axes_soft_target_neutral_and_skewed_quality():
     assert sum(1 for i in res_cap["selected_indices"] if i >= 1800) == 20
 
 
-def test_migration_a7c9e2b4d6f8_downgrade_deletes_standalone_sets_and_members(tmp_path):
-    """Finding 10: downgrade removes standalone (chat_id IS NULL) sets & members cleanly."""
-    root = pathlib.Path(quota_solver.__file__).resolve().parents[2]
+def test_migration_a7c9e2b4d6f8_downgrade_deletes_standalone_sets_and_members(tmp_path, monkeypatch):
+    """Finding 10: downgrade removes standalone (chat_id IS NULL) sets & members cleanly.
+
+    Loaded with importlib and driven against a real SQLite file through a stand-in
+    `alembic.op` so it always runs in CI's `backend-tests` job (which installs no alembic).
+    """
+    mig_path = (
+        pathlib.Path(quota_solver.__file__).resolve().parents[1]
+        / "alembic" / "versions" / "a7c9e2b4d6f8_nullable_image_set_chat_id.py"
+    )
+    spec = importlib.util.spec_from_file_location("_mig_a7c9e2b4d6f8", mig_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
     db = tmp_path / "mig_f10.db"
+    con = sqlite3.connect(db)
+    con.execute("PRAGMA foreign_keys = ON")
+    con.execute(
+        "CREATE TABLE chat_image_sets ("
+        "id TEXT PRIMARY KEY, chat_id TEXT NULL, dataset_id TEXT NOT NULL, "
+        "kind TEXT NOT NULL, recipe TEXT NOT NULL, privacy_categories TEXT NOT NULL, "
+        "member_count INTEGER NOT NULL, created_at TEXT NOT NULL)"
+    )
+    con.execute(
+        "CREATE TABLE chat_image_set_members ("
+        "set_id TEXT NOT NULL REFERENCES chat_image_sets(id), "
+        "image_id TEXT NOT NULL, group_id INTEGER NOT NULL, part TEXT NOT NULL, "
+        "score REAL, rank INTEGER NOT NULL, PRIMARY KEY (set_id, image_id))"
+    )
+    con.execute(
+        "INSERT INTO chat_image_sets (id, chat_id, dataset_id, kind, recipe, privacy_categories, member_count, created_at) "
+        "VALUES ('standalone_set', NULL, 'ds1', 'quota_set', '{}', '[]', 1, '2026-01-01 00:00:00')"
+    )
+    con.execute(
+        "INSERT INTO chat_image_set_members (set_id, image_id, group_id, part, score, rank) "
+        "VALUES ('standalone_set', 'img1', 0, 'keep', 0.9, 0)"
+    )
+    con.execute(
+        "INSERT INTO chat_image_sets (id, chat_id, dataset_id, kind, recipe, privacy_categories, member_count, created_at) "
+        "VALUES ('chat_set', 'chat1', 'ds1', 'quota_set', '{}', '[]', 1, '2026-01-01 00:00:00')"
+    )
+    con.execute(
+        "INSERT INTO chat_image_set_members (set_id, image_id, group_id, part, score, rank) "
+        "VALUES ('chat_set', 'img2', 0, 'keep', 0.8, 0)"
+    )
+    con.commit()
+    con.close()
+
+    altered: list[tuple[str, str, bool | None]] = []
+    engine = sa.create_engine(f"sqlite:///{db}")
+    try:
+        with engine.begin() as conn:
+            conn.execute(sa.text("PRAGMA foreign_keys = ON"))
+
+            @contextlib.contextmanager
+            def _batch_alter_table(table_name: str, schema: str | None = None):
+                def _alter_column(col: str, *, existing_type=None, nullable: bool | None = None, **_kw):
+                    if nullable is False:
+                        nulls = conn.execute(
+                            sa.text(f"SELECT COUNT(*) FROM {table_name} WHERE {col} IS NULL")
+                        ).scalar_one()
+                        assert nulls == 0, f"{table_name}.{col} still has {nulls} NULL rows before NOT NULL"
+                    altered.append((table_name, col, nullable))
+
+                yield SimpleNamespace(alter_column=_alter_column)
+
+            fake_alembic = types.ModuleType("alembic")
+            fake_alembic.op = SimpleNamespace(
+                execute=lambda sql: conn.execute(sa.text(sql)),
+                batch_alter_table=_batch_alter_table,
+            )
+            monkeypatch.setitem(sys.modules, "alembic", fake_alembic)
+            mod.downgrade()
+    finally:
+        engine.dispose()
+
+    assert altered == [("chat_image_sets", "chat_id", False)]
+    con = sqlite3.connect(db)
+    remaining_sets = [r[0] for r in con.execute("SELECT id FROM chat_image_sets").fetchall()]
+    remaining_members = [r[0] for r in con.execute("SELECT set_id FROM chat_image_set_members").fetchall()]
+    con.close()
+    assert remaining_sets == ["chat_set"]
+    assert remaining_members == ["chat_set"]
+
+
+def test_migration_a7c9e2b4d6f8_alembic_cli_roundtrip(tmp_path):
+    """Full Alembic upgrade/downgrade roundtrip when Alembic is installed."""
+    pytest.importorskip("alembic.command")
+    root = pathlib.Path(quota_solver.__file__).resolve().parents[2]
+    db = tmp_path / "mig_f10_cli.db"
     env = {**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{db.as_posix()}"}
 
     def _alembic(*args: str) -> subprocess.CompletedProcess[str]:
@@ -821,6 +911,11 @@ def test_migration_a7c9e2b4d6f8_downgrade_deletes_standalone_sets_and_members(tm
     con = sqlite3.connect(db)
     remaining_sets = [r[0] for r in con.execute("SELECT id FROM chat_image_sets").fetchall()]
     remaining_members = [r[0] for r in con.execute("SELECT set_id FROM chat_image_set_members").fetchall()]
+    with pytest.raises(sqlite3.IntegrityError):
+        con.execute(
+            "INSERT INTO chat_image_sets (id, chat_id, dataset_id, kind, recipe, privacy_categories, member_count, created_at) "
+            "VALUES ('bad_set', NULL, 'ds1', 'quota_set', '{}', '[]', 0, '2026-01-01 00:00:00')"
+        )
     con.close()
     assert remaining_sets == ["chat_set"]
     assert remaining_members == ["chat_set"]

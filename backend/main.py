@@ -79,6 +79,7 @@ async def lifespan(app: FastAPI):
     # having just been failed above, for an explicit resume
     # (docs/dev/comfyui/automation.md).
     await _reconcile_interrupted_runs()
+    await _reconcile_interrupted_tag_runs()
     # An analyst reply the last process was streaming left a `partial` row.
     await _sweep_interrupted_chats()
     await _sweep_old_jobs()
@@ -186,6 +187,18 @@ async def _reconcile_interrupted_runs() -> None:
         await reconcile_interrupted_runs()
     except Exception:
         logging.getLogger(__name__).exception("Run reconciliation failed")
+
+
+async def _reconcile_interrupted_tag_runs() -> None:
+    """Pause any attribute tag run a shutdown left `running` or `calibrating`. Never fatal to startup."""
+    from backend.database import AsyncSessionLocal
+    from backend.services.attribute_tagger import reconcile_interrupted_tag_runs
+
+    try:
+        async with AsyncSessionLocal() as session:
+            await reconcile_interrupted_tag_runs(session)
+    except Exception:
+        logging.getLogger(__name__).exception("Attribute tag run reconciliation failed")
 
 
 async def _sweep_interrupted_chats() -> None:

@@ -646,8 +646,9 @@ class FakeLLM:
         self.n_ctx: dict[str, int] = {}
         self.slots_n_ctx: int | None = None
         # Optional tokens per `image_url` part added to `usage.prompt_tokens`; off by
-        # default so existing tests see text-only prompt token counts.
-        self.image_tokens: int | None = None
+        # default so existing tests see text-only prompt token counts. May be an `int`
+        # or a callable `(width, height) -> int` for two-point vision_probe tests.
+        self.image_tokens: int | Callable[[int, int], int] | None = None
         self._count = 0
 
     # ── The handler ──────────────────────────────────────────────────────────
@@ -858,14 +859,25 @@ class FakeLLM:
         else:
             prompt_tokens = _tokens(prompt_text)
             if self.image_tokens:
-                n_images = sum(
-                    1
+                image_parts = [
+                    p
                     for m in body.get("messages") or []
                     if isinstance(m, dict) and isinstance(m.get("content"), list)
                     for p in m["content"]
                     if isinstance(p, dict) and p.get("type") == "image_url"
-                )
-                prompt_tokens += n_images * self.image_tokens
+                ]
+                if callable(self.image_tokens):
+                    import base64
+                    import io
+                    from PIL import Image as _PilImage
+
+                    for p in image_parts:
+                        url = (p.get("image_url") or {}).get("url") or ""
+                        if "," in url:
+                            with _PilImage.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as _im:
+                                prompt_tokens += int(self.image_tokens(_im.width, _im.height))
+                else:
+                    prompt_tokens += len(image_parts) * self.image_tokens
         usage = {
             "prompt_tokens": prompt_tokens,
             "completion_tokens": reply.completion_tokens if reply.completion_tokens is not None

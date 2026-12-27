@@ -84,20 +84,27 @@ model it was meant to fail sees colours fine wherever an image has contrast
   question (the order the logprobs probe proved on local servers), sent through
   `probe_round.round_trip`, the streamed path the chat uses. No tools, no system message,
   no temperature, the provider's Max tokens.
-- **Measuring per-model `image_tokens` in the same request.** Following the 2026-12-25
-  five-model measurement ([trial-runs.md](trial-runs.md) § Real image token counts), a
-  passing check with a server-reported `result.tokens_in` computes
+- **Two-point `vision_probe` regime classification (`512 px` + `max_image_px`).**
+  Following the 2026-12-25 five-model measurement ([trial-runs.md](trial-runs.md) § Real
+  image token counts) and M13 Phase 1 trials (`backend/scripts/attribute_trials_report.md`),
+  a passing primary check with server-reported `result.tokens_in` computes
   `measured = result.tokens_in - estimate_tokens(len(PROBE_PROMPT))`. When `measured` falls
   within `[MIN_MEASURED_IMAGE_TOKENS, MAX_MEASURED_IMAGE_TOKENS]` (`32..65,536`, filtering
-  out servers that omit image tokens from `usage.prompt_tokens`), the stored
-  `vision_probe[model]` JSON entry also records `image_tokens` and `max_image_px` (no DB
-  migration; older entries omit both and validate with `None`, and malformed non-int/bool
-  values coerce to `None`), and `detail` includes
-  `(~N tokens/image at M px)`. Editing `max_image_px` keeps the vision pass (`ok: true`) so
-  the user is not blocked from sending images; `image_tokens_for` ignores the stale count
-  until re-checked, and `VisionCheck.tsx` (in both Settings and `ContextDialog.tsx` for the
-  chat's own model, default or not, while images are sendable) displays a small re-measure
-  hint when `verdict.max_image_px !== clampProbePx(provider.max_image_px)`.
+  out servers that omit image tokens from `usage.prompt_tokens`), and `drawn_px > 512`,
+  `_verdict` runs one secondary `512 px` probe call (`_probe_512_tokens`) so
+  `vision_batching.classify_vision_regime` classifies the model into `low_ceiling` (`1x1`),
+  `flat_cost` (`contact_sheet`), or `area_scaled` (`multi_part`) and stores
+  `image_tokens`, `max_image_px`, `image_tokens_512`, `vision_regime`, and
+  `recommended_batch_mode` on `vision_probe[model]` (no DB migration; older entries omit
+  them and malformed values coerce to `None`). If the secondary `512 px` call fails, the
+  primary pass is kept intact and degrades safely to `low_ceiling` (when `<= 450`) or
+  `single_point` (`1x1`). Because the `256 px` fallback and `512 px` second point are
+  mutually exclusive, the billed budget pre-check covers at most two calls. Editing
+  `max_image_px` keeps the vision pass (`ok: true`) so the user is not blocked from
+  sending images; `image_tokens_for` ignores the stale count until re-checked, and
+  `VisionCheck.tsx` (in both Settings and `ContextDialog.tsx` for the chat's own model,
+  default or not, while images are sendable) displays a small re-measure hint when
+  `verdict.max_image_px !== clampProbePx(provider.max_image_px)`.
 - **256 px retry when a large probe image fails.** Because Crucible never upscales smaller
   dataset images, a high `max_image_px` (up to `4096` px) with small images is a supported
   setup. If a check drawn larger than `SIZE` (`256` px) fails with `rejected` or `context`,

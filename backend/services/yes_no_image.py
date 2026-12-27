@@ -37,12 +37,26 @@ class Answer:
 class ImageAsker:
     """Asks one job's questions with one client and one provider snapshot."""
 
-    def __init__(self, cfg, model: str, *, client, stop, thinking: bool):
+    def __init__(
+        self,
+        cfg,
+        model: str,
+        *,
+        client,
+        stop,
+        thinking: bool,
+        record_usage: bool = False,
+        usage_source: str = "batch_job",
+        job_id: str | None = None,
+    ):
         self.cfg = cfg
         self.model = model
         self.client = client
         self.stop = stop
         self.thinking = thinking
+        self.record_usage = record_usage
+        self.usage_source = usage_source
+        self.job_id = job_id
         self.cap = yes_no_logprobs.CAP_THINKING if thinking else yes_no_logprobs.CAP_OFF
         self.body_off = False
         self.calls = 0
@@ -54,8 +68,12 @@ class ImageAsker:
     async def _counted(self, url: str, text: str, extra: dict | None, cap: int, question: str | None):
         sent = True
         try:
-            return await yes_no_call.ask(self.cfg, self.model, url, text, extra, cap,
-                                         client=self.client, stop=self.stop, question=question)
+            kwargs: dict = {"client": self.client, "stop": self.stop, "question": question}
+            if self.record_usage:
+                kwargs["record_usage"] = True
+                kwargs["usage_source"] = self.usage_source
+                kwargs["job_id"] = self.job_id
+            return await yes_no_call.ask(self.cfg, self.model, url, text, extra, cap, **kwargs)
         except llm_limiter.SlotSkipped:
             sent = False
             raise

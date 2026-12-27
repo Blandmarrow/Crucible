@@ -116,6 +116,12 @@ async def cancel_job(job_id: str, db: AsyncSession = Depends(get_db)):
             from backend.services import analyst_actions
 
             await analyst_actions.settle_after_job(job_id, "cancelled")
+        elif job.job_type == "attribute_tag":
+            # Keep `AttributeTagRun.status` in sync when its queued job is cancelled
+            # before the worker ever dequeues it.
+            from backend.services import attribute_tagger
+
+            await attribute_tagger.settle_after_job(job_id, "cancelled")
         run_id = (job.config or {}).get("run_id")
         if run_id:
             # An automated run's child, cancelled before it started: step the run now.

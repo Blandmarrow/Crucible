@@ -24,9 +24,11 @@ it goes stale is in docs/dev/analyst/caption-check.md; this module fills those c
 - **The write is conditional** on the row's `updated_at` as read just before the question
   was sent, so an answer never lands on a row written meanwhile (a caption edit, a pixel
   rewrite, or anything else): that image is left as it was and counted as `changed`.
-- **Billing works like captioning** (the user's ruling of 2026-12-07): no token budget and no
-  `llm_usage` rows. `done_items` is images done, not calls; `calls` in `result_data` counts
-  the requests (an image takes 0 to 3).
+- **Billing (M13 Phase 3 unified ledger):** every call records an `LlmUsage` row via
+  `chat_runner.record_llm_usage` with `source="batch_job"` and `job_id`, so billed daily
+  totals include caption checks while `chat_runner.billed_used(chat_id=...)` keeps
+  interactive chat budgets isolated to `source == "chat"`. `done_items` is images done,
+  not calls; `calls` in `result_data` counts the requests (an image takes 0 to 3).
 - **The caption goes into the question as written**, outside `analyst_context.build_context`
   on purpose: this is a job sending one caption about one image, as captioning sends its
   prompt, not the analyst describing a dataset.
@@ -362,7 +364,10 @@ async def _run_check(job_id: str, dataset_id: str, provider_id: str, model: str,
     state: dict = {"halt": None}
     # A Stop, or a halt: no new question is sent either way.
     stop = lambda: job_queue.cancel_requested(job_id) or state["halt"] is not None  # noqa: E731
-    asker = yes_no_image.ImageAsker(cfg, model, client=client, stop=stop, thinking=probe_thinking)
+    asker = yes_no_image.ImageAsker(
+        cfg, model, client=client, stop=stop, thinking=probe_thinking,
+        record_usage=True, usage_source="batch_job", job_id=job_id,
+    )
     cap = asker.cap
     tally = {"checked": 0, "yes": 0, "no": 0, "skipped": 0, "changed": 0, "calls": 0,
              "cut_off": 0, "rate_limited": 0, "timed_out": 0, "out_of_tree": 0}

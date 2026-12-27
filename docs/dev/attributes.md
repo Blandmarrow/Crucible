@@ -158,6 +158,87 @@ requires the `identity` privacy category (`analyst_refs.attached_filter_categori
 
 **Tests:** `backend/tests/test_attributes_survive_rebuild_paths.py` (AST guards over all
 rebuild and derivative sites plus staleness, merge, 64-value cap, snapshot/restore, and
-Pass 3b tests) and `backend/tests/test_attributes_api_and_filters.py` (axis CRUD, rubric
+Pass 3b tests), `backend/tests/test_attributes_api_and_filters.py` (axis CRUD, rubric
 hashing, assignment, cross-tab, `attr_filter` / `attr_stale`, strict export validation, and
-privacy redaction).
+privacy redaction), `backend/tests/test_vision_batching.py` (two-point regime classifier,
+aspect-bucketed packing, contact sheets, strict OOV rejection),
+`backend/tests/test_attribute_tagger.py` (eligibility, estimator, stratified calibration,
+click-to-correct & disagreement matrix, incremental `axes_needed` diffing, batch modes,
+`json_schema` retry, per-cell `1x1` fallback, length retry, 429 backoff, budget/error
+pauses, `job_retry`, containment guard), and `backend/tests/test_llm_usage_isolation.py`
+(chat vs. daily `LlmUsage` ledger isolation across `chat`, `batch_job`, and `plan_job`).
+
+## Shared vision batching (`vision_batching.py`)
+
+`backend/services/vision_batching.py` extracts the Phase 1 measurement harness's
+(`backend/scripts/attribute_trials.py`) shared batching contract for M13 Phases 3–5:
+
+- **Two-point regime classification (`classify_vision_regime`):** `tok_hi <= 450` →
+  `low_ceiling` (`1x1`); `tok_hi / tok_512 <= 1.20` → `flat_cost` (`contact_sheet`);
+  else `area_scaled` (`multi_part`). `resolve_batch_mode("auto", provider, model)` maps
+  `contact_sheet` → `sheet_2x2`, `multi_part` → `multi_part`, and everything else to
+  `1x1` (`sheet_3x3` is never auto-selected).
+- **Packing & rendering:** `pack_batches` groups contact sheets by `aspect_bucket`
+  (`landscape`, `square`, `portrait`). `build_contact_sheet` renders aspect-matched grids
+  through `open_rgb` with dedicated dark header strips (`A1..C3`) strictly outside image
+  pixels, closing all PIL handles in `finally`. `encode_multi_part_urls` builds `N×1`
+  `512 px` payloads.
+- **Prompts, schema & strict OOV rejection:** `build_prompt` builds keyed JSON prompts
+  including each axis's `rubric` text; `build_json_schema` builds the plain strict schema
+  used on retry; `parse_structured_response` strips inline thinking (`answer_after_thinking`)
+  and markdown fences, rejects positional JSON arrays, and strictly rejects any
+  out-of-vocabulary (OOV) value so freeform text never enters `image_attributes`.
+
+## Batch vision tagger & calibration (`attribute_tagger.py`)
+
+`backend/services/attribute_tagger.py` (`job_type = "attribute_tag"`) runs resumable
+multi-axis tagging over `AttributeTagRun` and `AttributeTagResult` under
+`/api/v1/datasets/{dataset_id}/attributes`:
+
+| Route | Purpose |
+|---|---|
+| `GET /tag-options` | Providers with `send_images` enabled and vision-checked models with `vision_regime` and `recommended_batch_mode` |
+| `POST /tag-runs/estimate` | Unified pre-run estimator: `resolved_batch_mode`, `images_to_tag`, `images_already_fresh`, `per_axis_needed`, token/batch counts, daily & run budget checks |
+| `GET /tag-runs` / `GET /tag-runs/{run_id}` | List or inspect tag runs with live `running` flag and `reviewed_count` |
+| `POST /tag-runs` | Create and queue a `calibration` or `full` tag run (`ensure_not_busy`) |
+| `POST /tag-runs/{run_id}/resume` | Resume a `paused_budget` / `paused_error` / `cancelled` / `failed` run (optionally raising `max_tokens_budget`), or promote `calibration_ready` → `full` |
+| `GET /tag-runs/{run_id}/calibration` | Return calibration items and the computed per-axis disagreement matrix (single-axis confusion + multi-axis TP/FP/FN) |
+| `POST /tag-runs/{run_id}/calibration/correct` | Validate and store click-to-correct `human_corrected` values, optionally writing `source="manual"` rows onto `image_attributes`, and return the refreshed matrix |
+| `DELETE /tag-runs/{run_id}` | Delete a non-running tag run and its `AttributeTagResult` rows (409 while in-flight; never deletes curated `image_attributes`) |
+
+Key rules:
+
+- **Eligibility:** gated strictly on `provider_sends_images` and `vision_verdict is True`,
+  never `logprobs_ok` / `caption_check.check_eligible`. Checked at start, on resume, at
+  job start, and before each batch.
+- **Incremental `axes_needed` diffing:** skips axes already covered by a fresh manual row
+  (matching `pixel_tag`, unless `overwrite_manual=true`) or a fresh model row (matching
+  `pixel_tag` and `rubric_hash`, unless `overwrite_fresh=true`), including explicit fresh
+  empty `[]` evaluations on `multi` axes (tracked via `_pixel_tag` in `AttributeTagResult`,
+  stripped from public responses), and packs batches by `axes_needed` signature so adding a
+  new axis never re-tags existing ones.
+- **Stratified calibration sampler (`select_calibration_sample`):** deterministic cascade:
+  CLIP farthest-point sampling (`clip_fps`) → video timeline stratification
+  (`video_timeline`) → hash + aspect/subfolder bucketing (`hash_aspect`).
+- **Execution & retry contract:** re-reads live `Image` (`file_path`, `pixel_tag`) and
+  `AttributeTagResult` right before each batch so moved/deleted/already-tagged images are
+  never billed; `thinking=off` (falling back to plain request only once a plain retry
+  succeeds), `prompt`-only keyed JSON by default, `RETRY_CAP_FACTOR = 4` on
+  `finish_reason == "length"`, automatic `json_schema` retry on parse/OOV/missing-cell
+  errors, per-cell `1x1` fallback for remaining failed cells (`used_fallback=true`),
+  bounded HTTP `429` exponential backoff lowering job-local wave concurrency down to floor
+  `1`, `contained_path` gate before pixels leave the machine, and conditional `pixel_tag`
+  guard before writing `image_attributes`.
+- **Pausing, reconciliation, config key & `job_retry`:** `BackgroundJob.config` carries
+  `"tag_run_id"` (never `"run_id"`). Hitting `max_tokens_budget` or
+  `analyst_daily_budget_tokens` pauses cleanly as `paused_budget`; fatal auth errors or
+  `MAX_CONSECUTIVE_ERRORS` (5) pause as `paused_error` while keeping committed progress.
+  Cancelling a pending job (`routers/jobs.py`), early worker failures (`job_queue._after_terminal`),
+  and startup recovery (`main.py::_reconcile_interrupted_tag_runs`) settle stranded
+  `running`/`calibrating` runs cleanly. Registered in `job_retry._HANDLERS` as
+  `"attribute_tag"`.
+- **Unified `LlmUsage` ledger:** every call records `LlmUsage` via
+  `chat_runner.record_llm_usage(..., source="batch_job", job_id=job_id)` (shared with
+  `look_for` and `caption_check`). `chat_runner.billed_used(chat_id=...)` scopes
+  interactive chat budgets to `LlmUsage.source == "chat"`, while `billed_used()` (daily
+  budget) sums all billed sources.

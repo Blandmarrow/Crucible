@@ -47,7 +47,7 @@ from backend.ml import yes_no_logprobs
 from backend.ml.chat_stream import ChatStreamError
 from backend.models import OpenAIProvider
 from backend.schemas.openai_provider import VisionProbeOut, provider_is_billed, provider_sends_images
-from backend.services import analyst_images, chat_runner
+from backend.services import analyst_images, chat_runner, vision_batching
 from backend.services.probe_round import ProbeInconclusive, round_trip
 from backend.services.threshold_service import get_thresholds
 
@@ -126,10 +126,49 @@ def _pick() -> tuple[str, str]:
     return secrets.choice(list(COLOURS)), secrets.choice(list(SHAPE_WORDS))
 
 
-async def _verdict(cfg, model: str) -> tuple[bool, str, int | None, int | None]:
-    """One call at `max_image_px` (clamped 128..4096), retrying once at `SIZE` (256 px)
-    when a larger image is rejected or overflows context; `(ok, detail, image_tokens,
-    max_image_px)` for a verdict, or `ProbeInconclusive`."""
+def _measure_tokens(tokens_in: int | None) -> int | None:
+    if tokens_in is None:
+        return None
+    candidate = tokens_in - chat_runner.estimate_tokens(len(PROBE_PROMPT))
+    if analyst_images.MIN_MEASURED_IMAGE_TOKENS <= candidate <= analyst_images.MAX_MEASURED_IMAGE_TOKENS:
+        return candidate
+    return None
+
+
+async def _probe_512_tokens(cfg, model: str) -> int | None:
+    """Optional second probe point at `512 px` to classify the model's vision-token regime.
+    Never fails the primary vision verdict: any error, timeout, or omitted usage degrades
+    cleanly to None, and error text is scrubbed of credentials before logging."""
+    colour, shape = _pick()
+    base_px = vision_batching.TWO_POINT_BASE_PX
+    inner_timeout = max(0.5, min(60.0, PROBE_TOTAL_S / 2.0))
+    try:
+        url = await asyncio.get_running_loop().run_in_executor(None, draw_probe_image, colour, shape, base_px)
+        _text, result = await asyncio.wait_for(
+            round_trip(cfg, model, messages(url), label="Vision check (512px)"),
+            timeout=inner_timeout,
+        )
+        return _measure_tokens(result.tokens_in)
+    except asyncio.TimeoutError:
+        logger.warning(
+            "Vision check 512px second point timed out after %.1fs for provider %s, model %s",
+            inner_timeout, cfg.id, model,
+        )
+        return None
+    except Exception as exc:  # noqa: BLE001 — secondary measurement never invalidates primary pass
+        logger.warning(
+            "Vision check 512px second point failed for provider %s, model %s: %s",
+            cfg.id, model, chat_runner.scrub(str(exc), cfg.api_key),
+        )
+        return None
+
+
+async def _verdict(cfg, model: str) -> tuple[bool, str, dict]:
+    """Check at `max_image_px` (clamped 128..4096), retrying once at `SIZE` (256 px)
+    when a larger image is rejected or overflows context. On a pass with valid token
+    usage, runs a second `512 px` point (when `drawn_px > 512`) to classify the vision
+    encoder into `low_ceiling` / `flat_cost` / `area_scaled` and store
+    `image_tokens_512`, `vision_regime`, and `recommended_batch_mode`."""
     colour, shape = _pick()
     drawn_px = _probe_size(cfg.max_image_px)
     fallback_from_px: int | None = None
@@ -148,14 +187,17 @@ async def _verdict(cfg, model: str) -> tuple[bool, str, int | None, int | None]:
                     return (
                         False,
                         "The server refused a request with an image: " + chat_runner.scrub(str(exc2), cfg.api_key),
-                        None,
-                        None,
+                        {},
                     )
                 raise ProbeInconclusive(
                     f"The call failed ({exc2.kind}): {chat_runner.scrub(str(exc2), cfg.api_key)}"
                 ) from exc2
         elif exc.kind == "rejected":
-            return False, "The server refused a request with an image: " + chat_runner.scrub(str(exc), cfg.api_key), None, None
+            return (
+                False,
+                "The server refused a request with an image: " + chat_runner.scrub(str(exc), cfg.api_key),
+                {},
+            )
         else:
             raise ProbeInconclusive(f"The call failed ({exc.kind}): {chat_runner.scrub(str(exc), cfg.api_key)}") from exc
     # A server may write a reasoning model's thinking into the reply ("red... not a square,
@@ -168,31 +210,48 @@ async def _verdict(cfg, model: str) -> tuple[bool, str, int | None, int | None]:
             "The reply was cut off by the provider's Max tokens before it answered. "
             "Raise Max tokens and check again.")
     if not answer:
-        return False, f"The model gave no answer for a {colour} {shape}.", None, None
+        return False, f"The model gave no answer for a {colour} {shape}.", {}
     if read_answer(answer, colour, shape):
         if fallback_from_px is not None:
             return (
                 True,
                 f"Passed: the model named the {colour} {shape} (at {SIZE} px; "
                 f"{fallback_from_px:,} px failed, so tokens/image was not measured).",
-                None,
-                None,
+                {},
             )
-        measured: int | None = None
-        if result.tokens_in is not None:
-            candidate = result.tokens_in - chat_runner.estimate_tokens(len(PROBE_PROMPT))
-            if analyst_images.MIN_MEASURED_IMAGE_TOKENS <= candidate <= analyst_images.MAX_MEASURED_IMAGE_TOKENS:
-                measured = candidate
-        if measured is not None:
-            return (
-                True,
-                f"Passed: the model named the {colour} {shape} (~{measured:,} tokens/image at {drawn_px:,} px).",
-                measured,
-                drawn_px,
-            )
-        return True, f"Passed: the model named the {colour} {shape}.", None, None
+        measured = _measure_tokens(result.tokens_in)
+        if measured is None:
+            return True, f"Passed: the model named the {colour} {shape}.", {}
+
+        extra: dict = {"image_tokens": measured, "max_image_px": drawn_px}
+        base_px = vision_batching.TWO_POINT_BASE_PX
+        tok_512: int | None = None
+        if drawn_px == base_px:
+            tok_512 = measured
+            extra["image_tokens_512"] = tok_512
+            regime_info = vision_batching.classify_vision_regime(tok_512, measured, drawn_px)
+        elif drawn_px > base_px:
+            tok_512 = await _probe_512_tokens(cfg, model)
+            if tok_512 is not None:
+                extra["image_tokens_512"] = tok_512
+                regime_info = vision_batching.classify_vision_regime(tok_512, measured, drawn_px)
+            else:
+                # Secondary 512 px point unavailable: still classify low-ceiling accurately,
+                # otherwise fall back safely to single_point / 1x1.
+                regime_info = vision_batching.classify_vision_regime(measured, measured, base_px)
+        else:
+            # Provider max_image_px < 512: do not exceed max_image_px.
+            regime_info = vision_batching.classify_vision_regime(measured, measured, drawn_px)
+
+        extra["vision_regime"] = regime_info.regime
+        extra["recommended_batch_mode"] = regime_info.recommended
+        detail = (
+            f"Passed: the model named the {colour} {shape} "
+            f"(~{measured:,} tokens/image at {drawn_px:,} px)."
+        )
+        return True, detail, extra
     shown = answer if len(answer) <= ANSWER_SHOWN else answer[:ANSWER_SHOWN].rstrip() + "…"
-    return False, f'The model answered "{shown}" for a {colour} {shape}.', None, None
+    return False, f'The model answered "{shown}" for a {colour} {shape}.', {}
 
 
 async def probe(db: AsyncSession, provider_id: str, model: str | None) -> VisionProbeOut:
@@ -226,8 +285,9 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Vision
     try:
         if cfg.billed:
             prompt_tokens = chat_runner.estimate_tokens(len(PROBE_PROMPT))
-            # First call at `max_image_px` (clamped), plus a possible `SIZE` (256 px) retry
-            # when drawn larger than `SIZE` and the server refuses or overflows the image.
+            # First call at `max_image_px` (clamped), plus at most one second call: either
+            # the `SIZE` (256 px) retry on rejection/overflow OR the `512 px` second point
+            # when the primary call succeeds at `> 512 px`. The two are mutually exclusive.
             estimate = cfg.image_tokens + prompt_tokens + cfg.max_tokens
             if _probe_size(cfg.max_image_px) > SIZE:
                 estimate += analyst_images.IMAGE_TOKENS + prompt_tokens + cfg.max_tokens
@@ -242,7 +302,7 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Vision
         await db.commit()
         await llm_server.prepare_gpu_for_local_llm(cfg.base_url)
         try:
-            ok, detail, image_tokens, measured_px = await asyncio.wait_for(_verdict(cfg, model), PROBE_TOTAL_S)
+            ok, detail, extra = await asyncio.wait_for(_verdict(cfg, model), PROBE_TOTAL_S)
         except asyncio.TimeoutError:
             raise ProbeInconclusive(
                 f"The model took longer than {PROBE_TOTAL_S:g} s. Check again when the server is less busy."
@@ -257,10 +317,8 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Vision
         "ok": ok,
         "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "detail": detail,
+        **extra,
     }
-    if image_tokens is not None and measured_px is not None:
-        entry["image_tokens"] = image_tokens
-        entry["max_image_px"] = measured_px
     logger.info("Vision check: provider %s, model %s: %s", cfg.id, model, "passed" if ok else "failed")
     row = await db.get(OpenAIProvider, provider_id, populate_existing=True)
     # Store only against the server that was checked: an edit to the address, to whether

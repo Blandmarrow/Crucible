@@ -337,7 +337,7 @@ def test_probe_draws_at_max_image_px_and_measures_tokens(fake_llm, tmp_path, mon
 
     async def scenario():
         async with api_env(tmp_path) as env:
-            # 1. Default 1024 px with server reporting 296 image tokens.
+            # 1. Default 1024 px with server reporting 296 image tokens (primary + 512 px point).
             fake_llm.image_tokens = 296
             p = await _provider(env)
             r = await _probe(env, p["id"])
@@ -345,8 +345,12 @@ def test_probe_draws_at_max_image_px_and_measures_tokens(fake_llm, tmp_path, mon
             out = r.json()
             assert out["ok"] is True
             assert out["image_tokens"] == 296 and out["max_image_px"] == 1024
+            assert out["image_tokens_512"] == 296
+            assert out["vision_regime"] == "low_ceiling"
+            assert out["recommended_batch_mode"] == "1x1"
             assert "(~296 tokens/image at 1,024 px)." in out["detail"]
-            assert _sent_image_size(fake_llm.requests[-1]["json"]) == (1024, 1024)
+            assert _sent_image_size(fake_llm.requests[-2]["json"]) == (1024, 1024)
+            assert _sent_image_size(fake_llm.requests[-1]["json"]) == (512, 512)
             row = await _row(env, p["id"])
             assert analyst_images.image_tokens_for(row, "fake-chat") == 296
 
@@ -358,14 +362,18 @@ def test_probe_draws_at_max_image_px_and_measures_tokens(fake_llm, tmp_path, mon
             row2 = await _row(env, p["id"])
             assert analyst_images.image_tokens_for(row2, "fake-chat") == 2000
 
-            # Re-probing at 2048 px draws a 2048x2048 shape and stores the new measurement.
+            # Re-probing at 2048 px draws a 2048x2048 shape + 512x512 point and stores the new measurement.
             fake_llm.image_tokens = 2124
             r2 = await _probe(env, p["id"])
             assert r2.status_code == 200, r2.text
             out2 = r2.json()
             assert out2["image_tokens"] == 2124 and out2["max_image_px"] == 2048
+            assert out2["image_tokens_512"] == 2124
+            assert out2["vision_regime"] == "flat_cost"
+            assert out2["recommended_batch_mode"] == "contact_sheet"
             assert "(~2,124 tokens/image at 2,048 px)." in out2["detail"]
-            assert _sent_image_size(fake_llm.requests[-1]["json"]) == (2048, 2048)
+            assert _sent_image_size(fake_llm.requests[-2]["json"]) == (2048, 2048)
+            assert _sent_image_size(fake_llm.requests[-1]["json"]) == (512, 512)
             assert analyst_images.image_tokens_for(await _row(env, p["id"]), "fake-chat") == 2124
 
             # 3. Uncapped huge max_image_px is clamped to MAX_PROBE_IMAGE_PX (4096) for both
@@ -373,7 +381,8 @@ def test_probe_draws_at_max_image_px_and_measures_tokens(fake_llm, tmp_path, mon
             assert (await env.client.patch(f"{API}/providers/{p['id']}", json={"max_image_px": 99999})).status_code == 200
             r3 = await _probe(env, p["id"])
             assert r3.status_code == 200, r3.text
-            assert _sent_image_size(fake_llm.requests[-1]["json"]) == (4096, 4096)
+            assert _sent_image_size(fake_llm.requests[-2]["json"]) == (4096, 4096)
+            assert _sent_image_size(fake_llm.requests[-1]["json"]) == (512, 512)
             assert r3.json()["max_image_px"] == 4096
             assert analyst_images.image_tokens_for(await _row(env, p["id"]), "fake-chat") == 2124
 
@@ -515,5 +524,94 @@ def test_billed_probe_budget_accounts_for_256px_fallback(fake_llm, tmp_path):
             assert (await env.client.patch(f"{API}/providers/{p['id']}", json={"max_image_px": 256})).status_code == 200
             r_small = await _probe(env, p["id"])
             assert r_small.status_code == 200 and r_small.json()["ok"] is True
+
+    run(scenario())
+
+
+def test_two_point_probe_classifies_all_regimes_and_degrades_cleanly(fake_llm, tmp_path, monkeypatch):
+    """Two-point probe (`512 px` + `max_image_px`) stores `image_tokens_512`, `vision_regime`,
+    and `recommended_batch_mode` for `flat_cost`, `area_scaled`, and `low_ceiling`, degrades
+    gracefully if the secondary 512 px call fails, and coerces malformed stored values."""
+    monkeypatch.setattr(vision_probe, "_pick", lambda: ("blue", "circle"))
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            p = await _provider(env)
+
+            # 1. Flat-cost encoder (Gemini-like: 1,089 tokens at both 512 and 1024 px).
+            fake_llm.image_tokens = lambda w, h: 1089
+            r_flat = await _probe(env, p["id"], model="flat-m")
+            assert r_flat.status_code == 200, r_flat.text
+            out_flat = r_flat.json()
+            assert out_flat["image_tokens"] == 1089
+            assert out_flat["image_tokens_512"] == 1089
+            assert out_flat["vision_regime"] == "flat_cost"
+            assert out_flat["recommended_batch_mode"] == "contact_sheet"
+
+            # 2. Area-scaled encoder (Qwen-like: 258 @ 512 px, 1,026 @ 1024 px).
+            fake_llm.image_tokens = lambda w, h: 258 if w <= 512 else 1026
+            r_area = await _probe(env, p["id"], model="area-m")
+            assert r_area.status_code == 200, r_area.text
+            out_area = r_area.json()
+            assert out_area["image_tokens"] == 1026
+            assert out_area["image_tokens_512"] == 258
+            assert out_area["vision_regime"] == "area_scaled"
+            assert out_area["recommended_batch_mode"] == "multi_part"
+
+            # 3. Low-ceiling encoder (Gemma-like: 123 @ 512 px, 258 @ 1024 px).
+            fake_llm.image_tokens = lambda w, h: 123 if w <= 512 else 258
+            r_low = await _probe(env, p["id"], model="low-m")
+            assert r_low.status_code == 200, r_low.text
+            out_low = r_low.json()
+            assert out_low["image_tokens"] == 258
+            assert out_low["image_tokens_512"] == 123
+            assert out_low["vision_regime"] == "low_ceiling"
+            assert out_low["recommended_batch_mode"] == "1x1"
+
+            # 4. Secondary 512 px call fails (500): primary pass stays ok=True, degrades to single_point/1x1.
+            fake_llm.image_tokens = lambda w, h: 1089
+            fake_llm.replies.extend([
+                Reply(text="Blue circle", prompt_tokens=1106),
+                Reply(status=500, error={"error": {"message": "transient boom"}}),
+            ])
+            r_deg = await _probe(env, p["id"], model="deg-m")
+            assert r_deg.status_code == 200, r_deg.text
+            out_deg = r_deg.json()
+            assert out_deg["ok"] is True
+            assert out_deg["image_tokens"] is not None
+            assert out_deg["image_tokens_512"] is None
+            assert out_deg["vision_regime"] == "single_point"
+            assert out_deg["recommended_batch_mode"] == "1x1"
+
+            # 5. Provider set to max_image_px == 512 runs only one call and stores image_tokens_512.
+            assert (await env.client.patch(f"{API}/providers/{p['id']}", json={"max_image_px": 512})).status_code == 200
+            before = len(fake_llm.requests)
+            fake_llm.image_tokens = lambda w, h: 258
+            r_512 = await _probe(env, p["id"], model="m512")
+            assert r_512.status_code == 200, r_512.text
+            assert len(fake_llm.requests) - before == 1
+            assert r_512.json()["image_tokens_512"] == 258
+            assert r_512.json()["vision_regime"] == "low_ceiling"
+            assert r_512.json()["recommended_batch_mode"] == "1x1"
+
+            # 6. Malformed regime/mode values in stored JSON degrade to None on GET /providers/.
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, p["id"])
+                row.vision_probe = {
+                    "bad-m": {
+                        "ok": True,
+                        "checked_at": "2026-12-27T00:00:00+00:00",
+                        "detail": "ok",
+                        "image_tokens_512": True,
+                        "vision_regime": "bogus_regime",
+                        "recommended_batch_mode": "sheet_9x9",
+                    }
+                }
+                await db.commit()
+            listed = (await env.client.get(f"{API}/providers/")).json()[0]["vision_probe"]["bad-m"]
+            assert listed["ok"] is True
+            assert listed["image_tokens_512"] is None
+            assert listed["vision_regime"] is None
+            assert listed["recommended_batch_mode"] is None
 
     run(scenario())

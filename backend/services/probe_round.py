@@ -16,7 +16,6 @@ import logging
 
 from backend.ml import openai_compat_captioner
 from backend.ml.chat_stream import ChatStreamError, StreamResult, stream_chat
-from backend.models import LlmUsage
 from backend.services import analyst_images, chat_runner, llm_limiter
 
 logger = logging.getLogger(__name__)
@@ -28,22 +27,23 @@ class ProbeInconclusive(Exception):
 
 
 async def _record_usage(cfg, result: StreamResult | None, prompt_chars: int, text: str) -> None:
-    from backend.database import AsyncSessionLocal
-
     tokens_in = result.tokens_in if result is not None else None
     tokens_out = result.tokens_out if result is not None else None
+    tokens_cached = result.tokens_cached if result is not None else None
     estimated = tokens_in is None or tokens_out is None
     if tokens_in is None:
         tokens_in = chat_runner.estimate_tokens(prompt_chars)
     if tokens_out is None:
         tokens_out = chat_runner.estimate_tokens(len(text))
-    async with AsyncSessionLocal() as s:
-        s.add(LlmUsage(
-            day=chat_runner.local_day(), chat_id=None, message_id=None,
-            provider_id=await chat_runner.live_provider_id(s, cfg.id),
-            tokens_in=tokens_in, tokens_out=tokens_out, estimated=estimated, billed=cfg.billed,
-        ))
-        await s.commit()
+    await chat_runner.record_llm_usage(
+        provider_id=cfg.id,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
+        tokens_cached=tokens_cached,
+        estimated=estimated,
+        billed=cfg.billed,
+        source="chat",
+    )
 
 
 def request_chars(

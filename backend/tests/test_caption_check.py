@@ -612,17 +612,21 @@ def test_a_missing_file_fails_its_image_only(fake_llm, tmp_path):
     run(scenario())
 
 
-def test_the_check_writes_no_usage_rows(fake_llm, tmp_path):
-    from sqlalchemy import func, select
+def test_the_check_writes_batch_job_usage_rows(fake_llm, tmp_path):
+    """Caption checks record per-call `LlmUsage` rows with `source='batch_job'` and
+    `job_id` so daily budgets see them while interactive chat budgets stay isolated."""
+    from sqlalchemy import select
     from backend.models import LlmUsage
 
     async def scenario():
         async with api_env(tmp_path) as env:
             pid = await _provider(env)
             ds, _ = await _dataset(env, ["one", "two"])
-            await _check(env, ds, pid)
+            job = await _check(env, ds, pid)
             async with env.Session() as db:
-                assert await db.scalar(select(func.count()).select_from(LlmUsage)) == 0
+                rows = list((await db.execute(select(LlmUsage).order_by(LlmUsage.id))).scalars().all())
+            assert len(rows) == 2
+            assert all(r.source == "batch_job" and r.job_id == job["id"] and r.chat_id is None for r in rows)
     run(scenario())
 
 

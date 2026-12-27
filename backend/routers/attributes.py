@@ -17,8 +17,17 @@ from backend.schemas.attributes import (
     AttributeAxisUpdateOut,
     AttributeCrosstabOut,
     AttributeSummaryOut,
+    AttributeTagEstimateOut,
+    AttributeTagEstimateRequest,
+    AttributeTagResumeRequest,
+    AttributeTagRunOut,
+    AttributeTagStartOut,
+    AttributeTagStartRequest,
+    CalibrationCorrectRequest,
+    CalibrationReviewOut,
+    TagOptionsOut,
 )
-from backend.services import attribute_service, image_filters
+from backend.services import attribute_service, attribute_tagger, image_filters
 from backend.services.dataset_busy import ensure_not_busy
 
 router = APIRouter(prefix="/datasets/{dataset_id}/attributes", tags=["attributes"])
@@ -183,3 +192,158 @@ async def assign_attributes(
         await db.rollback()
         raise HTTPException(400, str(exc)) from exc
     return AttributeAssignOut.model_validate(res)
+
+
+# ── Batch vision tagger & calibration routes (M13 Phase 3 PR 2) ────────────────
+
+
+@router.get("/tag-options", response_model=TagOptionsOut)
+async def get_tag_options(dataset_id: str, db: AsyncSession = Depends(get_db)):
+    await _require_dataset(db, dataset_id)
+    res = await attribute_tagger.tag_options(db)
+    return TagOptionsOut.model_validate(res)
+
+
+@router.post("/tag-runs/estimate", response_model=AttributeTagEstimateOut)
+async def estimate_tag_run(
+    dataset_id: str,
+    body: AttributeTagEstimateRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    if body.image_ids is not None and len(body.image_ids) > image_filters.SELECT_ALL_ID_CAP:
+        raise HTTPException(
+            422, f"At most {image_filters.SELECT_ALL_ID_CAP} image_ids per request"
+        )
+    res = await attribute_tagger.estimate_tag_run(
+        db,
+        dataset_id,
+        provider_id=body.provider_id,
+        model=body.model,
+        axis_ids=body.axis_ids,
+        batch_mode=body.batch_mode,
+        mode=body.mode,
+        calibration_size=body.calibration_size,
+        overwrite_manual=body.overwrite_manual,
+        overwrite_fresh=body.overwrite_fresh,
+        include_uncertain=body.include_uncertain,
+        max_tokens_budget=body.max_tokens_budget,
+        image_ids=body.image_ids,
+        scope_spec=body.scope_spec,
+    )
+    return AttributeTagEstimateOut.model_validate(res)
+
+
+@router.get("/tag-runs", response_model=list[AttributeTagRunOut])
+async def list_tag_runs(
+    dataset_id: str,
+    limit: int = Query(default=20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+):
+    items = await attribute_tagger.list_runs(db, dataset_id, limit=limit)
+    return [AttributeTagRunOut.model_validate(it) for it in items]
+
+
+@router.post("/tag-runs", response_model=AttributeTagStartOut)
+async def start_tag_run(
+    dataset_id: str,
+    body: AttributeTagStartRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_dataset(db, dataset_id)
+    ensure_not_busy(dataset_id)
+    if body.image_ids is not None and len(body.image_ids) > image_filters.SELECT_ALL_ID_CAP:
+        raise HTTPException(
+            422, f"At most {image_filters.SELECT_ALL_ID_CAP} image_ids per request"
+        )
+    res = await attribute_tagger.start_run(
+        db,
+        dataset_id,
+        provider_id=body.provider_id,
+        model=body.model,
+        axis_ids=body.axis_ids,
+        mode=body.mode,
+        batch_mode=body.batch_mode,
+        calibration_size=body.calibration_size,
+        overwrite_manual=body.overwrite_manual,
+        overwrite_fresh=body.overwrite_fresh,
+        include_uncertain=body.include_uncertain,
+        max_tokens_budget=body.max_tokens_budget,
+        image_ids=body.image_ids,
+        scope_spec=body.scope_spec,
+        label=body.label,
+    )
+    return AttributeTagStartOut.model_validate(res)
+
+
+@router.get("/tag-runs/{run_id}", response_model=AttributeTagRunOut)
+async def get_tag_run(
+    dataset_id: str,
+    run_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_dataset(db, dataset_id)
+    run = await attribute_tagger.get_run(db, dataset_id, run_id)
+    return AttributeTagRunOut.model_validate(await attribute_tagger.run_out(db, run))
+
+
+@router.post("/tag-runs/{run_id}/resume", response_model=AttributeTagStartOut)
+async def resume_tag_run(
+    dataset_id: str,
+    run_id: str,
+    body: AttributeTagResumeRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_dataset(db, dataset_id)
+    ensure_not_busy(dataset_id)
+    run = await attribute_tagger.get_run(db, dataset_id, run_id)
+    req = body or AttributeTagResumeRequest()
+    res = await attribute_tagger.resume_run(
+        db,
+        run,
+        max_tokens_budget=req.max_tokens_budget,
+        batch_mode=req.batch_mode,
+        include_uncertain=req.include_uncertain,
+    )
+    return AttributeTagStartOut.model_validate(res)
+
+
+@router.get("/tag-runs/{run_id}/calibration", response_model=CalibrationReviewOut)
+async def get_calibration_review(
+    dataset_id: str,
+    run_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_dataset(db, dataset_id)
+    res = await attribute_tagger.get_calibration_review(db, dataset_id, run_id)
+    return CalibrationReviewOut.model_validate(res)
+
+
+@router.post("/tag-runs/{run_id}/calibration/correct", response_model=CalibrationReviewOut)
+async def correct_calibration_item(
+    dataset_id: str,
+    run_id: str,
+    body: CalibrationCorrectRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_dataset(db, dataset_id)
+    ensure_not_busy(dataset_id)
+    res = await attribute_tagger.record_calibration_corrections(
+        db,
+        dataset_id,
+        run_id,
+        image_id=body.image_id,
+        corrections=body.corrections,
+        apply_to_image=body.apply_to_image,
+    )
+    return CalibrationReviewOut.model_validate(res)
+
+
+@router.delete("/tag-runs/{run_id}", status_code=204)
+async def delete_tag_run(
+    dataset_id: str,
+    run_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_dataset(db, dataset_id)
+    ensure_not_busy(dataset_id)
+    await attribute_tagger.delete_run(db, dataset_id, run_id)

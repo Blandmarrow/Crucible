@@ -127,19 +127,42 @@ class ToolProbeEntry(BaseModel):
     detail: str
 
 
+VISION_REGIMES = ("low_ceiling", "flat_cost", "area_scaled", "single_point", "unmeasured")
+RECOMMENDED_BATCH_MODES = ("1x1", "multi_part", "contact_sheet")
+
+
 class VisionProbeEntry(ToolProbeEntry):
     # Measured input tokens per image at `max_image_px` during Check vision;
     # None when the probe failed, the server omitted usage, or an older stored
     # entry predates measurement.
     image_tokens: int | None = None
     max_image_px: int | None = None
+    # Two-point probe (M13 Phase 3): tokens at 512 px and the classified encoder
+    # regime + recommended batching mode (`1x1` | `multi_part` | `contact_sheet`).
+    image_tokens_512: int | None = None
+    vision_regime: str | None = None
+    recommended_batch_mode: str | None = None
 
-    @field_validator("image_tokens", "max_image_px", mode="before")
+    @field_validator("image_tokens", "max_image_px", "image_tokens_512", mode="before")
     @classmethod
     def _strict_optional_int(cls, v):
         if isinstance(v, bool) or not isinstance(v, int):
             return None
         return v
+
+    @field_validator("vision_regime", mode="before")
+    @classmethod
+    def _valid_regime(cls, v):
+        if isinstance(v, str) and v in VISION_REGIMES:
+            return v
+        return None
+
+    @field_validator("recommended_batch_mode", mode="before")
+    @classmethod
+    def _valid_recommended_batch_mode(cls, v):
+        if isinstance(v, str) and v in RECOMMENDED_BATCH_MODES:
+            return v
+        return None
 
 
 class LogprobsProbeEntry(ToolProbeEntry):

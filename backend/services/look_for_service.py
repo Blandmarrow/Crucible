@@ -18,7 +18,9 @@
 - **The phrase goes into the question as written**, outside `analyst_context.build_context`
   on purpose, as the caption check sends its caption: it is the user's own words, or the
   line they confirmed on the card.
-- **Billing works like the caption check's**: no token budget and no `llm_usage` rows.
+- **Billing (M13 Phase 3 unified ledger):** every call records an `LlmUsage` row via
+  `chat_runner.record_llm_usage` with `source="batch_job"` and `job_id`, counting toward
+  daily billed totals while keeping interactive chat budgets isolated to `source == "chat"`.
 
 Config keys are `look_for_run_id`, never `run_id`: `job_retry` reads `run_id` as an
 automated ComfyUI run and refuses a retry. See docs/dev/analyst/look-for.md.
@@ -297,7 +299,10 @@ async def _run_job(job_id: str, run_id: str, items: list[tuple[str, str]]) -> No
 
     state: dict = {"halt": None}
     stop = lambda: job_queue.cancel_requested(job_id) or state["halt"] is not None  # noqa: E731
-    asker = yes_no_image.ImageAsker(cfg, model, client=client, stop=stop, thinking=thinking)
+    asker = yes_no_image.ImageAsker(
+        cfg, model, client=client, stop=stop, thinking=thinking,
+        record_usage=True, usage_source="batch_job", job_id=job_id,
+    )
     tally = {"asked": 0, "yes": 0, "no": 0, "skipped": 0, "calls": 0,
              "cut_off": 0, "rate_limited": 0, "timed_out": 0, "out_of_tree": 0}
     failed: list[dict] = []

@@ -511,21 +511,28 @@ async def compute_axes_needed(
         for ax in axes_snapshot:
             pair = (iid, ax["id"])
             rows_for_pair = existing.get(pair)
-            has_fresh_manual = (pair in fresh_manual_empty) or (
-                bool(rows_for_pair)
-                and any(
-                    src == "manual" and (ptag or "") == img_ptag
-                    for src, ptag, _ in rows_for_pair
+            has_any_rows = bool(rows_for_pair)
+            has_fresh_manual = (
+                (not has_any_rows and pair in fresh_manual_empty)
+                or (
+                    has_any_rows
+                    and any(
+                        src == "manual" and (ptag or "") == img_ptag
+                        for src, ptag, _ in rows_for_pair
+                    )
                 )
             )
             if has_fresh_manual and not overwrite_manual:
                 continue
             ax_rhash = ax.get("rubric_hash") or ""
-            has_fresh_model = (pair in fresh_model_empty) or (
-                bool(rows_for_pair)
-                and any(
-                    src == "model" and (ptag or "") == img_ptag and (rhash or "") == ax_rhash
-                    for src, ptag, rhash in rows_for_pair
+            has_fresh_model = (
+                (not has_any_rows and pair in fresh_model_empty)
+                or (
+                    has_any_rows
+                    and any(
+                        src == "model" and (ptag or "") == img_ptag and (rhash or "") == ax_rhash
+                        for src, ptag, rhash in rows_for_pair
+                    )
                 )
             )
             if has_fresh_model and not overwrite_fresh:
@@ -727,25 +734,36 @@ def _pack_by_axes_signature(
     arm: str,
 ) -> list[tuple[list[dict[str, Any]], list[dict[str, Any]]]]:
     """Group images by their `axes_needed` signature, then pack each group into batches
-    using `vision_batching.pack_batches` (aspect-grouped for contact sheets)."""
+    using `vision_batching.pack_batches` (aspect-grouped for contact sheets).
+
+    Images marked `prev_failed=True` are packed in a second tier strictly after all
+    untried images so persistent per-image failures cannot block untried images on resume."""
     batch_size, _cols, _rows = vision_batching.arm_geometry(arm)
     group_by_aspect = arm.startswith("sheet_")
-    by_sig: dict[tuple[str, ...], tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
-    for row in image_rows:
-        axes = needed_map.get(row["id"])
-        if not axes:
-            continue
-        sig = tuple(ax["id"] for ax in axes)
-        if sig not in by_sig:
-            by_sig[sig] = (axes, [])
-        by_sig[sig][1].append(row)
 
-    plan: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]] = []
-    for sig in sorted(by_sig):
-        axes, grp = by_sig[sig]
-        for batch in vision_batching.pack_batches(grp, batch_size, group_by_aspect=group_by_aspect):
-            plan.append((batch, axes))
-    return plan
+    def _pack_tier(
+        tier_rows: Sequence[dict[str, Any]],
+    ) -> list[tuple[list[dict[str, Any]], list[dict[str, Any]]]]:
+        by_sig: dict[tuple[str, ...], tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
+        for row in tier_rows:
+            axes = needed_map.get(row["id"])
+            if not axes:
+                continue
+            sig = tuple(ax["id"] for ax in axes)
+            if sig not in by_sig:
+                by_sig[sig] = (axes, [])
+            by_sig[sig][1].append(row)
+
+        tier_plan: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]] = []
+        for sig in sorted(by_sig):
+            axes, grp = by_sig[sig]
+            for batch in vision_batching.pack_batches(grp, batch_size, group_by_aspect=group_by_aspect):
+                tier_plan.append((batch, axes))
+        return tier_plan
+
+    untried = [r for r in image_rows if not r.get("prev_failed")]
+    prev_failed = [r for r in image_rows if r.get("prev_failed")]
+    return _pack_tier(untried) + _pack_tier(prev_failed)
 
 
 async def estimate_tag_run(
@@ -889,6 +907,7 @@ class _CallOutcome:
     error: str | None = None
     fatal_error: bool = False
     rate_limited: bool = False
+    skip_fallback: bool = False
 
 
 def _extract_error_detail(exc: openai.APIStatusError, api_key: str) -> str:
@@ -986,7 +1005,11 @@ class _BatchCaller:
                         if wait_s > 0:
                             await asyncio.sleep(wait_s)
                         continue
-                    return _CallOutcome(error=f"Rate limited (HTTP 429): {detail}", rate_limited=True)
+                    return _CallOutcome(
+                        error=f"Rate limited (HTTP 429): {detail}",
+                        rate_limited=True,
+                        skip_fallback=True,
+                    )
                 if status in (400, 422):
                     if extra is not None:
                         # Retry once without `THINKING_OFF`; only persist `body_off=True`
@@ -998,13 +1021,25 @@ class _BatchCaller:
                         self.schema_rejected = True
                         return _CallOutcome(rejected_schema=True, error=detail)
                     return _CallOutcome(error=f"Rejected (HTTP {status}): {detail}")
+                if status == 413:
+                    return _CallOutcome(error=f"Payload too large (HTTP 413): {detail}")
                 if status in (401, 403):
-                    return _CallOutcome(error=f"Auth error (HTTP {status}): {detail}", fatal_error=True)
-                return _CallOutcome(error=f"HTTP {status}: {detail}")
+                    return _CallOutcome(
+                        error=f"Auth error (HTTP {status}): {detail}",
+                        fatal_error=True,
+                        skip_fallback=True,
+                    )
+                return _CallOutcome(error=f"HTTP {status}: {detail}", skip_fallback=True)
             except openai.APITimeoutError as exc:
-                return _CallOutcome(error=f"Timeout: {chat_runner.scrub(str(exc), self.cfg.api_key)}")
+                return _CallOutcome(
+                    error=f"Timeout: {chat_runner.scrub(str(exc), self.cfg.api_key)}",
+                    skip_fallback=True,
+                )
             except openai.APIError as exc:
-                return _CallOutcome(error=f"Connection error: {chat_runner.scrub(str(exc), self.cfg.api_key)}")
+                return _CallOutcome(
+                    error=f"Connection error: {chat_runner.scrub(str(exc), self.cfg.api_key)}",
+                    skip_fallback=True,
+                )
             finally:
                 if response is not None or (self.cfg.billed and sent and not refused):
                     raw_usage = getattr(response, "usage", None) if response is not None else None
@@ -1098,7 +1133,7 @@ class _BatchCaller:
         outcome2 = await self._raw_request(
             messages, used_cap, response_format=schema_fmt, est_in_tokens=est_in_tokens
         )
-        if outcome2.fatal_error:
+        if outcome2.fatal_error or (outcome2.skip_fallback and not outcome2.rejected_schema):
             return parsed, outcome2
         if outcome2.rejected_schema or outcome2.error:
             return parsed, outcome
@@ -1106,7 +1141,7 @@ class _BatchCaller:
             outcome2 = await self._raw_request(
                 messages, used_cap * RETRY_CAP_FACTOR, response_format=schema_fmt, est_in_tokens=est_in_tokens
             )
-            if outcome2.fatal_error:
+            if outcome2.fatal_error or (outcome2.skip_fallback and not outcome2.rejected_schema):
                 return parsed, outcome2
             if outcome2.error:
                 return parsed, outcome
@@ -1173,6 +1208,8 @@ async def settle_after_job(job_id: str, job_status: str, error: str | None = Non
         run = await s.get(AttributeTagRun, tag_run_id)
         if run is None or run.status not in ("running", "calibrating"):
             return
+        if run.last_job_id != job_id:
+            return
         if job_status == "cancelled":
             run.status = "cancelled"
             run.error = None
@@ -1210,6 +1247,7 @@ async def _write_image_prediction(
     axes_subset: Sequence[dict[str, Any]],
     prediction: dict[str, Any],
     used_fallback: bool,
+    include_uncertain: bool = False,
 ) -> tuple[bool, str | None]:
     """Persist validated model predictions to `image_attributes` and `attribute_tag_results`.
 
@@ -1267,17 +1305,21 @@ async def _write_image_prediction(
         vals = [v for v in vals if v in allowed_live]
 
         if not run.overwrite_manual:
-            if (image_id, live_ax.id) in fresh_manual_empty:
-                continue
-            existing_manual = await session.scalar(
-                select(ImageAttribute.id).where(
-                    ImageAttribute.image_id == image_id,
-                    ImageAttribute.axis_id == live_ax.id,
-                    ImageAttribute.source == "manual",
-                    func.coalesce(ImageAttribute.pixel_tag, "") == (live_row.pixel_tag or ""),
-                ).limit(1)
-            )
-            if existing_manual is not None:
+            existing_rows = (
+                await session.execute(
+                    select(ImageAttribute.source, ImageAttribute.pixel_tag).where(
+                        ImageAttribute.image_id == image_id,
+                        ImageAttribute.axis_id == live_ax.id,
+                    )
+                )
+            ).all()
+            if not existing_rows:
+                if (image_id, live_ax.id) in fresh_manual_empty:
+                    continue
+            elif any(
+                src == "manual" and (ptag or "") == (live_row.pixel_tag or "")
+                for src, ptag in existing_rows
+            ):
                 continue
 
         await session.execute(
@@ -1302,7 +1344,7 @@ async def _write_image_prediction(
                 )
             )
 
-    uncertain_flag = bool(prediction.get("uncertain", False))
+    uncertain_flag = bool(prediction.get("uncertain", False)) if include_uncertain else False
     stored_pred = {**clean_pred, _PIXEL_TAG_META_KEY: live_row.pixel_tag}
     existing_res = await session.get(AttributeTagResult, (run.id, image_id))
     if existing_res is None:
@@ -1480,8 +1522,10 @@ async def resume_run(
     *,
     max_tokens_budget: int | None = None,
     batch_mode: str | None = None,
-    include_uncertain: bool = False,
+    include_uncertain: bool | None = None,
+    label: str | None = None,
     label_prefix: str = "",
+    allow_promote: bool = True,
     extra_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Resume a paused/cancelled/failed run, or promote `calibration_ready` to full tagging."""
@@ -1495,34 +1539,93 @@ async def resume_run(
             raise HTTPException(409, "This run's provider was deleted. Start a new tag run.")
         provider = await check_eligible(db, run.provider_id, run.model)
 
+        if run.status == "calibration_ready" and not allow_promote:
+            raise HTTPException(
+                409,
+                "Calibration is already ready for review; promote it to a full run explicitly "
+                "from the tagger rather than retrying an earlier job.",
+            )
+
         if batch_mode is not None:
             try:
                 vision_batching.resolve_batch_mode(batch_mode, provider, run.model)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
-            run.batch_mode = batch_mode
-        if max_tokens_budget is not None:
-            if max_tokens_budget < 1:
-                raise HTTPException(400, "max_tokens_budget must be positive")
-            run.max_tokens_budget = max_tokens_budget
-
-        if run.status == "calibration_ready":
-            run.mode = "full"
+        if max_tokens_budget is not None and max_tokens_budget < 1:
+            raise HTTPException(400, "max_tokens_budget must be positive")
 
         axes_snap = list(run.axes_snapshot or [])
         if not axes_snap:
             raise HTTPException(409, "This tag run has no saved axes snapshot.")
 
-        done_ids = set(
-            (
+        # Refuse resuming when an axis was deleted or its rubric/values changed since the
+        # run started (cosmetic edits to display_name/sort_order keep rubric_hash intact).
+        live_axes = {
+            a.id: a
+            for a in (
                 await db.execute(
-                    select(AttributeTagResult.image_id).where(
-                        AttributeTagResult.tag_run_id == run.id,
-                        AttributeTagResult.status == "ok",
+                    select(AttributeAxis).where(
+                        AttributeAxis.dataset_id == run.dataset_id,
+                        AttributeAxis.id.in_([ax["id"] for ax in axes_snap]),
                     )
                 )
             ).scalars().all()
+        }
+        deleted_keys: list[str] = []
+        changed_keys: list[str] = []
+        for ax in axes_snap:
+            live = live_axes.get(ax["id"])
+            if live is None:
+                deleted_keys.append(str(ax.get("key") or ax["id"]))
+            elif (live.rubric_hash or "") != (ax.get("rubric_hash") or ""):
+                changed_keys.append(live.key)
+        if deleted_keys or changed_keys:
+            parts: list[str] = []
+            if deleted_keys:
+                parts.append(f"deleted axis(es): {', '.join(deleted_keys)}")
+            if changed_keys:
+                parts.append(f"edited rubric/values on: {', '.join(changed_keys)}")
+            raise HTTPException(
+                409,
+                "Cannot resume this tag run because its axes changed since it started "
+                f"({'; '.join(parts)}). Start a new calibration or tag run to use the updated definitions.",
+            )
+
+        last_job_cfg: dict[str, Any] = {}
+        if run.last_job_id:
+            last_job = await db.get(BackgroundJob, run.last_job_id)
+            if last_job is not None and isinstance(last_job.config, dict):
+                last_job_cfg = last_job.config
+
+        effective_include_uncertain = (
+            include_uncertain
+            if include_uncertain is not None
+            else bool(last_job_cfg.get("include_uncertain", False))
         )
+        if label is not None:
+            effective_label = label.strip() or None
+        else:
+            prev_custom = last_job_cfg.get("custom_label")
+            effective_label = prev_custom if isinstance(prev_custom, str) and prev_custom.strip() else None
+
+        if batch_mode is not None:
+            run.batch_mode = batch_mode
+        if max_tokens_budget is not None:
+            run.max_tokens_budget = max_tokens_budget
+
+        if run.status == "calibration_ready":
+            run.mode = "full"
+
+        res_rows = (
+            await db.execute(
+                select(AttributeTagResult.image_id, AttributeTagResult.status).where(
+                    AttributeTagResult.tag_run_id == run.id,
+                    AttributeTagResult.status.in_(("ok", "failed")),
+                )
+            )
+        ).all()
+        done_ids = {iid for iid, st in res_rows if st == "ok"}
+        prev_failed_ids = {iid for iid, st in res_rows if st == "failed"}
 
         scope_rows = await _resolve_scope_rows(
             db,
@@ -1539,11 +1642,13 @@ async def resume_run(
             overwrite_manual=run.overwrite_manual,
             overwrite_fresh=run.overwrite_fresh,
         )
-        target_rows = [r for r in remaining_scope if r["id"] in needed_map]
+        candidate_rows = [r for r in remaining_scope if r["id"] in needed_map]
+        untried_rows = [r for r in candidate_rows if r["id"] not in prev_failed_ids]
+        retry_failed_rows = [r for r in candidate_rows if r["id"] in prev_failed_ids]
 
         if run.mode == "calibration":
             rem_k = max(0, run.calibration_size - len(done_ids))
-            if rem_k == 0 or not target_rows:
+            if rem_k == 0 or not candidate_rows:
                 run.status = "calibration_ready"
                 run.error = None
                 await db.commit()
@@ -1553,14 +1658,37 @@ async def resume_run(
                     "total": 0,
                     "message": "Calibration sample is already complete.",
                 }
-            if len(target_rows) > rem_k:
-                sample_ids, _ = await asyncio.get_running_loop().run_in_executor(
-                    None, lambda: select_calibration_sample(target_rows, rem_k, seed=run.id)
-                )
-                by_id = {r["id"]: r for r in target_rows}
-                target_rows = [by_id[iid] for iid in sample_ids if iid in by_id]
+            picked_rows: list[dict[str, Any]] = []
+            if untried_rows:
+                if len(untried_rows) > rem_k:
+                    sample_ids, _ = await asyncio.get_running_loop().run_in_executor(
+                        None, lambda: select_calibration_sample(untried_rows, rem_k, seed=run.id)
+                    )
+                    by_id = {r["id"]: r for r in untried_rows}
+                    picked_rows.extend(by_id[iid] for iid in sample_ids if iid in by_id)
+                else:
+                    picked_rows.extend(untried_rows)
+            rem_after_untried = rem_k - len(picked_rows)
+            if rem_after_untried > 0 and retry_failed_rows:
+                if len(retry_failed_rows) > rem_after_untried:
+                    sample_ids, _ = await asyncio.get_running_loop().run_in_executor(
+                        None,
+                        lambda: select_calibration_sample(
+                            retry_failed_rows, rem_after_untried, seed=run.id
+                        ),
+                    )
+                    by_id = {r["id"]: r for r in retry_failed_rows}
+                    picked_rows.extend(by_id[iid] for iid in sample_ids if iid in by_id)
+                else:
+                    picked_rows.extend(retry_failed_rows)
+            target_rows = picked_rows
             for r in target_rows:
                 r.pop("clip_embedding", None)
+        else:
+            target_rows = untried_rows + retry_failed_rows
+
+        for r in target_rows:
+            r["prev_failed"] = r["id"] in prev_failed_ids
 
         if not target_rows:
             run.status = "calibration_ready" if run.mode == "calibration" else "completed"
@@ -1583,7 +1711,8 @@ async def resume_run(
             run,
             target_rows=target_rows,
             needed_map=needed_map,
-            include_uncertain=include_uncertain,
+            include_uncertain=effective_include_uncertain,
+            label=effective_label,
             label_prefix=label_prefix,
             extra_config=extra_config,
         )
@@ -1606,16 +1735,18 @@ async def _enqueue_run_job(
     phase = run.mode
     kind_word = "Calibrate attributes" if phase == "calibration" else "Tag attributes"
     auto = f"{kind_word}: {run.model} — {n} image{'s' if n != 1 else ''}"
+    clean_label = (label or "").strip() or None
     # Config key MUST be `tag_run_id` (NEVER `run_id`, which ComfyUI runs own).
     job_config: dict[str, Any] = {
         "tag_run_id": run.id,
         "phase": phase,
         "include_uncertain": include_uncertain,
+        **({"custom_label": clean_label} if clean_label else {}),
         **(extra_config or {}),
     }
     job = BackgroundJob(
         job_type=JOB_TYPE,
-        label=(label_prefix + (label or auto))[:_LABEL_MAX],
+        label=(label_prefix + (clean_label or auto))[:_LABEL_MAX],
         dataset_id=run.dataset_id,
         total_items=n,
         config=job_config,
@@ -1633,6 +1764,7 @@ async def _enqueue_run_job(
             "width": r["width"],
             "height": r["height"],
             "axis_ids": [ax["id"] for ax in needed_map[r["id"]]],
+            "prev_failed": bool(r.get("prev_failed", False)),
         }
         for r in target_rows
     ]
@@ -1943,46 +2075,51 @@ async def _run_tag_job(
                             missing_items.append((it, cpath))
 
                     if missing_items and not stop():
-                        fb_cap = min(
-                            max(cfg.max_tokens, MIN_BATCH_OUTPUT_CAP),
-                            max(MIN_BATCH_OUTPUT_CAP, len(axes_subset) * 64),
-                        )
-                        fb_sys, fb_usr = vision_batching.build_prompt(
-                            rubric, None, task="attributes", include_uncertain=include_uncertain, arm="1x1"
-                        )
-                        for fb_it, fb_path in missing_items:
-                            if stop():
-                                break
-                            try:
-                                fb_url = await loop.run_in_executor(
-                                    None, openai_compat_captioner.encode_data_url, fb_path, cell_px
-                                )
-                            except Exception as exc:  # noqa: BLE001
-                                item_errors[fb_it["id"]] = (f"Could not read image: {exc}", True)
-                                fallback_count += 1
-                                continue
-                            fb_msgs = vision_batching.build_messages([fb_url], None, fb_sys, fb_usr, arm="1x1")
-                            fb_est_in = tok_cell + chat_runner.estimate_tokens(len(fb_sys) + len(fb_usr))
-                            try:
-                                fb_parsed, fb_out = await caller.call_and_parse(
-                                    fb_msgs, rubric, None,
-                                    cap=fb_cap,
-                                    include_uncertain=include_uncertain,
-                                    est_in_tokens=fb_est_in,
-                                )
-                            except llm_limiter.SlotSkipped:
-                                break
-                            if fb_out.fatal_error:
-                                batch_fatal = True
-                                fatal_error = fb_out.error
-                                break
-                            if "_single" in (fb_parsed.get("cells") or {}):
-                                resolved_preds[fb_it["id"]] = (fb_parsed["cells"]["_single"], True)
-                                fallback_count += 1
-                            else:
-                                err_msg = fb_out.error or str(fb_parsed.get("error") or "Fallback failed")
-                                item_errors[fb_it["id"]] = (err_msg, True)
-                                fallback_count += 1
+                        if batch_outcome.skip_fallback:
+                            err_msg = batch_outcome.error or "Batch request failed"
+                            for fb_it, _fb_path in missing_items:
+                                item_errors[fb_it["id"]] = (err_msg, False)
+                        else:
+                            fb_cap = min(
+                                max(cfg.max_tokens, MIN_BATCH_OUTPUT_CAP),
+                                max(MIN_BATCH_OUTPUT_CAP, len(axes_subset) * 64),
+                            )
+                            fb_sys, fb_usr = vision_batching.build_prompt(
+                                rubric, None, task="attributes", include_uncertain=include_uncertain, arm="1x1"
+                            )
+                            for fb_it, fb_path in missing_items:
+                                if stop():
+                                    break
+                                try:
+                                    fb_url = await loop.run_in_executor(
+                                        None, openai_compat_captioner.encode_data_url, fb_path, cell_px
+                                    )
+                                except Exception as exc:  # noqa: BLE001
+                                    item_errors[fb_it["id"]] = (f"Could not read image: {exc}", True)
+                                    fallback_count += 1
+                                    continue
+                                fb_msgs = vision_batching.build_messages([fb_url], None, fb_sys, fb_usr, arm="1x1")
+                                fb_est_in = tok_cell + chat_runner.estimate_tokens(len(fb_sys) + len(fb_usr))
+                                try:
+                                    fb_parsed, fb_out = await caller.call_and_parse(
+                                        fb_msgs, rubric, None,
+                                        cap=fb_cap,
+                                        include_uncertain=include_uncertain,
+                                        est_in_tokens=fb_est_in,
+                                    )
+                                except llm_limiter.SlotSkipped:
+                                    break
+                                if fb_out.fatal_error:
+                                    batch_fatal = True
+                                    fatal_error = fb_out.error
+                                    break
+                                if "_single" in (fb_parsed.get("cells") or {}):
+                                    resolved_preds[fb_it["id"]] = (fb_parsed["cells"]["_single"], True)
+                                    fallback_count += 1
+                                else:
+                                    err_msg = fb_out.error or str(fb_parsed.get("error") or "Fallback failed")
+                                    item_errors[fb_it["id"]] = (err_msg, True)
+                                    fallback_count += 1
 
         return _BatchResult(
             batch=batch,
@@ -2074,6 +2211,7 @@ async def _run_tag_job(
                                 axes_subset=br.axes_subset,
                                 prediction=pred,
                                 used_fallback=used_fb,
+                                include_uncertain=include_uncertain,
                             )
                             if ok_w:
                                 tagged_this_job += 1
@@ -2156,11 +2294,15 @@ async def _run_tag_job(
 
     # Finalize run status & job result_data before honoring cancellation.
     cancelled = job_queue.cancel_requested(job_id)
+    interrupted = job_queue.interrupted_by_stop(job_id)
     final_run_status = "completed"
     async with AsyncSessionLocal() as session:
         run_row = await session.get(AttributeTagRun, tag_run_id)
         if run_row is not None:
-            if cancelled:
+            if interrupted:
+                run_row.status = "paused_error"
+                run_row.error = "Interrupted by server shutdown or restart. Resume to continue."
+            elif cancelled:
                 run_row.status = "cancelled"
                 run_row.error = None
             elif paused_reason == "budget":
@@ -2398,7 +2540,7 @@ async def record_calibration_corrections(
 
     merged = dict(res.human_corrected or {})
     merged.update(clean)
-    if img_row is not None:
+    if apply_to_image and img_row is not None:
         merged[_PIXEL_TAG_META_KEY] = img_row.pixel_tag
     res.human_corrected = merged
     res.updated_at = _now()
@@ -2461,8 +2603,21 @@ async def runs_out(db: AsyncSession, runs: Sequence[AttributeTagRun]) -> list[di
             )
         ).all()
     )
+    last_job_ids = [r.last_job_id for r in runs if r.last_job_id]
+    last_job_cfgs: dict[str, dict[str, Any]] = {}
+    if last_job_ids:
+        for jid, jcfg in (
+            await db.execute(
+                select(BackgroundJob.id, BackgroundJob.config).where(
+                    BackgroundJob.id.in_(last_job_ids)
+                )
+            )
+        ).all():
+            if isinstance(jcfg, dict):
+                last_job_cfgs[jid] = jcfg
     out: list[dict[str, Any]] = []
     for r in runs:
+        jcfg = last_job_cfgs.get(r.last_job_id or "", {})
         out.append({
             "id": r.id,
             "dataset_id": r.dataset_id,
@@ -2474,6 +2629,7 @@ async def runs_out(db: AsyncSession, runs: Sequence[AttributeTagRun]) -> list[di
             "axes_snapshot": r.axes_snapshot or [],
             "overwrite_manual": bool(r.overwrite_manual),
             "overwrite_fresh": bool(r.overwrite_fresh),
+            "include_uncertain": bool(jcfg.get("include_uncertain", False)),
             "calibration_size": int(r.calibration_size),
             "max_tokens_budget": r.max_tokens_budget,
             "last_job_id": r.last_job_id,

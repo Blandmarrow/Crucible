@@ -161,6 +161,10 @@ class JobQueue:
         """Non-raising cancellation check for loops that keep partial results."""
         return job_id in self._cancel_requested
 
+    def interrupted_by_stop(self, job_id: str) -> bool:
+        """Whether `stop()` (server shutdown) interrupted this job rather than a user Cancel."""
+        return self._stop_interrupted == job_id
+
     def raise_if_cancelled(self, job_id: str) -> None:
         """Raise CancelledError if the job was cancelled — for loops with per-item
         commits (or additive file output) where nothing needs preserving on stop."""

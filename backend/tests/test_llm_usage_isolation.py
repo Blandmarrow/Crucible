@@ -178,3 +178,27 @@ def test_attribute_tag_job_usage_does_not_block_chat_budget(fake_llm, tmp_path):
                 assert len(batch_rows) == 2
 
     run(scenario())
+
+
+def test_yes_no_call_usage_counts_hidden_thinking_tokens(tmp_path):
+    """Finding 7: `yes_no_call._record_usage` uses `chat_stream.usage_tokens` so hidden
+    reasoning tokens counted in `total_tokens` (outside `completion_tokens`) are billed."""
+    from types import SimpleNamespace
+    from backend.services import yes_no_call
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            usage = SimpleNamespace(prompt_tokens=16, completion_tokens=57, total_tokens=833)
+            await yes_no_call._record_usage(
+                SimpleNamespace(id=None, billed=True),
+                SimpleNamespace(usage=usage),
+                1,
+                source="batch_job",
+            )
+            async with env.Session() as db:
+                row = (await db.execute(select(LlmUsage))).scalars().one()
+                assert row.tokens_in == 16
+                assert row.tokens_out == 817
+                assert row.estimated is False
+
+    run(scenario())

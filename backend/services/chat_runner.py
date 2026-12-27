@@ -252,7 +252,8 @@ def estimate_tokens(chars: int) -> int:
 async def billed_used(db: AsyncSession, *, chat_id: str | None = None) -> int:
     """Billed tokens used by one interactive chat (`source == "chat"`), or across all
     billed calls today (`local_day`) when `chat_id` is None. Summed from `llm_usage` rows
-    each time so there is no counter to drift, and batch/plan jobs never lock out chat."""
+    each time so there is no counter to drift: batch/plan jobs never eat into a chat's
+    per-chat cap, while the daily total sums every billed source."""
     total = func.coalesce(func.sum(LlmUsage.tokens_in + LlmUsage.tokens_out), 0)
     if chat_id is not None:
         clauses = (

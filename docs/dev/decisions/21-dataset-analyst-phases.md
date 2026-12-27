@@ -153,3 +153,12 @@ These are decision 21's amendments for the built phases 3 to 5 (the tool calls o
   and the negation wording, for their false alarms; sentence-by-sentence scoring, which
   made every CLIP-type model worse; a column named `*_score`, which would enter the quality
   job's stale-score rules; moving the image switch into `analyst_privacy`.
+
+- **Amendment (2026-12-27, M13 Phase 3 PR 2, unified `llm_usage` ledger — user ruling):**
+  Supersedes the 2026-12-07 "no `llm_usage` rows" ruling for caption checks (and applies the
+  same rule to Look for). Caption checks and Look for runs now write `llm_usage` rows with
+  `source="batch_job"` and `job_id` via `chat_runner.record_llm_usage` (shared with the
+  attribute batch tagger), counting toward today's billed daily total while
+  `chat_runner.billed_used(chat_id=...)` keeps per-chat budgets scoped to `source == "chat"`.
+  Caption checks and Look for still enforce no daily-budget hard stop on themselves; only
+  the attribute batch tagger and interactive chat stop at `analyst_daily_budget_tokens`.

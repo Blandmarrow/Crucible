@@ -303,6 +303,7 @@ async def resume_tag_run(
         max_tokens_budget=req.max_tokens_budget,
         batch_mode=req.batch_mode,
         include_uncertain=req.include_uncertain,
+        label=req.label,
     )
     return AttributeTagStartOut.model_validate(res)
 

@@ -124,12 +124,23 @@ async def _retry_attribute_tag(db: AsyncSession, job: BackgroundJob) -> dict:
         raise RetryRefused(404, "This job's attribute tag run no longer exists.")
     if await db.get(Dataset, run.dataset_id) is None:
         raise RetryRefused(404, "This job's dataset no longer exists.")
+    if config.get("phase") == "calibration" and (
+        run.mode != "calibration" or run.status == "calibration_ready"
+    ):
+        raise RetryRefused(
+            409,
+            "This calibration has already finished or moved past calibration; review it and "
+            "resume from the tagger instead of retrying an older calibration job.",
+        )
     include_uncertain = bool(config.get("include_uncertain", False))
+    custom_label = config.get("custom_label")
     return await resume_run(
         db,
         run,
         include_uncertain=include_uncertain,
+        label=custom_label if isinstance(custom_label, str) and custom_label.strip() else None,
         label_prefix="Retry: ",
+        allow_promote=False,
         extra_config=_carried(job),
     )
 

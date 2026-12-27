@@ -85,10 +85,12 @@ rest". Its config is `{look_for_run_id, phase, limit}`, **never `run_id`**, whic
   skips one answered since it was queued, so the second job pays for nothing.
 - **Retry** (`job_retry._retry_look_for`) asks the stopped job's unasked rows within its own
   limit, so a stopped trial stays a trial.
-- **Billing (M13 Phase 3 unified ledger):** every call records an `LlmUsage` row via
-  `chat_runner.record_llm_usage` with `source="batch_job"` and `job_id`, counting toward
-  daily billed totals while `chat_runner.billed_used(chat_id=...)` keeps interactive chat
-  budgets isolated to `source == "chat"`.
+- **Billing (M13 Phase 3 unified ledger):** records an `LlmUsage` row via
+  `chat_runner.record_llm_usage` with `source="batch_job"` and `job_id` whenever a reply
+  arrives or a sent non-4xx request fails on a billed provider (a refused 4xx call, or a
+  failed call on a free provider, writes no row), counting toward daily billed totals
+  (without stopping the Look for run itself) while `chat_runner.billed_used(chat_id=...)`
+  keeps interactive chat budgets isolated to `source == "chat"`.
 
 ## The routes
 

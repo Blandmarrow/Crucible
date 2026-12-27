@@ -615,3 +615,53 @@ def test_two_point_probe_classifies_all_regimes_and_degrades_cleanly(fake_llm, t
             assert listed["recommended_batch_mode"] is None
 
     run(scenario())
+
+
+def test_slow_second_512px_call_respects_remaining_deadline_and_keeps_pass(fake_llm, tmp_path, monkeypatch):
+    """Finding 10: a slow primary pass leaves a bounded time budget (minus margin) for the
+    secondary 512 px call so a slow/stalled second call degrades cleanly instead of 502ing."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(vision_probe, "_pick", lambda: ("red", "circle"))
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            p = await _provider(env)
+
+            # Case 1: primary consumes most of PROBE_TOTAL_S; secondary stalls and hits capped inner timeout.
+            clock = [100.0]
+            calls: list[str] = []
+            stall_gate = asyncio.Event()
+
+            async def _stalling_second(cfg, model, msgs, label=""):
+                calls.append(label)
+                if len(calls) == 1:
+                    clock[0] += 0.35  # 0.15 s left out of 0.5 s -> minus 0.075 s margin = 0.075 s cap
+                    return "red circle", SimpleNamespace(tokens_in=1000, tokens_out=2, finish_reason="stop")
+                await stall_gate.wait()
+                return "red circle", SimpleNamespace(tokens_in=500, tokens_out=2, finish_reason="stop")
+
+            monkeypatch.setattr(vision_probe, "PROBE_TOTAL_S", 0.5)
+            monkeypatch.setattr(vision_probe, "_monotonic", lambda: clock[0])
+            monkeypatch.setattr(vision_probe, "round_trip", _stalling_second)
+
+            r1 = await _probe(env, p["id"], model="slow-second")
+            assert r1.status_code == 200, r1.text
+            assert r1.json()["ok"] is True and r1.json()["vision_regime"] == "single_point"
+            assert len(calls) == 2
+
+            # Case 2: primary leaves less than margin + min_budget -> secondary skipped outright.
+            calls.clear()
+
+            async def _almost_out_of_time(cfg, model, msgs, label=""):
+                calls.append(label)
+                clock[0] += 0.45  # only 0.05 s left (< 0.075 s margin)
+                return "red circle", SimpleNamespace(tokens_in=1000, tokens_out=2, finish_reason="stop")
+
+            monkeypatch.setattr(vision_probe, "round_trip", _almost_out_of_time)
+            r2 = await _probe(env, p["id"], model="no-time-left")
+            assert r2.status_code == 200, r2.text
+            assert r2.json()["ok"] is True and r2.json()["vision_regime"] == "single_point"
+            assert len(calls) == 1
+
+    run(scenario())

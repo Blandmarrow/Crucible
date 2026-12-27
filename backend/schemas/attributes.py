@@ -180,7 +180,8 @@ class AttributeTagStartOut(BaseModel):
 class AttributeTagResumeRequest(BaseModel):
     max_tokens_budget: int | None = Field(default=None, ge=1, le=2**31 - 1)
     batch_mode: BatchModeLiteral | None = None
-    include_uncertain: bool = False
+    include_uncertain: bool | None = None
+    label: str | None = Field(default=None, max_length=200)
 
 
 class AttributeTagRunOut(BaseModel):
@@ -194,6 +195,7 @@ class AttributeTagRunOut(BaseModel):
     axes_snapshot: list[dict[str, Any]]
     overwrite_manual: bool
     overwrite_fresh: bool
+    include_uncertain: bool = False
     calibration_size: int
     max_tokens_budget: int | None = None
     last_job_id: str | None = None

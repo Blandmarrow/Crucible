@@ -4,8 +4,10 @@ stratified calibration + disagreement matrix, routes, and `job_retry` handler
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import os
 
 import numpy as np
 from PIL import Image as PilImage
@@ -340,15 +342,28 @@ def test_incremental_axes_needed_skips_fresh_and_tags_new_or_stale_only(fake_llm
             })).json()
             assert est["per_axis_needed"] == {"subject_type": 1, "scene_tags": 2}
 
-            fake_llm.replies.extend([
-                Reply(text='{"scene_tags": ["outdoors"]}'),
-                Reply(text='{"subject_type": "scenery", "scene_tags": ["night"]}'),
-            ])
-            r1 = await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs", json={
-                "provider_id": prov_id, "model": "fake-vision", "mode": "full", "batch_mode": "1x1",
-            })
-            job1 = await wait_for_job(env, r1.json()["job_id"])
-            assert job1["status"] == "completed", job1
+            orig_pick = fake_llm._pick
+
+            def _pick_by_prompt(body):
+                prompt_text = json.dumps(body.get("messages") or [])
+                if "subject_type" in prompt_text:
+                    return Reply(text='{"subject_type": "scenery", "scene_tags": ["night"]}')
+                return Reply(text='{"scene_tags": ["outdoors"]}')
+
+            fake_llm._pick = _pick_by_prompt
+            before_calls = len([r for r in fake_llm.requests if r["path"].endswith("/chat/completions")])
+            try:
+                r1 = await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs", json={
+                    "provider_id": prov_id, "model": "fake-vision", "mode": "full", "batch_mode": "1x1",
+                })
+                job1 = await wait_for_job(env, r1.json()["job_id"])
+                assert job1["status"] == "completed", job1
+            finally:
+                fake_llm._pick = orig_pick
+            calls = [r for r in fake_llm.requests if r["path"].endswith("/chat/completions")][before_calls:]
+            assert len(calls) == 2
+            prompt_sets = {("subject_type" in json.dumps(c["json"]["messages"])) for c in calls}
+            assert prompt_sets == {True, False}
 
             # Verify img_0 kept its manual subject_type="character".
             async with env.Session() as db:
@@ -829,3 +844,409 @@ def test_consecutive_errors_pause_and_pixel_edit_mid_call_skipped(fake_llm, tmp_
             assert run2["skipped_images"] == 1
 
     run(scenario())
+
+
+# ── Review regression tests (M13 Phase 3 PR 2) ────────────────────────────────
+
+
+def test_retry_old_calibration_job_refused_after_calibration_ready_or_full(fake_llm, tmp_path):
+    """Finding 2: retrying a failed calibration job once the run reached `calibration_ready`
+    or `full` must return 409 and never promote the run to full tagging."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, prov_id, _, _ = await _setup_dataset_and_provider(env, n_images=5, tag="f2")
+            fake_llm.replies.append(Reply(status=401, error={"error": {"message": "bad key"}}))
+            fake_llm.replies.extend(
+                Reply(text='{"subject_type": "character", "scene_tags": []}') for _ in range(10)
+            )
+            st = (await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs", json={
+                "provider_id": prov_id, "model": "fake-vision", "mode": "calibration",
+                "calibration_size": 2, "batch_mode": "1x1",
+            })).json()
+            j1 = await wait_for_job(env, st["job_id"])
+            assert j1["status"] == "failed"
+
+            res = (await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs/{st['run_id']}/resume")).json()
+            await wait_for_job(env, res["job_id"])
+            run_ready = (await env.client.get(f"{API}/datasets/{ds_id}/attributes/tag-runs/{st['run_id']}")).json()
+            assert run_ready["status"] == "calibration_ready" and run_ready["tagged_images"] == 2
+
+            # Retrying old calibration job while calibration_ready -> 409, no full run started.
+            retry_r = await env.client.post(f"{API}/jobs/{st['job_id']}/retry")
+            assert retry_r.status_code == 409, retry_r.text
+            after = (await env.client.get(f"{API}/datasets/{ds_id}/attributes/tag-runs/{st['run_id']}")).json()
+            assert (after["status"], after["mode"], after["tagged_images"]) == ("calibration_ready", "calibration", 2)
+
+            # Promote explicitly via /resume -> completes full run; old calibration retry stays 409.
+            promo = (await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs/{st['run_id']}/resume")).json()
+            await wait_for_job(env, promo["job_id"])
+            retry_after_full = await env.client.post(f"{API}/jobs/{st['job_id']}/retry")
+            assert retry_after_full.status_code == 409, retry_after_full.text
+
+    run(scenario())
+
+
+def test_resume_refuses_rubric_edit_or_deleted_axis_but_allows_cosmetic_edit(fake_llm, tmp_path):
+    """Finding 3 (Decision A): resume returns 409 when an axis was edited (rubric_hash
+    changed) or deleted since the run started, while cosmetic edits still resume cleanly."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, prov_id, _, axes = await _setup_dataset_and_provider(env, n_images=4, tag="f3")
+            fake_llm.replies.extend(
+                Reply(text='{"subject_type": "character", "scene_tags": ["night"]}') for _ in range(12)
+            )
+            st = (await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs", json={
+                "provider_id": prov_id, "model": "fake-vision", "mode": "calibration",
+                "calibration_size": 1, "batch_mode": "1x1",
+            })).json()
+            await wait_for_job(env, st["job_id"])
+
+            # Cosmetic edit (display_name) keeps rubric_hash unchanged -> resume allowed.
+            assert (await env.client.patch(
+                f"{API}/datasets/{ds_id}/attributes/axes/{axes[0]['id']}",
+                json={"display_name": "Primary Subject"},
+            )).status_code == 200
+
+            # Rubric edit changes rubric_hash -> resume refused with 409 without mutating run.
+            assert (await env.client.patch(
+                f"{API}/datasets/{ds_id}/attributes/axes/{axes[0]['id']}",
+                json={"rubric": "Updated rubric guidance."},
+            )).status_code == 200
+            r_edited = await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs/{st['run_id']}/resume")
+            assert r_edited.status_code == 409 and "subject_type" in r_edited.json()["detail"]
+            run_still = (await env.client.get(f"{API}/datasets/{ds_id}/attributes/tag-runs/{st['run_id']}")).json()
+            assert run_still["status"] == "calibration_ready" and run_still["mode"] == "calibration"
+
+            # Deleted axis -> resume refused with 409 naming the deleted axis.
+            st2 = (await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs", json={
+                "provider_id": prov_id, "model": "fake-vision", "mode": "calibration",
+                "calibration_size": 1, "batch_mode": "1x1", "overwrite_fresh": True,
+            })).json()
+            await wait_for_job(env, st2["job_id"])
+            assert (await env.client.delete(
+                f"{API}/datasets/{ds_id}/attributes/axes/{axes[1]['id']}"
+            )).status_code == 204
+            r_deleted = await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs/{st2['run_id']}/resume")
+            assert r_deleted.status_code == 409 and "scene_tags" in r_deleted.json()["detail"]
+
+            # Cosmetic-only edit on a fresh run resumes cleanly to completion.
+            fake_llm.replies.extend(
+                Reply(text='{"subject_type": "character"}') for _ in range(6)
+            )
+            st3 = (await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs", json={
+                "provider_id": prov_id, "model": "fake-vision", "mode": "calibration",
+                "calibration_size": 1, "batch_mode": "1x1", "overwrite_fresh": True,
+            })).json()
+            await wait_for_job(env, st3["job_id"])
+            assert (await env.client.patch(
+                f"{API}/datasets/{ds_id}/attributes/axes/{axes[0]['id']}",
+                json={"display_name": "Cosmetic Rename Only"},
+            )).status_code == 200
+            r_cosmetic = await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs/{st3['run_id']}/resume")
+            assert r_cosmetic.status_code == 200, r_cosmetic.text
+            job3 = await wait_for_job(env, r_cosmetic.json()["job_id"])
+            assert job3["status"] == "completed"
+
+    run(scenario())
+
+
+def test_resume_orders_untried_before_previously_failed_images(fake_llm, tmp_path, monkeypatch):
+    """Finding 4: persistent per-image failures are packed after untried images on resume
+    (both full and calibration runs) so they never block remaining untried images."""
+    from backend.ml import openai_compat_captioner
+
+    bad: set[str] = set()
+
+    async def _answer(self, messages, rubric, cell_keys, **_):
+        self.tokens_in += 10
+        sent = json.dumps(messages)
+        if any(name in sent for name in bad):
+            err = "always fails"
+            return {"valid": False, "error": err, "cells": {}, "cell_errors": {}}, attribute_tagger._CallOutcome(error=err)
+        return (
+            {"valid": True, "cells": {"_single": {"subject_type": "character", "scene_tags": []}}, "cell_errors": {}},
+            attribute_tagger._CallOutcome(),
+        )
+
+    monkeypatch.setattr(openai_compat_captioner, "encode_data_url", lambda p, px: f"data:{os.path.basename(p)}")
+    monkeypatch.setattr(attribute_tagger._BatchCaller, "call_and_parse", _answer)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, prov_id, ids, _ = await _setup_dataset_and_provider(env, n_images=14, tag="f4")
+            name = {iid: f"img_{i:02d}.png" for i, iid in enumerate(ids)}
+            bad.update(name[iid] for iid in sorted(ids)[1:10:2])  # 5 bad, interleaved
+            st = (await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs", json={
+                "provider_id": prov_id, "model": "fake-vision", "mode": "full",
+                "batch_mode": "1x1", "max_tokens_budget": 100,
+            })).json()
+            await wait_for_job(env, st["job_id"])
+            first = (await env.client.get(f"{API}/datasets/{ds_id}/attributes/tag-runs/{st['run_id']}")).json()
+            assert (first["status"], first["tagged_images"], first["failed_images"]) == ("paused_budget", 5, 5)
+
+            # On resume, all 4 untried images execute before the 5 persistent failures.
+            r = (await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/tag-runs/{st['run_id']}/resume",
+                json={"max_tokens_budget": 1_000_000},
+            )).json()
+            await wait_for_job(env, r["job_id"])
+            after = (await env.client.get(f"{API}/datasets/{ds_id}/attributes/tag-runs/{st['run_id']}")).json()
+            assert after["tagged_images"] == 9
+
+    run(scenario())
+
+
+def test_batch_server_error_skips_1x1_fallback_while_400_keeps_it(fake_llm, tmp_path, monkeypatch):
+    """Finding 5: 5xx / timeout / exhausted-429 errors on a batch never fan out into N 1x1
+    fallback calls, while HTTP 400/422 still falls back per image."""
+    monkeypatch.setattr(attribute_tagger, "BACKOFF_BASE_S", 0.0)
+    monkeypatch.setattr(attribute_tagger, "BACKOFF_MAX_S", 0.0)
+    monkeypatch.setattr(attribute_tagger, "MAX_429_RETRIES", 1)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            # 1. HTTP 500 on 2x2 sheet -> 1 call total, 0 fallback calls.
+            ds1, prov1, _, _ = await _setup_dataset_and_provider(env, n_images=4, tag="f5-500")
+            before = len([r for r in fake_llm.requests if r["path"].endswith("/chat/completions")])
+            fake_llm.replies.extend(Reply(status=500, error={"error": {"message": "boom"}}) for _ in range(10))
+            st1 = (await env.client.post(f"{API}/datasets/{ds1}/attributes/tag-runs", json={
+                "provider_id": prov1, "model": "fake-vision", "mode": "full", "batch_mode": "sheet_2x2",
+            })).json()
+            j1 = await wait_for_job(env, st1["job_id"])
+            calls1 = len([r for r in fake_llm.requests if r["path"].endswith("/chat/completions")]) - before
+            assert calls1 == 1
+            assert j1["result_data"]["failed_count"] == 4
+            assert j1["result_data"]["fallback_cells"] == 0
+
+            # 2. Exhausted HTTP 429 on 2x2 sheet -> 2 calls (initial + 1 retry), 0 fallback calls.
+            fake_llm.replies.clear()
+            ds2, prov2, _, _ = await _setup_dataset_and_provider(env, n_images=4, tag="f5-429")
+            before2 = len([r for r in fake_llm.requests if r["path"].endswith("/chat/completions")])
+            fake_llm.replies.extend(Reply(status=429, error={"error": {"message": "rate"}}) for _ in range(10))
+            st2 = (await env.client.post(f"{API}/datasets/{ds2}/attributes/tag-runs", json={
+                "provider_id": prov2, "model": "fake-vision", "mode": "full", "batch_mode": "sheet_2x2",
+            })).json()
+            j2 = await wait_for_job(env, st2["job_id"])
+            calls2 = len([r for r in fake_llm.requests if r["path"].endswith("/chat/completions")]) - before2
+            assert calls2 == 2
+            assert j2["result_data"]["fallback_cells"] == 0
+
+            # 3. HTTP 400 on multi_part (rejected multi-image payload) still falls back to 1x1!
+            fake_llm.replies.clear()
+            ds3, prov3, _, _ = await _setup_dataset_and_provider(env, n_images=2, tag="f5-400")
+            # Call 1 (with THINKING_OFF): 400; Call 2 (plain multi_part): 400; Calls 3 & 4 (1x1): succeed!
+            fake_llm.replies.extend([
+                Reply(status=400, error={"error": {"message": "too many images"}}),
+                Reply(status=400, error={"error": {"message": "still too many images"}}),
+                Reply(text='{"subject_type": "character", "scene_tags": []}'),
+                Reply(text='{"subject_type": "scenery", "scene_tags": []}'),
+            ])
+            st3 = (await env.client.post(f"{API}/datasets/{ds3}/attributes/tag-runs", json={
+                "provider_id": prov3, "model": "fake-vision", "mode": "full", "batch_mode": "multi_part",
+            })).json()
+            j3 = await wait_for_job(env, st3["job_id"])
+            assert j3["status"] == "completed" and j3["result_data"]["tagged"] == 2
+            assert j3["result_data"]["fallback_cells"] == 2
+
+    run(scenario())
+
+
+def test_empty_multi_coverage_does_not_hide_stale_live_rows(fake_llm, tmp_path):
+    """Findings 6a & 6b: stored `[]` coverage is trusted only when the image has zero live
+    rows on that axis, in both `compute_axes_needed` and `_write_image_prediction`."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            # 6a: unapplied calibration correction `[]` with apply_to_image=False.
+            ds1, prov1, ids1, axes1 = await _setup_dataset_and_provider(env, n_images=1, tag="f6a")
+            fake_llm.replies.append(Reply(text='{"subject_type": "character", "scene_tags": ["night"]}'))
+            st1 = (await env.client.post(f"{API}/datasets/{ds1}/attributes/tag-runs", json={
+                "provider_id": prov1, "model": "fake-vision", "mode": "calibration",
+                "calibration_size": 1, "batch_mode": "1x1",
+            })).json()
+            await wait_for_job(env, st1["job_id"])
+            corr = await env.client.post(
+                f"{API}/datasets/{ds1}/attributes/tag-runs/{st1['run_id']}/calibration/correct",
+                json={"image_id": ids1[0], "corrections": {"scene_tags": []}, "apply_to_image": False},
+            )
+            assert corr.status_code == 200
+            assert (await env.client.patch(
+                f"{API}/datasets/{ds1}/attributes/axes/{axes1[1]['id']}", json={"rubric": "New rules."}
+            )).status_code == 200
+
+            fake_llm.replies.append(Reply(text='{"scene_tags": ["outdoors"]}'))
+            st1_redo = (await env.client.post(f"{API}/datasets/{ds1}/attributes/tag-runs", json={
+                "provider_id": prov1, "model": "fake-vision", "mode": "full", "batch_mode": "1x1",
+            })).json()
+            assert st1_redo["job_id"] is not None
+            await wait_for_job(env, st1_redo["job_id"])
+            axes_after = {a["key"]: a for a in (await env.client.get(f"{API}/datasets/{ds1}/attributes/axes")).json()["axes"]}
+            assert axes_after["scene_tags"]["stale_count"] == 0
+
+            # 6b: undone rubric edit after an earlier `[]` run must not hide stale live rows.
+            ds2, prov2, _, axes2 = await _setup_dataset_and_provider(env, n_images=1, tag="f6b")
+            fake_llm.replies.extend([
+                Reply(text='{"subject_type": "character", "scene_tags": []}'),
+                Reply(text='{"scene_tags": ["night"]}'),
+            ])
+            await wait_for_job(env, (await env.client.post(f"{API}/datasets/{ds2}/attributes/tag-runs", json={
+                "provider_id": prov2, "model": "fake-vision", "mode": "full", "batch_mode": "1x1",
+            })).json()["job_id"])
+            assert (await env.client.patch(
+                f"{API}/datasets/{ds2}/attributes/axes/{axes2[1]['id']}", json={"rubric": "second"}
+            )).status_code == 200
+            await wait_for_job(env, (await env.client.post(f"{API}/datasets/{ds2}/attributes/tag-runs", json={
+                "provider_id": prov2, "model": "fake-vision", "mode": "full", "batch_mode": "1x1",
+            })).json()["job_id"])
+            assert (await env.client.patch(
+                f"{API}/datasets/{ds2}/attributes/axes/{axes2[1]['id']}", json={"rubric": ""}
+            )).status_code == 200
+            est = (await env.client.post(f"{API}/datasets/{ds2}/attributes/tag-runs/estimate", json={
+                "provider_id": prov2, "model": "fake-vision", "mode": "full",
+            })).json()
+            assert est["per_axis_needed"]["scene_tags"] == 1
+
+    run(scenario())
+
+
+def test_resume_preserves_include_uncertain_and_custom_labels(fake_llm, tmp_path):
+    """Findings 8a & 8b: `include_uncertain` survives promotion and is exposed on the run,
+    resume accepts `label` and carries forward a start label when omitted, and retry carries it too."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, prov_id, _, _ = await _setup_dataset_and_provider(env, n_images=3, tag="f8")
+            fake_llm.replies.extend(
+                Reply(text='{"subject_type": "character", "scene_tags": [], "uncertain": false}')
+                for _ in range(6)
+            )
+            st = (await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs", json={
+                "provider_id": prov_id, "model": "fake-vision", "mode": "calibration",
+                "calibration_size": 1, "batch_mode": "1x1",
+                "include_uncertain": True, "label": "Mine",
+            })).json()
+            j1 = await wait_for_job(env, st["job_id"])
+            assert j1["label"] == "Mine"
+            run_info = (await env.client.get(f"{API}/datasets/{ds_id}/attributes/tag-runs/{st['run_id']}")).json()
+            assert run_info["include_uncertain"] is True
+
+            # Promote without passing include_uncertain, with explicit new label -> include_uncertain kept, label updated.
+            r1 = (await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/tag-runs/{st['run_id']}/resume",
+                json={"label": "Mine, all"},
+            )).json()
+            j2 = await wait_for_job(env, r1["job_id"])
+            assert j2["label"] == "Mine, all"
+            last_req = [r for r in fake_llm.requests if r["path"].endswith("/chat/completions")][-1]["json"]
+            assert "uncertain" in json.dumps(last_req)
+
+            # Resume without passing label preserves the start job's custom label; retry prefixes "Retry: ".
+            fake_llm.replies.clear()
+            ds2, prov2, _, _ = await _setup_dataset_and_provider(env, n_images=2, tag="f8-retry")
+            fake_llm.replies.extend([
+                Reply(status=401, error={"error": {"message": "bad key"}}),
+                Reply(text='{"subject_type": "character", "scene_tags": []}'),
+                Reply(status=401, error={"error": {"message": "bad key again"}}),
+                Reply(text='{"subject_type": "scenery", "scene_tags": []}'),
+            ])
+            st2 = (await env.client.post(f"{API}/datasets/{ds2}/attributes/tag-runs", json={
+                "provider_id": prov2, "model": "fake-vision", "mode": "full",
+                "batch_mode": "1x1", "label": "Batch A",
+            })).json()
+            j_fail1 = await wait_for_job(env, st2["job_id"])
+            assert j_fail1["status"] == "failed"
+
+            ret_resp = await env.client.post(f"{API}/jobs/{st2['job_id']}/retry")
+            assert ret_resp.status_code == 200, ret_resp.text
+            j_ret = await wait_for_job(env, ret_resp.json()["job_id"])
+            assert j_ret["label"] == "Retry: Batch A"
+            assert j_ret["status"] == "failed"
+
+            # Plain /resume with no label still preserves "Batch A" (without stacking "Retry: ").
+            res_keep = await env.client.post(f"{API}/datasets/{ds2}/attributes/tag-runs/{st2['run_id']}/resume")
+            assert res_keep.status_code == 200, res_keep.text
+            j_keep = await wait_for_job(env, res_keep.json()["job_id"])
+            assert j_keep["status"] == "completed"
+            assert j_keep["label"] == "Batch A"
+
+    run(scenario())
+
+
+def test_shutdown_leaves_run_paused_error_and_stale_cancelled_job_ignored(fake_llm, tmp_path, monkeypatch):
+    """Findings 11a & 11b (event-driven, no sleeps): shutdown records `paused_error` rather
+    than `cancelled`, and an older cancelled job dequeued after a resumed job does not clobber
+    the resumed run's `running` status."""
+    from backend.workers.job_queue import job_queue
+
+    # 11a: Shutdown during an in-flight tag run -> paused_error.
+    async def scenario_11a():
+        orig_raw = attribute_tagger._BatchCaller._raw_request
+        calls = 0
+        in_second = asyncio.Event()
+        release_second = asyncio.Event()
+
+        async def _gated_raw(self, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                in_second.set()
+                await release_second.wait()
+            return await orig_raw(self, *args, **kwargs)
+
+        monkeypatch.setattr(attribute_tagger._BatchCaller, "_raw_request", _gated_raw)
+        async with api_env(tmp_path / "s11a") as env:
+            ds_id, prov_id, _, _ = await _setup_dataset_and_provider(env, n_images=3, tag="f11a")
+            fake_llm.replies.extend(
+                Reply(text='{"subject_type": "character", "scene_tags": []}') for _ in range(5)
+            )
+            st = (await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs", json={
+                "provider_id": prov_id, "model": "fake-vision", "mode": "full", "batch_mode": "1x1",
+            })).json()
+            await asyncio.wait_for(in_second.wait(), timeout=5.0)
+            stop_task = asyncio.create_task(job_queue.stop(grace=5.0))
+            while not job_queue.cancel_requested(st["job_id"]):
+                await asyncio.sleep(0)
+            release_second.set()
+            await stop_task
+            run_after = (await env.client.get(f"{API}/datasets/{ds_id}/attributes/tag-runs/{st['run_id']}")).json()
+            assert run_after["status"] == "paused_error"
+            assert "Interrupted" in (run_after["error"] or "")
+
+    run(scenario_11a())
+    monkeypatch.undo()
+
+    # 11b: Old cancelled queued job dequeued after a newer resumed job does not clobber status.
+    async def scenario_11b():
+        async def _enqueue_blocker(env, gate: asyncio.Event, started: asyncio.Event | None = None):
+            async with env.Session() as db:
+                job = BackgroundJob(job_type="blocker", total_items=1, config={})
+                db.add(job)
+                await db.commit()
+
+            async def _body(job_id: str) -> None:
+                if started is not None:
+                    started.set()
+                await gate.wait()
+
+            await job_queue.enqueue(job, _body)
+
+        async with api_env(tmp_path / "s11b") as env:
+            ds_id, prov_id, _, _ = await _setup_dataset_and_provider(env, n_images=1, tag="f11b")
+            fake_llm.replies.append(Reply(text='{"subject_type": "character", "scene_tags": []}'))
+            gate1, gate2, blocker2_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
+            await _enqueue_blocker(env, gate1)
+            st = (await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs", json={
+                "provider_id": prov_id, "model": "fake-vision", "mode": "full", "batch_mode": "1x1",
+            })).json()
+            assert (await env.client.delete(f"{API}/jobs/{st['job_id']}")).status_code == 204
+            await _enqueue_blocker(env, gate2, started=blocker2_started)
+            res = (await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs/{st['run_id']}/resume")).json()
+
+            # Unblock blocker 1 -> worker skips old cancelled job & settles it, then enters blocker 2.
+            gate1.set()
+            await asyncio.wait_for(blocker2_started.wait(), timeout=5.0)
+            mid_status = (await env.client.get(f"{API}/datasets/{ds_id}/attributes/tag-runs/{st['run_id']}")).json()["status"]
+            gate2.set()
+            j_final = await wait_for_job(env, res["job_id"])
+            assert j_final["status"] == "completed"
+            assert mid_status == "running"
+
+    run(scenario_11b())

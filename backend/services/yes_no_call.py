@@ -20,7 +20,7 @@ import logging
 import openai
 
 from backend.ml import openai_compat_captioner, yes_no_logprobs
-from backend.ml.chat_stream import cached_tokens
+from backend.ml.chat_stream import cached_tokens, usage_tokens
 from backend.services import chat_runner, llm_limiter
 
 logger = logging.getLogger(__name__)
@@ -75,8 +75,7 @@ async def _record_usage(
     job_id: str | None = None,
 ) -> None:
     usage = getattr(response, "usage", None)
-    tokens_in = getattr(usage, "prompt_tokens", None)
-    tokens_out = getattr(usage, "completion_tokens", None)
+    tokens_in, tokens_out = usage_tokens(usage)
     estimated = tokens_in is None or tokens_out is None
     await chat_runner.record_llm_usage(
         provider_id=cfg.id,

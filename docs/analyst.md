@@ -85,7 +85,7 @@ To run a check across your dataset, open **Captioning** and switch to **Check ca
 
 **Recommended model:** **Gemma 4 31B with thinking off**. When your server exposes it in that configuration, it appears with a **`· recommended`** badge. Other models that pass **Check logprobs** can run as well, though smaller models such as Gemma 4 12B tend to raise more false alarms.
 
-Each image takes one short model call (two or three if an answer cuts off). Like captioning, caption checks do not count against the analyst chat's token budgets—on a billed provider, each image is a paid call, and the panel notes this before you start.
+Each image takes one short model call (two or three if an answer cuts off). Caption checks do not count against a chat's per-chat token budget, but on a billed provider they do count toward your daily billed token budget (without stopping the caption check itself—so a large billed check can use up the daily budget for Analyst Chat until tomorrow). The panel notes that each image is a paid call before you start.
 
 On an image's detail page, the result appears below the caption (for example, `Caption check: no (−2.31)`, where values below zero lean no). Editing the caption or pixels marks the answer **stale**, so the next check asks again. In the Gallery, sorting by **Caption match ↑** puts the likeliest mismatches first (stale results still sort by their previous score).
 

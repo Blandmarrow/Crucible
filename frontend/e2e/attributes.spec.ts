@@ -1,5 +1,47 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
 import { clickBarAction, createDatasetViaApi, uploadViaApi } from './helpers'
+
+const LLM = `http://127.0.0.1:${process.env.E2E_LLM_PORT ?? '8197'}`
+
+/** 4 images, axis `subject` (scenery, character); the first two are tagged scenery. */
+async function createTaggedDataset(request: APIRequestContext, tag: string) {
+  const ds = await createDatasetViaApi(request, `e2e-attr-${tag}-${Date.now()}-${Math.floor(Math.random() * 1e4)}`)
+  for (let i = 0; i < 4; i++) await uploadViaApi(request, ds.id, `img_${i}.png`)
+  const axRes = await request.post(`/api/v1/datasets/${ds.id}/attributes/axes`, {
+    data: {
+      key: 'subject',
+      display_name: 'Subject',
+      kind: 'single',
+      allowed_values: [
+        { key: 'scenery', label: 'Scenery' },
+        { key: 'character', label: 'Character' },
+      ],
+    },
+  })
+  expect(axRes.ok(), await axRes.text()).toBeTruthy()
+  const ax = await axRes.json()
+  const rows: { id: string; filename: string }[] = await (
+    await request.get('/api/v1/images/', { params: { dataset_id: ds.id, limit: '20' } })
+  ).json()
+  const ids = rows.filter((r) => /img_[01]/.test(r.filename)).map((r) => r.id)
+  const assignRes = await request.post(`/api/v1/datasets/${ds.id}/attributes/assign`, {
+    data: { image_ids: ids, axis_id: ax.id, set_values: ['scenery'] },
+  })
+  expect(assignRes.ok(), await assignRes.text()).toBeTruthy()
+  return { ds, ax, rows }
+}
+
+/** A `?filter=` link, encoded as `encodeFilterLink` does. */
+const encodeLink = (spec: object) => Buffer.from(JSON.stringify({ label: 'x', spec }), 'utf-8').toString('base64url')
+
+async function filterScenery(page: Page, dsId: string) {
+  await page.goto(`/datasets/${dsId}/gallery`)
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(4)
+  await page.getByTestId('gallery-attributes-filter-trigger').click()
+  await page.getByTestId('attr-filter-subject-scenery').click()
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(2)
+  await page.keyboard.press('Escape')
+}
 
 test('dataset attributes: axis CRUD, bulk & detail edit, faceted filter, cross-tab, quota solver, save-as-label, and export-this-set', async ({ page, request }) => {
   const stamp = `${Date.now()}-${Math.floor(Math.random() * 1e4)}`
@@ -136,4 +178,203 @@ test('dataset attributes: axis CRUD, bulk & detail edit, faceted filter, cross-t
       if (left) await request.delete(`/api/v1/labels/${left.id}`)
     }
   }
+})
+
+test('export with an attribute filter succeeds (200)', async ({ page, request }, info) => {
+  const { ds } = await createTaggedDataset(request, 'export')
+  await page.goto(`/datasets/${ds.id}/export`)
+  await page.getByTestId('attr-filter-subject-scenery').click()
+  await page.getByPlaceholder('C:\\training\\my_dataset').fill(info.outputPath('out'))
+  const posted = page.waitForResponse((r) => r.request().method() === 'POST' && /\/api\/v1\/export\//.test(r.url()))
+  await page.getByRole('button', { name: 'Build export' }).click()
+  expect((await posted).status()).toBe(200)
+})
+
+test('typing a value label sequentially slugifies the full key until key is edited', async ({ page, request }) => {
+  const ds = await createDatasetViaApi(request, `e2e-attr-slug-${Date.now()}-${Math.floor(Math.random() * 1e4)}`)
+  await page.goto(`/datasets/${ds.id}/health`)
+  await page.getByTestId('attributes-tab-btn').click()
+  await page.getByTestId('attr-new-axis-btn').click()
+
+  await page.getByTestId('axis-val-label-0').pressSequentially('Wide Shot')
+  await expect(page.getByTestId('axis-val-key-0')).toHaveValue('wide_shot')
+
+  // Editing the key manually locks it against further label edits.
+  await page.getByTestId('axis-val-key-0').fill('custom_wide')
+  await page.getByTestId('axis-val-label-0').pressSequentially(' Extra')
+  await expect(page.getByTestId('axis-val-key-0')).toHaveValue('custom_wide')
+
+  // Adding a new value row also starts with keyTouched=false.
+  await page.getByTestId('axis-add-value').click()
+  await page.getByTestId('axis-val-label-2').pressSequentially('Close Up')
+  await expect(page.getByTestId('axis-val-key-2')).toHaveValue('close_up')
+})
+
+test('gallery attribute filter survives opening an image and going Back', async ({ page, request }) => {
+  const { ds } = await createTaggedDataset(request, 'back')
+  await filterScenery(page, ds.id)
+  await page.getByTestId('gallery-tile').first().click()
+  await expect(
+    page.getByTitle('Back (Backspace)').or(page.getByRole('button', { name: 'Back (Backspace)' })).first(),
+  ).toBeVisible()
+  await page.goBack()
+  await expect(page.getByTestId('gallery-tile').first()).toBeVisible()
+  await page.waitForTimeout(1000)
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(2)
+})
+
+test('"Back to my filters" clears an attribute filter brought by a link', async ({ page, request }) => {
+  const { ds } = await createTaggedDataset(request, 'restore')
+  await page.goto(`/datasets/${ds.id}/gallery`)
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(4)
+  await page.getByPlaceholder(/search/i).first().fill('img')
+  await page.waitForTimeout(800)
+  const spec = { attr_filter: JSON.stringify([{ axis: 'subject', op: 'in', values: ['scenery'] }]) }
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${encodeLink(spec)}`)
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(2)
+  await page.getByTestId('restore-previous-filters').click()
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(4)
+})
+
+test('Clear set works in split view on Export page', async ({ page, request }) => {
+  const { ds } = await createTaggedDataset(request, 'clearset')
+  const solved = await (
+    await request.post(`/api/v1/datasets/${ds.id}/attributes/quota-solve`, { data: { target_total: 2 } })
+  ).json()
+  const spec = { image_set: solved.set_id, image_set_part: 'keep' }
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${encodeLink(spec)}`)
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(2)
+  await page.getByRole('button', { name: 'Enter split view' }).click()
+  await page.getByRole('button', { name: 'Split horizontal (side by side)' }).click()
+  const left = page.getByTestId('pane-leaf').nth(0)
+  await left.getByTestId('image-set-export-btn').click()
+  await expect(left.getByTestId('export-image-set-banner')).toBeVisible()
+  await left.getByTestId('export-clear-image-set').click()
+  await page.waitForTimeout(500)
+  await expect(left.getByTestId('export-image-set-banner')).toHaveCount(0)
+})
+
+test('deleting a tag run asks for confirmation before removing it', async ({ page, request }) => {
+  const stamp = `${Date.now()}-${Math.floor(Math.random() * 1e4)}`
+  const provRes = await request.post('/api/v1/providers/', {
+    data: { name: `e2e-attr-del-${stamp}`, base_url: `${LLM}/v1`, default_model: 'fake-vision' },
+  })
+  expect(provRes.status(), await provRes.text()).toBeLessThan(300)
+  const providerId: string = (await provRes.json()).id
+
+  try {
+    const probeRes = await request.post(`/api/v1/providers/${providerId}/probe-vision`, {
+      data: { model: 'fake-vision' },
+    })
+    expect(probeRes.status(), await probeRes.text()).toBeLessThan(300)
+
+    const { ds } = await createTaggedDataset(request, 'delrun')
+    const startRes = await request.post(`/api/v1/datasets/${ds.id}/attributes/tag-runs`, {
+      data: {
+        provider_id: providerId,
+        model: 'fake-vision',
+        mode: 'calibration',
+        batch_mode: '1x1',
+        calibration_size: 1,
+        overwrite_manual: true,
+        overwrite_fresh: true,
+      },
+    })
+    expect(startRes.status(), await startRes.text()).toBeLessThan(300)
+    const started: { run_id: string; job_id: string } = await startRes.json()
+    expect(started.run_id).toBeTruthy()
+    expect(started.job_id).toBeTruthy()
+
+    await expect.poll(async () => {
+      const job = await (await request.get(`/api/v1/jobs/${started.job_id}`)).json()
+      return job.status as string
+    }, { timeout: 30_000 }).not.toMatch(/^(pending|running)$/)
+
+    await expect.poll(async () => {
+      const runs: { id: string; running: boolean }[] = await (
+        await request.get(`/api/v1/datasets/${ds.id}/attributes/tag-runs`)
+      ).json()
+      const row = runs.find((r) => r.id === started.run_id)
+      return row ? !row.running : false
+    }, { timeout: 15_000 }).toBe(true)
+
+    await page.goto(`/datasets/${ds.id}/health`)
+    await page.getByTestId('attributes-tab-btn').click()
+    const runRow = page.getByTestId(`attr-tag-run-${started.run_id}`)
+    await expect(runRow).toBeVisible()
+
+    // Cancel keeps the tag run.
+    await page.getByTestId(`attr-delete-run-${started.run_id}`).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+    await expect(dialog).toContainText('calibration review results and corrections')
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(runRow).toBeVisible()
+
+    // Confirm removes the tag run.
+    await page.getByTestId(`attr-delete-run-${started.run_id}`).click()
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: 'Delete tag run' }).click()
+    await expect(runRow).toHaveCount(0)
+  } finally {
+    await request.delete(`/api/v1/providers/${providerId}`)
+  }
+})
+
+test('editing QuotaSolverModal inputs clears the previous result', async ({ page, request }) => {
+  const { ds } = await createTaggedDataset(request, 'quota-clear')
+  await page.goto(`/datasets/${ds.id}/health`)
+  await page.getByTestId('attributes-tab-btn').click()
+  await page.getByTestId('attr-quota-solver-btn').click()
+
+  await page.getByTestId('quota-target-total').fill('2')
+  await page.getByTestId('quota-min-0').fill('1')
+  await page.getByTestId('quota-solve-btn').click()
+  await expect(page.getByTestId('quota-result-panel')).toBeVisible()
+
+  await page.getByTestId('quota-target-total').fill('3')
+  await expect(page.getByTestId('quota-result-panel')).toHaveCount(0)
+
+  await page.getByTestId('quota-solve-btn').click()
+  await expect(page.getByTestId('quota-result-panel')).toBeVisible()
+
+  await page.getByTestId('quota-min-0').fill('2')
+  await expect(page.getByTestId('quota-result-panel')).toHaveCount(0)
+})
+
+test('going Back from a cross-tab click returns to the Attributes tab', async ({ page, request }) => {
+  const { ds, rows } = await createTaggedDataset(request, 'tab-back')
+  const ax2Res = await request.post(`/api/v1/datasets/${ds.id}/attributes/axes`, {
+    data: {
+      key: 'camera_angle',
+      display_name: 'Camera Angle',
+      kind: 'single',
+      allowed_values: [
+        { key: 'front', label: 'Front' },
+        { key: 'side', label: 'Side' },
+      ],
+    },
+  })
+  expect(ax2Res.ok(), await ax2Res.text()).toBeTruthy()
+  const ax2 = await ax2Res.json()
+  const img0 = rows.find((r) => r.filename === 'img_0.png')!
+  const assignRes = await request.post(`/api/v1/datasets/${ds.id}/attributes/assign`, {
+    data: { image_ids: [img0.id], axis_id: ax2.id, set_values: ['front'] },
+  })
+  expect(assignRes.ok(), await assignRes.text()).toBeTruthy()
+
+  await page.goto(`/datasets/${ds.id}/health`)
+  await page.getByTestId('attributes-tab-btn').click()
+  await expect(page.getByTestId('attr-crosstab-card')).toBeVisible()
+
+  await page.getByTestId('crosstab-cell-scenery-front').click()
+  await expect(page).toHaveURL(/\/gallery/)
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
+
+  await page.goBack()
+  await expect(page).toHaveURL(/\/health/)
+  await expect(page.getByTestId('attributes-tab-btn')).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByTestId('health-attributes-tab')).toBeVisible()
+  await expect(page.getByTestId('attr-crosstab-card')).toBeVisible()
 })

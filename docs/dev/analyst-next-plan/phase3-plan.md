@@ -24,7 +24,7 @@ once M13/M14 ship.
      `/count`, `/ids`, `FilterSpec`, and Export; `/api/v1/datasets/{dataset_id}/attributes`
      CRUD, summary/cross-tab, and assignment routes.
 
-2. **PR 2 (`feat/m13-phase3-batch-tagger`, Stage 3 — implemented, in review):**
+2. **PR 2 (`feat/m13-phase3-batch-tagger`, Stage 3 — complete):**
    - `backend/services/vision_batching.py`: shared Phase 1 batching contract
      (`classify_vision_regime`, aspect-bucketed `pack_batches`, `build_contact_sheet` with
      `A1..C3` header strips, `multi_part` builder, keyed JSON prompt + `json_schema` retry,
@@ -44,13 +44,14 @@ once M13/M14 ship.
      `RETRY_CAP_FACTOR=4`, bounded 429 backoff, `paused_budget` / `paused_error`, unified
      pre-run token/budget estimator, and `job_retry` handler.
 
-3. **PR 3 (`feat/m13-phase3-quota-analyst-ui`, Stages 4–5):**
-   - Planned `quota_solver.py` (under `backend/services/`): pure-Python + NumPy MRV solver (zero `scipy`,
-     `<100 ms` on 10k images) reusing `make_set_service._eval_spec_ids`,
+3. **PR 3 (`feat/m13-phase3-quota-analyst-ui`, Stages 4–5 — implemented):**
+   - `backend/services/quota_solver.py`: pure-Python + NumPy MRV solver (zero `scipy`;
+     measured ~78 ms for 200 picks and ~321 ms for 1,000 picks on 10k images) reusing `make_set_service._eval_spec_ids`,
      `_midrank_percentiles`, and `near_duplicate_service.compute_near_duplicates_sync`;
-     joint `<= 1` pick per `dup_group_id` + deficits + vectorized incremental FPS diversity;
-     `ChatImageSet(kind="quota_set")` with `part="runner_up"`, immutable child-set backfill,
-     and `POST /datasets/{id}/image-sets/{set_id}/save-as-label`.
+     joint `<= 1` pick per `dup_group_id` + cap-aware MRV + augmenting-path swap repair +
+     soft `balance_axes` + vectorized incremental FPS diversity;
+     `ChatImageSet(kind="quota_set")` with `part="runner_up"`, immutable child-set backfill
+     (API-only), and `POST /datasets/{id}/image-sets/{set_id}/save-as-label`.
    - Fix `backend/services/analyst_guides.py` non-action seam (`privacy` propagation from
      `analyst_actions.prompt_section` -> `guide_index_prompt`, split action vs. workflow
      wording, generalize `get_guide` tool description) and register `get_guide("attributes")`
@@ -59,7 +60,7 @@ once M13/M14 ship.
      `<= 30,000`-char cap): `breakdown(by="attributes")`, compact `ToolFilter.attributes` +
      `attr_stale`, `get_image` attributes under `identity`, and `solve_quota` read-only tool
      gated on `has_attributes=True`.
-   - Frontend UI + planned Playwright E2E spec `attributes.spec.ts` (under `frontend/e2e/`):
+   - Frontend UI + Playwright E2E spec `frontend/e2e/attributes.spec.ts`:
      - `HealthPage`: **Health** | **Attributes** tab (keeping `ContentSection` on tab 1 until
        the deferred UI placement pass) with axis manager, 2-axis cross-tab click-through,
        batch tagger modal + pre-run estimator, 30-image calibration review & disagreement

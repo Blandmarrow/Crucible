@@ -1250,3 +1250,177 @@ def test_shutdown_leaves_run_paused_error_and_stale_cancelled_job_ignored(fake_l
             assert mid_status == "running"
 
     run(scenario_11b())
+
+
+# ── Resume-estimate & budget cap clearing (Findings 8 & 12) ───────────────────
+
+
+def test_resume_estimate_paused_budget_raise_and_clear_cap(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, prov_id, _, _ = await _setup_dataset_and_provider(
+                env, n_images=3, billed=True, tag="res-est-budget"
+            )
+            # First image uses 600 tokens > 500 cap -> pauses at paused_budget.
+            fake_llm.replies.extend([
+                Reply(text='{"subject_type": "character", "scene_tags": []}', prompt_tokens=550, completion_tokens=50),
+                Reply(text='{"subject_type": "scenery", "scene_tags": []}', prompt_tokens=400, completion_tokens=20),
+                Reply(text='{"subject_type": "other", "scene_tags": []}', prompt_tokens=400, completion_tokens=20),
+            ])
+            st = await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs", json={
+                "provider_id": prov_id,
+                "model": "fake-vision",
+                "mode": "full",
+                "batch_mode": "1x1",
+                "max_tokens_budget": 500,
+            })
+            assert st.status_code == 200, st.text
+            run_id = st.json()["run_id"]
+            job1 = await wait_for_job(env, st.json()["job_id"])
+            assert job1["status"] == "completed"
+            assert job1["result_data"]["paused_reason"] == "budget"
+
+            # Empty body resume-estimate reports current cap already reached + provider warning.
+            est_r = await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs/{run_id}/resume-estimate")
+            assert est_r.status_code == 200, est_r.text
+            est = est_r.json()
+            assert est["run_id"] == run_id
+            assert est["mode"] == "full"
+            assert est["promoting_to_full"] is False
+            assert est["total_in_scope"] == 3
+            assert est["images_to_tag"] == 2
+            assert est["images_already_fresh"] == 1
+            assert est["tokens_used"] == 600
+            assert est["current_max_tokens_budget"] == 500
+            assert est["effective_max_tokens_budget"] == 500
+            assert est["max_tokens_budget"] == 500
+            assert est["cap_already_reached"] is True
+            assert est["exceeds_run_budget"] is True
+            assert est["billed"] is True
+            assert est["is_remote"] is False
+            assert est["provider_name"].startswith("tag-prov-res-est-budget")
+            assert est["provider_warning"] and "paid call" in est["provider_warning"]
+
+            # Passing a raised cap clears cap_already_reached.
+            est_raised = (await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/tag-runs/{run_id}/resume-estimate",
+                json={"max_tokens_budget": 50_000},
+            )).json()
+            assert est_raised["current_max_tokens_budget"] == 500
+            assert est_raised["effective_max_tokens_budget"] == 50_000
+            assert est_raised["cap_already_reached"] is False
+            assert est_raised["exceeds_run_budget"] is False
+
+            # Passing clear_tokens_budget=True removes effective cap.
+            est_cleared = (await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/tag-runs/{run_id}/resume-estimate",
+                json={"clear_tokens_budget": True},
+            )).json()
+            assert est_cleared["current_max_tokens_budget"] == 500
+            assert est_cleared["effective_max_tokens_budget"] is None
+            assert est_cleared["max_tokens_budget"] is None
+            assert est_cleared["cap_already_reached"] is False
+            assert est_cleared["exceeds_run_budget"] is False
+
+            # Passing both clear_tokens_budget=True and max_tokens_budget -> 400 on both endpoints.
+            bad_est = await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/tag-runs/{run_id}/resume-estimate",
+                json={"clear_tokens_budget": True, "max_tokens_budget": 5000},
+            )
+            assert bad_est.status_code == 400, bad_est.text
+            bad_res = await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/tag-runs/{run_id}/resume",
+                json={"clear_tokens_budget": True, "max_tokens_budget": 5000},
+            )
+            assert bad_res.status_code == 400, bad_res.text
+
+            # Raising max_tokens_budget to 900 lets image 2 finish (total 1020 >= 900) and pauses again.
+            res1 = await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/tag-runs/{run_id}/resume",
+                json={"max_tokens_budget": 900},
+            )
+            assert res1.status_code == 200, res1.text
+            assert res1.json()["total"] == 2
+            job2 = await wait_for_job(env, res1.json()["job_id"])
+            assert job2["status"] == "completed"
+            assert job2["result_data"]["paused_reason"] == "budget"
+            run2 = (await env.client.get(f"{API}/datasets/{ds_id}/attributes/tag-runs/{run_id}")).json()
+            assert run2["status"] == "paused_budget"
+            assert run2["max_tokens_budget"] == 900
+            assert run2["tagged_images"] == 2
+
+            # Clearing the cap via clear_tokens_budget=True sets max_tokens_budget=None and finishes.
+            res2 = await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/tag-runs/{run_id}/resume",
+                json={"clear_tokens_budget": True},
+            )
+            assert res2.status_code == 200, res2.text
+            assert res2.json()["total"] == 1
+            job3 = await wait_for_job(env, res2.json()["job_id"])
+            assert job3["status"] == "completed", job3
+            run3 = (await env.client.get(f"{API}/datasets/{ds_id}/attributes/tag-runs/{run_id}")).json()
+            assert run3["status"] == "completed"
+            assert run3["max_tokens_budget"] is None
+            assert run3["tagged_images"] == 3
+
+    run(scenario())
+
+
+def test_resume_estimate_calibration_promote_and_rubric_drift_409(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, prov_id, _, axes = await _setup_dataset_and_provider(
+                env, n_images=4, billed=True, tag="res-est-cal"
+            )
+            fake_llm.replies.extend([
+                Reply(text='{"subject_type": "character", "scene_tags": ["outdoors"]}', prompt_tokens=200, completion_tokens=40),
+                Reply(text='{"subject_type": "scenery", "scene_tags": []}', prompt_tokens=210, completion_tokens=30),
+            ])
+            st = await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs", json={
+                "provider_id": prov_id,
+                "model": "fake-vision",
+                "mode": "calibration",
+                "calibration_size": 2,
+                "batch_mode": "1x1",
+                "max_tokens_budget": 10_000,
+            })
+            assert st.status_code == 200, st.text
+            run_id = st.json()["run_id"]
+            job1 = await wait_for_job(env, st.json()["job_id"])
+            assert job1["status"] == "completed", job1
+
+            # Promote estimate for calibration_ready run -> promoting_to_full=True, 2 remaining images.
+            est_r = await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs/{run_id}/resume-estimate")
+            assert est_r.status_code == 200, est_r.text
+            est = est_r.json()
+            assert est["run_id"] == run_id
+            assert est["promoting_to_full"] is True
+            assert est["mode"] == "full"
+            assert est["total_in_scope"] == 4
+            assert est["images_to_tag"] == 2
+            assert est["images_already_fresh"] == 2
+            assert est["tokens_used"] == 480
+            assert est["current_max_tokens_budget"] == 10_000
+            assert est["effective_max_tokens_budget"] == 10_000
+            assert est["cap_already_reached"] is False
+            assert est["provider_warning"] and "paid call" in est["provider_warning"]
+
+            # Lowering cap below tokens_used marks cap_already_reached=True.
+            est_low = (await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/tag-runs/{run_id}/resume-estimate",
+                json={"max_tokens_budget": 400},
+            )).json()
+            assert est_low["cap_already_reached"] is True
+            assert est_low["exceeds_run_budget"] is True
+
+            # Editing an axis rubric -> resume-estimate returns 409 immediately.
+            patch = await env.client.patch(
+                f"{API}/datasets/{ds_id}/attributes/axes/{axes[0]['id']}",
+                json={"rubric": "Strict new rubric."},
+            )
+            assert patch.status_code == 200, patch.text
+            drift_r = await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs/{run_id}/resume-estimate")
+            assert drift_r.status_code == 409
+            assert "subject_type" in drift_r.json()["detail"]
+
+    run(scenario())

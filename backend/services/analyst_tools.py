@@ -3225,18 +3225,41 @@ async def _solve_quota(db: AsyncSession, ds: Dataset, args: SolveQuotaArgs, ctx:
             "Note: aesthetic_score spans multiple models (" + ", ".join(res.mixed_aesthetic_models) + ").",
             own=True,
         ))
+    if res.stale_selected_count or res.stale_candidate_count:
+        items.append(ContextItem(
+            "numbers",
+            f"Note: {res.stale_selected_count} selected image(s) "
+            f"({res.stale_candidate_count} of {res.candidate_count} candidates) "
+            "carry stale attribute tags on solved axes (pixels changed or rubric edited since tagging).",
+            own=True,
+        ))
 
     shortfalls = [r for r in res.constraint_reports if r.shortfall > 0]
     if shortfalls:
         total_short = sum(r.shortfall for r in shortfalls)
+        cap_blocked = any(r.supply_groups >= r.min_count for r in shortfalls)
+        note = (
+            " Some constraints had enough single-axis supply, so cross-axis caps or solver limits "
+            "prevented meeting them."
+            if cap_blocked
+            else ""
+        )
         items.append(ContextItem(
             "numbers",
-            f"{len(shortfalls)} constraint(s) had shortfalls totaling {total_short} images.",
+            f"{len(shortfalls)} constraint(s) had shortfalls totaling {total_short} images.{note}",
             own=True,
         ))
     for r in res.constraint_reports:
         cap_str = f", max {r.max_count}" if r.max_count is not None else ""
-        sf_str = f" [SHORTFALL {r.shortfall}]" if r.shortfall > 0 else " [ok]"
+        if r.shortfall > 0 and r.supply_groups >= r.min_count:
+            sf_str = (
+                f" [SHORTFALL {r.shortfall} — prevented by cross-axis caps or solver limits, "
+                "not single-axis supply]"
+            )
+        elif r.shortfall > 0:
+            sf_str = f" [SHORTFALL {r.shortfall}]"
+        else:
+            sf_str = " [ok]"
         items.append(ContextItem(
             "identity",
             f"{r.axis}={r.value}: selected {r.selected_count} (min {r.min_count}{cap_str}; "

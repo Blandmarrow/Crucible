@@ -31,6 +31,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute(
+        "DELETE FROM chat_image_set_members "
+        "WHERE set_id IN (SELECT id FROM chat_image_sets WHERE chat_id IS NULL)"
+    )
+    op.execute("DELETE FROM chat_image_sets WHERE chat_id IS NULL")
     with op.batch_alter_table("chat_image_sets", schema=None) as batch_op:
         batch_op.alter_column(
             "chat_id",

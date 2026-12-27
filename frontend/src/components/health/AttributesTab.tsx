@@ -27,6 +27,7 @@ import AxisEditorModal from "./AxisEditorModal";
 import BatchTaggerModal from "./BatchTaggerModal";
 import CalibrationReviewModal from "./CalibrationReviewModal";
 import QuotaSolverModal from "./QuotaSolverModal";
+import ResumeTagRunModal from "./ResumeTagRunModal";
 
 interface Props {
   datasetId: string;
@@ -43,6 +44,8 @@ export default function AttributesTab({ datasetId }: Props) {
   const [showTagger, setShowTagger] = useState(false);
   const [showQuota, setShowQuota] = useState(false);
   const [reviewingRunId, setReviewingRunId] = useState<string | null>(null);
+  const [resumingRun, setResumingRun] = useState<AttributeTagRun | null>(null);
+  const [deletingRun, setDeletingRun] = useState<AttributeTagRun | null>(null);
 
   const { data: axesData, isLoading } = useQuery({
     queryKey: attributeKeys.axes(datasetId),
@@ -79,20 +82,12 @@ export default function AttributesTab({ datasetId }: Props) {
     onError: (err) => toast.error(apiErrorDetail(err, "Could not delete axis")),
   });
 
-  const resumeRun = useMutation({
-    mutationFn: (runId: string) => attributesApi.resumeTagRun(datasetId, runId),
-    onSuccess: (res) => {
-      qc.invalidateQueries({ queryKey: attributeKeys.tagRuns(datasetId) });
-      toast.success(res.job_id ? `Resumed tagging (${res.total} images)` : res.message || "Nothing left to tag");
-    },
-    onError: (err) => toast.error(apiErrorDetail(err, "Could not resume tag run")),
-  });
-
   const deleteRun = useMutation({
     mutationFn: (runId: string) => attributesApi.deleteTagRun(datasetId, runId),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: attributeKeys.tagRuns(datasetId) });
       toast.success("Deleted tag run record");
+      setDeletingRun(null);
     },
     onError: (err) => toast.error(apiErrorDetail(err, "Could not delete tag run")),
   });
@@ -385,8 +380,7 @@ export default function AttributesTab({ datasetId }: Props) {
                     <button
                       type="button"
                       className="btn sm"
-                      disabled={resumeRun.isPending}
-                      onClick={() => resumeRun.mutate(run.id)}
+                      onClick={() => setResumingRun(run)}
                       data-testid={`attr-resume-run-${run.id}`}
                     >
                       <Play size={12} /> {run.status === "calibration_ready" ? "Promote to full" : "Resume"}
@@ -397,7 +391,8 @@ export default function AttributesTab({ datasetId }: Props) {
                       type="button"
                       className="icon-btn"
                       aria-label="Delete tag run"
-                      onClick={() => deleteRun.mutate(run.id)}
+                      onClick={() => setDeletingRun(run)}
+                      data-testid={`attr-delete-run-${run.id}`}
                     >
                       <Trash2 size={13} />
                     </button>
@@ -439,6 +434,27 @@ export default function AttributesTab({ datasetId }: Props) {
           datasetId={datasetId}
           runId={reviewingRunId}
           onClose={() => setReviewingRunId(null)}
+        />
+      )}
+
+      {resumingRun && (
+        <ResumeTagRunModal
+          datasetId={datasetId}
+          runId={resumingRun.id}
+          initialPromoting={resumingRun.status === "calibration_ready"}
+          modelName={resumingRun.model}
+          onClose={() => setResumingRun(null)}
+        />
+      )}
+
+      {deletingRun && (
+        <ConfirmDialog
+          title={`Delete tag run (${deletingRun.model})?`}
+          message="Deleting this tag run removes its calibration review results and corrections. Attribute tags already applied to images are kept."
+          confirmLabel="Delete tag run"
+          danger
+          onConfirm={() => deleteRun.mutate(deletingRun.id)}
+          onCancel={() => setDeletingRun(null)}
         />
       )}
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { Download, ExternalLink, Plus, Scale, Tag, Trash2 } from "lucide-react";
@@ -56,9 +56,20 @@ export default function QuotaSolverModal({ datasetId, axes, totalImages, onClose
   const [result, setResult] = useState<QuotaSolveOut | null>(null);
   const [labelName, setLabelName] = useState("");
   const [showLabelInput, setShowLabelInput] = useState(false);
+  const solveSeqRef = useRef(0);
+
+  // Clear previous solve results whenever any solver input changes so stale
+  // keep-set / save-as-label buttons cannot be clicked after editing inputs,
+  // and ignore any in-flight solve response started for older inputs.
+  useEffect(() => {
+    solveSeqRef.current += 1;
+    setResult(null);
+    setShowLabelInput(false);
+    setLabelName("");
+  }, [targetTotal, rows, balanceAxes, useDedupe, dedupeSim, diversityWeight]);
 
   const solve = useMutation({
-    mutationFn: () => {
+    mutationFn: async (seq: number) => {
       const constraints: QuotaConstraintIn[] = rows
         .filter((r) => r.axis && r.value)
         .map((r) => {
@@ -72,7 +83,7 @@ export default function QuotaSolverModal({ datasetId, axes, totalImages, onClose
               : { min_percent: minNum, max_percent: maxNum }),
           };
         });
-      return attributesApi.solveQuota(datasetId, {
+      const data = await attributesApi.solveQuota(datasetId, {
         target_total: targetTotal,
         constraints,
         balance_axes: balanceAxes,
@@ -80,12 +91,17 @@ export default function QuotaSolverModal({ datasetId, axes, totalImages, onClose
         diversity_weight: diversityWeight,
         save_set: true,
       });
+      return { seq, data };
     },
-    onSuccess: (data) => {
+    onSuccess: ({ seq, data }) => {
+      if (seq !== solveSeqRef.current) return;
       setResult(data);
       toast.success(`Selected ${data.selected_count} of ${data.target_total} images (${Math.round(data.elapsed_ms)} ms)`);
     },
-    onError: (err) => toast.error(apiErrorDetail(err, "Quota solver failed")),
+    onError: (err, seq) => {
+      if (seq !== solveSeqRef.current) return;
+      toast.error(apiErrorDetail(err, "Quota solver failed"));
+    },
   });
 
   const saveAsLabel = useMutation({
@@ -335,37 +351,65 @@ export default function QuotaSolverModal({ datasetId, axes, totalImages, onClose
             </span>
           </div>
 
+          {(result.stale_selected_count > 0 || result.stale_candidate_count > 0) && (
+            <div style={{ fontSize: 12, color: "var(--warn)" }} data-testid="quota-stale-notice">
+              {result.stale_selected_count > 0
+                ? `${result.stale_selected_count} of ${result.selected_count} selected image${result.selected_count === 1 ? "" : "s"} (${result.stale_candidate_count} in candidate pool) relied on stale tags on the solved axes.`
+                : `${result.stale_candidate_count} candidate image${result.stale_candidate_count === 1 ? "" : "s"} had stale tags on the solved axes (none selected).`}
+            </div>
+          )}
+
           {result.constraints.length > 0 && (
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-              <thead>
-                <tr style={{ borderBottom: "1px solid var(--line)", color: "var(--fg-mute)" }}>
-                  <th style={{ textAlign: "left", padding: "4px 6px" }}>Quota</th>
-                  <th style={{ textAlign: "right", padding: "4px 6px" }}>Min</th>
-                  <th style={{ textAlign: "right", padding: "4px 6px" }}>Max</th>
-                  <th style={{ textAlign: "right", padding: "4px 6px" }}>Supply</th>
-                  <th style={{ textAlign: "right", padding: "4px 6px" }}>Picked</th>
-                  <th style={{ textAlign: "right", padding: "4px 6px" }}>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {result.constraints.map((c) => (
-                  <tr key={`${c.axis}:${c.value}`} style={{ borderBottom: "1px solid var(--line)" }}>
-                    <td style={{ padding: "4px 6px" }} className="mono">{c.axis}={c.value}</td>
-                    <td style={{ textAlign: "right", padding: "4px 6px" }}>{c.min_count}</td>
-                    <td style={{ textAlign: "right", padding: "4px 6px" }}>{c.max_count ?? "—"}</td>
-                    <td style={{ textAlign: "right", padding: "4px 6px" }}>{c.supply_groups}</td>
-                    <td style={{ textAlign: "right", padding: "4px 6px", fontWeight: 600 }}>{c.selected_count}</td>
-                    <td style={{ textAlign: "right", padding: "4px 6px" }}>
-                      {c.shortfall > 0 ? (
-                        <span className="badge warn" style={{ fontSize: 10.5 }}>Short {c.shortfall}</span>
-                      ) : (
-                        <span className="badge good" style={{ fontSize: 10.5 }}>Met</span>
-                      )}
-                    </td>
+            <>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                <thead>
+                  <tr style={{ borderBottom: "1px solid var(--line)", color: "var(--fg-mute)" }}>
+                    <th style={{ textAlign: "left", padding: "4px 6px" }}>Quota</th>
+                    <th style={{ textAlign: "right", padding: "4px 6px" }}>Min</th>
+                    <th style={{ textAlign: "right", padding: "4px 6px" }}>Max</th>
+                    <th style={{ textAlign: "right", padding: "4px 6px" }}>Supply</th>
+                    <th style={{ textAlign: "right", padding: "4px 6px" }}>Picked</th>
+                    <th style={{ textAlign: "right", padding: "4px 6px" }}>Status</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {result.constraints.map((c) => {
+                    const constrainedShortfall = c.shortfall > 0 && c.supply_groups >= c.min_count;
+                    return (
+                      <tr key={`${c.axis}:${c.value}`} style={{ borderBottom: "1px solid var(--line)" }}>
+                        <td style={{ padding: "4px 6px" }} className="mono">{c.axis}={c.value}</td>
+                        <td style={{ textAlign: "right", padding: "4px 6px" }}>{c.min_count}</td>
+                        <td style={{ textAlign: "right", padding: "4px 6px" }}>{c.max_count ?? "—"}</td>
+                        <td style={{ textAlign: "right", padding: "4px 6px" }}>{c.supply_groups}</td>
+                        <td style={{ textAlign: "right", padding: "4px 6px", fontWeight: 600 }}>{c.selected_count}</td>
+                        <td style={{ textAlign: "right", padding: "4px 6px" }}>
+                          {c.shortfall > 0 ? (
+                            <span
+                              className="badge warn"
+                              style={{ fontSize: 10.5 }}
+                              title={
+                                constrainedShortfall
+                                  ? "Enough images exist for this value alone, but cross-axis caps or solver limits prevented meeting the quota."
+                                  : undefined
+                              }
+                            >
+                              Short {c.shortfall}{constrainedShortfall ? " *" : ""}
+                            </span>
+                          ) : (
+                            <span className="badge good" style={{ fontSize: 10.5 }}>Met</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {result.constraints.some((c) => c.shortfall > 0 && c.supply_groups >= c.min_count) && (
+                <div style={{ fontSize: 11.5, color: "var(--fg-dim)" }} data-testid="quota-constrained-shortfall-note">
+                  * Enough images exist for this value alone, but cross-axis caps or solver limits prevented meeting the quota.
+                </div>
+              )}
+            </>
           )}
 
           {result.set_id && (
@@ -439,7 +483,10 @@ export default function QuotaSolverModal({ datasetId, axes, totalImages, onClose
           type="button"
           className="btn sm primary"
           disabled={solve.isPending}
-          onClick={() => solve.mutate()}
+          onClick={() => {
+            solveSeqRef.current += 1;
+            solve.mutate(solveSeqRef.current);
+          }}
           data-testid="quota-solve-btn"
         >
           {solve.isPending ? "Solving…" : "Solve quota"}

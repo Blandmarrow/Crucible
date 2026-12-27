@@ -30,6 +30,7 @@ Available from: clicking any thumbnail in the **Gallery**.
 - **Editing toolbar** — Crop, upscale, apply LUT color grades, detect/segment objects, click **Remove Watermark** ([watermark removal](editing.md#watermark-removal)), or click **Ask the analyst** to attach this image and open Analyst chat beside it ([Showing the analyst images](analyst-chat.md#showing-the-analyst-images)).
 - **Quality scores & `Scores stale` chip** — Displays technical, aesthetic, watermark, NSFW, and style scores. When pixels change in place after scoring, a **`Scores stale`** chip flags outdated scores ([Stale scores](reading-scores.md#stale-scores)).
 - **Labels panel** — View, add, or remove dataset labels on this image ([Labels](labels.md)).
+- **Attributes panel** — Appears beside **Labels** whenever the dataset defines at least one [attribute axis](analyst.md#dataset-attributes-and-quota-solver) (hidden when zero axes exist). Click values to toggle single- or multi-choice assignments, click **×** to clear an axis, and spot `AI` (model-tagged) or `stale` (pixels or axis rubric changed since tagging) badges at a glance.
 - **Source & License panel** — Shows the image's effective source, URL, license badge, and attribution, marking fields inherited from the dataset vs. set on the image, with an edit button to override any field ([details](provenance.md)).
 
 ## Generation metadata

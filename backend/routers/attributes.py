@@ -19,6 +19,8 @@ from backend.schemas.attributes import (
     AttributeSummaryOut,
     AttributeTagEstimateOut,
     AttributeTagEstimateRequest,
+    AttributeTagResumeEstimateOut,
+    AttributeTagResumeEstimateRequest,
     AttributeTagResumeRequest,
     AttributeTagRunOut,
     AttributeTagStartOut,
@@ -290,6 +292,26 @@ async def get_tag_run(
     return AttributeTagRunOut.model_validate(await attribute_tagger.run_out(db, run))
 
 
+@router.post("/tag-runs/{run_id}/resume-estimate", response_model=AttributeTagResumeEstimateOut)
+async def estimate_resume_tag_run(
+    dataset_id: str,
+    run_id: str,
+    body: AttributeTagResumeEstimateRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_dataset(db, dataset_id)
+    run = await attribute_tagger.get_run(db, dataset_id, run_id)
+    req = body or AttributeTagResumeEstimateRequest()
+    res = await attribute_tagger.estimate_resume_run(
+        db,
+        run,
+        max_tokens_budget=req.max_tokens_budget,
+        clear_tokens_budget=req.clear_tokens_budget,
+        batch_mode=req.batch_mode,
+    )
+    return AttributeTagResumeEstimateOut.model_validate(res)
+
+
 @router.post("/tag-runs/{run_id}/resume", response_model=AttributeTagStartOut)
 async def resume_tag_run(
     dataset_id: str,
@@ -305,6 +327,7 @@ async def resume_tag_run(
         db,
         run,
         max_tokens_budget=req.max_tokens_budget,
+        clear_tokens_budget=req.clear_tokens_budget,
         batch_mode=req.batch_mode,
         include_uncertain=req.include_uncertain,
         label=req.label,
@@ -370,6 +393,8 @@ def _quota_out(dataset_id: str, res: quota_solver.QuotaSolveResult) -> QuotaSolv
         dedupe_groups_collapsed=res.dedupe_groups_collapsed,
         missing_vector_count=res.missing_vector_count,
         missing_score_count=res.missing_score_count,
+        stale_candidate_count=getattr(res, "stale_candidate_count", 0),
+        stale_selected_count=getattr(res, "stale_selected_count", 0),
         mixed_aesthetic_models=list(res.mixed_aesthetic_models),
         constraints=[
             QuotaConstraintReportOut(
@@ -404,7 +429,7 @@ async def solve_quota_route(
             target_total=body.target_total,
             constraints=[c.model_dump(exclude_none=True) for c in body.constraints],
             balance_axes=body.balance_axes,
-            scope_spec=body.scope_spec,
+            scope_spec=body.scope_spec.model_dump(exclude_none=True) if body.scope_spec is not None else None,
             exclude_rejects=body.exclude_rejects,
             dedupe_similarity=body.dedupe_similarity,
             dedupe_across_videos=body.dedupe_across_videos,

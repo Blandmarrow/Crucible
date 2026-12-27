@@ -1,9 +1,9 @@
 # The analyst's tools and their privacy filter
 
 **Status: living.** M12 phase 3c: the read-only tools a model that passed the tool-call
-probe can call, how a tool's result is built, and the filter it goes through. Per-tool behavior, `ToolFilter`, and `analyst_breakdown.py`'s eleven views live in
-[tool-catalog.md](tool-catalog.md) (split from this file on 2026-12-22); the three fixed-set
-tools (`search_visual`, `find_near_duplicates`, and `make_set`) live in
+probe can call, how a tool's result is built, and the filter it goes through. Per-tool behavior, `ToolFilter`, and `analyst_breakdown.py`'s twelve views live in
+[tool-catalog.md](tool-catalog.md) (split from this file on 2026-12-22); the four fixed-set
+tools (`search_visual`, `find_near_duplicates`, `make_set`, and `solve_quota`) live in
 [tool-sets.md](tool-sets.md). The probe and the
 stream's tool calls are [tools.md](tools.md); the context and its filter, which this one
 mirrors, are [chat.md](chat.md) § `build_context`: the one choke point. The loop that
@@ -18,7 +18,7 @@ offers the tools and calls them is [tool-loop.md](tool-loop.md).
 - `backend/services/analyst_tools.py`: the registry `TOOLS`, `offered`, `tool_specs`, and
   `run_tool`. Per-tool handlers, `ToolFilter`, and `backend/services/analyst_breakdown.py`
   are documented in [tool-catalog.md](tool-catalog.md); `search_visual`,
-  `find_near_duplicates`, and `make_set` are documented in [tool-sets.md](tool-sets.md).
+  `find_near_duplicates`, `make_set`, and `solve_quota` are documented in [tool-sets.md](tool-sets.md).
 - `backend/services/analyst_guides.py`: closed `GUIDES` registry, `offered_guides`,
   `guide_index_prompt`, and `action_to_guide_topic` powering `get_guide`.
 
@@ -71,11 +71,13 @@ captions once captions are turned off ([chat-history.md](chat-history.md) § His
 ## The registry
 
 Tool schemas travel with every request that offers tools, so holding the tool count down
-matters: with every category on, all 15 tool schemas come to 17,698 characters as compact
-JSON (18,856 with default spacing; ~4,700 tokens) when the model has vision, or 14 tools
-and 16,166 characters (17,223 with default spacing) without vision, with the nested
-`ToolFilter` schema sent once (on `count_images`, after Decision 25 Step 8 dropped
-`sample_captions`'s inline `filter` and the 2026-12-26 prompt diet tightened descriptions).
+matters: with every category on, datasets without attribute axes offer 15 tools (18,142
+characters as compact JSON; 19,350 with default spacing) with vision or 14 tools (16,610
+compact; 17,717 default) without vision; datasets with at least one attribute axis add
+`solve_quota` for 16 tools (20,472 compact; 21,856 default) with vision or 15 tools (18,940
+compact; 20,223 default) without vision. The nested `ToolFilter` schema is sent once (on
+`count_images`, after Decision 25 Step 8 dropped `sample_captions`'s inline `filter` and
+the 2026-12-26 prompt diet tightened descriptions).
 
 Each `Tool` in `TOOLS` has:
 
@@ -88,10 +90,11 @@ Each `Tool` in `TOOLS` has:
   `test_each_schema_names_its_models_fields` checks the schema and the model agree, and
   that the filter's `score_field` and `quality_flag` enums are the values
   `backend/services/image_filters.py` accepts (`_ALLOWED_SCORE_FIELDS`, `ALLOWED_FLAG_KEYS`).
-- **`needs`**, the categories it reads. `offered(privacy, vision)` keeps a tool only while
+- **`needs`**, the categories it reads. `offered(privacy, vision, has_attributes=...)` keeps a tool only while
   all of them are on, and `tool_specs` is what a request offers. That is the first layer;
   the filter is the second. A tool marked **`vision`** (`view_images`) also needs `vision`,
-  every image gate open (`analyst_images.image_gate`).
+  every image gate open (`analyst_images.image_gate`); a tool marked **`requires_attributes`**
+  (`solve_quota`) also needs `has_attributes=True` so datasets without axes pay zero schema overhead.
 - **A handler**, `(db, dataset, args, ctx) -> Outcome(items, error)`. `ctx` is a `ToolCtx`:
   the chat's privacy, which is for what a tool may *query* by, since its output goes
   through the filter whatever the handler does; the chat's id, whose numbering a tool gives
@@ -135,8 +138,8 @@ call's row ([refs.md](refs.md) § Written by tools, committed by the loop).
 | `get_guide` | `topic` (dynamic enum of currently offered topics from `analyst_guides.GUIDES`, e.g. `recaption`, `content_groups`, `attributes`) | numbers (plus per-guide `needs`, e.g. `identity` for `content_groups` and `attributes`; omitted when no guide is offered) | `analyst_guides.GUIDES`: Crucible's own static syntax/workflow rules (kept last in `TOOLS` so `list_snapshots` stays tool #0 for e2e `[[fake:tool]]`); every guide fits inside `TOOL_RESULT_MIN_CHARS` (1,500) with zero truncation; `analyst_actions.prompt_section` forwards `privacy` to `guide_index_prompt`, which splits action vs. workflow wording | `- Guide: <topic>` header (read by `format_tool_digest`, never raw arguments) plus Crucible's own block syntax or workflow rules (`numbers`, `own=True`) |
 
 Per-tool notes, filter rules, and breakdown view details are in
-[tool-catalog.md](tool-catalog.md); the three fixed-set tools (`make_set`,
-`search_visual`, `find_near_duplicates`) are in [tool-sets.md](tool-sets.md).
+[tool-catalog.md](tool-catalog.md); the four fixed-set tools (`make_set`,
+`search_visual`, `find_near_duplicates`, `solve_quota`) are in [tool-sets.md](tool-sets.md).
 
 ## Adding a tool
 
@@ -154,17 +157,18 @@ Per-tool notes, filter rules, and breakdown view details are in
 [tool-catalog.md](tool-catalog.md) § Tests; fixed-set tool tests are in
 [tool-sets.md](tool-sets.md) § Tests):
 
-- **The sentinel matrix:** a dataset with 16 sentinels across every privacy category
+- **The sentinel matrix:** a dataset with 17 sentinels across every privacy category
   (snapshot name and description, branch name, active and paused custom content-group names
-  and phrases/excludes, gallery look-for phrase/exclude, dismissal reason, captions, tags,
-  file names, subfolder, source names and custom license, label, detection class, and
-  generation prompts), and 60 tool calls (including `get_guide` for both topics, `scores`, `content_group` filters,
-  `breakdown(by="content")`, `breakdown(by="look_for")` with yes/no answers, filtered
-  `breakdown` calls with `filter_number`, example-only
-  `search_visual`, `find_near_duplicates` both within-video and `across_videos=True`,
-  `make_set` combinations and `per` gates, `list_images` plain/filtered/sorted, and sorted
-  `view_images` including `sort_by="filename"` and `sort_by="video_order"`)
-  under all 256 combinations of toggles. A tool needing an off category is not offered and refuses to run. One that
+  and phrases/excludes, gallery look-for phrase/exclude, dataset attribute axis and value
+  names, dismissal reason, captions, tags, file names, subfolder, source names and custom
+  license, label, detection class, and generation prompts), and 65 tool calls (including
+  `get_guide` for all topics, `scores`, `content_group` and `attributes` filters,
+  `breakdown(by="content")`, `breakdown(by="look_for")` with yes/no answers,
+  `breakdown(by="attributes")`, filtered `breakdown` calls with `filter_number`,
+  example-only `search_visual`, `find_near_duplicates` both within-video and
+  `across_videos=True`, `make_set` combinations and `per` gates, `solve_quota`,
+  `list_images` plain/filtered/sorted, and sorted `view_images` including
+  `sort_by="filename"` and `sort_by="video_order"`) under all 256 combinations of toggles. A tool needing an off category is not offered and refuses to run. One that
   runs sends no disabled category's sentinel, no absolute path, and none of the source URL,
   attribution, or raw metadata sentinels, and its `categories` are all on. With everything
   on, every sentinel arrives somewhere.

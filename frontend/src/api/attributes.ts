@@ -130,6 +130,18 @@ export interface AttributeTagEstimateOut {
   exceeds_run_budget: boolean;
 }
 
+export interface AttributeTagResumeEstimateOut extends AttributeTagEstimateOut {
+  run_id: string;
+  tokens_used: number;
+  current_max_tokens_budget?: number | null;
+  effective_max_tokens_budget?: number | null;
+  cap_already_reached: boolean;
+  provider_name: string;
+  provider_warning?: string | null;
+  is_remote: boolean;
+  promoting_to_full: boolean;
+}
+
 export interface AttributeTagRun {
   id: string;
   dataset_id: string;
@@ -251,6 +263,8 @@ export interface QuotaSolveOut {
   dedupe_groups_collapsed: number;
   missing_vector_count: number;
   missing_score_count: number;
+  stale_candidate_count: number;
+  stale_selected_count: number;
   mixed_aesthetic_models: string[];
   constraints: QuotaConstraintReport[];
   balance_summary: Record<string, Record<string, number>>;
@@ -353,10 +367,32 @@ export const attributesApi = {
       )
       .then((r) => r.data),
 
+  estimateResumeTagRun: (
+    datasetId: string,
+    runId: string,
+    body?: {
+      max_tokens_budget?: number | null;
+      clear_tokens_budget?: boolean;
+      batch_mode?: BatchMode | null;
+    },
+  ) =>
+    client
+      .post<AttributeTagResumeEstimateOut>(
+        `/datasets/${datasetId}/attributes/tag-runs/${runId}/resume-estimate`,
+        body ?? {},
+      )
+      .then((r) => r.data),
+
   resumeTagRun: (
     datasetId: string,
     runId: string,
-    body?: { max_tokens_budget?: number | null; batch_mode?: BatchMode | null; include_uncertain?: boolean | null; label?: string | null },
+    body?: {
+      max_tokens_budget?: number | null;
+      clear_tokens_budget?: boolean;
+      batch_mode?: BatchMode | null;
+      include_uncertain?: boolean | null;
+      label?: string | null;
+    },
   ) =>
     client
       .post<{ run_id?: string | null; job_id?: string | null; total: number; message?: string | null }>(

@@ -670,11 +670,13 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
       icon: <SlidersHorizontal size={14} />,
       disabled: datasetAxes.length === 0 || idsByDataset.length > 1 || ownIds.length === 0,
       title:
-        datasetAxes.length === 0
-          ? "No attribute axes defined on this dataset yet (create them in Health → Attributes)"
-          : idsByDataset.length > 1
-            ? "Attributes are dataset-scoped — select images from one dataset"
-            : "Set or update dataset attributes across the selection",
+        idsByDataset.length > 1
+          ? "Attributes are dataset-scoped — select images from one dataset"
+          : ownIds.length === 0
+            ? "These images are in another dataset: edit their attributes from that dataset's gallery"
+            : datasetAxes.length === 0
+              ? "No attribute axes defined on this dataset yet (create them in Health → Attributes)"
+              : "Set or update dataset attributes across the selection",
       onClick: () => setShowAttributes(true),
     },
     "move-to": { icon: <FolderInput size={14} />, onClick: () => { setShowMoveSubfolder(true); setMoveSubfolderTarget(""); } },

@@ -1,10 +1,9 @@
 import { useState, useEffect, useMemo, useRef } from "react";
-import { useSearchParams } from "react-router";
 import { useLabels } from "../hooks/useLabels";
-import { usePaneDatasetId } from "../hooks/usePaneDatasetId";
-import { usePaneContext } from "../contexts/PaneContext";
+import { usePaneDatasetId, usePaneExportSet } from "../hooks/usePaneDatasetId";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import toast from "react-hot-toast";
+import { apiErrorDetail } from "../utils/apiError";
 import { exportApi } from "../api/export";
 import type { ExportPreviewFilters } from "../api/export";
 import { chatsApi, imageSetKey } from "../api/chats";
@@ -106,38 +105,14 @@ function SubfolderTickRow({ node, selected, onToggle }: {
 
 export default function ExportPage() {
   const datasetId = usePaneDatasetId();
-  const paneCtx = usePaneContext();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const { setId: incomingSetId, setPart: incomingSetPart, consume: consumeExportSet } = usePaneExportSet();
 
-  const initialUrlSet = searchParams.get("image_set");
-  const initialUrlPart = searchParams.get("image_set_part");
-  const validPart = (p: string | null | undefined): "keep" | "extra" | "runner_up" | null =>
-    p === "keep" || p === "extra" || p === "runner_up" ? p : null;
-
-  const [exportSetId, setExportSetId] = useState<string | null>(
-    () => paneCtx?.view.exportSetId ?? initialUrlSet ?? null,
-  );
+  const [exportSetId, setExportSetId] = useState<string | null>(() => incomingSetId ?? null);
   const [exportSetPart, setExportSetPart] = useState<"keep" | "extra" | "runner_up" | null>(
-    () => validPart(paneCtx?.view.exportSetPart ?? initialUrlPart),
+    () => incomingSetPart ?? null,
   );
   const [attrClauses, setAttrClauses] = useState<AttrFilterClause[]>([]);
   const [attrStale, setAttrStale] = useState<boolean | null>(null);
-
-  // Pick up incoming Export-this-Set transitions in pane mode or routed URL changes.
-  useEffect(() => {
-    const incomingId = paneCtx?.view.exportSetId ?? searchParams.get("image_set");
-    const incomingPart = validPart(paneCtx?.view.exportSetPart ?? searchParams.get("image_set_part"));
-    if (incomingId && incomingId !== exportSetId) {
-      setExportSetId(incomingId);
-      setExportSetPart(incomingPart);
-    }
-    if (searchParams.has("image_set") || searchParams.has("image_set_part")) {
-      const next = new URLSearchParams(searchParams);
-      next.delete("image_set");
-      next.delete("image_set_part");
-      setSearchParams(next, { replace: true });
-    }
-  }, [paneCtx?.view.exportSetId, paneCtx?.view.exportSetPart, searchParams, exportSetId, setSearchParams]);
 
   // Remembered "workflow" config — global, shared across all datasets.
   const [workflow] = useState(() => loadPersisted(EXPORT_WORKFLOW_KEY, EXPORT_WORKFLOW_DEFAULTS));
@@ -388,6 +363,19 @@ export default function ExportPage() {
     setExportSetPart(null);
   }, [datasetId]);
 
+  // Apply an incoming one-shot Export-this-Set target once and consume it from the
+  // pane view or URL so "Clear set" stays cleared and reloads do not restore it.
+  // Ordered after the datasetId-change reset above so switching datasets with a new
+  // target keeps the incoming set.
+  useEffect(() => {
+    if (incomingSetId === undefined && incomingSetPart === undefined) return;
+    if (incomingSetId !== undefined) {
+      setExportSetId(incomingSetId);
+      setExportSetPart(incomingSetPart ?? null);
+    }
+    consumeExportSet();
+  }, [incomingSetId, incomingSetPart, consumeExportSet]);
+
   const { data: preview } = useQuery({
     queryKey: ["export-preview", datasetId, debouncedFilters],
     queryFn: () => exportApi.preview(datasetId!, debouncedFilters),
@@ -414,7 +402,7 @@ export default function ExportPage() {
     exclude_unlicensed: excludeUnlicensed,
     exclude_no_derivatives: excludeNoDerivatives,
     ...labelParams(labelFilter, labelMatch, labelMissing),
-    ...(attrClauses.length > 0 && { attr_filter: JSON.stringify(attrClauses) }),
+    ...(attrClauses.length > 0 && { attr_filter: attrClauses }),
     ...(attrStale !== null && { attr_stale: attrStale }),
     ...(exportSetId && { image_set: exportSetId }),
     ...(exportSetId && exportSetPart && { image_set_part: exportSetPart }),
@@ -434,7 +422,7 @@ export default function ExportPage() {
       setActiveJobId(data.job_id);
       toast.success("Export started");
     },
-    onError: () => toast.error("Export failed"),
+    onError: (err) => toast.error(apiErrorDetail(err, "Export failed")),
   });
 
   const treePreview = () => {

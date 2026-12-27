@@ -14,6 +14,10 @@ interface Props {
   onClose: () => void;
 }
 
+interface ValueRow extends AttributeValueDef {
+  keyTouched: boolean;
+}
+
 function slugifyKey(raw: string): string {
   return raw
     .trim()
@@ -32,12 +36,12 @@ export default function AxisEditorModal({ datasetId, axis, onClose }: Props) {
   const [keyTouched, setKeyTouched] = useState(isEdit);
   const [kind, setKind] = useState<"single" | "multi">(axis?.kind ?? "single");
   const [rubric, setRubric] = useState(axis?.rubric ?? "");
-  const [values, setValues] = useState<AttributeValueDef[]>(
+  const [values, setValues] = useState<ValueRow[]>(
     axis?.allowed_values.length
-      ? axis.allowed_values.map((v) => ({ ...v }))
+      ? axis.allowed_values.map((v) => ({ ...v, keyTouched: true }))
       : [
-          { key: "", label: "", desc: "" },
-          { key: "", label: "", desc: "" },
+          { key: "", label: "", desc: "", keyTouched: false },
+          { key: "", label: "", desc: "", keyTouched: false },
         ],
   );
   const [pruneNeededMsg, setPruneNeededMsg] = useState<string | null>(null);
@@ -87,7 +91,7 @@ export default function AxisEditorModal({ datasetId, axis, onClose }: Props) {
     onError: (err: unknown) => {
       const status = (err as { response?: { status?: number } })?.response?.status;
       const detail = apiErrorDetail(err, "Could not save attribute axis");
-      if (isEdit && status === 409) {
+      if (isEdit && status === 409 && detail.includes("prune_removed")) {
         setPruneNeededMsg(detail);
         return;
       }
@@ -99,8 +103,11 @@ export default function AxisEditorModal({ datasetId, axis, onClose }: Props) {
     setValues((prev) =>
       prev.map((row, i) => {
         if (i !== idx) return row;
-        const next = { ...row, ...patch };
-        if (patch.label !== undefined && !row.key && !isEdit) {
+        const next: ValueRow = { ...row, ...patch };
+        if (patch.key !== undefined) {
+          next.keyTouched = true;
+        }
+        if (patch.label !== undefined && !next.keyTouched) {
           next.key = slugifyKey(patch.label);
         }
         return next;
@@ -179,7 +186,7 @@ export default function AxisEditorModal({ datasetId, axis, onClose }: Props) {
           <button
             type="button"
             className="btn sm"
-            onClick={() => setValues((prev) => [...prev, { key: "", label: "", desc: "" }])}
+            onClick={() => setValues((prev) => [...prev, { key: "", label: "", desc: "", keyTouched: false }])}
             data-testid="axis-add-value"
           >
             <Plus size={12} /> Add value

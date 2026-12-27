@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { Sparkles } from "lucide-react";
@@ -41,6 +41,7 @@ export default function BatchTaggerModal({ datasetId, axes, onClose, onStarted }
   const [maxBudget, setMaxBudget] = useState("");
   const [estimate, setEstimate] = useState<AttributeTagEstimateOut | null>(null);
   const [estError, setEstError] = useState<string | null>(null);
+  const estSeqRef = useRef(0);
 
   // Auto-select first eligible provider & vision-checked model when loaded.
   useEffect(() => {
@@ -56,12 +57,17 @@ export default function BatchTaggerModal({ datasetId, axes, onClose, onStarted }
   const eligibleModels = (activeProvider?.models ?? []).filter((m) => m.ok);
   const activeModelObj = eligibleModels.find((m) => m.model === model);
 
-  const parsedBudget = maxBudget.trim() ? Number(maxBudget.trim()) : null;
-  const validBudget = parsedBudget !== null && Number.isFinite(parsedBudget) && parsedBudget > 0 ? Math.floor(parsedBudget) : null;
+  const trimmedBudget = maxBudget.trim();
+  const parsedBudget = trimmedBudget !== "" ? Number(trimmedBudget) : null;
+  const validBudget =
+    parsedBudget !== null && Number.isInteger(parsedBudget) && parsedBudget > 0
+      ? parsedBudget
+      : null;
+  const invalidBudget = trimmedBudget !== "" && validBudget === null;
 
   const estMutation = useMutation({
-    mutationFn: () =>
-      attributesApi.estimateTagRun(datasetId, {
+    mutationFn: async (seq: number) => {
+      const data = await attributesApi.estimateTagRun(datasetId, {
         provider_id: providerId,
         model,
         axis_ids: selectedAxes,
@@ -72,12 +78,16 @@ export default function BatchTaggerModal({ datasetId, axes, onClose, onStarted }
         overwrite_fresh: overwriteFresh,
         include_uncertain: includeUncertain,
         max_tokens_budget: validBudget,
-      }),
-    onSuccess: (data) => {
+      });
+      return { seq, data };
+    },
+    onSuccess: ({ seq, data }) => {
+      if (seq !== estSeqRef.current) return;
       setEstimate(data);
       setEstError(null);
     },
-    onError: (err) => {
+    onError: (err, seq) => {
+      if (seq !== estSeqRef.current) return;
       setEstimate(null);
       setEstError(apiErrorDetail(err, "Could not estimate tag run"));
     },
@@ -85,16 +95,19 @@ export default function BatchTaggerModal({ datasetId, axes, onClose, onStarted }
 
   // Refresh estimate whenever inputs settle.
   useEffect(() => {
-    if (!providerId || !model || selectedAxes.length === 0) {
-      setEstimate(null);
+    estSeqRef.current += 1;
+    const seq = estSeqRef.current;
+    setEstimate(null);
+    setEstError(null);
+    if (!providerId || !model || selectedAxes.length === 0 || invalidBudget) {
       return;
     }
     const t = setTimeout(() => {
-      estMutation.mutate();
+      estMutation.mutate(seq);
     }, 200);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [providerId, model, selectedAxes, mode, batchMode, calibrationSize, overwriteManual, overwriteFresh, includeUncertain, validBudget]);
+  }, [providerId, model, selectedAxes, mode, batchMode, calibrationSize, overwriteManual, overwriteFresh, includeUncertain, validBudget, invalidBudget]);
 
   const startMutation = useMutation({
     mutationFn: () =>
@@ -170,7 +183,7 @@ export default function BatchTaggerModal({ datasetId, axes, onClose, onStarted }
               >
                 {providers.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.name} ({p.is_billed ? "billed" : "local"})
+                    {p.name} ({p.is_billed ? "billed" : p.is_remote ? "remote" : "local"})
                   </option>
                 ))}
               </select>
@@ -196,6 +209,12 @@ export default function BatchTaggerModal({ datasetId, axes, onClose, onStarted }
               </select>
             </label>
           </div>
+
+          {activeProvider?.warning && (
+            <p style={{ margin: 0, fontSize: 12, color: "var(--warn)" }} data-testid="tagger-provider-warning">
+              {activeProvider.warning}
+            </p>
+          )}
 
           {activeModelObj?.vision_regime && (
             <div style={{ fontSize: 11.5, color: "var(--fg-dim)", display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -311,13 +330,24 @@ export default function BatchTaggerModal({ datasetId, axes, onClose, onStarted }
               value={maxBudget}
               onChange={(e) => setMaxBudget(e.target.value)}
               style={{ marginTop: 4, maxWidth: 240 }}
+              data-testid="tagger-budget-input"
             />
           </label>
+          {invalidBudget && (
+            <div style={{ fontSize: 11.5, color: "var(--bad)" }} data-testid="tagger-budget-error">
+              Enter a positive token count, or leave blank.
+            </div>
+          )}
 
           {/* Pre-run estimator summary */}
           {estError && (
             <div className="card" style={{ padding: 10, borderColor: "var(--bad)", color: "var(--bad)", fontSize: 12 }}>
               {estError}
+            </div>
+          )}
+          {!estError && !invalidBudget && !estimate && providerId && model && selectedAxes.length > 0 && (
+            <div style={{ fontSize: 12, color: "var(--fg-mute)" }}>
+              Estimating calls and token usage…
             </div>
           )}
           {estimate && (
@@ -364,7 +394,17 @@ export default function BatchTaggerModal({ datasetId, axes, onClose, onStarted }
         <button
           type="button"
           className="btn sm primary"
-          disabled={startMutation.isPending || !providerId || !model || selectedAxes.length === 0 || eligibleModels.length === 0}
+          disabled={
+            startMutation.isPending ||
+            estMutation.isPending ||
+            !estimate ||
+            Boolean(estError) ||
+            invalidBudget ||
+            !providerId ||
+            !model ||
+            selectedAxes.length === 0 ||
+            eligibleModels.length === 0
+          }
           onClick={() => startMutation.mutate()}
           data-testid="tagger-start-btn"
         >

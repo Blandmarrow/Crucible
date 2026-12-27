@@ -64,7 +64,7 @@ import {
   type FilterKey, type QualityFilter, type ScoreFilter,
 } from "../constants/galleryOptions";
 import { MEDIA_ACCEPT, isMediaDragItem, isMediaFile } from "../constants/mediaTypes";
-import { imagesCountKey, invalidateDatasetContentScope } from "../constants/queryKeys";
+import { imagesCountKey, invalidateAttributeScope, invalidateDatasetContentScope, invalidateLabelScope } from "../constants/queryKeys";
 import {
   ContentGroupControl, FilterChip, FramesControl, LabelsControl, LicenseControl, ObjectsControl, QualityControl, ScoreAddForm, ScoreChips,
 } from "../components/gallery/FilterControls";
@@ -153,6 +153,21 @@ function sanitizeScoreFilters(value: unknown): ScoreFilter[] {
   return out;
 }
 
+/** Validate persisted attribute filter clauses through `parseAttrFilter`, mirroring
+ *  `sanitizeScoreFilters` above so malformed blobs from storage never poison requests. */
+function sanitizeAttrClauses(raw: unknown): AttrFilterClause[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  try {
+    return parseAttrFilter(JSON.stringify(raw)) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+function sanitizeAttrStale(raw: unknown): boolean | null {
+  return raw === true ? true : raw === false ? false : null;
+}
+
 /** The user's pre-link filter state, kept when a `?filter=` deep link replaces it so
  *  "Back to my filters" can restore it (Decision 25 Step 9). Excludes layout state
  *  (`expandedPaths`, `pins`), which stays live across the restore, and `previousFilters`
@@ -162,7 +177,8 @@ interface PreviousGalleryFilters {
   licenseFilter: string; labelFilter: string[]; labelMatch: "any" | "all"; labelMissing: boolean;
   search: string; detectionLabel: string; scoreFilters: ScoreFilter[]; activeSubfolder: string | undefined;
   frameVideoId: string | undefined; contentGroupId: string; contentTypical: "" | ContentTypical;
-  contentSort: ContentSort; linkFilter: FilterLink | null;
+  contentSort: ContentSort; attrClauses: AttrFilterClause[]; attrStale: boolean | null;
+  linkFilter: FilterLink | null;
 }
 
 function hasAnyFilter(s: PreviousGalleryFilters): boolean {
@@ -178,6 +194,8 @@ function hasAnyFilter(s: PreviousGalleryFilters): boolean {
     s.activeSubfolder !== undefined ||
     s.frameVideoId !== undefined ||
     s.contentGroupId !== "" ||
+    s.attrClauses.length > 0 ||
+    s.attrStale !== null ||
     s.linkFilter !== null
   );
 }
@@ -203,6 +221,8 @@ function serializePreviousFilters(p: PreviousGalleryFilters) {
     contentGroupId: p.contentGroupId,
     contentTypical: p.contentTypical,
     contentSort: p.contentSort,
+    attrClauses: p.attrClauses,
+    attrStale: p.attrStale,
     linkFilter: p.linkFilter,
   };
 }
@@ -243,11 +263,13 @@ function sanitizePreviousFilters(raw: unknown): PreviousGalleryFilters | null {
     : r.contentSort === "most" || r.contentSort === "least" || r.contentSort === "gallery"
       ? r.contentSort
       : contentTypical === "least" ? "least" : "most";
+  const attrClauses = sanitizeAttrClauses(r.attrClauses);
+  const attrStale = sanitizeAttrStale(r.attrStale);
   const linkFilter = sanitizeFilterLink(r.linkFilter, { asChip: true });
   const parsed: PreviousGalleryFilters = {
     page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch,
     labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId,
-    contentGroupId, contentTypical, contentSort, linkFilter,
+    contentGroupId, contentTypical, contentSort, attrClauses, attrStale, linkFilter,
   };
   return hasAnyFilter(parsed) ? parsed : null;
 }
@@ -256,6 +278,7 @@ const LINK_CONTROL_KEYS = new Set<keyof FilterSpec>([
   "captioned", "search", "quality_flag", "license_missing", "license_filter",
   "subfolder", "label_filter", "label_match", "label_missing", "detection_label",
   "score_filters", "source_video_id", "content_group", "content_typical",
+  "attr_filter", "attr_stale",
 ]);
 
 interface CurrentLinkCheckState {
@@ -270,6 +293,8 @@ interface CurrentLinkCheckState {
   activeSubfolder: string | undefined;
   frameVideoId: string | undefined;
   contentGroupId: string;
+  attrClauses: AttrFilterClause[];
+  attrStale: boolean | null;
   linkFilter: FilterLink | null;
 }
 
@@ -306,6 +331,16 @@ function isLinkSpecStillActive(spec: FilterSpec, s: CurrentLinkCheckState): bool
   }
   if (spec.source_video_id !== undefined && s.frameVideoId === spec.source_video_id) return true;
   if (spec.content_group !== undefined && s.contentGroupId === spec.content_group) return true;
+  if (spec.attr_filter !== undefined) {
+    const parsed = parseAttrFilter(spec.attr_filter);
+    if (parsed?.some((c) => s.attrClauses.some((ac) => {
+      if (ac.axis !== c.axis || ac.op !== c.op) return false;
+      const cv = c.values ?? [];
+      const av = ac.values ?? [];
+      return cv.length === av.length && cv.every((v) => av.includes(v));
+    }))) return true;
+  }
+  if (spec.attr_stale !== undefined && s.attrStale === spec.attr_stale) return true;
   if (s.linkFilter) {
     for (const [k, v] of Object.entries(spec)) {
       if (v === undefined || LINK_CONTROL_KEYS.has(k as keyof FilterSpec)) continue;
@@ -322,7 +357,7 @@ function loadSavedState(datasetId: string) {
     // every guard in `sanitizeScoreFilters` read as dead code. The two flat strings
     // follow the `labelFilter` precedent — declared concrete, `typeof`-guarded at the
     // read site.
-    if (raw) return JSON.parse(raw) as { page: number; sortIdx: number; captionedFilter: boolean | "all" | null; qualityFilter?: string; licenseFilter?: string; labelFilter?: string[]; labelMatch?: string; labelMissing?: boolean; search?: string; detectionLabel?: string; scoreFilters?: unknown; scrollTop: number; activeSubfolder?: string | null; frameVideoId?: string; contentGroupId?: string; contentTypical?: string; contentSort?: string; expandedPaths?: string[]; linkFilter?: unknown; activeLinkSpec?: unknown; previousFilters?: unknown; pins?: unknown; defaultPinsSeen?: unknown };
+    if (raw) return JSON.parse(raw) as { page: number; sortIdx: number; captionedFilter: boolean | "all" | null; qualityFilter?: string; licenseFilter?: string; labelFilter?: string[]; labelMatch?: string; labelMissing?: boolean; search?: string; detectionLabel?: string; scoreFilters?: unknown; scrollTop: number; activeSubfolder?: string | null; frameVideoId?: string; contentGroupId?: string; contentTypical?: string; contentSort?: string; attrClauses?: unknown; attrStale?: unknown; expandedPaths?: string[]; linkFilter?: unknown; activeLinkSpec?: unknown; previousFilters?: unknown; pins?: unknown; defaultPinsSeen?: unknown };
   } catch {}
   return null;
 }
@@ -333,7 +368,8 @@ interface GalleryViewState {
   licenseFilter: string; labelFilter: string[]; labelMatch: "any" | "all"; labelMissing: boolean;
   search: string; detectionLabel: string; scoreFilters: ScoreFilter[]; activeSubfolder: string | undefined;
   frameVideoId: string | undefined; contentGroupId: string; contentTypical: "" | ContentTypical;
-  contentSort: ContentSort; expandedPaths: Set<string>; linkFilter: FilterLink | null;
+  contentSort: ContentSort; attrClauses: AttrFilterClause[]; attrStale: boolean | null;
+  expandedPaths: Set<string>; linkFilter: FilterLink | null;
   activeLinkSpec: FilterSpec | null; previousFilters: PreviousGalleryFilters | null; pins: FilterKey[];
 }
 
@@ -345,7 +381,7 @@ function writeSavedState(datasetId: string, s: GalleryViewState, scrollTop: numb
   try {
     localStorage.setItem(
       `gallery-state-${datasetId}`,
-      JSON.stringify({ page: s.page, sortIdx: s.sortIdx, captionedFilter: s.captionedFilter ?? (getGalleryDefaultCaptionFilter() === undefined ? null : "all"), qualityFilter: s.qualityFilter, licenseFilter: s.licenseFilter, labelFilter: s.labelFilter, labelMatch: s.labelMatch, labelMissing: s.labelMissing, search: s.search, detectionLabel: s.detectionLabel, scoreFilters: s.scoreFilters, scrollTop, activeSubfolder: s.activeSubfolder ?? null, frameVideoId: s.frameVideoId ?? "", contentGroupId: s.contentGroupId, contentTypical: s.contentTypical, contentSort: s.contentSort, expandedPaths: [...s.expandedPaths], linkFilter: s.linkFilter, activeLinkSpec: s.activeLinkSpec, previousFilters: s.previousFilters ? serializePreviousFilters(s.previousFilters) : null, pins: s.pins, defaultPinsSeen: [...DEFAULT_PINS] }),
+      JSON.stringify({ page: s.page, sortIdx: s.sortIdx, captionedFilter: s.captionedFilter ?? (getGalleryDefaultCaptionFilter() === undefined ? null : "all"), qualityFilter: s.qualityFilter, licenseFilter: s.licenseFilter, labelFilter: s.labelFilter, labelMatch: s.labelMatch, labelMissing: s.labelMissing, search: s.search, detectionLabel: s.detectionLabel, scoreFilters: s.scoreFilters, scrollTop, activeSubfolder: s.activeSubfolder ?? null, frameVideoId: s.frameVideoId ?? "", contentGroupId: s.contentGroupId, contentTypical: s.contentTypical, contentSort: s.contentSort, attrClauses: s.attrClauses, attrStale: s.attrStale, expandedPaths: [...s.expandedPaths], linkFilter: s.linkFilter, activeLinkSpec: s.activeLinkSpec, previousFilters: s.previousFilters ? serializePreviousFilters(s.previousFilters) : null, pins: s.pins, defaultPinsSeen: [...DEFAULT_PINS] }),
     );
   } catch {}
 }
@@ -594,8 +630,8 @@ export default function GalleryPage() {
   const [showContentModal, setShowContentModal] = useState(false);
 
   // Dataset attributes faceted filter (M13 Phase 3): hidden when dataset has 0 axes.
-  const [attrClauses, setAttrClauses] = useState<AttrFilterClause[]>([]);
-  const [attrStale, setAttrStale] = useState<boolean | null>(null);
+  const [attrClauses, setAttrClauses] = useState<AttrFilterClause[]>(() => sanitizeAttrClauses(saved?.attrClauses));
+  const [attrStale, setAttrStale] = useState<boolean | null>(() => sanitizeAttrStale(saved?.attrStale));
   // Inline "Save as Label" prompt on an active fixed image_set chip.
   const [saveSetLabelOpen, setSaveSetLabelOpen] = useState(false);
   const [saveSetLabelName, setSaveSetLabelName] = useState("");
@@ -625,7 +661,7 @@ export default function GalleryPage() {
   const stillOnLink = activeLinkSpec !== null && isLinkSpecStillActive(activeLinkSpec, {
     captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMissing,
     search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId,
-    contentGroupId, linkFilter,
+    contentGroupId, attrClauses, attrStale, linkFilter,
   });
   if (activeLinkSpec !== null && !stillOnLink) {
     setActiveLinkSpec(null);
@@ -657,7 +693,7 @@ export default function GalleryPage() {
         const snapshot: PreviousGalleryFilters = {
           page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter,
           labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder,
-          frameVideoId, contentGroupId, contentTypical, contentSort, linkFilter,
+          frameVideoId, contentGroupId, contentTypical, contentSort, attrClauses, attrStale, linkFilter,
         };
         if (hasAnyFilter(snapshot)) setPreviousFilters(snapshot);
       }
@@ -767,8 +803,8 @@ export default function GalleryPage() {
   const effectiveSort = useContentSort ? "content_group_rank" : sortOpt.sort;
   const effectiveOrder = useContentSort ? (contentSort === "least" ? "desc" : "asc") : sortOpt.order;
   const isCustomOrder = effectiveSort === "sort_order";
-  const liveStateRef = useRef<GalleryViewState>({ page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins });
-  liveStateRef.current = { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins };
+  const liveStateRef = useRef<GalleryViewState>({ page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, attrClauses, attrStale, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins });
+  liveStateRef.current = { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, attrClauses, attrStale, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins };
   const [showRenumberConfirm, setShowRenumberConfirm] = useState(false);
   // "Look for…" (M12 batch G): on the selection here, else on the current filters.
   const [showLookFor, setShowLookFor] = useState(false);
@@ -935,10 +971,10 @@ export default function GalleryPage() {
   useEffect(() => {
     if (!datasetId) return;
     const t = setTimeout(() => {
-      writeSavedState(datasetId, { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins }, scrollRef.current?.scrollTop ?? 0);
+      writeSavedState(datasetId, { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, attrClauses, attrStale, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins }, scrollRef.current?.scrollTop ?? 0);
     }, PERSIST_DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [datasetId, page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins]);
+  }, [datasetId, page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, attrClauses, attrStale, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins]);
 
   // Save precise scroll position + current state on unmount via ref — avoids stale localStorage reads
   // and the debounce gap where a <350ms navigation would otherwise lose state changes.
@@ -1196,12 +1232,54 @@ export default function GalleryPage() {
     [datasetId, page, pageSize, effectiveSort, effectiveOrder, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, attrClauses, attrStale, linkFilter]
   );
 
-  const { data: datasetAxesData } = useQuery({
+  const { data: datasetAxesData, isSuccess: datasetAxesLoaded } = useQuery({
     queryKey: attributeKeys.axes(datasetId),
     queryFn: () => attributesApi.listAxes(datasetId!),
     enabled: !!datasetId,
   });
-  const datasetAxes = datasetAxesData?.axes ?? [];
+  const datasetAxes = useMemo(() => datasetAxesData?.axes ?? [], [datasetAxesData]);
+
+  // Bounds check mirroring `labelFilter` / `contentGroupId` above: an axis deleted or
+  // value pruned since the filter was saved would otherwise silently narrow the grid to
+  // 0 images (and with 0 axes `AttributesFilterPopover` renders nothing to explain why).
+  if (
+    datasetAxesLoaded &&
+    datasetAxesData.dataset_id === datasetId &&
+    (attrClauses.length > 0 || (attrStale !== null && datasetAxes.length === 0))
+  ) {
+    const axisByKey = new Map(datasetAxes.map((a) => [a.key, a]));
+    let clausesChanged = false;
+    const keptClauses: AttrFilterClause[] = [];
+    for (const c of attrClauses) {
+      const axis = axisByKey.get(c.axis);
+      if (!axis) {
+        clausesChanged = true;
+        continue;
+      }
+      if (c.op === "missing" || c.op === "present") {
+        keptClauses.push(c);
+        continue;
+      }
+      const validValues = new Set(axis.allowed_values.map((v) => v.key));
+      const vals = c.values ?? [];
+      const keptVals = vals.filter((v) => validValues.has(v));
+      if (keptVals.length !== vals.length) {
+        clausesChanged = true;
+      }
+      if (keptVals.length > 0) {
+        keptClauses.push(keptVals.length === vals.length ? c : { ...c, values: keptVals });
+      } else {
+        clausesChanged = true;
+      }
+    }
+    const staleChanged = attrStale !== null && datasetAxes.length === 0;
+    if (clausesChanged || staleChanged) {
+      if (clausesChanged) setAttrClauses(keptClauses);
+      if (staleChanged) setAttrStale(null);
+      setPage(1);
+      dropScrollRestore();
+    }
+  }
 
   const saveImageSetAsLabelMutation = useMutation({
     mutationFn: (vars: { setId: string; part?: "keep" | "extra" | "runner_up"; name: string }) =>
@@ -1210,9 +1288,7 @@ export default function GalleryPage() {
         part: vars.part ?? null,
       }),
     onSuccess: (res) => {
-      qc.invalidateQueries({ queryKey: ["labels"] });
-      qc.invalidateQueries({ queryKey: ["images", datasetId] });
-      qc.invalidateQueries({ queryKey: ["label-counts"] });
+      invalidateLabelScope(qc);
       toast.success(`Saved ${res.total_in_set} image${res.total_in_set !== 1 ? "s" : ""} to label "${res.label_name}"`);
       setSaveSetLabelOpen(false);
       setSaveSetLabelName("");
@@ -1831,6 +1907,8 @@ export default function GalleryPage() {
       qc.invalidateQueries({ queryKey: ["datasets"] });
       qc.invalidateQueries({ queryKey: ["dataset", datasetId] });
       qc.invalidateQueries({ queryKey: ["dataset", data.target_dataset_id] });
+      invalidateAttributeScope(qc, datasetId);
+      invalidateAttributeScope(qc, data.target_dataset_id);
       // Deliberately prunes nothing from expandedPaths, unlike the delete above: the
       // backend matches `Image.subfolder == source_subfolder` exactly, one level, and
       // never touches declared_subfolders — move `alpha` and everything under
@@ -1873,6 +1951,7 @@ export default function GalleryPage() {
       qc.invalidateQueries({ queryKey: ["subfolders", data.target_dataset_id] });
       qc.invalidateQueries({ queryKey: ["datasets"] });
       qc.invalidateQueries({ queryKey: ["dataset", data.target_dataset_id] });
+      invalidateAttributeScope(qc, data.target_dataset_id);
       toast.success(`Copied ${data.copied} image${data.copied !== 1 ? "s" : ""} to dataset`);
       if (data.attribute_conflicts?.length) {
         toast(`Attribute merge warnings: ${data.attribute_conflicts.join("; ")}`, {
@@ -1961,6 +2040,8 @@ export default function GalleryPage() {
       contentGroupId: "",
       contentTypical: "",
       contentSort: "most",
+      attrClauses: [],
+      attrStale: null,
       linkFilter: null,
       activeLinkSpec: null,
       previousFilters: null,
@@ -2000,8 +2081,8 @@ export default function GalleryPage() {
     setContentTypical(cleared.contentTypical);
     setContentSort(cleared.contentSort);
     setLinkFilter(cleared.linkFilter);
-    setAttrClauses([]);
-    setAttrStale(null);
+    setAttrClauses(cleared.attrClauses);
+    setAttrStale(cleared.attrStale);
     setActiveLinkSpec(null);
     setPreviousFilters(null);
     dropScrollRestore();
@@ -2033,6 +2114,8 @@ export default function GalleryPage() {
       contentGroupId: previousFilters.contentGroupId,
       contentTypical: previousFilters.contentTypical,
       contentSort: previousFilters.contentSort,
+      attrClauses: previousFilters.attrClauses,
+      attrStale: previousFilters.attrStale,
       linkFilter: previousFilters.linkFilter,
       activeLinkSpec: null,
       previousFilters: null,
@@ -2064,6 +2147,8 @@ export default function GalleryPage() {
     setContentGroupId(restored.contentGroupId);
     setContentTypical(restored.contentTypical);
     setContentSort(restored.contentSort);
+    setAttrClauses(restored.attrClauses);
+    setAttrStale(restored.attrStale);
     setLinkFilter(restored.linkFilter);
     setActiveLinkSpec(null);
     setPreviousFilters(null);
@@ -2121,12 +2206,27 @@ export default function GalleryPage() {
       const grp = contentGroups.find((g) => g.id === previousFilters.contentGroupId);
       parts.push(`Content: ${grp ? contentGroupName(grp) : "group"}`);
     }
+    if (previousFilters.attrClauses.length > 0) {
+      for (const c of previousFilters.attrClauses) {
+        const axis = datasetAxes.find((a) => a.key === c.axis);
+        const axisName = axis?.display_name ?? c.axis;
+        if (c.op === "missing") parts.push(`${axisName}: untagged`);
+        else if (c.op === "present") parts.push(`${axisName}: tagged`);
+        else {
+          const valNames = (c.values ?? []).map((vk) => axis?.allowed_values.find((v) => v.key === vk)?.label || vk);
+          const prefix = c.op === "not_in" ? "not " : c.op === "all" && valNames.length > 1 ? "all " : "";
+          parts.push(`${axisName}: ${prefix}${valNames.join(", ")}`);
+        }
+      }
+    }
+    if (previousFilters.attrStale === true) parts.push("Stale attributes");
+    else if (previousFilters.attrStale === false) parts.push("Fresh attributes");
     if (previousFilters.linkFilter) parts.push(previousFilters.linkFilter.label);
     if (previousFilters.page > 1) parts.push(`Page ${previousFilters.page}`);
     return parts.length
       ? `Restore previous filters: ${parts.join(" · ")}`
       : "Restore the filters you had before opening this link";
-  }, [previousFilters, labelsById, videos, contentGroups]);
+  }, [previousFilters, labelsById, videos, contentGroups, datasetAxes]);
 
   const applyScoreFilter = () => {
     if (!draftMin && !draftMax) return;

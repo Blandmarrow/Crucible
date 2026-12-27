@@ -104,6 +104,7 @@ const CAPTION_MATCH_KEYS: readonly string[] = ["no", "unchecked", "stale", "need
 const CONTROL_KEYS = new Set([
   "captioned", "search", "quality_flag", "subfolder", "label_filter", "label_match",
   "content_group", "content_typical", "score_filters", "detection_label", "source_video_id",
+  "attr_filter", "attr_stale",
 ]);
 
 const LABEL_MAX = 200;

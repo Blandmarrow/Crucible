@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { CheckCircle2, Play } from "lucide-react";
@@ -11,6 +12,7 @@ import {
 import { invalidateAttributeScope } from "../../constants/queryKeys";
 import ModalShell from "../common/ModalShell";
 import { apiErrorDetail } from "../../utils/apiError";
+import ResumeTagRunModal from "./ResumeTagRunModal";
 
 interface Props {
   datasetId: string;
@@ -29,6 +31,7 @@ function readValues(obj: Record<string, unknown> | null | undefined, axisKey: st
 /** 30-image calibration review & click-to-correct disagreement matrix modal. */
 export default function CalibrationReviewModal({ datasetId, runId, onClose }: Props) {
   const qc = useQueryClient();
+  const [showPromoteModal, setShowPromoteModal] = useState(false);
   const { data, isLoading, error } = useQuery({
     queryKey: attributeKeys.calibration(datasetId, runId),
     queryFn: () => attributesApi.getCalibration(datasetId, runId),
@@ -46,16 +49,6 @@ export default function CalibrationReviewModal({ datasetId, runId, onClose }: Pr
       invalidateAttributeScope(qc, datasetId);
     },
     onError: (err) => toast.error(apiErrorDetail(err, "Could not save correction")),
-  });
-
-  const promote = useMutation({
-    mutationFn: () => attributesApi.resumeTagRun(datasetId, runId),
-    onSuccess: (res) => {
-      qc.invalidateQueries({ queryKey: attributeKeys.tagRuns(datasetId) });
-      toast.success(res.job_id ? `Promoted to full run (${res.total} images)` : res.message || "Nothing left to tag");
-      onClose();
-    },
-    onError: (err) => toast.error(apiErrorDetail(err, "Could not promote calibration run")),
   });
 
   const handleToggleCorrection = (
@@ -86,6 +79,7 @@ export default function CalibrationReviewModal({ datasetId, runId, onClose }: Pr
   const disagree = data?.disagreement;
 
   return (
+    <>
     <ModalShell
       onClose={onClose}
       label="Calibration review"
@@ -109,8 +103,7 @@ export default function CalibrationReviewModal({ datasetId, runId, onClose }: Pr
             <button
               type="button"
               className="btn sm primary"
-              disabled={promote.isPending}
-              onClick={() => promote.mutate()}
+              onClick={() => setShowPromoteModal(true)}
               data-testid="calibration-promote-btn"
             >
               <Play size={12} /> Promote to full run
@@ -276,5 +269,15 @@ export default function CalibrationReviewModal({ datasetId, runId, onClose }: Pr
         </>
       )}
     </ModalShell>
+    {showPromoteModal && (
+      <ResumeTagRunModal
+        datasetId={datasetId}
+        runId={runId}
+        initialPromoting
+        onClose={() => setShowPromoteModal(false)}
+        onResumed={onClose}
+      />
+    )}
+    </>
   );
 }

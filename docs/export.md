@@ -14,6 +14,8 @@ Three export formats are supported, all sharing the same filtering and processin
 
 ### Filtering images
 
+- **Fixed image set** — When you arrive via **Export this Set** on an active set chip in the [Gallery](gallery.md#filtering-and-pinning) (from [Analyst Chat](analyst-chat.md#live-filters-vs-fixed-image-sets) or the [Quota solver](analyst.md#dataset-attributes-and-quota-solver)), a fixed-set banner at the top of the filter panel locks the export to that set (and part, such as keeps or runner-ups). Other filters below narrow it further; click **Clear set** to remove the lock and export from the whole dataset again.
+- **Dataset attributes** — Shown inline when the dataset defines [attribute axes](analyst.md#dataset-attributes-and-quota-solver). Filter by staleness (**Any**, **Stale only**, or **Fresh only**) and per-axis value rules; Export rejects unknown axis or value keys up front so a deleted axis can never silently ship excluded images.
 - **Minimum aesthetic score** — require images to meet or exceed a chosen aesthetic score (`Aesthetic ≥`).
 - **Has caption** — export captioned images only.
 - **Labels** — filter to images matching **Any** or **All** selected labels, or choose **Unlabeled only** to export images with no labels (shown when the dataset has labels; see [Labels](labels.md)).

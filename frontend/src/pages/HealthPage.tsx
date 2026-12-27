@@ -35,6 +35,14 @@ export default function HealthPage() {
   return <HealthBody key={datasetId} datasetId={datasetId} />;
 }
 
+function readSavedHealthTab(datasetId: string): "health" | "attributes" {
+  try {
+    return sessionStorage.getItem(`health-tab-${datasetId}`) === "attributes" ? "attributes" : "health";
+  } catch {
+    return "health";
+  }
+}
+
 function HealthBody({ datasetId }: { datasetId: string }) {
   const qc = useQueryClient();
   const { openInGallery, openFix } = useFindingActions(datasetId);
@@ -42,7 +50,15 @@ function HealthBody({ datasetId }: { datasetId: string }) {
   const [showing, setShowing] = useState<Finding | null>(null);
   const [dismissing, setDismissing] = useState<Finding | null>(null);
   const [reflagChecks, setReflagChecks] = useState<ReflagCheckKey[] | null>(null);
-  const [activeTab, setActiveTab] = useState<"health" | "attributes">("health");
+  const [activeTab, setActiveTabState] = useState<"health" | "attributes">(() => readSavedHealthTab(datasetId));
+  const setActiveTab = (tab: "health" | "attributes") => {
+    setActiveTabState(tab);
+    try {
+      sessionStorage.setItem(`health-tab-${datasetId}`, tab);
+    } catch {
+      // ignore storage errors
+    }
+  };
   const [severity, setSeverity] = useState<SeverityFilter>("all");
   // Cards the user opened or closed; the rest follow their default (`openByDefault`).
   const [toggled, setToggled] = useState<Record<string, boolean>>({});

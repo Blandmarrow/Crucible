@@ -56,8 +56,11 @@ and the Sidebar's Health entry.
 
 **`PageRenderer` does not key it; `HealthPage` keys its own body** (`HealthBody key={datasetId}`).
 The page holds drafts, open dialogs, the severity filter and which cards are open, which must
-reset on a dataset switch, but no job or persisted state, so a body-level key gives the reset
-without the route remounting.
+reset on a dataset switch, plus the **Health** | **Attributes** tab bar (`AttributesTab`,
+`docs/dev/attributes.md`), whose active tab persists per dataset in `sessionStorage` under
+`health-tab-${datasetId}` so clicking Back from a cross-tab gallery link returns to
+**Attributes**. A body-level key gives the reset and re-reads the saved tab without the route
+remounting.
 
 ## The layout
 

@@ -62,7 +62,7 @@ Open the global **Logs** page from the sidebar to view two tabs:
 - Completed jobs that dropped some items show an amber summary below the row with the count and cause (for example, naming an LLM provider and its timeout so you can adjust it in [Settings → LLM Providers](llm-providers.md)). This is read from the stored job record and persists across reloads.
 - **Retry button** — Shown on failed or canceled jobs for supported job types:
   - **Scoring jobs** — Queues `Retry: …` to score only unscored or stale images, like [Score what's missing](scoring.md#stopping-and-finishing-a-run) (queues nothing if none remain). Already-scored images keep their scores, so start a fresh run from **Score images** if you intended to overwrite existing scores with another model.
-  - **Check captions & Look for** — Picks up where the stopped run left off, retrying only unreached or failed images.
+  - **Check captions, Look for & Attribute tagging** — Picks up where the stopped run left off, retrying only unreached or failed images (retrying a stopped attribute calibration job never auto-promotes it to a full run).
   - **Unavailable cases** — No Retry button appears if the dataset was deleted, or for jobs started by an automated ComfyUI run (resume the run on **Runs** instead).
 - Filter jobs by label, type, or dataset ID with the search box, or click **Refresh** to reload.
 - Finished jobs are kept for **30 days**, and at least the 500 most recent runs are always retained regardless of age; older entries are pruned at server startup. Queued and running jobs are never removed.

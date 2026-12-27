@@ -41,8 +41,10 @@ dataset, `MAX_VALUES_PER_AXIS` (64) allowed values per axis, normalized slug key
 
 ## Routes
 
-Prefix `/api/v1/datasets/{dataset_id}/attributes` (`backend/routers/attributes.py`),
-all mutating routes gated by `ensure_not_busy(dataset_id)`:
+Prefix `/api/v1/datasets/{dataset_id}/attributes` (`backend/routers/attributes.py`);
+all axis, assignment, and tag-run mutating routes are gated by `ensure_not_busy(dataset_id)`
+(`quota-solve` and `quota-backfill` are not busy-guarded because they only read dataset state
+and write an immutable `ChatImageSet`):
 
 | Route | Purpose |
 |---|---|
@@ -204,7 +206,8 @@ multi-axis tagging over `AttributeTagRun` and `AttributeTagResult` under
 | `POST /tag-runs/estimate` | Unified pre-run estimator: `resolved_batch_mode`, `images_to_tag`, `images_already_fresh`, `per_axis_needed`, token/batch counts, daily & run budget checks |
 | `GET /tag-runs` / `GET /tag-runs/{run_id}` | List or inspect tag runs with live `running` flag and `reviewed_count` |
 | `POST /tag-runs` | Create and queue a `calibration` or `full` tag run (`ensure_not_busy`) |
-| `POST /tag-runs/{run_id}/resume` | Resume a non-running tag run (including `completed`, which retries failures and picks up new/stale images; optionally overriding `max_tokens_budget`, `batch_mode`, `include_uncertain`, or `label`, otherwise preserving the previous job's `include_uncertain` and custom `label`), or promote `calibration_ready` → `full`. Refuses with 409 if any axis in `axes_snapshot` was deleted or its `rubric_hash` changed since the run started |
+| `POST /tag-runs/{run_id}/resume-estimate` | Pre-resume/promote estimate using the same eligibility, in-flight, and axis-drift 409 checks as `resume`: remaining candidates, batches, tokens, daily & run cap checks (`cap_already_reached`), `current_max_tokens_budget`, and `provider_warning` |
+| `POST /tag-runs/{run_id}/resume` | Resume a non-running tag run (including `completed`, which retries failures and picks up new/stale images; optionally overriding `max_tokens_budget`, clearing a stored cap via `clear_tokens_budget: true` — mutually exclusive with `max_tokens_budget`, 400 if both are sent — or overriding `batch_mode`, `include_uncertain`, or `label`, otherwise preserving the previous job's `include_uncertain` and custom `label`), or promote `calibration_ready` → `full`. Refuses with 409 if any axis in `axes_snapshot` was deleted or its `rubric_hash` changed since the run started |
 | `GET /tag-runs/{run_id}/calibration` | Return calibration items and the computed per-axis disagreement matrix (single-axis confusion + multi-axis TP/FP/FN) |
 | `POST /tag-runs/{run_id}/calibration/correct` | Validate and store click-to-correct `human_corrected` values, optionally writing `source="manual"` rows onto `image_attributes`, and return the refreshed matrix |
 | `DELETE /tag-runs/{run_id}` | Delete a non-running tag run and its `AttributeTagResult` rows (409 while in-flight; never deletes curated `image_attributes`) |
@@ -260,27 +263,61 @@ Key rules:
 ## Multi-axis quota solver (`quota_solver.py`)
 
 `backend/services/quota_solver.py` solves balanced, deduplicated, visually diverse subsets
-using pure Python + NumPy (zero `scipy`, `<100 ms` on 10k images on CPU) and saves immutable
+using pure Python + NumPy (zero `scipy`; measured on CPU at ~78 ms for 200 picks and
+~321 ms for 1,000 picks over 10,000 images with 768-d CLIP vectors using contiguous BLAS
+`vec_mat @ vec_mat[idx]` and in-place `np.maximum`) and saves immutable
 `ChatImageSet(kind="quota_set")` rows:
 
 - **Nullable `chat_image_sets.chat_id` (migration `a7c9e2b4d6f8`):** chat-owned sets keep
   `chat_id` and cascade when their chat is deleted; standalone sets solved from the
-  **Health → Attributes** UI set `chat_id = NULL` and cascade on dataset delete.
-- **Reused primitives:** optional `scope_spec` via `make_set_service._eval_spec_ids`,
-  1–3 `rank_by` quality percentiles via `make_set_service._midrank_percentiles` (missing
-  scores take a `0.25` fallback rather than dropping scarce-bucket candidates), and CLIP
-  near-duplicate grouping via `near_duplicate_service.compute_near_duplicates_sync`.
-- **Joint dedupe + MRV + FPS diversity (`solve_quota_sync`):** counts constraint supply in
-  distinct `dup_group_id`s and blocks all other members of a group as soon as one image is
-  picked (`<= 1` per group). Satisfies hard `min_count` deficits in MRV (scarcest slack)
-  order, rewarding candidates that satisfy multiple active deficits and optional
-  `balance_axes` even-share targets, blended with vectorized incremental FPS diversity
-  (`np.maximum(max_sim, X @ X[i_star])`). Stores selected images as `part="keep"` and up to
-  2,000 deduplicated backups as `part="runner_up"`.
-- **Immutable child-set backfill (`backfill_quota_set`):** dropping audited images never
-  mutates the parent `ChatImageSet`; it creates a new child `ChatImageSet(kind="quota_set")`
-  carrying `parent_set_id` and cumulative `dropped_image_ids`, preserving surviving keeps and
-  refilling open deficits from remaining candidates.
+  **Health → Attributes** UI set `chat_id = NULL` and cascade on dataset delete. Its
+  `downgrade()` deletes `chat_image_set_members` and `chat_image_sets` where `chat_id IS NULL`
+  before restoring `NOT NULL`.
+- **Reused primitives & validation:** optional `scope_spec` is strictly validated through
+  `FilterSpec.model_validate` (raising `ValueError`/HTTP 400 on unknown keys or `dataset_id`)
+  and evaluated via `make_set_service._eval_spec_ids`; 1–3 `rank_by` quality percentiles use
+  `make_set_service._midrank_percentiles` (missing scores take a `0.25` fallback rather than
+  dropping scarce-bucket candidates); CLIP near-duplicate grouping reuses
+  `near_duplicate_service.compute_near_duplicates_sync` (over its `MAX_POOL_SIZE = 25_000`
+  pairwise ceiling, `_load_solver_pool` rewrites the error with quota-solver guidance:
+  disabling dedupe via `dedupe_similarity=null`/`no_dedupe=true`, setting
+  `dedupe_across_videos=false`, or narrowing the scope).
+- **Percent splits, cap-aware MRV + repair swap, soft balance, and FPS diversity (`solve_quota_sync`):**
+  - `min_percent` values on a `single`-choice axis are apportioned via largest-remainder
+    (Hamilton) rounding so exact splits never exceed `target_total` (still refusing infeasible
+    sums `> target_total` or `min_count > max_count`).
+  - Constraint supply is counted in distinct `dup_group_id`s, and picking an image blocks all
+    other members of its group (`<= 1` per group). Phase A satisfies hard `min_count` deficits
+    using cap-aware MRV (effective slack under active caps, prioritizing forced/tight buckets
+    and penalizing candidates that consume cap room needed by other unmet quotas), blended
+    with vectorized incremental FPS diversity (`sims = vec_mat @ vec_mat[idx]; np.maximum(max_sim, sims, out=max_sim)`).
+  - If hard deficits remain after Phase A, a bounded signature-based augmenting-path BFS
+    repair pass (up to 4 hops) swaps picks to resolve cross-axis cap deadlocks while
+    protecting `preselected_indices` and rebuilding availability and `max_sim`. Any remaining
+    shortfall with `supply_groups >= min_count` is reported as blocked by cross-axis caps or
+    solver limits rather than lacking single-axis supply.
+  - Phase B1 treats `balance_axes` as soft even-share targets (Hamilton integer targets per
+    axis over values not hard-capped at `max_count == 0`, clamped by hard `max_count`,
+    prioritizing tight buckets then largest deficit) filled before Phase B2 pure
+    quality/diversity fill.
+  - Phase C stores selected images as `part="keep"` and up to
+    `min(max(target_total, 200), 2_000)` deduplicated backups as `part="runner_up"`,
+    excluding candidates matching any constraint with `max_count == 0`, reusing the
+    maintained `max_sim` array directly with neutral `0.5` diversity for missing-vector
+    candidates (matching `_score_pool`).
+- **Stale-tag reporting:** `_load_solver_pool` checks `attribute_service.is_row_stale` on
+  solved axes and returns `stale_candidate_count` and `stale_selected_count` on
+  `QuotaSolveOut` / `QuotaSolveResult` (stale tags still participate so rubric edits do not
+  empty sets, while `QuotaSolverModal` and Analyst `solve_quota` warn when either count is
+  non-zero).
+- **Immutable child-set backfill (`backfill_quota_set`, API-only):** currently exposed only
+  via `POST /quota-backfill` (no UI page or Analyst tool calls it yet). Dropping audited
+  images never mutates the parent `ChatImageSet`; it creates a new child
+  `ChatImageSet(kind="quota_set")` carrying `parent_set_id` and cumulative
+  `dropped_image_ids`, excludes the entire near-duplicate group of dropped images
+  (`exclude_dup_groups_of`) so twins cannot re-enter, unconditionally preserves surviving
+  keeps (`include_image_ids` + protected `preselected_indices`) even if they were re-tagged
+  or no longer match the original scope, and refills open deficits from remaining candidates.
 - **Routes:** `POST /datasets/{id}/attributes/quota-solve`,
   `POST /datasets/{id}/attributes/quota-backfill`, and
   `POST /datasets/{id}/image-sets/{set_id}/save-as-label` (in `backend/routers/chats.py`,
@@ -295,15 +332,24 @@ using pure Python + NumPy (zero `scipy`, `<100 ms` on 10k images on CPU) and sav
   `analyst_context.build_context` and passed through `chat_runner`), and workflow guide
   `get_guide("attributes")` (`action=None`, `needs={"numbers", "identity"}`, `<= 1,500`
   chars) after fixing `analyst_guides.py`'s non-action `privacy` propagation seam.
-- **Frontend:** `HealthPage` adds a **Health** | **Attributes** tab (`AttributesTab.tsx`,
-  keeping `ContentSection` on Health) with `AxisEditorModal`, 2-axis cross-tab click-through,
-  `BatchTaggerModal`, `CalibrationReviewModal`, and `QuotaSolverModal`. `GalleryPage` adds
-  `AttributesFilterPopover` (hidden at 0 axes) and one-click **Save as Label** / **Export
-  this Set** on active `image_set` chips; `ImageDetailPage` adds `AttributesPanel` beside
-  `LabelsPanel` (hidden at 0 axes); `SelectionToolbar` adds `AttributesBulkModal` and
-  surfaces `attribute_conflicts` warnings on cross-dataset move/copy; `ExportPage` supports
-  `attr_filter`, `attr_stale`, and `image_set` pre-selection; `VisionCheck` shows the
-  two-point `vision_regime` and `recommended_batch_mode` badge.
+- **Frontend:** `HealthPage` adds a **Health** | **Attributes** tab persisted per dataset in
+  `sessionStorage` (`health-tab-${datasetId}`, keeping `ContentSection` on Health) with
+  `AttributesTab.tsx` (including delete-run confirmation), `AxisEditorModal` (per-row
+  `keyTouched` slug tracking and `prune_removed`-gated 409 panel), 2-axis cross-tab
+  click-through, `BatchTaggerModal` (showing `billed`/`remote`/`local` labels,
+  `provider.warning`, and gating Start on a current estimate), `CalibrationReviewModal`,
+  `ResumeTagRunModal` (confirmation with `resume-estimate` preview and per-run cap
+  raise/clear for both Resume and Promote to full), and `QuotaSolverModal` (clearing stale
+  results on input changes and surfacing stale-tag and cap-blocked notices). `GalleryPage`
+  adds `AttributesFilterPopover` (hidden at 0 axes; `attrClauses`/`attrStale` persisted in
+  `gallery-state-*` and integrated into **Back to my filters**), one-click **Save as Label**
+  / **Export this Set** on active `image_set` chips, and `invalidateAttributeScope` on
+  subfolder move/copy; `ImageDetailPage` adds `AttributesPanel` beside `LabelsPanel` (hidden
+  at 0 axes); `SelectionToolbar` adds `AttributesBulkModal` (disabled when 0 axes or
+  cross-dataset selection) and surfaces `attribute_conflicts` warnings on cross-dataset
+  move/copy; `ExportPage` supports `attr_filter` (JSON array on POST, string on GET preview),
+  `attr_stale`, and one-shot `image_set` pre-selection (`usePaneExportSet`); `VisionCheck`
+  shows the two-point `vision_regime` and `recommended_batch_mode` badge.
 - **PR 3 tests:** `backend/tests/test_quota_solver.py`, `backend/tests/test_analyst_tools.py`
-  (256-combination privacy sentinel matrix with `axissent`), `backend/tests/test_analyst_guides.py`,
-  and `frontend/e2e/attributes.spec.ts`.
+  (256-combination privacy sentinel matrix with 17 sentinels including `axissent` and 65 tool
+  calls), `backend/tests/test_analyst_guides.py`, and `frontend/e2e/attributes.spec.ts`.

@@ -1,4 +1,5 @@
 import client from "./client";
+import type { AttrFilterClause } from "./attributes";
 
 interface ExportFilters {
   caption_format?: string;
@@ -33,8 +34,8 @@ interface ExportFilters {
   label_match?: "any" | "all";
   /** true = only images carrying no label at all. */
   label_missing?: boolean;
-  /** JSON array of dataset attribute filter clauses (M13 Phase 3). */
-  attr_filter?: string | null;
+  /** Dataset attribute filter clauses (M13 Phase 3). */
+  attr_filter?: AttrFilterClause[] | null;
   /** Filter by attribute staleness. */
   attr_stale?: boolean | null;
   /** Export only images belonging to a fixed image set (and optional part). */

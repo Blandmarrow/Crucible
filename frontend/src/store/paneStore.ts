@@ -277,7 +277,7 @@ interface SavedLayout {
   activePaneId: string;
 }
 
-const ONE_SHOT: (keyof PaneView)[] = ["subfolder", "sourceVideoId", "filter"];
+const ONE_SHOT: (keyof PaneView)[] = ["subfolder", "sourceVideoId", "filter", "exportSetId", "exportSetPart"];
 
 function forStorage(tree: PaneTree): PaneTree {
   if (tree.type === "leaf") {

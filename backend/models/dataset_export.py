@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.database import Base
@@ -30,6 +30,9 @@ class DatasetExport(Base):
     version_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("dataset_versions.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    # None = no head snapshot; False = live dataset matches version_id;
+    # True = dataset changed since version_id was taken.
+    version_dirty: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     image_set_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("chat_image_sets.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -38,6 +41,8 @@ class DatasetExport(Base):
         String(36), ForeignKey("background_jobs.id", ondelete="SET NULL"), nullable=True, index=True
     )
     export_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    # Folder containing `.crucible-export.json` (concept folder for Kohya/AI-Toolkit;
+    # export root for Plain), matching `result["output_dir"]`.
     # Stored in DB only — never written to `.crucible-export.json`.
     output_dir: Mapped[str] = mapped_column(String(1024), nullable=False)
     image_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")

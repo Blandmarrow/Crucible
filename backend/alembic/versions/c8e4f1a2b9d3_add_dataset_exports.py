@@ -28,6 +28,7 @@ def upgrade() -> None:
         sa.Column("id", sa.String(length=36), nullable=False),
         sa.Column("dataset_id", sa.String(length=36), nullable=False),
         sa.Column("version_id", sa.String(length=36), nullable=True),
+        sa.Column("version_dirty", sa.Boolean(), nullable=True),
         sa.Column("image_set_id", sa.String(length=36), nullable=True),
         sa.Column("image_set_part", sa.String(length=16), nullable=True),
         sa.Column("job_id", sa.String(length=36), nullable=True),

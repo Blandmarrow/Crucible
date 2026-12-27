@@ -428,15 +428,16 @@ export default function ExportPage() {
   const treePreview = () => {
     const base = outputDir || "output_dir";
     const masks = exportMasks && !captionsOnly;
-    // Every format writes the provenance manifests at the top level.
+    // Licensing manifests live at the export root; `.crucible-export.json` lives
+    // inside each concept folder for Kohya / AI-Toolkit and at the root for Plain.
     const manifests = "\n  CREDITS.md\n  licenses.csv";
     switch (format) {
       case "kohya":
-        return `${base}/\n  ${nRepeats}_${conceptToken}/\n    image.png\n    image.txt${masks ? `\n  ${nRepeats}_${conceptToken}_mask/\n    image.png` : ""}${manifests}`;
+        return `${base}/\n  ${nRepeats}_${conceptToken}/\n    image.png\n    image.txt\n    .crucible-export.json${masks ? `\n  ${nRepeats}_${conceptToken}_mask/\n    image.png` : ""}${manifests}`;
       case "aitoolkit":
-        return `${base}/\n  ${conceptToken}/\n    image.jpg\n    image.txt${masks ? `\n  ${conceptToken}_mask/\n    image.png` : ""}${manifests}`;
+        return `${base}/\n  ${conceptToken}/\n    image.jpg\n    image.txt\n    .crucible-export.json${masks ? `\n  ${conceptToken}_mask/\n    image.png` : ""}${manifests}`;
       case "plain":
-        return `${base}/\n  images/\n    image.png${masks ? `\n  masks/\n    image.png` : ""}\n  captions.jsonl${manifests}`;
+        return `${base}/\n  images/\n    image.png${masks ? `\n  masks/\n    image.png` : ""}\n  captions.jsonl${manifests}\n  .crucible-export.json`;
     }
   };
 
@@ -514,13 +515,17 @@ export default function ExportPage() {
   const isDone = jobProgress?.status === "completed";
 
   // The SSE progress event carries no result_data, so read the finished job row
-  // for the manifest filenames it actually wrote.
+  // for the manifest filenames it actually wrote and any post-finalization warnings.
   const { data: finishedJob } = useQuery({
     queryKey: ["job", activeJobId],
     queryFn: () => jobsApi.get(activeJobId!),
     enabled: !!activeJobId && isDone,
   });
   const manifestFiles: string[] = (finishedJob?.result_data?.manifest_files as string[]) ?? [];
+  const provenanceWarning =
+    typeof finishedJob?.result_data?.provenance_warning === "string"
+      ? finishedJob.result_data.provenance_warning
+      : undefined;
   const showConcept = format === "kohya" || format === "aitoolkit";
 
 
@@ -1251,6 +1256,14 @@ export default function ExportPage() {
                         <br />
                         <span style={{ color: "var(--fg-mute)" }}>
                           Manifests: {manifestFiles.join(", ")}
+                        </span>
+                      </>
+                    )}
+                    {provenanceWarning && (
+                      <>
+                        <br />
+                        <span style={{ color: "var(--warn)" }}>
+                          ⚠ {provenanceWarning}
                         </span>
                       </>
                     )}

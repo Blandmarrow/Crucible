@@ -52,7 +52,7 @@ Before writing files, Crucible checks that the destination drive has enough free
 
 ## Provenance manifests
 
-Every export writes two files at the top level of the output directory in all three formats:
+Every export writes two licensing manifests at the top level of the output directory in all three formats:
 
 | File | Contents |
 |---|---|
@@ -62,6 +62,12 @@ Every export writes two files at the top level of the output directory in all th
 Both files record the **resolved** license — an image inheriting its license from the dataset shows the real value, not a blank. They are always written, even when nothing carries a license: a missing attribution file reads as "no attribution needed", which an unlicensed dataset cannot claim.
 
 An export that stops early (canceled, or failed on an unreadable image) writes `CREDITS.partial.md` and `licenses.partial.csv` for the files already on disk. Re-exporting into the same folder replaces its manifests; a manifest describing a *different* set of files is kept intact and the new one is saved beside it as `CREDITS.2.md`. When the run finishes, the Export page lists the manifest files it wrote. See [Licenses and Credits](licenses.md#export) for manifest details and [Source & License Provenance](provenance.md) for how provenance is recorded.
+
+Completed exports that include at least one image (including captions-only runs) also write a `.crucible-export.json` export-metadata sidecar so Crucible can link future training runs back to the export:
+
+- **Location** — inside the concept folder for Kohya (`{repeats}_{concept}/`) and AI Toolkit (`{concept}/`), and at the export root for Plain folder. Keeping it inside the concept folder lets multiple exports share one parent directory without overwriting each other's metadata.
+- **Contents** — internal IDs only (export, dataset, snapshot, and fixed image set if used), export kind, image count, captions-only / loss-mask flags, whether the dataset changed since its latest snapshot, and a UTC timestamp. It never writes host paths, dataset names, or scraped metadata.
+- **Interrupted overwrites and removal** — if a re-export into the same folder is canceled or fails after writing files, any existing `.crucible-export.json` is marked stale rather than replaced until a clean export finishes. You can safely delete `.crucible-export.json` if you do not need Crucible to recognize the export later.
 
 ## Loss masks (masked training loss)
 

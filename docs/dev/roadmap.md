@@ -25,7 +25,7 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
 2. **UI placement pass (after Phase 4 shapes settle):** confirm the proposed +1-sidebar-item
    layout before M14 lands.
 
-Earlier handoffs: [roadmap-archive/handoff-2026-12-26.md](roadmap-archive/handoff-2026-12-26.md).
+Earlier handoffs: [roadmap-archive/handoff-2026-12-27.md](roadmap-archive/handoff-2026-12-27.md).
 
 ## Now
 
@@ -74,10 +74,12 @@ LLM providers (Strata, LM Studio, llama.cpp, Ollama, and billed remote APIs).
     `solve_quota`, `get_guide("attributes")`), and frontend UI (`Health | Attributes` tab,
     Gallery/Detail/SelectionToolbar/Export/VisionCheck) + E2E.
 - [x] **Phase 3b — Durable export provenance (2026-12-27):** `dataset_exports` table
-  (`backend/models/dataset_export.py`, migration `c8e4f1a2b9d3`) + atomic
-  `.crucible-export.json` sidecar (IDs + counts only, zero host paths) in
-  `backend/services/export_service.py` (`export_id` returned in `result_data`) so M13
-  exports survive 30-day job pruning and auto-link when M14 ships.
+  (`backend/models/dataset_export.py`, migration `c8e4f1a2b9d3`, with `version_dirty`
+  snapshot-match tracking) + lock-resilient `.crucible-export.json` sidecar (concept
+  folder for Kohya/AI-Toolkit, root for Plain; IDs, counts, and `version_dirty` only,
+  zero host paths) in `backend/services/export_service.py` (`export_id` returned in
+  `result_data`, non-fatal `provenance_warning` on save failure) so M13 exports survive
+  30-day job pruning and auto-link when M14 ships.
 - [ ] **Phase 4 — Plan-and-Run Auto Mode:** `propose_plan` tool + Plan Card, dedicated
   `analyst_plans` tables (covered by `dataset_busy`), Tier 0 auto-run default + opt-in
   Tier 1 reversible edits (with Undo/snapshot + formal Decision), unified `LlmUsage` caps,
@@ -204,4 +206,5 @@ items here are unlikely to be built soon and may be cut. Long entries live in
   [handoff-2026-12-19.md](roadmap-archive/handoff-2026-12-19.md),
   [handoff-2026-12-20.md](roadmap-archive/handoff-2026-12-20.md),
   [handoff-2026-12-22.md](roadmap-archive/handoff-2026-12-22.md),
-  [handoff-2026-12-26.md](roadmap-archive/handoff-2026-12-26.md).
+  [handoff-2026-12-26.md](roadmap-archive/handoff-2026-12-26.md),
+  [handoff-2026-12-27.md](roadmap-archive/handoff-2026-12-27.md).

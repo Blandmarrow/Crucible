@@ -390,6 +390,21 @@ class ImageSetInfoOut(BaseModel):
     member_count: int = 0
 
 
+class SaveSetAsLabelRequest(BaseModel):
+    """Create (or reuse) a global label and attach it to every live image in an image set."""
+    name: str = Field(..., min_length=1, max_length=64)
+    part: Literal["keep", "extra", "runner_up"] | None = None
+    color: str | None = Field(default=None, max_length=16)
+
+
+class SaveSetAsLabelOut(BaseModel):
+    label_id: str
+    label_name: str
+    created: bool
+    assigned_count: int
+    total_in_set: int
+
+
 class ChatRefsOut(BaseModel):
     images: list[ImageRefOut] = Field(default_factory=list)
     filters: list[FilterRefOut] = Field(default_factory=list)

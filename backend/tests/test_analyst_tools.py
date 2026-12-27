@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 
 from backend.config import settings
 from backend.models import (
+    AttributeAxis,
     Chat,
     ChatAction,
     ChatMessage,
@@ -26,6 +27,7 @@ from backend.models import (
     Dataset,
     Detection,
     Image,
+    ImageAttribute,
     ImageLabel,
     Label,
     LookForResult,
@@ -62,7 +64,8 @@ SENTINELS = (("identsent", "identity"), ("notesent", "notes"), ("capsent", "capt
              ("filesent", "file_names"), ("subsent", "file_names"), ("provsent", "sources"),
              ("licsent", "sources"), ("labsent", "tags"), ("detsent", "tags"), ("promptsent", "prompts"),
              ("vidsent", "file_names"), ("cgidentsent", "identity"), ("cgpausedsent", "identity"),
-             ("phrasesent", "identity"), ("branchsent", "identity"), ("glfsent", "identity"))
+             ("phrasesent", "identity"), ("branchsent", "identity"), ("glfsent", "identity"),
+             ("axissent", "identity"))
 
 
 def _privacy(on: set[str]) -> dict[str, bool]:
@@ -200,6 +203,29 @@ async def _seed(env) -> tuple[str, str, str, str]:
             LookForResult(run_id=glf.id, image_id=imgs[0].id, rank=0, answer="yes"),
             LookForResult(run_id=glf.id, image_id=imgs[1].id, rank=1, answer="no"),
         ])
+        # Seed a dataset attribute axis with an identity sentinel.
+        ax = AttributeAxis(
+            dataset_id=ds["id"],
+            key="axissent_axis",
+            display_name="AXISSENT Display",
+            kind="single",
+            allowed_values=[
+                {"key": "axissent_val", "label": "AXISSENT Val", "desc": ""},
+                {"key": "other", "label": "Other", "desc": ""},
+            ],
+            rubric="AXISSENT rubric",
+            rubric_hash="0123456789abcdef",
+            sort_order=0,
+        )
+        db.add(ax)
+        await db.flush()
+        db.add(ImageAttribute(
+            image_id=imgs[0].id,
+            axis_id=ax.id,
+            value_key="axissent_val",
+            source="manual",
+            pixel_tag=imgs[0].pixel_tag,
+        ))
         await db.commit()
     report = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
     filtered = next(f["id"] for f in report["findings"] if f["filter_spec"])
@@ -284,9 +310,15 @@ def _calls(
         ("view_images", {"limit": 2, "page": 2}),
         ("view_images", {"sort_by": "filename"}),
         ("view_images", {"sort_by": "video_order"}),
-        # On-demand guides (Crucible's own static text; content_groups also needs identity).
+        # On-demand guides (Crucible's own static text; content_groups & attributes also need identity).
         ("get_guide", {"topic": "recaption"}),
         ("get_guide", {"topic": "content_groups"}),
+        ("get_guide", {"topic": "attributes"}),
+        # M13 Phase 3: dataset attributes & quota solver.
+        ("breakdown", {"by": "attributes"}),
+        ("count_images", {"filter": {"attributes": [{"axis": "axissent_axis", "op": "in", "values": ["axissent_val"]}]}}),
+        ("count_images", {"filter": {"attr_stale": False}}),
+        ("solve_quota", {"target_total": 2, "constraints": [{"axis": "axissent_axis", "value": "axissent_val", "min_count": 1}], "no_dedupe": True}),
     ]
 
 
@@ -314,12 +346,12 @@ async def _chat(env, ds_id: str) -> str:
         return chat.id
 
 
-async def _run(env, ds_id, name, args, privacy, *, vision=False, images_left=8):
+async def _run(env, ds_id, name, args, privacy, *, vision=False, images_left=8, has_attributes=False):
     chat_id = await _chat(env, ds_id)
     async with env.Session() as db:
         ds = await db.get(Dataset, ds_id)
         out = await run_tool(db, ds, name, json.dumps(args), privacy, chat_id=chat_id, vision=vision,
-                             images_left=images_left)
+                             images_left=images_left, has_attributes=has_attributes)
         await db.commit()
         return out
 
@@ -350,11 +382,9 @@ def test_each_schema_names_its_models_fields():
             "label_filter", "detection_label_exact", "license_filter", "score_filters",
             "source_video_id", "look_for_run", "look_for_answer",
             "image_set", "image_set_part",
-            # M13 Phase 3 PR 1 adds gallery/export storage & filters; PR 3 exposes the
-            # compact Analyst attribute filter syntax alongside `breakdown(by="attributes")`.
-            "attr_filter", "attr_stale",
+            "attr_filter",
         }
-        | {"labels", "detection_class", "licenses", "content_group_filter", "scores"})
+        | {"labels", "detection_class", "licenses", "content_group_filter", "scores", "attributes"})
     # The filter's allowed values are the filter service's, which validates them.
     from backend.services.image_filters import _ALLOWED_SCORE_FIELDS, _ALLOWED_SORT_FIELDS
 
@@ -383,9 +413,18 @@ def test_a_tool_is_offered_only_with_its_categories():
     assert [t.name for t in offered(_privacy({"captions"}))] == ["sample_captions"]
     assert [t.name for t in offered(_privacy({"tags"}))] == ["tag_stats"]
     assert offered(_privacy(set())) == []
-    # `view_images` needs Images and every image gate open (`vision`), besides numbers.
-    assert [s["function"]["name"] for s in tool_specs(ALL_ON)] == [n for n in TOOLS if n != "view_images"]
-    assert [s["function"]["name"] for s in tool_specs(ALL_ON, vision=True)] == list(TOOLS)
+    # `view_images` needs Images and every image gate open (`vision`), besides numbers;
+    # `solve_quota` needs numbers, identity, and `has_attributes=True`.
+    assert [s["function"]["name"] for s in tool_specs(ALL_ON)] == [
+        n for n in TOOLS if n not in ("view_images", "solve_quota")
+    ]
+    assert [s["function"]["name"] for s in tool_specs(ALL_ON, vision=True)] == [
+        n for n in TOOLS if n != "solve_quota"
+    ]
+    assert [s["function"]["name"] for s in tool_specs(ALL_ON, vision=True, has_attributes=True)] == list(TOOLS)
+    assert "solve_quota" in {t.name for t in offered(_privacy({"numbers", "identity"}), has_attributes=True)}
+    assert "solve_quota" not in {t.name for t in offered(_privacy({"numbers"}), has_attributes=True)}
+    assert "solve_quota" not in {t.name for t in offered(_privacy({"numbers", "identity"}), has_attributes=False)}
     assert "view_images" in {t.name for t in offered(_privacy({"numbers", "images"}), vision=True)}
     assert "view_images" not in {t.name for t in offered(_privacy({"numbers"}), vision=True)}
     assert "view_images" not in {t.name for t in offered(_privacy({"numbers", "images"}))}
@@ -455,8 +494,8 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
                 on = {c for c, b in zip(TOGGLES, bits) if b}
                 for name, args in calls:
                     privacy, vision = _gated(name, _privacy(on))
-                    names_offered = {t.name for t in offered(privacy, vision)}
-                    out = await _run(env, ds_id, name, args, privacy, vision=vision)
+                    names_offered = {t.name for t in offered(privacy, vision, has_attributes=True)}
+                    out = await _run(env, ds_id, name, args, privacy, vision=vision, has_attributes=True)
                     # Lowercased: upload folds file names to lower case.
                     text = out.text.lower()
                     # `search` matches captions and file names, so it is refused unless both
@@ -478,6 +517,8 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
                         assert out.error and "need sources" in text, (name, sorted(on))
                     elif "content_group" in flt and flt["content_group"] != "Other / Unmatched" and "identity" not in on:
                         assert out.error and ("identity" in text or "content group names" in text), (name, sorted(on))
+                    elif "attributes" in flt and "identity" not in on:
+                        assert out.error and "identity" in text, (name, sorted(on))
                     elif "file_name" in args and "file_names" not in on:
                         assert out.error and "file names" in text, (name, on)
                     elif args.get("sort_by") == "filename" and "file_names" not in on:
@@ -486,7 +527,7 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
                         assert out.error and "file names" in text, (name, args, sorted(on))
                     elif per == "label" and "tags" not in on:
                         assert out.error and "tags" in text, (name, args, sorted(on))
-                    elif name == "get_guide" and args.get("topic") == "content_groups" and "identity" not in on:
+                    elif name == "get_guide" and args.get("topic") in ("content_groups", "attributes") and "identity" not in on:
                         assert out.error and "not available" in text, (name, args, sorted(on))
                     else:
                         assert not out.error, (name, args, on, text)
@@ -512,7 +553,8 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
                              "filesent_new.png", "tagsent_once", "provsent_img", "provsent_source", "licsent",
                              "subsent", "labsent_label", "detsent_class", "promptsent_pos", "promptsent_neg",
                              "vidsent_clip.mp4", "vidsent_unextracted.mp4", "cgidentsent_portraits",
-                             "branchsent_exp", "glfsent_phrase", "glfsent_excl"):
+                             "branchsent_exp", "glfsent_phrase", "glfsent_excl",
+                             "axissent_axis", "axissent_val"):
                 assert sentinel in seen_all_on, sentinel
 
     run(scenario())
@@ -856,7 +898,7 @@ def test_breakdown_counts_each_view(tmp_path):
             assert await line() == (
                 "Also here: 1 subfolder, 2 labels in use, 1 image with detections, "
                 "2 videos (1 unextracted), 2 video frames, at least 2 generated images, "
-                "content groups (custom, 2 groups, 100% covered)."
+                "content groups (custom, 2 groups, 100% covered), 1 attribute axis."
             )
             async with env.Session() as db:
                 third = Label(name="third")

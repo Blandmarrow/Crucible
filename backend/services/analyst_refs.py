@@ -665,7 +665,10 @@ async def describe_filter_for_model(
         spec,
         image_sets=image_sets,
         chat_id=chat_id,
-        _redact_set_phrases=lambda row: bool(getattr(row, "chat_id", None) != chat_id and not privacy.get("identity")),
+        _redact_set_phrases=lambda row: bool(
+            not privacy.get("identity")
+            and (getattr(row, "kind", None) == "quota_set" or getattr(row, "chat_id", None) != chat_id)
+        ),
     )
 
 
@@ -724,7 +727,11 @@ async def _describe_filter_for_privacy_inner(
         if sid in seen_sets or depth >= MAX_SET_DESCRIBE_DEPTH:
             set_desc = image_set_service.describe_set_brief(set_row, part)
         else:
-            redact_phrases = bool(set_row is not None and set_row.chat_id != chat_id and not privacy.get("identity"))
+            redact_phrases = bool(
+                set_row is not None
+                and not privacy.get("identity")
+                and (set_row.kind == "quota_set" or set_row.chat_id != chat_id)
+            )
             sub_rendered: dict[str, str] = {}
             if set_row is not None:
                 next_seen = seen_sets | {sid}

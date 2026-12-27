@@ -396,8 +396,10 @@ class ChatImageSet(Base):
     __tablename__ = "chat_image_sets"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
-    chat_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("chats.id", ondelete="CASCADE"), nullable=False, index=True
+    # NULL for standalone UI-created sets (e.g. Health → Attributes quota solver);
+    # chat-owned sets cascade when their chat is deleted.
+    chat_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("chats.id", ondelete="CASCADE"), nullable=True, index=True
     )
     dataset_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False, index=True

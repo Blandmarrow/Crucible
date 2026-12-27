@@ -13,7 +13,10 @@ finding ids already follow. The tools that hand numbers out are
 - `backend/models/chat.py::ChatRef`, table `chat_refs` (migration `a3c9e5f1b7d2`),
   `ChatMessage.attached_filter` (migration `e9a3c5f1b8d2`), and `ChatImageSet` /
   `ChatImageSetMember` (`chat_image_sets` / `chat_image_set_members`, migration
-  `d8f2a6c4e1b9`, Decision 25 Step 6).
+  `d8f2a6c4e1b9`, Decision 25 Step 6; `chat_id` made nullable in migration `a7c9e2b4d6f8`
+  for standalone `kind="quota_set"` sets built on the Health → Attributes tab, which survive
+  chat deletion and cascade on dataset delete; downgrade drops `chat_id IS NULL` sets and
+  members first).
 - `backend/services/image_set_service.py`: `create_set`, `get_set`, `get_sets`,
   `get_sets_recursive`, `set_filter`, `rank_subquery`, `spec_query_privacy_categories`,
   `collect_recipe_specs`, `describe_set`, and `describe_set_brief`.
@@ -22,9 +25,11 @@ finding ids already follow. The tools that hand numbers out are
   `issued_image_numbers`, `number_of`, `describe_filter`, `describe_filter_for_db`,
   `describe_filter_for_model`, `describe_filter_for_privacy`, `attached_filter_categories`,
   `missing_filter_target`, `check_attachable_filter`, and `chat_refs`.
-- `ChatDetail.refs` on `GET /chats/{id}` and `GET /datasets/{dataset_id}/image-sets/{set_id}`
+- `ChatDetail.refs` on `GET /chats/{id}`, `GET /datasets/{dataset_id}/image-sets/{set_id}`,
+  and `POST /datasets/{dataset_id}/image-sets/{set_id}/save-as-label`
   (`backend/routers/chats.py`), read by `frontend/src/components/chat/chatRefIndex.ts` (the
-  index), `chatRefs.tsx` (the chat chips), and `GalleryPage.tsx` (the gallery set chip).
+  index), `chatRefs.tsx` (the chat chips), and `GalleryPage.tsx` (the gallery set chip,
+  **Save as Label**, and **Export this Set**).
 
 ## Per chat, not per reply
 
@@ -100,6 +105,11 @@ Where numbers come from:
   holding structured `all_of_specs` / `any_of_specs` / `none_of_specs` plus ranking and
   slicing options rendered by `image_set_service.describe_set`
   ([tool-sets.md](tool-sets.md) § Combining filters and building sets (`make_set`)).
+- `solve_quota` (M13 Phase 3) saves a fixed `ChatImageSet` (`kind="quota_set"`,
+  `part="keep"|"runner_up"`) and numbers up to two filters via `number_filter`: selected
+  keeps (`{"image_set": id, "image_set_part": "keep"}`) and, when non-empty, runner-ups
+  (`{"image_set": id, "image_set_part": "runner_up"}`)
+  ([tool-sets.md](tool-sets.md) § Quota solver (`solve_quota`)).
 - A look-for run's line in the context numbers both its yeses (`{"look_for_run": id}`) and
   its noes (`{"look_for_run": id, "look_for_answer": "no"}`) via `number_filter` in
   `analyst_context` ([look-for.md](look-for.md)), and `breakdown(by="look_for")` numbers
@@ -136,8 +146,10 @@ deleted. `GalleryPage.tsx` also queries `GET /datasets/{dataset_id}/image-sets/{
 so a gallery set chip always renders Crucible's recipe (marking it as a fixed set) and
 turns into a warning chip naming it as gone when its chat is deleted.
 `describe_filter_for_model` renders privacy-redacted set recipes for tool results
-(redacting nested folder/label/video/group/custom-license names, and redacting another
-chat's phrases when `identity` is off), while `describe_filter_for_db` renders full names
+(redacting nested folder/label/video/group/custom-license names, redacting another
+chat's visual-search phrases when `identity` is off, and redacting `quota_set` axis/value
+keys unconditionally whenever `identity` is off — even for the chat that created the set —
+since dataset attribute names are `identity` data), while `describe_filter_for_db` renders full names
 for user chips and action cards. Example image numbers in a set's recipe are shown only
 when the reading chat owns that set (`chat_id`); another chat or the gallery chip says
 "like 1 example image" instead, decided per set for nested recipes. Nested `image_set`

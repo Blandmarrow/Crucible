@@ -1,26 +1,33 @@
-# The analyst's fixed-set tools (`make_set`, `search_visual`, `find_near_duplicates`)
+# The analyst's fixed-set tools (`make_set`, `search_visual`, `find_near_duplicates`, `solve_quota`)
 
-**Status: living.** The three read-only analyst tools that build or combine fixed image
+**Status: living.** The four read-only analyst tools that build or combine fixed image
 sets (`ChatImageSet` / `ChatImageSetMember`): boolean filter combination, ranking, and
-per-group slicing (`make_set`), read-only CLIP visual search (`search_visual`), and
-read-only CPU near-duplicate grouping (`find_near_duplicates`).
+per-group slicing (`make_set`), read-only CLIP visual search (`search_visual`),
+read-only CPU near-duplicate grouping (`find_near_duplicates`), and multi-axis attribute
+quota solving (`solve_quota`).
 Split from [tool-catalog.md](tool-catalog.md) on 2026-12-24; see
-[tool-catalog.md](tool-catalog.md) for `ToolFilter`, sampling, `breakdown`'s eleven views,
+[tool-catalog.md](tool-catalog.md) for `ToolFilter`, sampling, `breakdown`'s twelve views,
 and the remaining read-only tools, [tool-registry.md](tool-registry.md) for `ContextItem`,
 `render_tool_result`, and the `TOOLS` registry contract, [refs.md](refs.md) for
-`ChatImageSet` storage, filter numbering, and recipe descriptions, and
-[content-groups.md](content-groups.md) for custom content-group algorithms.
+`ChatImageSet` storage, filter numbering, and recipe descriptions,
+[content-groups.md](content-groups.md) for custom content-group algorithms, and
+`docs/dev/attributes.md` for attribute axes and quota solver internals.
 
 ## Where things live
 
 - `backend/services/analyst_tools.py`: `SearchVisualArgs`, `_search_visual`,
-  `FindNearDuplicatesArgs`, `_find_near_duplicates`, `MakeSetArgs`, `_make_set`.
+  `FindNearDuplicatesArgs`, `_find_near_duplicates`, `MakeSetArgs`, `_make_set`,
+  `SolveQuotaArgs`, `_solve_quota`.
 - `backend/services/near_duplicate_service.py`: pure-NumPy CPU pairwise CLIP cosine
   near-duplicate grouping (`find_near_duplicates`, `compute_near_duplicates_sync`,
   `phash_distance`).
 - `backend/services/make_set_service.py`: read-only boolean set algebra, look-for `"not"`
   accounting, midrank percentile ranking, deterministic shuffle, and per-group capping
   (`build_make_set`, `_midrank_percentiles`, `_slice_count`).
+- `backend/services/quota_solver.py`: pure-NumPy multi-axis MRV quota solver with joint
+  near-duplicate grouping, augmenting-path swap repair, soft axis balancing, and incremental
+  FPS diversity (`solve_and_save_quota_set`, `solve_quota_sync`; full algorithm in
+  `docs/dev/attributes.md` § Multi-axis quota solver (`quota_solver.py`)).
 
 ## Combining filters and building sets (`make_set`)
 
@@ -168,6 +175,33 @@ still mentions DINO, while the shipped tool compares CLIP vectors).
   to 5 sample groups (4 extras each, always including a drifted group when drift occurred)
   numbered via `number_images` with `file_names`-gated labels.
 
+## Quota solver (`solve_quota`)
+
+Added in M13 Phase 3 (`analyst_tools._solve_quota` → `quota_solver.solve_and_save_quota_set`):
+builds a balanced, deduplicated, visually diverse fixed image set meeting multi-axis dataset
+attribute quotas plus ranked backups.
+
+- **Gating and arguments (`SolveQuotaArgs`):** requires `numbers`, `identity`, and
+  `has_attributes=True` (checked once per turn in `analyst_context.build_context` so datasets
+  with zero axes pay zero schema overhead). Accepts `target_total` (`1..100,000`),
+  `constraints` (up to 64 `{axis, value, min_count?, max_count?, min_percent?, max_percent?}`
+  entries), `balance_axes` (up to 20 axis keys for soft even-share balance), optional
+  `filter_number` (`[[filter:N]]` checked via `_load_stored_filter`), `exclude_rejects`
+  (default `true`), `dedupe_similarity` (`0.50..1.0`, default `0.96`), `no_dedupe`,
+  `dedupe_across_videos`, `rank_by` (1–3 `{field, direction}` score columns, default
+  `aesthetic_score` + `blur_score`), and `diversity_weight` (`0.0..1.0`, default `0.35`).
+- **Output and fixed sets:** saves a `ChatImageSet(kind="quota_set", chat_id=ctx.chat_id)`
+  holding `part="keep"` picks and up to `min(max(target_total, 200), 2_000)` `part="runner_up"`
+  backups (excluding `max_count == 0` candidates), and numbers up to two `[[filter:N]]` refs
+  via `analyst_refs.number_filter`: keeps (`{"image_set": id, "image_set_part": "keep"}`) and,
+  when non-empty, runner-ups (`{"image_set": id, "image_set_part": "runner_up"}`). Emits
+  counts, dedupe/missing-vector/missing-score/mixed-aesthetic/stale-tag notices, and
+  shortfall totals under `numbers` (noting cross-axis caps or solver limits whenever
+  `shortfall > 0` with `supply_groups >= min_count`), and per-constraint reports and
+  `balance_summary` distributions under `identity`. When zero images are selected, no set is
+  saved. See `docs/dev/attributes.md` § Multi-axis quota solver (`quota_solver.py`) for the
+  algorithm and API-only child-set backfill.
+
 ## Tests
 
 - **Stage 3 visual search (`backend/tests/test_analyst_tools.py::test_search_visual_tool`):**
@@ -190,3 +224,8 @@ still mentions DINO, while the shipped tool compares CLIP vectors).
   tool digest, and single-copy `_FILTER_SCHEMA` (`sample_captions` inline `filter` removed);
   256-combination privacy matrix coverage lives in `test_analyst_tools.py` and the E2E
   journey (`[[fake:make-set]]`) in `frontend/e2e/chat-image-sets.spec.ts`.
+- **M13 Phase 3 `solve_quota` (`backend/tests/test_quota_solver.py`,
+  `backend/tests/test_analyst_tools.py`):** multi-axis MRV, cap-aware repair swaps, Hamilton
+  percent splits, soft `balance_axes`, FPS diversity, stale-tag counts, `runner_up` capping,
+  immutable child-set backfill, `has_attributes` gating, and 256-combination privacy matrix
+  coverage.

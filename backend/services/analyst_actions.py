@@ -2732,7 +2732,12 @@ def offered(privacy: dict[str, bool] | None = None) -> list[str]:
     return [n for n, a in ACTIONS.items() if privacy is None or all(privacy.get(c) for c in a.needs)]
 
 
-def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
+def prompt_section(
+    names: list[str] | None = None,
+    tools: bool = True,
+    *,
+    privacy: dict[str, bool] | None = None,
+) -> str:
     """The system prompt's action section, from the registry and only for the actions
     offered: added only when the `numbers` category is on, since without it the model
     saw no findings to act on.
@@ -2749,7 +2754,7 @@ def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
         if tools:
             from backend.services import analyst_guides
 
-            return analyst_guides.guide_index_prompt(action_names=all_names)
+            return analyst_guides.guide_index_prompt(action_names=all_names, privacy=privacy)
         extra = []
         if has_recaption:
             extra.append(recaption_actions.prompt_section(tools=tools))
@@ -2836,7 +2841,7 @@ def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
     if tools:
         from backend.services import analyst_guides
 
-        if guide_idx := analyst_guides.guide_index_prompt(action_names=all_names):
+        if guide_idx := analyst_guides.guide_index_prompt(action_names=all_names, privacy=privacy):
             out += "\n\n" + guide_idx
     else:
         if has_recaption:

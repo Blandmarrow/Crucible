@@ -1,12 +1,12 @@
 import { useState, useCallback, useEffect, useRef, useMemo, type CSSProperties, type ReactNode } from "react";
-import { ArrowRightFromLine, Copy, Edit2, Folder, FolderInput, MessageSquarePlus, Plus, Trash2, Undo2 } from "lucide-react";
+import { ArrowRightFromLine, Copy, Download, Edit2, Folder, FolderInput, MessageSquarePlus, Plus, Tag, Trash2, Undo2 } from "lucide-react";
 import { usePaneDatasetId, usePaneGalleryFilter, usePaneGallerySourceVideo, usePaneGallerySubfolder } from "../hooks/usePaneDatasetId";
 import { usePaneContext } from "../contexts/PaneContext";
 import { usePaneStore } from "../store/paneStore";
 import { usePaneNavigate } from "../hooks/usePaneNavigate";
 import { hasOpenModal, isInOverlay, isTextEntryTarget } from "../utils/keyboard";
 import { useOpenChatBeside } from "../hooks/useOpenChatBeside";
-import { decodeFilterLink, parseLabelIds, parseLicenseIds, parseScoreFilters, sanitizeFilterLink, sanitizeFilterSpec, type FilterLink } from "../utils/filterLink";
+import { decodeFilterLink, parseAttrFilter, parseLabelIds, parseLicenseIds, parseScoreFilters, sanitizeFilterLink, sanitizeFilterSpec, type FilterLink } from "../utils/filterLink";
 import { filterSpecParams, type FilterSpec } from "../api/health";
 import { chatsApi, imageSetKey } from "../api/chats";
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
@@ -42,6 +42,8 @@ import SubfolderRowDnd from "../components/gallery/SubfolderRowDnd";
 import MoveSubfolderModal from "../components/gallery/MoveSubfolderModal";
 import ContextMenu, { type ContextMenuAction } from "../components/common/ContextMenu";
 import SelectionToolbar from "../components/gallery/SelectionToolbar";
+import AttributesFilterPopover from "../components/gallery/AttributesFilterPopover";
+import { attributeKeys, attributesApi, type AttrFilterClause } from "../api/attributes";
 import VideoStrip from "../components/gallery/VideoStrip";
 import PageGuide from "../components/common/PageGuide";
 import { videosApi } from "../api/videos";
@@ -62,7 +64,7 @@ import {
   type FilterKey, type QualityFilter, type ScoreFilter,
 } from "../constants/galleryOptions";
 import { MEDIA_ACCEPT, isMediaDragItem, isMediaFile } from "../constants/mediaTypes";
-import { imagesCountKey, invalidateDatasetContentScope } from "../constants/queryKeys";
+import { imagesCountKey, invalidateAttributeScope, invalidateDatasetContentScope, invalidateLabelScope } from "../constants/queryKeys";
 import {
   ContentGroupControl, FilterChip, FramesControl, LabelsControl, LicenseControl, ObjectsControl, QualityControl, ScoreAddForm, ScoreChips,
 } from "../components/gallery/FilterControls";
@@ -151,6 +153,21 @@ function sanitizeScoreFilters(value: unknown): ScoreFilter[] {
   return out;
 }
 
+/** Validate persisted attribute filter clauses through `parseAttrFilter`, mirroring
+ *  `sanitizeScoreFilters` above so malformed blobs from storage never poison requests. */
+function sanitizeAttrClauses(raw: unknown): AttrFilterClause[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  try {
+    return parseAttrFilter(JSON.stringify(raw)) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+function sanitizeAttrStale(raw: unknown): boolean | null {
+  return raw === true ? true : raw === false ? false : null;
+}
+
 /** The user's pre-link filter state, kept when a `?filter=` deep link replaces it so
  *  "Back to my filters" can restore it (Decision 25 Step 9). Excludes layout state
  *  (`expandedPaths`, `pins`), which stays live across the restore, and `previousFilters`
@@ -160,7 +177,8 @@ interface PreviousGalleryFilters {
   licenseFilter: string; labelFilter: string[]; labelMatch: "any" | "all"; labelMissing: boolean;
   search: string; detectionLabel: string; scoreFilters: ScoreFilter[]; activeSubfolder: string | undefined;
   frameVideoId: string | undefined; contentGroupId: string; contentTypical: "" | ContentTypical;
-  contentSort: ContentSort; linkFilter: FilterLink | null;
+  contentSort: ContentSort; attrClauses: AttrFilterClause[]; attrStale: boolean | null;
+  linkFilter: FilterLink | null;
 }
 
 function hasAnyFilter(s: PreviousGalleryFilters): boolean {
@@ -176,6 +194,8 @@ function hasAnyFilter(s: PreviousGalleryFilters): boolean {
     s.activeSubfolder !== undefined ||
     s.frameVideoId !== undefined ||
     s.contentGroupId !== "" ||
+    s.attrClauses.length > 0 ||
+    s.attrStale !== null ||
     s.linkFilter !== null
   );
 }
@@ -201,6 +221,8 @@ function serializePreviousFilters(p: PreviousGalleryFilters) {
     contentGroupId: p.contentGroupId,
     contentTypical: p.contentTypical,
     contentSort: p.contentSort,
+    attrClauses: p.attrClauses,
+    attrStale: p.attrStale,
     linkFilter: p.linkFilter,
   };
 }
@@ -241,11 +263,13 @@ function sanitizePreviousFilters(raw: unknown): PreviousGalleryFilters | null {
     : r.contentSort === "most" || r.contentSort === "least" || r.contentSort === "gallery"
       ? r.contentSort
       : contentTypical === "least" ? "least" : "most";
+  const attrClauses = sanitizeAttrClauses(r.attrClauses);
+  const attrStale = sanitizeAttrStale(r.attrStale);
   const linkFilter = sanitizeFilterLink(r.linkFilter, { asChip: true });
   const parsed: PreviousGalleryFilters = {
     page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch,
     labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId,
-    contentGroupId, contentTypical, contentSort, linkFilter,
+    contentGroupId, contentTypical, contentSort, attrClauses, attrStale, linkFilter,
   };
   return hasAnyFilter(parsed) ? parsed : null;
 }
@@ -254,6 +278,7 @@ const LINK_CONTROL_KEYS = new Set<keyof FilterSpec>([
   "captioned", "search", "quality_flag", "license_missing", "license_filter",
   "subfolder", "label_filter", "label_match", "label_missing", "detection_label",
   "score_filters", "source_video_id", "content_group", "content_typical",
+  "attr_filter", "attr_stale",
 ]);
 
 interface CurrentLinkCheckState {
@@ -268,6 +293,8 @@ interface CurrentLinkCheckState {
   activeSubfolder: string | undefined;
   frameVideoId: string | undefined;
   contentGroupId: string;
+  attrClauses: AttrFilterClause[];
+  attrStale: boolean | null;
   linkFilter: FilterLink | null;
 }
 
@@ -304,6 +331,16 @@ function isLinkSpecStillActive(spec: FilterSpec, s: CurrentLinkCheckState): bool
   }
   if (spec.source_video_id !== undefined && s.frameVideoId === spec.source_video_id) return true;
   if (spec.content_group !== undefined && s.contentGroupId === spec.content_group) return true;
+  if (spec.attr_filter !== undefined) {
+    const parsed = parseAttrFilter(spec.attr_filter);
+    if (parsed?.some((c) => s.attrClauses.some((ac) => {
+      if (ac.axis !== c.axis || ac.op !== c.op) return false;
+      const cv = c.values ?? [];
+      const av = ac.values ?? [];
+      return cv.length === av.length && cv.every((v) => av.includes(v));
+    }))) return true;
+  }
+  if (spec.attr_stale !== undefined && s.attrStale === spec.attr_stale) return true;
   if (s.linkFilter) {
     for (const [k, v] of Object.entries(spec)) {
       if (v === undefined || LINK_CONTROL_KEYS.has(k as keyof FilterSpec)) continue;
@@ -320,7 +357,7 @@ function loadSavedState(datasetId: string) {
     // every guard in `sanitizeScoreFilters` read as dead code. The two flat strings
     // follow the `labelFilter` precedent — declared concrete, `typeof`-guarded at the
     // read site.
-    if (raw) return JSON.parse(raw) as { page: number; sortIdx: number; captionedFilter: boolean | "all" | null; qualityFilter?: string; licenseFilter?: string; labelFilter?: string[]; labelMatch?: string; labelMissing?: boolean; search?: string; detectionLabel?: string; scoreFilters?: unknown; scrollTop: number; activeSubfolder?: string | null; frameVideoId?: string; contentGroupId?: string; contentTypical?: string; contentSort?: string; expandedPaths?: string[]; linkFilter?: unknown; activeLinkSpec?: unknown; previousFilters?: unknown; pins?: unknown; defaultPinsSeen?: unknown };
+    if (raw) return JSON.parse(raw) as { page: number; sortIdx: number; captionedFilter: boolean | "all" | null; qualityFilter?: string; licenseFilter?: string; labelFilter?: string[]; labelMatch?: string; labelMissing?: boolean; search?: string; detectionLabel?: string; scoreFilters?: unknown; scrollTop: number; activeSubfolder?: string | null; frameVideoId?: string; contentGroupId?: string; contentTypical?: string; contentSort?: string; attrClauses?: unknown; attrStale?: unknown; expandedPaths?: string[]; linkFilter?: unknown; activeLinkSpec?: unknown; previousFilters?: unknown; pins?: unknown; defaultPinsSeen?: unknown };
   } catch {}
   return null;
 }
@@ -331,7 +368,8 @@ interface GalleryViewState {
   licenseFilter: string; labelFilter: string[]; labelMatch: "any" | "all"; labelMissing: boolean;
   search: string; detectionLabel: string; scoreFilters: ScoreFilter[]; activeSubfolder: string | undefined;
   frameVideoId: string | undefined; contentGroupId: string; contentTypical: "" | ContentTypical;
-  contentSort: ContentSort; expandedPaths: Set<string>; linkFilter: FilterLink | null;
+  contentSort: ContentSort; attrClauses: AttrFilterClause[]; attrStale: boolean | null;
+  expandedPaths: Set<string>; linkFilter: FilterLink | null;
   activeLinkSpec: FilterSpec | null; previousFilters: PreviousGalleryFilters | null; pins: FilterKey[];
 }
 
@@ -343,7 +381,7 @@ function writeSavedState(datasetId: string, s: GalleryViewState, scrollTop: numb
   try {
     localStorage.setItem(
       `gallery-state-${datasetId}`,
-      JSON.stringify({ page: s.page, sortIdx: s.sortIdx, captionedFilter: s.captionedFilter ?? (getGalleryDefaultCaptionFilter() === undefined ? null : "all"), qualityFilter: s.qualityFilter, licenseFilter: s.licenseFilter, labelFilter: s.labelFilter, labelMatch: s.labelMatch, labelMissing: s.labelMissing, search: s.search, detectionLabel: s.detectionLabel, scoreFilters: s.scoreFilters, scrollTop, activeSubfolder: s.activeSubfolder ?? null, frameVideoId: s.frameVideoId ?? "", contentGroupId: s.contentGroupId, contentTypical: s.contentTypical, contentSort: s.contentSort, expandedPaths: [...s.expandedPaths], linkFilter: s.linkFilter, activeLinkSpec: s.activeLinkSpec, previousFilters: s.previousFilters ? serializePreviousFilters(s.previousFilters) : null, pins: s.pins, defaultPinsSeen: [...DEFAULT_PINS] }),
+      JSON.stringify({ page: s.page, sortIdx: s.sortIdx, captionedFilter: s.captionedFilter ?? (getGalleryDefaultCaptionFilter() === undefined ? null : "all"), qualityFilter: s.qualityFilter, licenseFilter: s.licenseFilter, labelFilter: s.labelFilter, labelMatch: s.labelMatch, labelMissing: s.labelMissing, search: s.search, detectionLabel: s.detectionLabel, scoreFilters: s.scoreFilters, scrollTop, activeSubfolder: s.activeSubfolder ?? null, frameVideoId: s.frameVideoId ?? "", contentGroupId: s.contentGroupId, contentTypical: s.contentTypical, contentSort: s.contentSort, attrClauses: s.attrClauses, attrStale: s.attrStale, expandedPaths: [...s.expandedPaths], linkFilter: s.linkFilter, activeLinkSpec: s.activeLinkSpec, previousFilters: s.previousFilters ? serializePreviousFilters(s.previousFilters) : null, pins: s.pins, defaultPinsSeen: [...DEFAULT_PINS] }),
     );
   } catch {}
 }
@@ -591,6 +629,13 @@ export default function GalleryPage() {
   });
   const [showContentModal, setShowContentModal] = useState(false);
 
+  // Dataset attributes faceted filter (M13 Phase 3): hidden when dataset has 0 axes.
+  const [attrClauses, setAttrClauses] = useState<AttrFilterClause[]>(() => sanitizeAttrClauses(saved?.attrClauses));
+  const [attrStale, setAttrStale] = useState<boolean | null>(() => sanitizeAttrStale(saved?.attrStale));
+  // Inline "Save as Label" prompt on an active fixed image_set chip.
+  const [saveSetLabelOpen, setSaveSetLabelOpen] = useState(false);
+  const [saveSetLabelName, setSaveSetLabelName] = useState("");
+
   // The `?filter=` deep link (M12; `utils/filterLink.ts`): "the images this filter
   // selects", from a Health finding today and the analyst's buttons later. Keys the
   // toolbar has a control for go into that control; the rest stay here as one
@@ -616,7 +661,7 @@ export default function GalleryPage() {
   const stillOnLink = activeLinkSpec !== null && isLinkSpecStillActive(activeLinkSpec, {
     captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMissing,
     search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId,
-    contentGroupId, linkFilter,
+    contentGroupId, attrClauses, attrStale, linkFilter,
   });
   if (activeLinkSpec !== null && !stillOnLink) {
     setActiveLinkSpec(null);
@@ -648,16 +693,19 @@ export default function GalleryPage() {
         const snapshot: PreviousGalleryFilters = {
           page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter,
           labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder,
-          frameVideoId, contentGroupId, contentTypical, contentSort, linkFilter,
+          frameVideoId, contentGroupId, contentTypical, contentSort, attrClauses, attrStale, linkFilter,
         };
         if (hasAnyFilter(snapshot)) setPreviousFilters(snapshot);
       }
       const {
         captioned, search: q, quality_flag, license_missing, license_filter, subfolder,
         label_filter, label_match, label_missing, detection_label, score_filters,
-        source_video_id, content_group, content_typical, ...rest
+        source_video_id, content_group, content_typical, attr_filter, attr_stale, ...rest
       } = link.spec;
       const extra: FilterSpec = { ...rest };
+      const parsedAttrs = parseAttrFilter(attr_filter);
+      setAttrClauses(parsedAttrs ?? []);
+      setAttrStale(attr_stale ?? null);
       // The licence select can say "missing" or a single license, not "has one" or multiple.
       if (license_missing === false) extra.license_missing = false;
       const licIds = parseLicenseIds(license_filter);
@@ -755,8 +803,8 @@ export default function GalleryPage() {
   const effectiveSort = useContentSort ? "content_group_rank" : sortOpt.sort;
   const effectiveOrder = useContentSort ? (contentSort === "least" ? "desc" : "asc") : sortOpt.order;
   const isCustomOrder = effectiveSort === "sort_order";
-  const liveStateRef = useRef<GalleryViewState>({ page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins });
-  liveStateRef.current = { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins };
+  const liveStateRef = useRef<GalleryViewState>({ page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, attrClauses, attrStale, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins });
+  liveStateRef.current = { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, attrClauses, attrStale, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins };
   const [showRenumberConfirm, setShowRenumberConfirm] = useState(false);
   // "Look for…" (M12 batch G): on the selection here, else on the current filters.
   const [showLookFor, setShowLookFor] = useState(false);
@@ -923,10 +971,10 @@ export default function GalleryPage() {
   useEffect(() => {
     if (!datasetId) return;
     const t = setTimeout(() => {
-      writeSavedState(datasetId, { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins }, scrollRef.current?.scrollTop ?? 0);
+      writeSavedState(datasetId, { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, attrClauses, attrStale, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins }, scrollRef.current?.scrollTop ?? 0);
     }, PERSIST_DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [datasetId, page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins]);
+  }, [datasetId, page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, attrClauses, attrStale, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins]);
 
   // Save precise scroll position + current state on unmount via ref — avoids stale localStorage reads
   // and the debounce gap where a <350ms navigation would otherwise lose state changes.
@@ -1124,6 +1172,8 @@ export default function GalleryPage() {
     label_match: labelFilter.length > 1 ? labelMatch : undefined,
     content_group: contentGroupId || undefined,
     content_typical: contentGroupId && contentTypical ? contentTypical : undefined,
+    attr_filter: attrClauses.length ? JSON.stringify(attrClauses) : undefined,
+    attr_stale: attrStale ?? undefined,
     // Last, though its keys never overlap the controls' above (the apply block puts
     // those into their controls): a control's `undefined` must not erase a link key.
     ...(linkFilter ? filterSpecParams(linkFilter.spec) : {}),
@@ -1135,7 +1185,7 @@ export default function GalleryPage() {
         ? { license_filter: JSON.stringify([licenseFilter]), license_missing: undefined }
         : {}),
     ...(labelMissing ? { label_missing: true } : {}),
-  }), [datasetId, captionedFilter, search, qualityFilter, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, linkFilter]);
+  }), [datasetId, captionedFilter, search, qualityFilter, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, attrClauses, attrStale, linkFilter]);
 
   const openChatBeside = useOpenChatBeside();
   const attachFilterToChat = useChatStore((s) => s.attachFilter);
@@ -1178,9 +1228,73 @@ export default function GalleryPage() {
   const hasActiveFilterForAnalyst = Object.keys(activeGalleryFilterSpec).length > 0;
 
   const imagesQueryKey = useMemo(
-    () => ["images", datasetId, page, pageSize, effectiveSort, effectiveOrder, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, linkFilter],
-    [datasetId, page, pageSize, effectiveSort, effectiveOrder, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, linkFilter]
+    () => ["images", datasetId, page, pageSize, effectiveSort, effectiveOrder, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, attrClauses, attrStale, linkFilter],
+    [datasetId, page, pageSize, effectiveSort, effectiveOrder, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, attrClauses, attrStale, linkFilter]
   );
+
+  const { data: datasetAxesData, isSuccess: datasetAxesLoaded } = useQuery({
+    queryKey: attributeKeys.axes(datasetId),
+    queryFn: () => attributesApi.listAxes(datasetId!),
+    enabled: !!datasetId,
+  });
+  const datasetAxes = useMemo(() => datasetAxesData?.axes ?? [], [datasetAxesData]);
+
+  // Bounds check mirroring `labelFilter` / `contentGroupId` above: an axis deleted or
+  // value pruned since the filter was saved would otherwise silently narrow the grid to
+  // 0 images (and with 0 axes `AttributesFilterPopover` renders nothing to explain why).
+  if (
+    datasetAxesLoaded &&
+    datasetAxesData.dataset_id === datasetId &&
+    (attrClauses.length > 0 || (attrStale !== null && datasetAxes.length === 0))
+  ) {
+    const axisByKey = new Map(datasetAxes.map((a) => [a.key, a]));
+    let clausesChanged = false;
+    const keptClauses: AttrFilterClause[] = [];
+    for (const c of attrClauses) {
+      const axis = axisByKey.get(c.axis);
+      if (!axis) {
+        clausesChanged = true;
+        continue;
+      }
+      if (c.op === "missing" || c.op === "present") {
+        keptClauses.push(c);
+        continue;
+      }
+      const validValues = new Set(axis.allowed_values.map((v) => v.key));
+      const vals = c.values ?? [];
+      const keptVals = vals.filter((v) => validValues.has(v));
+      if (keptVals.length !== vals.length) {
+        clausesChanged = true;
+      }
+      if (keptVals.length > 0) {
+        keptClauses.push(keptVals.length === vals.length ? c : { ...c, values: keptVals });
+      } else {
+        clausesChanged = true;
+      }
+    }
+    const staleChanged = attrStale !== null && datasetAxes.length === 0;
+    if (clausesChanged || staleChanged) {
+      if (clausesChanged) setAttrClauses(keptClauses);
+      if (staleChanged) setAttrStale(null);
+      setPage(1);
+      dropScrollRestore();
+    }
+  }
+
+  const saveImageSetAsLabelMutation = useMutation({
+    mutationFn: (vars: { setId: string; part?: "keep" | "extra" | "runner_up"; name: string }) =>
+      attributesApi.saveImageSetAsLabel(datasetId!, vars.setId, {
+        name: vars.name,
+        part: vars.part ?? null,
+      }),
+    onSuccess: (res) => {
+      invalidateLabelScope(qc);
+      toast.success(`Saved ${res.total_in_set} image${res.total_in_set !== 1 ? "s" : ""} to label "${res.label_name}"`);
+      setSaveSetLabelOpen(false);
+      setSaveSetLabelName("");
+    },
+    onError: (err) => toast.error(apiErrorDetail(err, "Could not save set as label")),
+  });
 
   const { data: images = [], isLoading, isPlaceholderData, refetch } = useQuery({
     queryKey: imagesQueryKey,
@@ -1793,6 +1907,8 @@ export default function GalleryPage() {
       qc.invalidateQueries({ queryKey: ["datasets"] });
       qc.invalidateQueries({ queryKey: ["dataset", datasetId] });
       qc.invalidateQueries({ queryKey: ["dataset", data.target_dataset_id] });
+      invalidateAttributeScope(qc, datasetId);
+      invalidateAttributeScope(qc, data.target_dataset_id);
       // Deliberately prunes nothing from expandedPaths, unlike the delete above: the
       // backend matches `Image.subfolder == source_subfolder` exactly, one level, and
       // never touches declared_subfolders — move `alpha` and everything under
@@ -1812,6 +1928,12 @@ export default function GalleryPage() {
         });
       }
       toast.success(`Moved ${data.moved} image${data.moved !== 1 ? "s" : ""} to dataset`);
+      if (data.attribute_conflicts?.length) {
+        toast(`Attribute merge warnings: ${data.attribute_conflicts.join("; ")}`, {
+          icon: "⚠️",
+          duration: 6000,
+        });
+      }
       setPendingMoveSubfolder(null);
     },
     onError: () => toast.error("Move to dataset failed"),
@@ -1829,7 +1951,14 @@ export default function GalleryPage() {
       qc.invalidateQueries({ queryKey: ["subfolders", data.target_dataset_id] });
       qc.invalidateQueries({ queryKey: ["datasets"] });
       qc.invalidateQueries({ queryKey: ["dataset", data.target_dataset_id] });
+      invalidateAttributeScope(qc, data.target_dataset_id);
       toast.success(`Copied ${data.copied} image${data.copied !== 1 ? "s" : ""} to dataset`);
+      if (data.attribute_conflicts?.length) {
+        toast(`Attribute merge warnings: ${data.attribute_conflicts.join("; ")}`, {
+          icon: "⚠️",
+          duration: 6000,
+        });
+      }
       setPendingCopySubfolder(null);
     },
     onError: () => toast.error("Copy to dataset failed"),
@@ -1911,6 +2040,8 @@ export default function GalleryPage() {
       contentGroupId: "",
       contentTypical: "",
       contentSort: "most",
+      attrClauses: [],
+      attrStale: null,
       linkFilter: null,
       activeLinkSpec: null,
       previousFilters: null,
@@ -1950,6 +2081,8 @@ export default function GalleryPage() {
     setContentTypical(cleared.contentTypical);
     setContentSort(cleared.contentSort);
     setLinkFilter(cleared.linkFilter);
+    setAttrClauses(cleared.attrClauses);
+    setAttrStale(cleared.attrStale);
     setActiveLinkSpec(null);
     setPreviousFilters(null);
     dropScrollRestore();
@@ -1981,6 +2114,8 @@ export default function GalleryPage() {
       contentGroupId: previousFilters.contentGroupId,
       contentTypical: previousFilters.contentTypical,
       contentSort: previousFilters.contentSort,
+      attrClauses: previousFilters.attrClauses,
+      attrStale: previousFilters.attrStale,
       linkFilter: previousFilters.linkFilter,
       activeLinkSpec: null,
       previousFilters: null,
@@ -2012,6 +2147,8 @@ export default function GalleryPage() {
     setContentGroupId(restored.contentGroupId);
     setContentTypical(restored.contentTypical);
     setContentSort(restored.contentSort);
+    setAttrClauses(restored.attrClauses);
+    setAttrStale(restored.attrStale);
     setLinkFilter(restored.linkFilter);
     setActiveLinkSpec(null);
     setPreviousFilters(null);
@@ -2069,12 +2206,27 @@ export default function GalleryPage() {
       const grp = contentGroups.find((g) => g.id === previousFilters.contentGroupId);
       parts.push(`Content: ${grp ? contentGroupName(grp) : "group"}`);
     }
+    if (previousFilters.attrClauses.length > 0) {
+      for (const c of previousFilters.attrClauses) {
+        const axis = datasetAxes.find((a) => a.key === c.axis);
+        const axisName = axis?.display_name ?? c.axis;
+        if (c.op === "missing") parts.push(`${axisName}: untagged`);
+        else if (c.op === "present") parts.push(`${axisName}: tagged`);
+        else {
+          const valNames = (c.values ?? []).map((vk) => axis?.allowed_values.find((v) => v.key === vk)?.label || vk);
+          const prefix = c.op === "not_in" ? "not " : c.op === "all" && valNames.length > 1 ? "all " : "";
+          parts.push(`${axisName}: ${prefix}${valNames.join(", ")}`);
+        }
+      }
+    }
+    if (previousFilters.attrStale === true) parts.push("Stale attributes");
+    else if (previousFilters.attrStale === false) parts.push("Fresh attributes");
     if (previousFilters.linkFilter) parts.push(previousFilters.linkFilter.label);
     if (previousFilters.page > 1) parts.push(`Page ${previousFilters.page}`);
     return parts.length
       ? `Restore previous filters: ${parts.join(" · ")}`
       : "Restore the filters you had before opening this link";
-  }, [previousFilters, labelsById, videos, contentGroups]);
+  }, [previousFilters, labelsById, videos, contentGroups, datasetAxes]);
 
   const applyScoreFilter = () => {
     if (!draftMin && !draftMax) return;
@@ -2186,7 +2338,7 @@ export default function GalleryPage() {
   };
   const isOnRow = (k: FilterKey) => pins.includes(k) && filterDefs[k].available;
   const activeFilterCount = FILTER_KEYS.filter((k) => filterDefs[k].active).length;
-  const canClearFilters = activeFilterCount > 0 || linkFilter !== null;
+  const canClearFilters = activeFilterCount > 0 || linkFilter !== null || attrClauses.length > 0 || attrStale !== null;
   // "Clear all" empties the filters behind the panel and the link's chip, and leaves
   // search, sort and captions alone: those are on the row in plain sight. "Reset sort and
   // filters" is the everything button.
@@ -2203,6 +2355,8 @@ export default function GalleryPage() {
     setContentGroupId("");
     setContentTypical("");
     setContentSort("most");
+    setAttrClauses([]);
+    setAttrStale(null);
     setLinkFilter(null);
     resetPage();
   };
@@ -2695,6 +2849,17 @@ export default function GalleryPage() {
             onReset={handleResetFilters}
           />
 
+          <AttributesFilterPopover
+            axes={datasetAxes}
+            clauses={attrClauses}
+            attrStale={attrStale}
+            onChange={(nextClauses, nextStale) => {
+              setAttrClauses(nextClauses);
+              setAttrStale(nextStale);
+              resetPage();
+            }}
+          />
+
           {/* Pinned filters show their real control on the row, in the panel's order. */}
           {FILTER_KEYS.filter(isOnRow).map((k) => (
             <div key={k} style={{ display: "flex", alignItems: "center" }}>{renderFilterControl(k, "row")}</div>
@@ -2747,21 +2912,93 @@ export default function GalleryPage() {
                   : "Fixed image set (does not update when images change). Normal gallery filters narrow it further; remove it to see the rest."
                 : "Opened from a link; remove it to see the rest";
             return (
-              <span
-                className={setGone ? "badge warn" : "badge info"}
-                data-testid="link-filter"
-                data-set={isImageSet ? "true" : undefined}
-                data-set-gone={setGone ? "true" : undefined}
-                title={chipTitle}
-              >
-                {chipLabel}
-                <button
-                  type="button"
-                  className="icon-btn"
-                  aria-label={`Remove filter: ${chipLabel}`}
-                  onClick={() => { setLinkFilter(null); resetPage(); }}
-                  style={{ marginLeft: 4, width: 16, height: 16, fontSize: 13 }}
-                >×</button>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <span
+                  className={setGone ? "badge warn" : "badge info"}
+                  data-testid="link-filter"
+                  data-set={isImageSet ? "true" : undefined}
+                  data-set-gone={setGone ? "true" : undefined}
+                  title={chipTitle}
+                >
+                  {chipLabel}
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={`Remove filter: ${chipLabel}`}
+                    onClick={() => { setLinkFilter(null); setSaveSetLabelOpen(false); resetPage(); }}
+                    style={{ marginLeft: 4, width: 16, height: 16, fontSize: 13 }}
+                  >×</button>
+                </span>
+
+                {isImageSet && !setGone && activeImageSetId && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      data-testid="image-set-save-as-label-btn"
+                      onClick={() => setSaveSetLabelOpen((o) => !o)}
+                      style={{ whiteSpace: "nowrap" }}
+                    >
+                      <Tag size={12} /> Save as Label
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      data-testid="image-set-export-btn"
+                      onClick={() => {
+                        const qs = new URLSearchParams({
+                          image_set: activeImageSetId,
+                          ...(activeImageSetPart ? { image_set_part: activeImageSetPart } : {}),
+                        }).toString();
+                        paneGo(`/datasets/${datasetId}/export?${qs}`, {
+                          page: "export",
+                          datasetId: datasetId!,
+                          exportSetId: activeImageSetId,
+                          ...(activeImageSetPart ? { exportSetPart: activeImageSetPart } : {}),
+                        });
+                      }}
+                      style={{ whiteSpace: "nowrap" }}
+                    >
+                      <Download size={12} /> Export this Set
+                    </button>
+                    {saveSetLabelOpen && (
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                        <input
+                          className="input"
+                          placeholder="Label name…"
+                          value={saveSetLabelName}
+                          onChange={(e) => setSaveSetLabelName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && saveSetLabelName.trim()) {
+                              saveImageSetAsLabelMutation.mutate({
+                                setId: activeImageSetId,
+                                part: activeImageSetPart,
+                                name: saveSetLabelName.trim(),
+                              });
+                            }
+                          }}
+                          style={{ width: 150, height: 26, fontSize: 12 }}
+                          data-testid="image-set-label-name-input"
+                        />
+                        <button
+                          type="button"
+                          className="btn sm primary"
+                          disabled={!saveSetLabelName.trim() || saveImageSetAsLabelMutation.isPending}
+                          onClick={() =>
+                            saveImageSetAsLabelMutation.mutate({
+                              setId: activeImageSetId,
+                              part: activeImageSetPart,
+                              name: saveSetLabelName.trim(),
+                            })
+                          }
+                          data-testid="image-set-label-save-confirm"
+                        >
+                          Save
+                        </button>
+                      </span>
+                    )}
+                  </>
+                )}
               </span>
             );
           })()}

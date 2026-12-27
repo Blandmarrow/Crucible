@@ -148,6 +148,8 @@ class Tool:
     handler: Handler
     # Shows images (batch F3): offered only while every image gate is open as well.
     vision: bool = False
+    # Offered only when the dataset defines at least one attribute axis (M13 Phase 3).
+    requires_attributes: bool = False
 
     def spec(self) -> dict:
         return {"type": "function", "function": {
@@ -324,6 +326,30 @@ class ScoreBound(_Args):
         return self
 
 
+_ATTR_OPS = ("in", "all", "not_in", "missing", "present")
+
+
+class AttrClause(_Args):
+    """One compact attribute filter clause in `ToolFilter.attributes`."""
+    axis: str = Field(min_length=1, max_length=64)
+    op: Literal[_ATTR_OPS] = "in"  # type: ignore[valid-type]
+    values: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
+        default_factory=list, max_length=64
+    )
+
+    @model_validator(mode="after")
+    def _check_clause(self):
+        self.axis = self.axis.strip().lower()
+        if not self.axis:
+            raise ValueError("axis must not be blank")
+        self.values = [v.strip().lower() for v in self.values if v.strip()]
+        if self.op in ("in", "all", "not_in") and not self.values:
+            raise ValueError(f"op={self.op!r} requires at least one value in values")
+        if self.op in ("missing", "present") and self.values:
+            raise ValueError(f"op={self.op!r} does not take values")
+        return self
+
+
 class ToolFilter(FilterSpec):
     """A `FilterSpec` as a model may send it: flat, bounded numbers and capped strings, so
     a wild value is an error for the model, never an overflow in SQLite.
@@ -372,6 +398,7 @@ class ToolFilter(FilterSpec):
     mask_coverage_max: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     detection_count_min: int | None = Field(default=None, ge=0, le=10_000)
     detection_count_max: int | None = Field(default=None, ge=0, le=10_000)
+    attributes: list[AttrClause] | None = Field(default=None, min_length=1, max_length=20)
 
     @model_validator(mode="before")
     @classmethod
@@ -381,8 +408,8 @@ class ToolFilter(FilterSpec):
                 raise ValueError("a look-for run's images are named by their filter number")
             if data.get("image_set") is not None or data.get("image_set_part") is not None:
                 raise ValueError("an image set is named by its filter number")
-            if data.get("attr_filter") is not None or data.get("attr_stale") is not None:
-                raise ValueError("attribute filters are not yet exposed on count_images")
+            if data.get("attr_filter") is not None:
+                raise ValueError("use attributes (a list of {axis, op, values}) instead of attr_filter")
         return data
 
     @model_validator(mode="after")
@@ -439,8 +466,8 @@ class ToolFilter(FilterSpec):
             raise ValueError("a look-for run's images are named by their filter number")
         if self.image_set is not None or self.image_set_part is not None:
             raise ValueError("an image set is named by its filter number")
-        if self.attr_filter is not None or self.attr_stale is not None:
-            raise ValueError("attribute filters are not yet exposed on count_images")
+        if self.attr_filter is not None:
+            raise ValueError("use attributes (a list of {axis, op, values}) instead of attr_filter")
         return self
 
 
@@ -503,6 +530,8 @@ def _filter_refusal(spec: ToolFilter | None, privacy: dict) -> str | None:
             return ("Filtering by a content group name needs Identity (for custom groups) or Tags/Captions "
                     "(for auto groups). Use content_group_filter with a [[filter:N]] number from "
                     "breakdown(by='content'), 'Group N', or 'Other / Unmatched' instead.")
+    if spec.attributes is not None and not privacy.get("identity"):
+        return "attributes need identity, which this chat does not share. Use the other filters."
     return None
 
 
@@ -609,7 +638,7 @@ async def resolve_filter(
         return None, None
     values = spec.model_dump(
         exclude_none=True,
-        exclude={"labels", "detection_class", "licenses", "content_group_filter", "scores"},
+        exclude={"labels", "detection_class", "licenses", "content_group_filter", "scores", "attributes"},
     )
     if spec.subfolder is not None:
         parts = _subfolder_parts(spec.subfolder)
@@ -781,6 +810,37 @@ async def resolve_filter(
                 items += [ContextItem(cat_by_name[n], n) for n in near]
             return None, Outcome(items)
         values["content_group"] = matched_group.id
+    if spec.attributes is not None:
+        from backend.models import AttributeAxis
+
+        if not dataset_id:
+            return None, _fail("Cannot resolve attributes without a dataset.")
+        ds_axes = list((await db.execute(
+            select(AttributeAxis).where(AttributeAxis.dataset_id == dataset_id)
+        )).scalars().all())
+        axes_by_key = {a.key: a for a in ds_axes}
+        raw_clauses: list[dict] = []
+        for cl in spec.attributes:
+            ax = axes_by_key.get(cl.axis)
+            if ax is None:
+                return None, _fail(
+                    f"No attribute axis is keyed {cl.axis!r} on this dataset. "
+                    'Call breakdown(by="attributes") to see defined axes.'
+                )
+            allowed = {str(v.get("key") or "") for v in (ax.allowed_values or []) if isinstance(v, dict)}
+            unknown = [v for v in cl.values if v not in allowed]
+            if unknown:
+                return None, _fail(
+                    f"Unknown value(s) {', '.join(repr(v) for v in unknown)} for axis {cl.axis!r}. "
+                    'Call breakdown(by="attributes") to see allowed values.'
+                )
+            entry: dict = {"axis": cl.axis, "op": cl.op}
+            if cl.values:
+                entry["values"] = cl.values
+            raw_clauses.append(entry)
+        canon_af = analyst_refs.canonicalize_filter({"attr_filter": json.dumps(raw_clauses)})
+        if "attr_filter" in canon_af:
+            values["attr_filter"] = canon_af["attr_filter"]
     return FilterSpec(**values), None
 
 
@@ -1019,6 +1079,7 @@ _TOOL_FILTER_KEY_NAMES = {
     "detection_label_exact": "detection_class",
     "license_filter": "licenses",
     "score_filters": "scores",
+    "attr_filter": "attributes",
 }
 _MAKE_SET_HINT = (
     " Use make_set(all_of=[...]) or make_set(any_of=[...]) to combine filters that set the same key."
@@ -1118,6 +1179,26 @@ def _merge_filters(base: dict, added: dict) -> tuple[dict | None, str | None]:
             merged["score_filters"] = analyst_refs.canonicalize_filter(
                 {"score_filters": json.dumps(combined)}
             )["score_filters"]
+            continue
+        if k == "attr_filter":
+            from backend.utils import MAX_ATTR_FILTER_CLAUSES
+
+            try:
+                b_list = json.loads(merged["attr_filter"])
+                a_list = json.loads(v)
+            except (TypeError, ValueError):
+                return None, "Cannot combine filters: conflicting values for 'attributes'." + _MAKE_SET_HINT
+            combined_af = list(b_list)
+            for clause in a_list:
+                if clause not in combined_af:
+                    combined_af.append(clause)
+            if len(combined_af) > MAX_ATTR_FILTER_CLAUSES:
+                return None, (
+                    f"Cannot combine filters: too many 'attributes' clauses (max {MAX_ATTR_FILTER_CLAUSES})."
+                )
+            merged["attr_filter"] = analyst_refs.canonicalize_filter(
+                {"attr_filter": json.dumps(combined_af)}
+            )["attr_filter"]
             continue
         key_name = _TOOL_FILTER_KEY_NAMES.get(k, k)
         return None, f"Cannot combine filters: conflicting values for '{key_name}'." + _MAKE_SET_HINT
@@ -1354,6 +1435,33 @@ async def _get_image(db: AsyncSession, ds: Dataset, args: GetImageArgs, ctx: Too
         .group_by(Detection.label).order_by(func.count(Detection.id).desc(), Detection.label))).all()
     items += [ContextItem("tags", label or "(unnamed)", prefix="Detected: ", suffix=f" ({c})")
               for label, c in detections]
+
+    from backend.models import AttributeAxis, ImageAttribute
+    from backend.services import attribute_service
+
+    attr_rows = (await db.execute(
+        select(ImageAttribute, AttributeAxis)
+        .join(AttributeAxis, AttributeAxis.id == ImageAttribute.axis_id)
+        .where(ImageAttribute.image_id == img.id)
+        .order_by(AttributeAxis.sort_order, AttributeAxis.key, ImageAttribute.value_key)
+    )).all()
+    if attr_rows:
+        by_axis: dict[str, tuple[list[str], bool]] = {}
+        for row, ax in attr_rows:
+            vals, any_stale = by_axis.setdefault(ax.key, ([], False))
+            vals.append(row.value_key)
+            if attribute_service.is_row_stale(
+                row.pixel_tag, img.pixel_tag, row.source, row.rubric_hash, ax.rubric_hash
+            ):
+                any_stale = True
+            by_axis[ax.key] = (vals, any_stale)
+        for ax_key, (vals, any_stale) in by_axis.items():
+            items.append(ContextItem(
+                "identity",
+                f"{ax_key}: {', '.join(vals)}",
+                prefix="Attribute: ",
+                suffix=" (stale)" if any_stale else "",
+            ))
 
     # The four columns only: `resolve_provenance` also reads `source_meta`, which is
     # deferred, and a lazy load on an async session raises MissingGreenlet.
@@ -3007,6 +3115,171 @@ async def _make_set(db: AsyncSession, ds: Dataset, args: MakeSetArgs, ctx: ToolC
     return Outcome(items)
 
 
+# --- solve_quota -------------------------------------------------------------------
+
+_QUOTA_CONSTRAINTS_MAX = 64
+
+
+class QuotaConstraintArg(_Args):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    axis: str = Field(min_length=1, max_length=64)
+    value: str = Field(min_length=1, max_length=64)
+    min_count: int | None = Field(default=None, ge=0, le=_MAKE_SET_TAKE_MAX)
+    max_count: int | None = Field(default=None, ge=0, le=_MAKE_SET_TAKE_MAX)
+    min_percent: float | None = Field(default=None, ge=0.0, le=100.0)
+    max_percent: float | None = Field(default=None, ge=0.0, le=100.0)
+
+
+class SolveQuotaArgs(_Args):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    target_total: int = Field(ge=1, le=_MAKE_SET_TAKE_MAX)
+    constraints: list[QuotaConstraintArg] = Field(default_factory=list, max_length=_QUOTA_CONSTRAINTS_MAX)
+    balance_axes: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = Field(
+        default=None, min_length=1, max_length=20
+    )
+    filter_number: int | None = Field(default=None, ge=1, le=IMAGE_NUMBER_MAX)
+    exclude_rejects: bool = True
+    dedupe_similarity: float = Field(default=0.96, ge=0.50, le=1.0)
+    no_dedupe: bool = False
+    dedupe_across_videos: bool = False
+    rank_by: list[RankTerm] | None = Field(default=None, min_length=1, max_length=_MAKE_SET_RANK_MAX)
+    diversity_weight: float = Field(default=0.35, ge=0.0, le=1.0)
+
+
+async def _solve_quota(db: AsyncSession, ds: Dataset, args: SolveQuotaArgs, ctx: ToolCtx) -> Outcome:
+    from backend.services import quota_solver
+
+    scope_spec: dict | None = None
+    if args.filter_number is not None:
+        stored, instead = await _load_stored_filter(db, ds.id, ctx.chat_id, args.filter_number, ctx.privacy)
+        if instead is not None:
+            return instead
+        scope_spec = stored
+
+    rank_pairs = [(t.field, t.direction) for t in args.rank_by] if args.rank_by is not None else None
+    dedupe_sim = None if args.no_dedupe else args.dedupe_similarity
+
+    try:
+        res = await quota_solver.solve_and_save_quota_set(
+            db,
+            dataset_id=ds.id,
+            target_total=args.target_total,
+            constraints=[c.model_dump(exclude_none=True) for c in args.constraints],
+            balance_axes=args.balance_axes,
+            scope_spec=scope_spec,
+            exclude_rejects=args.exclude_rejects,
+            dedupe_similarity=dedupe_sim,
+            dedupe_across_videos=args.dedupe_across_videos,
+            rank_by=rank_pairs,
+            diversity_weight=args.diversity_weight,
+            chat_id=ctx.chat_id,
+            save_set=True,
+            seed=f"{ctx.chat_id}:{ds.id}:{args.target_total}",
+        )
+    except ValueError as exc:
+        return _fail(str(exc))
+
+    sel_n = len(res.selected_ids)
+    ru_n = len(res.runner_up_ids)
+    if sel_n == 0 or res.set_id is None:
+        return Outcome([ContextItem(
+            "numbers",
+            f"Solved 0 images out of {res.candidate_count} candidates (target {res.target_total}); no set was saved.",
+            own=True,
+        )])
+
+    keep_spec = {"image_set": res.set_id, "image_set_part": "keep"}
+    keep_ref = await analyst_refs.number_filter(db, ctx.chat_id, keep_spec)
+    ru_ref: int | None = None
+    if ru_n > 0:
+        ru_spec = {"image_set": res.set_id, "image_set_part": "runner_up"}
+        ru_ref = await analyst_refs.number_filter(db, ctx.chat_id, ru_spec)
+
+    items: list[ContextItem] = [
+        ContextItem(
+            "numbers",
+            f"Selected {sel_n} of target {res.target_total} images -> [[filter:{keep_ref}]]"
+            + (f" ({ru_n} runner-ups -> [[filter:{ru_ref}]])" if ru_ref is not None else "")
+            + f" from {res.candidate_count} candidates ({res.unique_group_count} unique dedupe groups, "
+            f"{res.dedupe_groups_collapsed} near-duplicate copies collapsed).",
+            own=True,
+        ),
+    ]
+    if res.missing_vector_count:
+        items.append(ContextItem(
+            "numbers",
+            f"{res.missing_vector_count} candidate(s) had no CLIP vector (treated as singleton groups).",
+            own=True,
+        ))
+    if res.missing_score_count:
+        items.append(ContextItem(
+            "numbers",
+            f"{res.missing_score_count} candidate(s) missed one or more rank_by scores (ranked with neutral fallback).",
+            own=True,
+        ))
+    if res.mixed_aesthetic_models:
+        items.append(ContextItem(
+            "numbers",
+            "Note: aesthetic_score spans multiple models (" + ", ".join(res.mixed_aesthetic_models) + ").",
+            own=True,
+        ))
+    if res.stale_selected_count or res.stale_candidate_count:
+        items.append(ContextItem(
+            "numbers",
+            f"Note: {res.stale_selected_count} selected image(s) "
+            f"({res.stale_candidate_count} of {res.candidate_count} candidates) "
+            "carry stale attribute tags on solved axes (pixels changed or rubric edited since tagging).",
+            own=True,
+        ))
+
+    shortfalls = [r for r in res.constraint_reports if r.shortfall > 0]
+    if shortfalls:
+        total_short = sum(r.shortfall for r in shortfalls)
+        cap_blocked = any(r.supply_groups >= r.min_count for r in shortfalls)
+        note = (
+            " Some constraints had enough single-axis supply, so cross-axis caps or solver limits "
+            "prevented meeting them."
+            if cap_blocked
+            else ""
+        )
+        items.append(ContextItem(
+            "numbers",
+            f"{len(shortfalls)} constraint(s) had shortfalls totaling {total_short} images.{note}",
+            own=True,
+        ))
+    for r in res.constraint_reports:
+        cap_str = f", max {r.max_count}" if r.max_count is not None else ""
+        if r.shortfall > 0 and r.supply_groups >= r.min_count:
+            sf_str = (
+                f" [SHORTFALL {r.shortfall} — prevented by cross-axis caps or solver limits, "
+                "not single-axis supply]"
+            )
+        elif r.shortfall > 0:
+            sf_str = f" [SHORTFALL {r.shortfall}]"
+        else:
+            sf_str = " [ok]"
+        items.append(ContextItem(
+            "identity",
+            f"{r.axis}={r.value}: selected {r.selected_count} (min {r.min_count}{cap_str}; "
+            f"supply {r.supply_groups} groups){sf_str}",
+            prefix="Quota: ",
+        ))
+    for ax_key, counts in res.balance_summary.items():
+        bits = ", ".join(f"{vk}={cnt}" for vk, cnt in counts.items() if cnt > 0)
+        if bits:
+            items.append(ContextItem("identity", f"{ax_key}: {bits}", prefix="Distribution: "))
+
+    items.append(ContextItem(
+        "numbers",
+        f"Fixed quota set: write [[filter:{keep_ref}]] in your reply so the user can inspect it in Gallery, "
+        "click Save as Label, or click Export this Set.",
+        own=True,
+    ))
+    return Outcome(items)
+
+
 # --- get_guide ---------------------------------------------------------------------
 
 
@@ -3114,6 +3387,18 @@ _FILTER_SCHEMA = _object({
                              "description": "[[filter:N]] from breakdown(by='content') to combine with other filters."},
     "content_typical": {"type": "string", "enum": ["most", "least"],
                         "description": "Restrict content_group(_filter) to most or least typical 25%."},
+    "attributes": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 20,
+        "items": _object({
+            "axis": {"type": "string", "minLength": 1, "maxLength": 64},
+            "op": {"type": "string", "enum": list(_ATTR_OPS)},
+            "values": {"type": "array", "items": {"type": "string", "maxLength": 64}, "maxItems": 64},
+        }, ("axis",)),
+        "description": "Attribute clauses (op: in, all, not_in, missing, present).",
+    },
+    "attr_stale": {"type": "boolean", "description": "Stale attributes filter."},
 })
 
 _SORT_BY_SCHEMA = {
@@ -3246,10 +3531,9 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
     Tool(
         name="breakdown",
         description="Counts/summaries by: subfolder, label, detection_class, edits, captioned_by, video_frames "
-                    "(with [[filter:N]] per video), generated (AI-generated signs), content (approximate CLIP groups + "
-                    "saved/paused custom configs, with [[filter:N]]), look_for (runs with [[filter:N]]), scores "
-                    "(min/p10/median/p90/max), or duplicates (with [[image:N]]). Pass filter_number to count matches "
-                    "alongside each group's total.",
+                    "(with [[filter:N]]), generated, content (CLIP groups + custom configs, with [[filter:N]]), "
+                    "look_for (with [[filter:N]]), scores, duplicates (with [[image:N]]), or attributes. "
+                    "Pass filter_number to count matches alongside totals.",
         parameters=_object({
             "by": {"type": "string", "enum": list(_VIEWS), "description": "Breakdown view."},
             "limit": {**_LIMIT, "maximum": BREAKDOWN_MAX, "description": "Max groups (default 20; duplicates default 10)."},
@@ -3382,19 +3666,70 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
         }),
         args=MakeSetArgs, needs=frozenset({"numbers"}), handler=_make_set,
     ),
+    Tool(
+        name="solve_quota",
+        description="Build a balanced, deduplicated, diverse fixed set [[filter:N]] meeting multi-axis attribute quotas "
+                    "plus ranked runner-ups (call get_guide(topic='attributes') if unsure of options).",
+        parameters=_object({
+            "target_total": {"type": "integer", "minimum": 1, "maximum": _MAKE_SET_TAKE_MAX,
+                             "description": "Target number of images to select."},
+            "constraints": {
+                "type": "array",
+                "maxItems": _QUOTA_CONSTRAINTS_MAX,
+                "items": _object({
+                    "axis": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "value": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "min_count": {"type": "integer", "minimum": 0, "maximum": _MAKE_SET_TAKE_MAX},
+                    "max_count": {"type": "integer", "minimum": 0, "maximum": _MAKE_SET_TAKE_MAX},
+                    "min_percent": {"type": "number", "minimum": 0, "maximum": 100},
+                    "max_percent": {"type": "number", "minimum": 0, "maximum": 100},
+                }, ("axis", "value")),
+                "description": "Per-(axis, value) min/max count or percent quotas.",
+            },
+            "balance_axes": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 64},
+                             "minItems": 1, "maxItems": 20,
+                             "description": "Axes to spread picks evenly across."},
+            "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
+                              "description": "Optional [[filter:N]] candidate pool."},
+            "exclude_rejects": {"type": "boolean", "description": "Exclude rejects/ images (default true)."},
+            "dedupe_similarity": {"type": "number", "minimum": 0.50, "maximum": 1.0,
+                                  "description": "CLIP cosine threshold for <=1 pick per group (default 0.96)."},
+            "no_dedupe": {"type": "boolean", "description": "Set true to skip near-duplicate grouping."},
+            "dedupe_across_videos": {"type": "boolean", "description": "Dedupe across different source videos."},
+            "rank_by": {
+                "type": "array", "minItems": 1, "maxItems": _MAKE_SET_RANK_MAX,
+                "items": _object({
+                    "field": {"type": "string", "enum": list(SCORE_FIELDS)},
+                    "direction": {"type": "string", "enum": ["desc", "asc"]},
+                }, ("field",)),
+                "description": "1-3 quality score columns (default aesthetic_score, blur_score).",
+            },
+            "diversity_weight": {"type": "number", "minimum": 0.0, "maximum": 1.0,
+                                 "description": "CLIP diversity weight vs quality (default 0.35)."},
+        }, ("target_total",)),
+        args=SolveQuotaArgs, needs=frozenset({"numbers", "identity"}), handler=_solve_quota,
+        requires_attributes=True,
+    ),
     # Kept last so `list_snapshots` stays tool #0 for e2e `[[fake:tool]]`.
     Tool(
         name="get_guide",
-        description="Load exact block syntax and rules for a specialized Crucible action (call before proposing one).",
+        description="Load syntax or workflow rules for a topic before proposing actions or running attribute workflows.",
         parameters=_get_guide_parameters(),
         args=GetGuideArgs, needs=frozenset({"numbers"}), handler=_get_guide,
     ),
 )}
 
 
-def offered(privacy: dict[str, bool], vision: bool = False) -> list[Tool]:
+def offered(
+    privacy: dict[str, bool],
+    vision: bool = False,
+    *,
+    has_attributes: bool = False,
+) -> list[Tool]:
     """The tools this chat's privacy allows, in registry order. `vision` is whether every
-    image gate is open (`analyst_images.image_gate`); a `vision` tool needs it."""
+    image gate is open (`analyst_images.image_gate`); a `vision` tool needs it.
+    `has_attributes` gates attribute-only tools (`solve_quota`) so datasets without axes
+    pay zero schema overhead."""
     from backend.services import analyst_guides
 
     has_guides = bool(analyst_guides.offered_guides(privacy))
@@ -3402,11 +3737,18 @@ def offered(privacy: dict[str, bool], vision: bool = False) -> list[Tool]:
         t for t in TOOLS.values()
         if all(privacy.get(c) for c in t.needs)
         and (vision or not t.vision)
+        and (has_attributes or not t.requires_attributes)
         and (t.name != "get_guide" or has_guides)
     ]
 
 
-def tool_specs(privacy: dict[str, bool], vision: bool = False, *, max_images: int | None = None) -> list[dict]:
+def tool_specs(
+    privacy: dict[str, bool],
+    vision: bool = False,
+    *,
+    max_images: int | None = None,
+    has_attributes: bool = False,
+) -> list[dict]:
     """The `tools` a request offers under this privacy. A tool's description and schema
     are Crucible's own text; nothing about the dataset is in them. `max_images` sizes
     `view_images`'s per-send schema without mutating the registry."""
@@ -3415,7 +3757,7 @@ def tool_specs(privacy: dict[str, bool], vision: bool = False, *, max_images: in
     cap = max_images if max_images is not None else VIEW_PER_REPLY
     guide_topics = [g.topic for g in analyst_guides.offered_guides(privacy)]
     out: list[dict] = []
-    for t in offered(privacy, vision):
+    for t in offered(privacy, vision, has_attributes=has_attributes):
         if t.name == "view_images":
             out.append({"type": "function", "function": {
                 "name": t.name,
@@ -3481,6 +3823,7 @@ async def run_tool(
     db: AsyncSession, ds: Dataset, name: str, arguments: str, privacy: dict[str, bool],
     max_chars: int | None = None, *, chat_id: str, vision: bool = False, images_left: int = 0,
     images_window_capped: bool = False, max_images: int = VIEW_PER_REPLY,
+    has_attributes: bool = False,
 ) -> ToolRender:
     """Run one tool call and render its result through the privacy filter, at most
     `max_chars` (the send's `Sizing.tool_result_chars`). Never raises for anything the
@@ -3514,9 +3857,12 @@ async def run_tool(
                 "end of your reply, as your instructions show; it runs only once the user confirms it."))
         return render_tool_result(title, [], privacy, error=(
             f"There is no tool called {name[:60]!r}. The tools are: "
-            + ", ".join(t.name for t in offered(privacy, vision)) + "."))
-    if tool not in offered(privacy, vision):
-        if tool in offered(privacy, True):
+            + ", ".join(t.name for t in offered(privacy, vision, has_attributes=has_attributes)) + "."))
+    if tool not in offered(privacy, vision, has_attributes=has_attributes):
+        if tool.requires_attributes and not has_attributes and tool in offered(privacy, vision, has_attributes=True):
+            return render_tool_result(title, [], privacy, error=(
+                "This tool is not available yet: this dataset has no attribute axes defined."))
+        if tool in offered(privacy, True, has_attributes=has_attributes):
             return render_tool_result(title, [], privacy, error=(
                 "This tool is not available in this chat: images cannot be sent to this model now."))
         return render_tool_result(title, [], privacy, error=(

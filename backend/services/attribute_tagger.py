@@ -766,6 +766,53 @@ def _pack_by_axes_signature(
     return _pack_tier(untried) + _pack_tier(prev_failed)
 
 
+def _estimate_batches_and_tokens(
+    provider: OpenAIProvider,
+    clean_model: str,
+    resolved_arm: str,
+    effective_rows: Sequence[dict[str, Any]],
+    needed_map: dict[str, list[dict[str, Any]]],
+    *,
+    include_uncertain: bool,
+) -> tuple[int, int, int]:
+    """Return `(estimated_batches, estimated_tokens_in, estimated_tokens_out)`."""
+    batches = _pack_by_axes_signature(effective_rows, needed_map, resolved_arm)
+    prov_max_px = int(provider.max_image_px or analyst_images.DEFAULT_IMAGE_PX)
+    cell_px = min(vision_batching.DEFAULT_CELL_PX, prov_max_px)
+    sheet_px = min(vision_batching.DEFAULT_SHEET_PX, prov_max_px)
+
+    tok_cell = _provider_image_tokens_at(provider, clean_model, cell_px)
+    tok_sheet = _provider_image_tokens_at(provider, clean_model, sheet_px)
+
+    est_in = 0
+    est_out = 0
+    for batch, ax_subset in batches:
+        n_cells = len(batch)
+        rubric = vision_batching.rubric_from_axes(ax_subset)
+        if resolved_arm == "1x1" or n_cells == 1:
+            sys_p, usr_p = vision_batching.build_prompt(
+                rubric, None, include_uncertain=include_uncertain, arm="1x1"
+            )
+            img_toks = tok_cell
+        elif resolved_arm == "multi_part":
+            labels = vision_batching.grid_cell_labels(1, n_cells)
+            sys_p, usr_p = vision_batching.build_prompt(
+                rubric, labels, include_uncertain=include_uncertain, arm="multi_part"
+            )
+            img_toks = tok_cell * n_cells
+        else:
+            _bs, cols, rows = vision_batching.arm_geometry(resolved_arm)
+            labels = vision_batching.grid_cell_labels(cols, rows)[:n_cells]
+            sys_p, usr_p = vision_batching.build_prompt(
+                rubric, labels, include_uncertain=include_uncertain, arm=resolved_arm
+            )
+            img_toks = tok_sheet
+        prompt_toks = chat_runner.estimate_tokens(len(sys_p) + len(usr_p))
+        est_in += img_toks + prompt_toks
+        est_out += n_cells * (EST_OUT_TOKENS_OVERHEAD + len(ax_subset) * EST_OUT_TOKENS_PER_AXIS)
+    return len(batches), est_in, est_out
+
+
 async def estimate_tag_run(
     db: AsyncSession,
     dataset_id: str,
@@ -820,40 +867,14 @@ async def estimate_tag_run(
         for ax in needed_map[r["id"]]:
             per_axis_needed[ax["key"]] = per_axis_needed.get(ax["key"], 0) + 1
 
-    batches = _pack_by_axes_signature(effective_rows, needed_map, resolved_arm)
-    prov_max_px = int(provider.max_image_px or analyst_images.DEFAULT_IMAGE_PX)
-    cell_px = min(vision_batching.DEFAULT_CELL_PX, prov_max_px)
-    sheet_px = min(vision_batching.DEFAULT_SHEET_PX, prov_max_px)
-
-    tok_cell = _provider_image_tokens_at(provider, clean_model, cell_px)
-    tok_sheet = _provider_image_tokens_at(provider, clean_model, sheet_px)
-
-    est_in = 0
-    est_out = 0
-    for batch, ax_subset in batches:
-        n_cells = len(batch)
-        rubric = vision_batching.rubric_from_axes(ax_subset)
-        if resolved_arm == "1x1" or n_cells == 1:
-            sys_p, usr_p = vision_batching.build_prompt(
-                rubric, None, include_uncertain=include_uncertain, arm="1x1"
-            )
-            img_toks = tok_cell
-        elif resolved_arm == "multi_part":
-            labels = vision_batching.grid_cell_labels(1, n_cells)
-            sys_p, usr_p = vision_batching.build_prompt(
-                rubric, labels, include_uncertain=include_uncertain, arm="multi_part"
-            )
-            img_toks = tok_cell * n_cells
-        else:
-            _bs, cols, rows = vision_batching.arm_geometry(resolved_arm)
-            labels = vision_batching.grid_cell_labels(cols, rows)[:n_cells]
-            sys_p, usr_p = vision_batching.build_prompt(
-                rubric, labels, include_uncertain=include_uncertain, arm=resolved_arm
-            )
-            img_toks = tok_sheet
-        prompt_toks = chat_runner.estimate_tokens(len(sys_p) + len(usr_p))
-        est_in += img_toks + prompt_toks
-        est_out += n_cells * (EST_OUT_TOKENS_OVERHEAD + len(ax_subset) * EST_OUT_TOKENS_PER_AXIS)
+    est_batches, est_in, est_out = _estimate_batches_and_tokens(
+        provider,
+        clean_model,
+        resolved_arm,
+        effective_rows,
+        needed_map,
+        include_uncertain=include_uncertain,
+    )
 
     est_total = est_in + est_out
     billed = provider_is_billed(provider)
@@ -879,7 +900,7 @@ async def estimate_tag_run(
         "images_to_tag": len(effective_rows),
         "images_already_fresh": images_already_fresh,
         "per_axis_needed": per_axis_needed,
-        "estimated_batches": len(batches),
+        "estimated_batches": est_batches,
         "estimated_tokens_in": est_in,
         "estimated_tokens_out": est_out,
         "estimated_total_tokens": est_total,
@@ -1516,11 +1537,247 @@ async def start_run(
     )
 
 
+async def _validate_resume_preconditions(
+    db: AsyncSession,
+    run: AttributeTagRun,
+    *,
+    max_tokens_budget: int | None = None,
+    clear_tokens_budget: bool = False,
+    batch_mode: str | None = None,
+    allow_promote: bool = True,
+) -> tuple[OpenAIProvider, str, str, list[dict[str, Any]], dict[str, Any]]:
+    """Shared eligibility, budget-argument, in-flight, and axis-drift checks for both
+    `resume_run` and `estimate_resume_run`.
+
+    Returns `(provider, requested_batch_mode, resolved_arm, axes_snap, last_job_cfg)`.
+    """
+    if clear_tokens_budget and max_tokens_budget is not None:
+        raise HTTPException(400, "Cannot specify both max_tokens_budget and clear_tokens_budget.")
+    if max_tokens_budget is not None and max_tokens_budget < 1:
+        raise HTTPException(400, "max_tokens_budget must be positive")
+
+    if await _in_flight(db, run.id):
+        raise HTTPException(409, "This tag run already has a job queued or running.")
+    if run.provider_id is None:
+        raise HTTPException(409, "This run's provider was deleted. Start a new tag run.")
+    provider = await check_eligible(db, run.provider_id, run.model)
+
+    if run.status == "calibration_ready" and not allow_promote:
+        raise HTTPException(
+            409,
+            "Calibration is already ready for review; promote it to a full run explicitly "
+            "from the tagger rather than retrying an earlier job.",
+        )
+
+    requested_batch_mode = batch_mode if batch_mode is not None else run.batch_mode
+    try:
+        resolved_arm = vision_batching.resolve_batch_mode(requested_batch_mode, provider, run.model)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    axes_snap = list(run.axes_snapshot or [])
+    if not axes_snap:
+        raise HTTPException(409, "This tag run has no saved axes snapshot.")
+
+    # Refuse resuming when an axis was deleted or its rubric/values changed since the
+    # run started (cosmetic edits to display_name/sort_order keep rubric_hash intact).
+    live_axes = {
+        a.id: a
+        for a in (
+            await db.execute(
+                select(AttributeAxis).where(
+                    AttributeAxis.dataset_id == run.dataset_id,
+                    AttributeAxis.id.in_([ax["id"] for ax in axes_snap]),
+                )
+            )
+        ).scalars().all()
+    }
+    deleted_keys: list[str] = []
+    changed_keys: list[str] = []
+    for ax in axes_snap:
+        live = live_axes.get(ax["id"])
+        if live is None:
+            deleted_keys.append(str(ax.get("key") or ax["id"]))
+        elif (live.rubric_hash or "") != (ax.get("rubric_hash") or ""):
+            changed_keys.append(live.key)
+    if deleted_keys or changed_keys:
+        parts: list[str] = []
+        if deleted_keys:
+            parts.append(f"deleted axis(es): {', '.join(deleted_keys)}")
+        if changed_keys:
+            parts.append(f"edited rubric/values on: {', '.join(changed_keys)}")
+        raise HTTPException(
+            409,
+            "Cannot resume this tag run because its axes changed since it started "
+            f"({'; '.join(parts)}). Start a new calibration or tag run to use the updated definitions.",
+        )
+
+    last_job_cfg: dict[str, Any] = {}
+    if run.last_job_id:
+        last_job = await db.get(BackgroundJob, run.last_job_id)
+        if last_job is not None and isinstance(last_job.config, dict):
+            last_job_cfg = last_job.config
+
+    return provider, requested_batch_mode, resolved_arm, axes_snap, last_job_cfg
+
+
+async def estimate_resume_run(
+    db: AsyncSession,
+    run: AttributeTagRun,
+    *,
+    max_tokens_budget: int | None = None,
+    clear_tokens_budget: bool = False,
+    batch_mode: str | None = None,
+) -> dict[str, Any]:
+    """Pre-resume / pre-promote estimator for an existing `AttributeTagRun`."""
+    from backend.services.caption_setup import provider_warning
+
+    if run.id in _resuming_runs:
+        raise HTTPException(409, "This tag run is already being resumed.")
+
+    provider, requested_batch_mode, resolved_arm, axes_snap, last_job_cfg = (
+        await _validate_resume_preconditions(
+            db,
+            run,
+            max_tokens_budget=max_tokens_budget,
+            clear_tokens_budget=clear_tokens_budget,
+            batch_mode=batch_mode,
+            allow_promote=True,
+        )
+    )
+
+    clean_model = (run.model or "").strip()
+    effective_include_uncertain = bool(last_job_cfg.get("include_uncertain", False))
+    promoting_to_full = run.status == "calibration_ready"
+    effective_mode = "full" if promoting_to_full else run.mode
+
+    res_rows = (
+        await db.execute(
+            select(AttributeTagResult.image_id, AttributeTagResult.status).where(
+                AttributeTagResult.tag_run_id == run.id,
+                AttributeTagResult.status.in_(("ok", "failed")),
+            )
+        )
+    ).all()
+    done_ids = {iid for iid, st in res_rows if st == "ok"}
+    prev_failed_ids = {iid for iid, st in res_rows if st == "failed"}
+
+    scope_rows = await _resolve_scope_rows(
+        db,
+        run.dataset_id,
+        scope_spec=run.scope_spec,
+        include_clip=False,
+    )
+    remaining_scope = [r for r in scope_rows if r["id"] not in done_ids]
+    needed_map = await compute_axes_needed(
+        db,
+        remaining_scope,
+        axes_snap,
+        dataset_id=run.dataset_id,
+        overwrite_manual=run.overwrite_manual,
+        overwrite_fresh=run.overwrite_fresh,
+    )
+    candidate_rows = [r for r in remaining_scope if r["id"] in needed_map]
+    untried_rows = [r for r in candidate_rows if r["id"] not in prev_failed_ids]
+    retry_failed_rows = [r for r in candidate_rows if r["id"] in prev_failed_ids]
+
+    if effective_mode == "calibration":
+        rem_k = max(0, int(run.calibration_size) - len(done_ids))
+        effective_rows = (untried_rows + retry_failed_rows)[:rem_k]
+    else:
+        effective_rows = untried_rows + retry_failed_rows
+
+    for r in effective_rows:
+        r["prev_failed"] = r["id"] in prev_failed_ids
+
+    total_in_scope = len(scope_rows)
+    images_already_fresh = total_in_scope - len(candidate_rows)
+
+    per_axis_needed: dict[str, int] = {ax["key"]: 0 for ax in axes_snap}
+    for r in effective_rows:
+        for ax in needed_map[r["id"]]:
+            per_axis_needed[ax["key"]] = per_axis_needed.get(ax["key"], 0) + 1
+
+    est_batches, est_in, est_out = _estimate_batches_and_tokens(
+        provider,
+        clean_model,
+        resolved_arm,
+        effective_rows,
+        needed_map,
+        include_uncertain=effective_include_uncertain,
+    )
+    est_total = est_in + est_out
+
+    host = urlparse(provider.base_url).hostname or provider.base_url
+    remote = _is_remote(provider.base_url)
+    billed = provider_is_billed(provider)
+    warning = provider_warning(remote, billed, host)
+
+    thresholds = await get_thresholds(db)
+    daily_used = await chat_runner.billed_used(db) if billed else 0
+    daily_budget = int(thresholds.analyst_daily_budget_tokens)
+    daily_remaining = max(0, daily_budget - daily_used) if billed else None
+
+    tokens_used = int(run.tokens_in or 0) + int(run.tokens_out or 0)
+    current_max_tokens_budget = run.max_tokens_budget
+    effective_max_tokens_budget = (
+        None
+        if clear_tokens_budget
+        else (max_tokens_budget if max_tokens_budget is not None else run.max_tokens_budget)
+    )
+    cap_already_reached = bool(
+        effective_max_tokens_budget is not None and tokens_used >= effective_max_tokens_budget
+    )
+    exceeds_run_budget = bool(
+        effective_max_tokens_budget is not None and (tokens_used + est_total) > effective_max_tokens_budget
+    )
+
+    stored_probe = (provider.vision_probe or {}).get(clean_model) if isinstance(provider.vision_probe, dict) else None
+    vision_regime = stored_probe.get("vision_regime") if isinstance(stored_probe, dict) else None
+    recommended_batch_mode = stored_probe.get("recommended_batch_mode") if isinstance(stored_probe, dict) else None
+
+    return {
+        "run_id": run.id,
+        "dataset_id": run.dataset_id,
+        "provider_id": provider.id,
+        "model": clean_model,
+        "mode": effective_mode,
+        "requested_batch_mode": requested_batch_mode,
+        "resolved_batch_mode": resolved_arm,
+        "vision_regime": vision_regime,
+        "recommended_batch_mode": recommended_batch_mode,
+        "total_in_scope": total_in_scope,
+        "images_to_tag": len(effective_rows),
+        "images_already_fresh": images_already_fresh,
+        "per_axis_needed": per_axis_needed,
+        "estimated_batches": est_batches,
+        "estimated_tokens_in": est_in,
+        "estimated_tokens_out": est_out,
+        "estimated_total_tokens": est_total,
+        "billed": billed,
+        "daily_used": daily_used,
+        "daily_budget": daily_budget,
+        "daily_remaining": daily_remaining,
+        "exceeds_daily_budget": bool(billed and (daily_used + est_total > daily_budget)),
+        "max_tokens_budget": effective_max_tokens_budget,
+        "exceeds_run_budget": exceeds_run_budget,
+        "tokens_used": tokens_used,
+        "current_max_tokens_budget": current_max_tokens_budget,
+        "effective_max_tokens_budget": effective_max_tokens_budget,
+        "cap_already_reached": cap_already_reached,
+        "provider_name": provider.name,
+        "provider_warning": warning,
+        "is_remote": remote,
+        "promoting_to_full": promoting_to_full,
+    }
+
+
 async def resume_run(
     db: AsyncSession,
     run: AttributeTagRun,
     *,
     max_tokens_budget: int | None = None,
+    clear_tokens_budget: bool = False,
     batch_mode: str | None = None,
     include_uncertain: bool | None = None,
     label: str | None = None,
@@ -1529,73 +1786,22 @@ async def resume_run(
     extra_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Resume a paused/cancelled/failed run, or promote `calibration_ready` to full tagging."""
+    if clear_tokens_budget and max_tokens_budget is not None:
+        raise HTTPException(400, "Cannot specify both max_tokens_budget and clear_tokens_budget.")
     if run.id in _resuming_runs:
         raise HTTPException(409, "This tag run is already being resumed.")
     _resuming_runs.add(run.id)
     try:
-        if await _in_flight(db, run.id):
-            raise HTTPException(409, "This tag run already has a job queued or running.")
-        if run.provider_id is None:
-            raise HTTPException(409, "This run's provider was deleted. Start a new tag run.")
-        provider = await check_eligible(db, run.provider_id, run.model)
-
-        if run.status == "calibration_ready" and not allow_promote:
-            raise HTTPException(
-                409,
-                "Calibration is already ready for review; promote it to a full run explicitly "
-                "from the tagger rather than retrying an earlier job.",
+        _provider, _req_mode, _resolved_arm, axes_snap, last_job_cfg = (
+            await _validate_resume_preconditions(
+                db,
+                run,
+                max_tokens_budget=max_tokens_budget,
+                clear_tokens_budget=clear_tokens_budget,
+                batch_mode=batch_mode,
+                allow_promote=allow_promote,
             )
-
-        if batch_mode is not None:
-            try:
-                vision_batching.resolve_batch_mode(batch_mode, provider, run.model)
-            except ValueError as exc:
-                raise HTTPException(400, str(exc)) from exc
-        if max_tokens_budget is not None and max_tokens_budget < 1:
-            raise HTTPException(400, "max_tokens_budget must be positive")
-
-        axes_snap = list(run.axes_snapshot or [])
-        if not axes_snap:
-            raise HTTPException(409, "This tag run has no saved axes snapshot.")
-
-        # Refuse resuming when an axis was deleted or its rubric/values changed since the
-        # run started (cosmetic edits to display_name/sort_order keep rubric_hash intact).
-        live_axes = {
-            a.id: a
-            for a in (
-                await db.execute(
-                    select(AttributeAxis).where(
-                        AttributeAxis.dataset_id == run.dataset_id,
-                        AttributeAxis.id.in_([ax["id"] for ax in axes_snap]),
-                    )
-                )
-            ).scalars().all()
-        }
-        deleted_keys: list[str] = []
-        changed_keys: list[str] = []
-        for ax in axes_snap:
-            live = live_axes.get(ax["id"])
-            if live is None:
-                deleted_keys.append(str(ax.get("key") or ax["id"]))
-            elif (live.rubric_hash or "") != (ax.get("rubric_hash") or ""):
-                changed_keys.append(live.key)
-        if deleted_keys or changed_keys:
-            parts: list[str] = []
-            if deleted_keys:
-                parts.append(f"deleted axis(es): {', '.join(deleted_keys)}")
-            if changed_keys:
-                parts.append(f"edited rubric/values on: {', '.join(changed_keys)}")
-            raise HTTPException(
-                409,
-                "Cannot resume this tag run because its axes changed since it started "
-                f"({'; '.join(parts)}). Start a new calibration or tag run to use the updated definitions.",
-            )
-
-        last_job_cfg: dict[str, Any] = {}
-        if run.last_job_id:
-            last_job = await db.get(BackgroundJob, run.last_job_id)
-            if last_job is not None and isinstance(last_job.config, dict):
-                last_job_cfg = last_job.config
+        )
 
         effective_include_uncertain = (
             include_uncertain
@@ -1610,7 +1816,9 @@ async def resume_run(
 
         if batch_mode is not None:
             run.batch_mode = batch_mode
-        if max_tokens_budget is not None:
+        if clear_tokens_budget:
+            run.max_tokens_budget = None
+        elif max_tokens_budget is not None:
             run.max_tokens_budget = max_tokens_budget
 
         if run.status == "calibration_ready":

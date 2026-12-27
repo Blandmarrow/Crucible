@@ -27,7 +27,8 @@ type Kind =
   | "runId"
   | "yesNo"
   | "typical"
-  | "setPart";
+  | "setPart"
+  | "attrFilter";
 
 /** Every key a link may carry, and what its value must be. Closed: an unknown key or a
  *  wrong value rejects the whole link rather than half-applying it, since an ignored
@@ -80,6 +81,8 @@ export const FILTER_SPEC_KINDS: Record<keyof FilterSpec, Kind> = {
   content_typical: "typical",
   image_set: "runId",
   image_set_part: "setPart",
+  attr_filter: "attrFilter",
+  attr_stale: "bool",
 };
 
 /** `utils.ALLOWED_FLAG_KEYS` and `services/image_filters.py::_ALLOWED_SCORE_FIELDS`: a value
@@ -101,6 +104,7 @@ const CAPTION_MATCH_KEYS: readonly string[] = ["no", "unchecked", "stale", "need
 const CONTROL_KEYS = new Set([
   "captioned", "search", "quality_flag", "subfolder", "label_filter", "label_match",
   "content_group", "content_typical", "score_filters", "detection_label", "source_video_id",
+  "attr_filter", "attr_stale",
 ]);
 
 const LABEL_MAX = 200;
@@ -162,6 +166,43 @@ export function parseScoreFilters(v: unknown): ParsedScoreFilter[] | null {
   return out;
 }
 
+export interface ParsedAttrFilterClause {
+  axis: string;
+  op: "in" | "all" | "not_in" | "missing" | "present";
+  values?: string[];
+}
+
+const ATTR_OPS = new Set(["in", "all", "not_in", "missing", "present"]);
+
+/** `attr_filter` as `ImageFilterParams` takes it: a JSON array of `{axis, op, values?}`. */
+export function parseAttrFilter(v: unknown): ParsedAttrFilterClause[] | null {
+  if (typeof v !== "string" || v.length > 20_000) return null;
+  let arr: unknown;
+  try { arr = JSON.parse(v); } catch { return null; }
+  if (!Array.isArray(arr) || arr.length < 1 || arr.length > 20) return null;
+  const out: ParsedAttrFilterClause[] = [];
+  for (const item of arr) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+    const { axis, op, values } = item as { axis?: unknown; op?: unknown; values?: unknown };
+    if (typeof axis !== "string" || !axis.trim() || axis.length > 64) return null;
+    const effOp = op === undefined ? "in" : op;
+    if (typeof effOp !== "string" || !ATTR_OPS.has(effOp)) return null;
+    if (effOp === "missing" || effOp === "present") {
+      if (values !== undefined && (!Array.isArray(values) || values.length > 0)) return null;
+      out.push({ axis: axis.trim().toLowerCase(), op: effOp as ParsedAttrFilterClause["op"] });
+    } else {
+      if (!Array.isArray(values) || values.length < 1 || values.length > 64) return null;
+      if (!values.every((x) => typeof x === "string" && x.trim().length >= 1 && x.length <= 64)) return null;
+      out.push({
+        axis: axis.trim().toLowerCase(),
+        op: effOp as ParsedAttrFilterClause["op"],
+        values: (values as string[]).map((x) => x.trim().toLowerCase()),
+      });
+    }
+  }
+  return out;
+}
+
 function valid(kind: Kind, v: unknown): boolean {
   switch (kind) {
     case "bool": return typeof v === "boolean";
@@ -179,7 +220,8 @@ function valid(kind: Kind, v: unknown): boolean {
     case "runId": return typeof v === "string" && v.length >= 1 && v.length <= 36;
     case "yesNo": return v === "yes" || v === "no";
     case "typical": return v === "most" || v === "least";
-    case "setPart": return v === "keep" || v === "extra";
+    case "setPart": return v === "keep" || v === "extra" || v === "runner_up";
+    case "attrFilter": return parseAttrFilter(v) !== null;
   }
 }
 

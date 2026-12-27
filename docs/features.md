@@ -22,6 +22,7 @@ The order images travel through the app:
 | 3 | Compare images against style reference images, read as a percentile | [Style Similarity](style-similarity.md) |
 | 3 | Review and resolve duplicate groups found during scoring | [Duplicate Resolution](duplicates.md) |
 | 3 | Run automated dataset Health checks, keep Notes, and ask the AI analyst | [Dataset Analyst](analyst.md) |
+| 3 | Define dataset attributes, run calibrated vision batch tagging, and solve balanced quota sets | [Dataset Attributes & Quota Solver](analyst.md#dataset-attributes-and-quota-solver) |
 | 3 | Ask a vision model to find images matching a description | [Look for](look-for.md) |
 | 3 | Group images by visual content to inspect dataset balance | [Content groups](content-groups.md) |
 | 3 | Compare images side by side with linked zoom and export contact sheets | [Compare](compare.md) |

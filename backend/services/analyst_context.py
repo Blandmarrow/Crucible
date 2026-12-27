@@ -299,6 +299,8 @@ class ContextBuild:
     # Every image gate open at the send (`analyst_images.image_gate`): `view_images` is
     # offered, and the reply's tools run under this, as they run under `privacy`.
     images_ok: bool = False
+    # Whether the dataset has at least one attribute axis (`solve_quota` gate).
+    has_attributes: bool = False
     # Disabled privacy categories whose words appear in an attached gallery filter.
     filter_privacy_warnings: list[str] = field(default_factory=list)
 
@@ -1392,6 +1394,10 @@ _DIGEST_VF_DATA_FILTER_RE = re.compile(
     r"|\(\d+\s+of\s+\d+\s+frames?;\s+video:\s+\[\[filter:(\d{1,7})\]\]\))$"
 )
 _DIGEST_LF_TAIL_RE = re.compile(r"(?: · (?:yeses|noes): \[\[filter:\d{1,7}\]\])+$")
+_DIGEST_QUOTA_RE = re.compile(
+    r"Selected\s+(\d+)\s+of\s+target\s+(\d+)\s+images\s*->\s*\[\[filter:(\d{1,7})\]\]"
+    r"(?:\s*\((\d+)\s+runner-ups\s*->\s*\[\[filter:(\d{1,7})\]\]\))?"
+)
 _DIGEST_BREAKDOWN_RES: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"(\d+)\s+duplicate\s+groups?"), "{0} duplicate groups"),
     (re.compile(r"(\d+)\s+subfolders?"), "{0} subfolders"),
@@ -1403,6 +1409,7 @@ _DIGEST_BREAKDOWN_RES: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"Frames\s+taken\s+from\s+videos:\s*(\d+)"), "{0} video frames"),
     (re.compile(r"(?:Matching\s+[Ii]|I)mages\s+that\s+show\s+they\s+were\s+generated:\s*at\s+least\s*(\d+)"), "{0} generated"),
     (re.compile(r"(\d+)\s+look-for\s+runs?"), "{0} look-for runs"),
+    (re.compile(r"(\d+)\s+attribute\s+ax(?:is|es)\s+defined"), "{0} attribute axes"),
     (re.compile(r";\s*(\d+)\s+groups?"), "{0} content groups"),
 )
 
@@ -1536,6 +1543,15 @@ def _digest_one_call(c: ChatToolCall) -> str:
             return f"make_set -> [[filter:{m.group(2)}]] ({m.group(1)} images)"
         if "0 images match" in facts:
             return "make_set (0 images)"
+        return name
+    if name == "solve_quota":
+        if m := _DIGEST_QUOTA_RE.search(facts):
+            base = f"solve_quota -> [[filter:{m.group(3)}]] ({m.group(1)}/{m.group(2)} images)"
+            if m.group(5):
+                base += f", [[filter:{m.group(5)}]] ({m.group(4)} runner-ups)"
+            return base
+        if "Solved 0 images" in facts:
+            return "solve_quota (0 images)"
         return name
     if name == "breakdown":
         fnums: list[int] = []
@@ -2057,9 +2073,22 @@ async def build_context(
     )
     # The image gates, read once: they decide the attachments' pixels and whether
     # `view_images` is offered (batch F3, ruling 6).
+    from backend.models import AttributeAxis
+
+    has_attributes = bool(await db.scalar(
+        select(AttributeAxis.id).where(AttributeAxis.dataset_id == ds.id).limit(1)
+    ))
     gate = image_gate(provider, model, privacy)
-    tools = (analyst_tools.tool_specs(privacy, vision=gate is None, max_images=max_images)
-             if provider is not None and tools_ok(provider, model) else [])
+    tools = (
+        analyst_tools.tool_specs(
+            privacy,
+            vision=gate is None,
+            max_images=max_images,
+            has_attributes=has_attributes,
+        )
+        if provider is not None and tools_ok(provider, model)
+        else []
+    )
     can_view = any(t["function"]["name"] == "view_images" for t in tools)
 
     blocks = [s.text for s in parts.sections]
@@ -2083,7 +2112,7 @@ async def build_context(
         if can_view:
             prompt += "\n\n" + VIEW_PROMPT
     if actions:
-        prompt += "\n\n" + analyst_actions.prompt_section(actions, tools=bool(tools))
+        prompt += "\n\n" + analyst_actions.prompt_section(actions, tools=bool(tools), privacy=privacy)
     system = prompt + "\n\n# Context\n\n" + "\n\n".join(blocks)
 
     lines, pixels, draft_line = await _attachments(db, chat, gate, history_rows, draft_images, can_view=can_view)
@@ -2226,5 +2255,6 @@ async def build_context(
         tools=tools,
         sizing=sizing,
         images_ok=gate is None,
+        has_attributes=has_attributes,
         filter_privacy_warnings=filter_warnings,
     )

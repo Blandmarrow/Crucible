@@ -48,7 +48,7 @@ _INSERT_CHUNK = 500
 async def create_set(
     db: AsyncSession,
     *,
-    chat_id: str,
+    chat_id: str | None = None,
     dataset_id: str,
     kind: str,
     recipe: dict,
@@ -265,6 +265,9 @@ def collect_recipe_specs(set_row: ChatImageSet) -> list[dict]:
     scope_spec = recipe.get("scope_spec")
     if isinstance(scope_spec, dict) and scope_spec:
         out.append(scope_spec)
+    parent_set_id = recipe.get("parent_set_id")
+    if isinstance(parent_set_id, str) and parent_set_id:
+        out.append({"image_set": parent_set_id})
     for key in ("all_of_specs", "any_of_specs", "none_of_specs"):
         entries = recipe.get(key)
         if isinstance(entries, list):
@@ -439,6 +442,49 @@ def describe_set(
             parts.append(f"first {take_str}{per_str}")
 
         core = " · ".join(parts) or str(recipe.get("summary") or "").strip() or "combined image set"
+    elif kind == "quota_set":
+        target = recipe.get("target_total")
+        constraints = recipe.get("constraints") if isinstance(recipe.get("constraints"), list) else []
+        bal = recipe.get("balance_axes") if isinstance(recipe.get("balance_axes"), list) else []
+        dedupe = recipe.get("dedupe_similarity")
+        parent_id = recipe.get("parent_set_id")
+        bits: list[str] = []
+        if isinstance(target, int) and target > 0:
+            bits.append(f"target {target}")
+        if redact_phrases:
+            if constraints:
+                bits.append(f"{len(constraints)} quota{'s' if len(constraints) != 1 else ''}")
+            if bal:
+                bits.append(f"{len(bal)} balanced ax{'es' if len(bal) != 1 else 'is'}")
+        else:
+            if constraints:
+                shown = []
+                for c in constraints[:3]:
+                    if not isinstance(c, dict):
+                        continue
+                    ax = str(c.get("axis") or "")
+                    val = str(c.get("value") or "")
+                    if ax and val:
+                        shown.append(f"{ax}={val}")
+                if shown:
+                    extra = len(constraints) - len(shown)
+                    text = ", ".join(shown) + (f" (+{extra})" if extra > 0 else "")
+                    bits.append(text)
+            if bal:
+                bal_names = [str(a) for a in bal[:2] if str(a).strip()]
+                if bal_names:
+                    extra = len(bal) - len(bal_names)
+                    text = ", ".join(bal_names) + (f" (+{extra})" if extra > 0 else "")
+                    bits.append(f"balanced by {text}")
+        if isinstance(dedupe, (int, float)):
+            bits.append(f"dedupe ≥ {dedupe:g}")
+        head = "quota backfill" if parent_id else "quota set"
+        core = f"{head} ({' · '.join(bits)})" if bits else head
+        scope_spec = recipe.get("scope_spec")
+        if isinstance(scope_spec, dict) and scope_spec and describe_subspec is not None:
+            scope_words = describe_subspec(scope_spec)
+            if scope_words and scope_words != "all images":
+                core = f"{core} · {scope_words}"
     else:
         core = kind.replace("_", " ") or "image set"
 

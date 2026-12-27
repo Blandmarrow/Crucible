@@ -19,15 +19,21 @@ from backend.schemas.attributes import (
     AttributeSummaryOut,
     AttributeTagEstimateOut,
     AttributeTagEstimateRequest,
+    AttributeTagResumeEstimateOut,
+    AttributeTagResumeEstimateRequest,
     AttributeTagResumeRequest,
     AttributeTagRunOut,
     AttributeTagStartOut,
     AttributeTagStartRequest,
     CalibrationCorrectRequest,
     CalibrationReviewOut,
+    QuotaBackfillRequest,
+    QuotaConstraintReportOut,
+    QuotaSolveOut,
+    QuotaSolveRequest,
     TagOptionsOut,
 )
-from backend.services import attribute_service, attribute_tagger, image_filters
+from backend.services import attribute_service, attribute_tagger, image_filters, quota_solver
 from backend.services.dataset_busy import ensure_not_busy
 
 router = APIRouter(prefix="/datasets/{dataset_id}/attributes", tags=["attributes"])
@@ -286,6 +292,26 @@ async def get_tag_run(
     return AttributeTagRunOut.model_validate(await attribute_tagger.run_out(db, run))
 
 
+@router.post("/tag-runs/{run_id}/resume-estimate", response_model=AttributeTagResumeEstimateOut)
+async def estimate_resume_tag_run(
+    dataset_id: str,
+    run_id: str,
+    body: AttributeTagResumeEstimateRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_dataset(db, dataset_id)
+    run = await attribute_tagger.get_run(db, dataset_id, run_id)
+    req = body or AttributeTagResumeEstimateRequest()
+    res = await attribute_tagger.estimate_resume_run(
+        db,
+        run,
+        max_tokens_budget=req.max_tokens_budget,
+        clear_tokens_budget=req.clear_tokens_budget,
+        batch_mode=req.batch_mode,
+    )
+    return AttributeTagResumeEstimateOut.model_validate(res)
+
+
 @router.post("/tag-runs/{run_id}/resume", response_model=AttributeTagStartOut)
 async def resume_tag_run(
     dataset_id: str,
@@ -301,6 +327,7 @@ async def resume_tag_run(
         db,
         run,
         max_tokens_budget=req.max_tokens_budget,
+        clear_tokens_budget=req.clear_tokens_budget,
         batch_mode=req.batch_mode,
         include_uncertain=req.include_uncertain,
         label=req.label,
@@ -348,3 +375,98 @@ async def delete_tag_run(
     await _require_dataset(db, dataset_id)
     ensure_not_busy(dataset_id)
     await attribute_tagger.delete_run(db, dataset_id, run_id)
+
+
+# ── Multi-axis quota solver routes (M13 Phase 3 PR 3) ──────────────────────────
+
+
+def _quota_out(dataset_id: str, res: quota_solver.QuotaSolveResult) -> QuotaSolveOut:
+    return QuotaSolveOut(
+        dataset_id=dataset_id,
+        set_id=res.set_id,
+        parent_set_id=res.parent_set_id,
+        target_total=res.target_total,
+        selected_count=len(res.selected_ids),
+        runner_up_count=len(res.runner_up_ids),
+        candidate_count=res.candidate_count,
+        unique_group_count=res.unique_group_count,
+        dedupe_groups_collapsed=res.dedupe_groups_collapsed,
+        missing_vector_count=res.missing_vector_count,
+        missing_score_count=res.missing_score_count,
+        stale_candidate_count=getattr(res, "stale_candidate_count", 0),
+        stale_selected_count=getattr(res, "stale_selected_count", 0),
+        mixed_aesthetic_models=list(res.mixed_aesthetic_models),
+        constraints=[
+            QuotaConstraintReportOut(
+                axis=r.axis,
+                value=r.value,
+                min_count=r.min_count,
+                max_count=r.max_count,
+                supply_groups=r.supply_groups,
+                selected_count=r.selected_count,
+                met=r.met,
+                shortfall=r.shortfall,
+            )
+            for r in res.constraint_reports
+        ],
+        balance_summary=res.balance_summary,
+        dropped_count=res.dropped_count,
+        elapsed_ms=round(res.elapsed_ms, 2),
+    )
+
+
+@router.post("/quota-solve", response_model=QuotaSolveOut)
+async def solve_quota_route(
+    dataset_id: str,
+    body: QuotaSolveRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_dataset(db, dataset_id)
+    try:
+        res = await quota_solver.solve_and_save_quota_set(
+            db,
+            dataset_id=dataset_id,
+            target_total=body.target_total,
+            constraints=[c.model_dump(exclude_none=True) for c in body.constraints],
+            balance_axes=body.balance_axes,
+            scope_spec=body.scope_spec.model_dump(exclude_none=True) if body.scope_spec is not None else None,
+            exclude_rejects=body.exclude_rejects,
+            dedupe_similarity=body.dedupe_similarity,
+            dedupe_across_videos=body.dedupe_across_videos,
+            rank_by=[(r.field, r.direction) for r in body.rank_by] if body.rank_by is not None else None,
+            diversity_weight=body.diversity_weight,
+            chat_id=None,
+            save_set=body.save_set,
+        )
+        if body.save_set and res.set_id is not None:
+            await db.commit()
+    except ValueError as exc:
+        await db.rollback()
+        raise HTTPException(400, str(exc)) from exc
+    return _quota_out(dataset_id, res)
+
+
+@router.post("/quota-backfill", response_model=QuotaSolveOut)
+async def backfill_quota_route(
+    dataset_id: str,
+    body: QuotaBackfillRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_dataset(db, dataset_id)
+    try:
+        res = await quota_solver.backfill_quota_set(
+            db,
+            dataset_id=dataset_id,
+            parent_set_id=body.parent_set_id,
+            drop_image_ids=body.drop_image_ids,
+            chat_id=None,
+        )
+        if res.set_id is not None:
+            await db.commit()
+    except KeyError as exc:
+        await db.rollback()
+        raise HTTPException(404, str(exc.args[0]) if exc.args else str(exc)) from exc
+    except ValueError as exc:
+        await db.rollback()
+        raise HTTPException(400, str(exc)) from exc
+    return _quota_out(dataset_id, res)

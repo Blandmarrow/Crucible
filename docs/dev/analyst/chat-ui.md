@@ -159,10 +159,13 @@ has no `error_detail`. The model and the token counts sit under it.
 `<details>` keyed on its row `id`, never its `call_id`, which a server that sends no ids
 repeats across rounds. Its summary says in words what was looked up ("Read captions for low_resolution",
 "Read captions for a filter", "Looked at image 4", "Counted images by content group" for
-`breakdown(by="content")`, "Searched visually for …" / "Searched visually with example
+`breakdown(by="content")`, "Counted images by dataset attributes" for
+`breakdown(by="attributes")`, "Searched visually for …" / "Searched visually with example
 images" for `search_visual`, "Searched for near-duplicates (CLIP ≥ N)" for
 `find_near_duplicates`, "Built an image set (…)" / "Combined filters into an image set"
-for `make_set`, from the tool's name and arguments; an unknown tool shows its name). A
+for `make_set`, "Solved a balanced quota set (target N)" / "Solved a balanced quota set"
+for `solve_quota`, and "Read the dataset attributes & quotas guide" for
+`get_guide(topic="attributes")`, from the tool's name and arguments; an unknown tool shows its name). A
 failed call says so. Opened, it shows the exact `result_text` sent to the model and the
 categories it carried, so the transparency of "What gets sent" reaches the tools. The
 model's arguments are shown as text, quoted and cut to 60 characters, never trusted.

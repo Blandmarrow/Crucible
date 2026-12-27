@@ -55,10 +55,13 @@ export interface ToolProbe {
 export type LogprobsProbe = ToolProbe & { thinking: "off" | "on" | null };
 
 /** Whether a model could name the colour and shape of a drawn image it was shown, plus
- *  the input tokens per image measured at the provider's `max_image_px` when reported. */
+ *  the two-point input tokens per image and derived batching regime (M13 Phase 3). */
 export type VisionProbe = ToolProbe & {
   image_tokens?: number | null;
+  image_tokens_512?: number | null;
   max_image_px?: number | null;
+  vision_regime?: string | null;
+  recommended_batch_mode?: string | null;
 };
 
 export interface ProviderCreate {

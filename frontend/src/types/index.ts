@@ -190,6 +190,19 @@ export interface ImageListItem {
    *  `useLabels`, since the vocabulary is global and fetched once. Drives the
    *  coloured dots on `ImageCard`. `ImageDetail` inherits this. */
   label_ids: string[];
+  /** Compact dataset attribute summary `{axis_key: [value_keys]}` (M13 Phase 3). */
+  attr_summary?: Record<string, string[]>;
+}
+
+export interface ImageAttributeEntry {
+  axis_id: string;
+  axis_key: string;
+  value_key: string;
+  source: "manual" | "model";
+  confidence: number | null;
+  model: string | null;
+  stale: boolean;
+  updated_at: string;
 }
 
 /** A row of `POST /images/by-ids`, the Compare page's read: a list row plus the
@@ -268,6 +281,8 @@ export interface ImageDetail extends Omit<ImageListItem, "has_generation_metadat
    *  has gone null. */
   source_timestamp_ms: number | null;
   source_shot_index: number | null;
+  /** Per-axis detailed attribute assignments (M13 Phase 3). */
+  attributes?: Record<string, ImageAttributeEntry[]>;
   /** The caption check's verdict (M12 5b), null until one runs. Stale: the caption was
    *  edited, or the pixels rewritten, since it was made. */
   caption_match_verdict: "yes" | "no" | null;

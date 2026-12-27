@@ -68,6 +68,32 @@ def _render_content_groups(tools: bool) -> list[str]:
     )
 
 
+_ATTRIBUTES_GUIDE_TEXT = """\
+Dataset attributes are dataset-scoped enum axes (`single` or `multi`) with allowed value keys and optional rubrics.
+
+Inspect & filter:
+- `breakdown(by="attributes")`: axis counts, untagged, stale (optional `filter_number`).
+- `get_image`: an image's attribute values and stale flags.
+- `count_images(filter={"attributes": [{"axis": "k", "op": "in", "values": ["v"]}], "attr_stale": true})` (`op`: `in`, `all`, `not_in`, `missing`, `present`).
+
+Tagging (Health -> Attributes):
+- Give every `single` axis an `unclear`/`other` fallback.
+- Run a 30-image Calibration first, fix mistakes in its disagreement matrix, adjust the rubric if needed, then run Full.
+- Pixel edits or rubric edits mark model tags stale; re-running tags only missing/stale axes.
+
+Balanced sets (`solve_quota`, once axes exist):
+- Pass `target_total`, `constraints` (`axis`, `value`, min/max count or percent), optional `balance_axes`, `filter_number`, `dedupe_similarity` (0.96).
+- Returns `[[filter:N]]` for selected (`keep`) and `runner_up` backups plus shortfalls. Gallery offers Save as Label and Export this Set."""
+
+
+def _render_attributes(tools: bool) -> list[str]:
+    return _split_sections(
+        "attributes",
+        "Dataset attributes, batch tagging & quota solver",
+        _ATTRIBUTES_GUIDE_TEXT,
+    )
+
+
 GUIDES: dict[str, Guide] = {g.topic: g for g in (
     Guide(
         topic="recaption",
@@ -85,6 +111,14 @@ GUIDES: dict[str, Guide] = {g.topic: g for g in (
         needs=frozenset({"numbers", "identity"}),
         action="update_content_groups",
         render=_render_content_groups,
+    ),
+    Guide(
+        topic="attributes",
+        title="Dataset attributes, batch tagging & quota solver",
+        summary="dataset attributes, calibration tagging, and balanced quota sets",
+        needs=frozenset({"numbers", "identity"}),
+        action=None,
+        render=_render_attributes,
     ),
 )}
 
@@ -124,10 +158,20 @@ def guide_index_prompt(
     guides = offered_guides(privacy, action_names=action_names)
     if not guides:
         return ""
-    lines = [
-        "For these specialized actions, call get_guide(topic) first to get the exact block format "
-        "before proposing them (they are actions, not tools — never call them as tools):",
-    ]
-    for g in guides:
-        lines.append(f"- {g.topic}: {g.summary}")
-    return "\n".join(lines)
+    action_guides = [g for g in guides if g.action is not None]
+    workflow_guides = [g for g in guides if g.action is None]
+    blocks: list[str] = []
+    if action_guides:
+        lines = [
+            "For these specialized actions, call get_guide(topic) first to get the exact block format "
+            "before proposing them (they are actions, not tools — never call them as tools):",
+        ]
+        for g in action_guides:
+            lines.append(f"- {g.topic}: {g.summary}")
+        blocks.append("\n".join(lines))
+    if workflow_guides:
+        lines = ["Workflow guides — call get_guide(topic) when needed:"]
+        for g in workflow_guides:
+            lines.append(f"- {g.topic}: {g.summary}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)

@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import indexed_by
 from backend.models import (
+    AttributeAxis,
     ChatAction,
     ChatMessage,
     ContentGroup,
@@ -26,6 +27,7 @@ from backend.models import (
     Dataset,
     Detection,
     Image,
+    ImageAttribute,
     ImageLabel,
     Label,
     LookForResult,
@@ -51,7 +53,7 @@ from backend.utils import chunked
 VIEWS = (
     "subfolder", "label", "detection_class", "edits", "captioned_by",
     "video_frames", "generated", "content",
-    "look_for", "scores", "duplicates",
+    "look_for", "scores", "duplicates", "attributes",
 )
 
 DUPLICATE_GROUPS_DEFAULT = 10
@@ -373,7 +375,7 @@ async def breakdown(
             items.append(ContextItem("numbers", filter_desc, prefix="Filter: "))
     else:
         items = [ContextItem("numbers", f"Images in the dataset: {total}, those under rejects/ included.", own=True)]
-    if not total and by not in ("video_frames", "look_for", "content"):
+    if not total and by not in ("video_frames", "look_for", "content", "attributes"):
         return items
 
     if by == "subfolder":
@@ -1229,6 +1231,86 @@ async def breakdown(
             ))
         return items
 
+    if by == "attributes":
+        from backend.services import attribute_service
+
+        axes, ds_total = await attribute_service.list_axes_with_stats(db, ds.id)
+        if not axes:
+            items.append(ContextItem("numbers", "No dataset attribute axes are defined yet.", own=True))
+            return items
+
+        total_stale = sum(int(a.get("stale_count") or 0) for a in axes)
+        stale_note = f"; {_n(total_stale, 'stale assignment')} across axes" if total_stale else ""
+        if filter_params is None:
+            items.append(ContextItem(
+                "numbers",
+                f"{_n(len(axes), 'attribute axis', 'attribute axes')} defined{stale_note}.",
+                own=True,
+            ))
+            shown_axes = axes[:limit]
+            for ax in shown_axes:
+                vc = ax.get("value_counts") or {}
+                val_bits = [
+                    f"{v['key']}={int(vc.get(v['key'], 0))}"
+                    for v in (ax.get("allowed_values") or [])
+                    if isinstance(v, dict) and v.get("key")
+                ]
+                vals_str = ", ".join(val_bits) if val_bits else "(no values)"
+                st = int(ax.get("stale_count") or 0)
+                st_str = f", {st} stale" if st else ""
+                items.append(ContextItem(
+                    "identity",
+                    f"{ax['key']} ({ax['display_name']}, {ax['kind']}): {vals_str}",
+                    prefix="Axis: ",
+                    suffix=f" — {ax['tagged_count']}/{ds_total} tagged, {ax['untagged_count']} untagged{st_str}",
+                ))
+            if len(axes) > limit:
+                items.append(ContextItem("numbers", f"{len(axes) - limit} more attribute axes not shown.", own=True))
+            return items
+
+        # Filtered breakdown: count matching images per (axis_id, value_key).
+        match_ids = (
+            list((await db.scalars(_apply_image_filters(select(Image.id).select_from(Image), filter_params))).all())
+            if matched_total else []
+        )
+        match_by_axis_val: dict[tuple[str, str], int] = {}
+        match_tagged_by_axis: dict[str, set[str]] = {}
+        for chunk in chunked(match_ids):
+            arows = (await db.execute(
+                select(ImageAttribute.axis_id, ImageAttribute.value_key, ImageAttribute.image_id)
+                .where(ImageAttribute.image_id.in_(chunk))
+            )).all()
+            for aid, vkey, iid in arows:
+                match_by_axis_val[(aid, vkey)] = match_by_axis_val.get((aid, vkey), 0) + 1
+                match_tagged_by_axis.setdefault(aid, set()).add(iid)
+
+        items.append(ContextItem(
+            "numbers",
+            f"{_n(len(axes), 'attribute axis', 'attribute axes')} defined "
+            f"(counting matches within [[filter:{filter_number}]] alongside totals){stale_note}.",
+            own=True,
+        ))
+        shown_axes = axes[:limit]
+        for ax in shown_axes:
+            aid = ax["id"]
+            vc = ax.get("value_counts") or {}
+            val_bits = [
+                f"{v['key']}={match_by_axis_val.get((aid, v['key']), 0)}/{int(vc.get(v['key'], 0))}"
+                for v in (ax.get("allowed_values") or [])
+                if isinstance(v, dict) and v.get("key")
+            ]
+            vals_str = ", ".join(val_bits) if val_bits else "(no values)"
+            mt = len(match_tagged_by_axis.get(aid, ()))
+            items.append(ContextItem(
+                "identity",
+                f"{ax['key']} ({ax['display_name']}, {ax['kind']}): {vals_str}",
+                prefix="Axis: ",
+                suffix=f" — {mt}/{matched_total} matching tagged ({ax['tagged_count']}/{ds_total} overall)",
+            ))
+        if len(axes) > limit:
+            items.append(ContextItem("numbers", f"{len(axes) - limit} more attribute axes not shown.", own=True))
+        return items
+
     raise ValueError(f"unknown view {by!r}")
 
 
@@ -1246,8 +1328,13 @@ async def _summary_validator(db: AsyncSession, ds: Dataset) -> tuple:
         select(ContentGrouping.id, ContentGrouping.created_at)
         .where(ContentGrouping.dataset_id == ds.id)
     )).one_or_none()
+    attr_axes = (await db.execute(
+        select(func.count(AttributeAxis.id), func.max(AttributeAxis.updated_at))
+        .where(AttributeAxis.dataset_id == ds.id)
+    )).one()
     return (await _image_validator(db, ds.id, None), ds.license or "", tuple(labels), tuple(detections),
-            (videos[0], str(videos[1])), (grouping[0], str(grouping[1])) if grouping else None)
+            (videos[0], str(videos[1])), (grouping[0], str(grouping[1])) if grouping else None,
+            (attr_axes[0], str(attr_axes[1])))
 
 
 async def summary_line(db: AsyncSession, ds: Dataset) -> str | None:
@@ -1303,7 +1390,7 @@ async def summary_line(db: AsyncSession, ds: Dataset) -> str | None:
         parts.append(_n(frames, "video frame"))
     if generated:
         parts.append(f"at least {_n(generated, 'generated image')}")
-    if validator[-1] is not None:
+    if validator[-2] is not None:
         from backend.services import content_groups_service
 
         cg = await content_groups_service.summary_for_analyst(db, ds.id)
@@ -1317,6 +1404,8 @@ async def summary_line(db: AsyncSession, ds: Dataset) -> str | None:
             if ch_total:
                 cg_parts.append(f"{ch_total} changed since")
             parts.append(f"content groups ({', '.join(cg_parts)})")
+    if validator[-1][0]:
+        parts.append(_n(int(validator[-1][0]), "attribute axis", "attribute axes"))
     line = ("Also here: " + ", ".join(parts) + ".") if parts else None
     _stats_cache_put(key, validator, {"line": line})
     return line

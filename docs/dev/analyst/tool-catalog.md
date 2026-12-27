@@ -1,11 +1,10 @@
 # The analyst's tool catalog and breakdown views
 
 **Status: living.** Per-tool behavior, `ToolFilter` resolution and privacy gates,
-rank-ordered sampling, and `backend/services/analyst_breakdown.py`'s eleven breakdown views
+rank-ordered sampling, and `backend/services/analyst_breakdown.py`'s twelve breakdown views
 and context `summary_line`.
-Split from [tool-registry.md](tool-registry.md) on 2026-12-22; the three fixed-set tools
-(`make_set`, `search_visual`, `find_near_duplicates`) moved to [tool-sets.md](tool-sets.md)
-on 2026-12-24. See [tool-registry.md](tool-registry.md) for `ContextItem`, `ImageItem`,
+Split from [tool-registry.md](tool-registry.md) on 2026-12-22; the four fixed-set tools
+(`make_set`, `search_visual`, `find_near_duplicates`, `solve_quota`) live in [tool-sets.md](tool-sets.md). See [tool-registry.md](tool-registry.md) for `ContextItem`, `ImageItem`,
 `render_tool_result`, the `TOOLS` registry contract, the summary table, and adding a tool.
 Image and filter numbering live in [refs.md](refs.md), content-group storage and algorithms
 in [content-groups.md](content-groups.md), and confirmed custom content-group edits in
@@ -15,7 +14,7 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
 
 - `backend/services/analyst_tools.py`: `ToolFilter`, `_filter_refusal`, `_stored_refusal`,
   `resolve_filter`, `stratified_page`, `_sample_page`, and each tool handler (fixed-set
-  tools `search_visual`, `find_near_duplicates`, and `make_set` are in
+  tools `search_visual`, `find_near_duplicates`, `make_set`, and `solve_quota` are in
   [tool-sets.md](tool-sets.md)).
 - `backend/services/analyst_breakdown.py`: `VIEWS`, `breakdown`, `summary_line`, and
   `_summary_validator`.
@@ -27,13 +26,15 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
   `mp_*`, `ar_*`, `format_filter`, `caption_words_*`, `detection_label`,
   `detection_score_*`, `detection_count_*`, `mask_coverage_*`, `label_match`,
   `label_missing`), a structured `scores` list (`[{field, min?, max?}]`, up to
-  `MAX_SCORE_FILTERS = 20`, Decision 25 Step 5), plus word-named `labels`,
+  `MAX_SCORE_FILTERS = 20`, Decision 25 Step 5), `attr_stale` plus compact `attributes`
+  (`[{axis, op, values?}]`, up to 20 clauses), plus word-named `labels`,
   `detection_class`, `licenses`, and active content groups (`content_group`,
   `content_group_filter`, `content_typical`). `resolve_filter` turns those into
-  `label_filter`, `detection_label_exact`, `license_filter`, `score_filters`, and active
-  `content_group` IDs. It refuses raw keys (`label_filter`, `detection_label_exact`,
-  `license_filter`, `score_filters`), `source_video_id`, `look_for_run`/`look_for_answer`,
-  `image_set`/`image_set_part`, `attr_filter`/`attr_stale`, and raw UUID strings in `content_group`. Passing a `ToolFilter` key at the top level of
+  `label_filter`, `detection_label_exact`, `license_filter`, `score_filters`, `attr_filter`,
+  and active `content_group` IDs. It refuses raw keys (`label_filter`,
+  `detection_label_exact`, `license_filter`, `score_filters`, `attr_filter`),
+  `source_video_id`, `look_for_run`/`look_for_answer`, `image_set`/`image_set_part`, and raw
+  UUID strings in `content_group`. Passing a `ToolFilter` key at the top level of
   `count_images` returns a validation hint telling the model to nest filter fields inside
   `"filter": {...}`, and passing `"filter_number"` inside `"filter"` hints to put it at the
   top level. In Decision 25 Step 8, `sample_captions` dropped its inline `filter` argument
@@ -66,7 +67,8 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
   (`LIKE`, so `%` and `_` match any text) — with either toggle off, a model could otherwise
   spell out hidden text one guess at a time from match counts; non-constant
   `content_group` names need `identity`, `tags`, or `captions` (with per-group privacy
-  enforced inside `resolve_filter`); a stored `attr_filter` needs `identity`; and any `image_set` filter checks the set's stored
+  enforced inside `resolve_filter`); `attributes` (and any stored `attr_filter`) needs
+  `identity` (`attr_stale` needs only `numbers`); and any `image_set` filter checks the set's stored
   `ChatImageSet.privacy_categories` (which transitively records every source filter's
   query-gating categories) so tightening chat privacy blocks reuse of an opaque set ID.
   `count_images`'s line of words uses `describe_filter_for_model` to leave redacted names
@@ -140,7 +142,7 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
   via `analyst_refs.missing_filter_target` that any referenced content group, look-for run,
   or source video still exists in the dataset (the same check runs on every other tool that
   takes `filter_number` — `sample_captions`, `view_images`, `list_images`, `breakdown`,
-  `search_visual`, `find_near_duplicates`, and `make_set` — so stale numbers return an
+  `search_visual`, `find_near_duplicates`, `make_set`, and `solve_quota` — so stale numbers return an
   actionable error instead of a silent 0 and never mint a dead `ChatRef`), while `_filter_refusal` checks the new
   `ToolFilter` and `_stored_refusal` re-checks the merged spec. Disjoint keys combine
   (`detection_class` and `detection_score_*` apply to the same detection row, matching
@@ -155,10 +157,11 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
 
 ## Breakdown views and `summary_line`
 
-`backend/services/analyst_breakdown.py` implements `breakdown`, one tool with eleven views
-rather than eleven tools (decision 21's batch B amendment; `by="content"` added under
+`backend/services/analyst_breakdown.py` implements `breakdown`, one tool with twelve views
+rather than twelve tools (decision 21's batch B amendment; `by="content"` added under
 [decision 23](../decisions/23-analyst-content-groups.md) and expanded under
-[decision 24](../decisions/24-analyst-custom-content-groups.md) Stage 2), because small
+[decision 24](../decisions/24-analyst-custom-content-groups.md) Stage 2; `by="attributes"`
+added in M13 Phase 3), because small
 models handle fewer tools better. It needs `numbers` only; each label or name goes under
 its own privacy category so with Numbers alone it still answers with counts:
 
@@ -177,7 +180,7 @@ its own privacy category so with Numbers alone it still answers with counts:
   `file_names`-off calls mint no refs.
 - **Scoped breakdowns (`filter_number`, Decision 25 Step 13):** `breakdown` accepts optional
   `filter_number` (`[[filter:N]]`, validated by `_load_stored_filter` for privacy and live
-  targets) across all eleven views alongside the privacy-redacted filter description. Grouped
+  targets) across all twelve views alongside the privacy-redacted filter description. Grouped
   views report matching and total counts per group, sorted by matching count descending with
   0-match groups kept visible — with three exceptions: `scores` reports the nearest-rank
   spread of matching images only (via shared `dataset_service.compute_score_spread`),
@@ -217,6 +220,12 @@ its own privacy category so with Numbers alone it still answers with counts:
   sorts largest-first, caps at 10 default / 20 max groups and 6 members per group, numbers
   every shown image via `analyst_refs.number_images`, and prefixes each member with
   `Group k:` so group membership stays clear inside `<dataset-data>`.
+- **`attributes`:** works on zero-image datasets too (reporting "No dataset attribute axes
+  are defined yet." when empty). Reads `attribute_service.list_axes_with_stats`, emitting
+  axis count and total stale assignments under `numbers` and each axis's key, display name,
+  kind, per-value counts, tagged/untagged counts, and stale count under `identity` (capped by
+  `limit`). When `filter_number` is supplied, counts matching images per `(axis_id, value_key)`
+  in chunked queries and reports `matching/total` alongside each axis's overall counts.
 - **`generated` counts signs, never verdicts:** "At least N" counts generator metadata
   (`source` `a1111` or `comfyui`, or a `prompt` key — narrower than the gallery's "has
   metadata", which includes camera/editor PNG or EXIF comments) or an effective `synthetic`
@@ -253,7 +262,9 @@ its own privacy category so with Numbers alone it still answers with counts:
   was withheld. A subfolder is part of an image's path, so it goes under `file_names` (the
   user's ruling of 2026-12-11). File-name lookup is refused while `file_names` is off (exact
   match first, case-insensitive only if unique). Caption style is cleaned text, and
-  `source: unknown` metadata is labelled "a text comment". It never reads
+  `source: unknown` metadata is labelled "a text comment". Dataset attributes on the image
+  (with any `(stale)` marker via `attribute_service.is_row_stale`) are emitted under
+  `identity`. It never reads
   `generation_metadata.raw`, workflow JSON, `source_url`, `attribution`, or `source_meta`
   (passing only the four provenance columns to `resolve_provenance` so an async session
   never triggers a deferred lazy load).

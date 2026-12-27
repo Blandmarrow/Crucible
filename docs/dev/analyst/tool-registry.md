@@ -1,9 +1,9 @@
 # The analyst's tools and their privacy filter
 
 **Status: living.** M12 phase 3c: the read-only tools a model that passed the tool-call
-probe can call, how a tool's result is built, and the filter it goes through. Per-tool behavior, `ToolFilter`, and `analyst_breakdown.py`'s eleven views live in
-[tool-catalog.md](tool-catalog.md) (split from this file on 2026-12-22); the three fixed-set
-tools (`search_visual`, `find_near_duplicates`, and `make_set`) live in
+probe can call, how a tool's result is built, and the filter it goes through. Per-tool behavior, `ToolFilter`, and `analyst_breakdown.py`'s twelve views live in
+[tool-catalog.md](tool-catalog.md) (split from this file on 2026-12-22); the four fixed-set
+tools (`search_visual`, `find_near_duplicates`, `make_set`, and `solve_quota`) live in
 [tool-sets.md](tool-sets.md). The probe and the
 stream's tool calls are [tools.md](tools.md); the context and its filter, which this one
 mirrors, are [chat.md](chat.md) § `build_context`: the one choke point. The loop that
@@ -18,7 +18,7 @@ offers the tools and calls them is [tool-loop.md](tool-loop.md).
 - `backend/services/analyst_tools.py`: the registry `TOOLS`, `offered`, `tool_specs`, and
   `run_tool`. Per-tool handlers, `ToolFilter`, and `backend/services/analyst_breakdown.py`
   are documented in [tool-catalog.md](tool-catalog.md); `search_visual`,
-  `find_near_duplicates`, and `make_set` are documented in [tool-sets.md](tool-sets.md).
+  `find_near_duplicates`, `make_set`, and `solve_quota` are documented in [tool-sets.md](tool-sets.md).
 - `backend/services/analyst_guides.py`: closed `GUIDES` registry, `offered_guides`,
   `guide_index_prompt`, and `action_to_guide_topic` powering `get_guide`.
 
@@ -71,11 +71,13 @@ captions once captions are turned off ([chat-history.md](chat-history.md) § His
 ## The registry
 
 Tool schemas travel with every request that offers tools, so holding the tool count down
-matters: with every category on, all 15 tool schemas come to 17,698 characters as compact
-JSON (18,856 with default spacing; ~4,700 tokens) when the model has vision, or 14 tools
-and 16,166 characters (17,223 with default spacing) without vision, with the nested
-`ToolFilter` schema sent once (on `count_images`, after Decision 25 Step 8 dropped
-`sample_captions`'s inline `filter` and the 2026-12-26 prompt diet tightened descriptions).
+matters: with every category on, datasets without attribute axes offer 15 tools (18,142
+characters as compact JSON; 19,350 with default spacing) with vision or 14 tools (16,610
+compact; 17,717 default) without vision; datasets with at least one attribute axis add
+`solve_quota` for 16 tools (20,472 compact; 21,856 default) with vision or 15 tools (18,940
+compact; 20,223 default) without vision. The nested `ToolFilter` schema is sent once (on
+`count_images`, after Decision 25 Step 8 dropped `sample_captions`'s inline `filter` and
+the 2026-12-26 prompt diet tightened descriptions).
 
 Each `Tool` in `TOOLS` has:
 
@@ -88,10 +90,11 @@ Each `Tool` in `TOOLS` has:
   `test_each_schema_names_its_models_fields` checks the schema and the model agree, and
   that the filter's `score_field` and `quality_flag` enums are the values
   `backend/services/image_filters.py` accepts (`_ALLOWED_SCORE_FIELDS`, `ALLOWED_FLAG_KEYS`).
-- **`needs`**, the categories it reads. `offered(privacy, vision)` keeps a tool only while
+- **`needs`**, the categories it reads. `offered(privacy, vision, has_attributes=...)` keeps a tool only while
   all of them are on, and `tool_specs` is what a request offers. That is the first layer;
   the filter is the second. A tool marked **`vision`** (`view_images`) also needs `vision`,
-  every image gate open (`analyst_images.image_gate`).
+  every image gate open (`analyst_images.image_gate`); a tool marked **`requires_attributes`**
+  (`solve_quota`) also needs `has_attributes=True` so datasets without axes pay zero schema overhead.
 - **A handler**, `(db, dataset, args, ctx) -> Outcome(items, error)`. `ctx` is a `ToolCtx`:
   the chat's privacy, which is for what a tool may *query* by, since its output goes
   through the filter whatever the handler does; the chat's id, whose numbering a tool gives
@@ -121,21 +124,22 @@ call's row ([refs.md](refs.md) § Written by tools, committed by the loop).
 | `get_finding` | `finding_id` | numbers | `health_service.find`, dismissed findings included | the finding's line and its count at the latest snapshot (numbers); the dismissal's date and count (numbers) and reason (notes); the tags in `tag_everywhere` and `tags_once` (tags) |
 | `sample_captions` | `finding_id`, `filter_number`, or none; `limit` ≤ 20; `page` (inline `filter` dropped in Decision 25 Step 8 so `_FILTER_SCHEMA` is sent once) | captions | finding's `filter_spec` or numbered filter/set (`_stored_refusal`) via `_apply_image_filters`; ordered by `content_group_rank`, `image_set` rank, or stratified by caption length (`stratified_page`) | match count, sample count, order note, and page (numbers); each caption (captions) after its `[[image:N]]`, with base file name (file_names label) |
 | `count_images` | `filter` (`ToolFilter`, incl. `scores`), optional `filter_number` | numbers | resolved `ToolFilter` (and/or narrowed `filter_number` via `_merge_filters` + `_stored_refusal`) through `_apply_image_filters` (including active `content_group` / `content_group_filter` and `content_typical`) | count, `[[filter:N]]`, and live / fixed / live-over-fixed note (numbers); `describe_filter`'s words, cleaned (numbers) |
-| `get_image` | `image` (number), or `file_name` (exact) | numbers | the image; labels, detections by class, source video, resolved provenance | `[[image:N]]`, size, format, caption facts, ten scores and `scores_stale`, quality flags, duplicate's root by number, edits by op, video time/shot, vocabulary licence (numbers); `captioned_by`, cleaned (numbers); file name, subfolder, video file name (file_names); caption (captions); labels and detection classes (tags); source name and custom licence (sources); generation prompts (prompts) |
+| `get_image` | `image` (number), or `file_name` (exact) | numbers | the image; labels, detections by class, dataset attributes, source video, resolved provenance | `[[image:N]]`, size, format, caption facts, ten scores and `scores_stale`, quality flags, duplicate's root by number, edits by op, video time/shot, vocabulary licence (numbers); `captioned_by`, cleaned (numbers); file name, subfolder, video file name (file_names); caption (captions); labels and detection classes (tags); dataset attributes and stale markers (identity); source name and custom licence (sources); generation prompts (prompts) |
 | `view_images` | `images` (up to the send's `max_images_per_reply` numbers), `filter_number`, `finding_id`, or none; optional `sort_by` (`_ALLOWED_SORT_FIELDS` + `video_order`) and `sort_order`; `limit` (up to `max_images_per_reply`, defaults to 4); `page` | numbers, images, and `vision` (`sort_by="filename"` adds `file_names`) | images by number (`resolve_image`), or `_sample_page` (ordered via `_apply_image_ordering` when `sort_by` is set, rank-ordered for content-group/set filters, else stratified) | match count, shown count, order note, page, each `[[image:N]]`, held numbers (numbers); each file name (file_names label); each image (images, as `ImageItem`) |
 | `list_images` | `filter_number`, `finding_id`, or none; optional `sort_by` (`_ALLOWED_SORT_FIELDS` + `video_order`) and `sort_order`; `limit` ≤ 200 (default 50); `offset` (0-based, default 0) | numbers (`sort_by="filename"` adds `file_names`, plus `filter_number`'s privacy categories via `_stored_refusal`) | `_apply_image_filters` + `_apply_image_ordering` (or set/group rank, `video_order` for `source_video_id`, `created_at desc` by default); fetches lightweight metadata only, packs rows to `tool_result_budget` via `format_tool_item` with `peek_numbers` so `render_tool_result` cuts 0 lines, and numbers only the shown prefix | shown range, total count, order note, `Next: offset=K` / `End of list.`, each `[[image:N]]`, size, video time/shot, and sort value (numbers); base file names (file_names labels) |
 | `tag_stats` | `contains`, `limit` ≤ 100 | tags | `health_service.caption_summary`'s `ranked` (top 500 tags) | tag-style and prose counts (numbers); each tag with its count (tags) |
 | `compare_snapshot` | `version_id`, optional `other_version_id` | numbers | live diff (`diff_version_to_live`) by default, or two-snapshot diff (`diff_versions`) when `other_version_id` is set | image counts, finding changes, added/removed/changed counts, changes by column (numbers); snapshot names (identity labels); up to 5 added and 5 changed file names with `[[image:N]]` (changed lines include the changed columns) and 5 removed (file_names) |
-| `breakdown` | `by` (one of eleven views), `limit` ≤ 50 (default 20; `duplicates` default 10, max 20; `look_for` max 20), optional `filter_number` | numbers (plus `filter_number`'s privacy categories via `_stored_refusal`) | `analyst_breakdown.breakdown`: subfolders, labels, detections, edits, `captioned_by`, `video_frames`, `generated`, `content` (active groups + saved/paused custom configs), `look_for`, `scores` (cached when unfiltered, computed on demand when filtered), or `duplicates` — optionally counting matches for `filter_number` alongside totals per group | totals and matching/total counts (numbers); subfolders, video names (with `[[filter:N]]` links per extracted video when `file_names` is on), duplicate file names (file_names); labels, detection classes, Tags-named Auto groups (tags); Captions-named Auto groups (captions); Custom group names, saved/paused custom definitions (phrases/excludes/examples), and gallery/other-chat look-for phrases (identity); edit ops, captioning models, this-chat look-for phrases (numbers); `[[filter:N]]` and `[[image:N]]` refs (numbers) |
+| `breakdown` | `by` (one of twelve views), `limit` ≤ 50 (default 20; `duplicates` default 10, max 20; `look_for` max 20), optional `filter_number` | numbers (plus `filter_number`'s privacy categories via `_stored_refusal`) | `analyst_breakdown.breakdown`: subfolders, labels, detections, edits, `captioned_by`, `video_frames`, `generated`, `content` (active groups + saved/paused custom configs), `look_for`, `scores` (cached when unfiltered, computed on demand when filtered), `duplicates`, or `attributes` (dataset attribute axes, value counts, untagged, stale) — optionally counting matches for `filter_number` alongside totals per group | totals and matching/total counts (numbers); subfolders, video names (with `[[filter:N]]` links per extracted video when `file_names` is on), duplicate file names (file_names); labels, detection classes, Tags-named Auto groups (tags); Captions-named Auto groups (captions); Custom group names, saved/paused custom definitions (phrases/excludes/examples), gallery/other-chat look-for phrases, and attribute axes/values (identity); edit ops, captioning models, this-chat look-for phrases (numbers); `[[filter:N]]` and `[[image:N]]` refs (numbers) |
 | `source_stats` | `limit` ≤ 50 | numbers | `Image.source_name` and `Image.license` coalesced with dataset default | image, source, and vocabulary licence counts (numbers); source names and custom licence text (sources) |
 | `search_visual` | `phrases`, `exclude_phrases`, `example_images`, `strictness`, `filter_number`, `limit` ≤ 30 | numbers | `content_groups_service.search_visual` over stored CLIP vectors (`independent=True`, read-only; honors `clip_text_on_cpu`); saves the full match as a fixed `ChatImageSet` numbered as `[[filter:N]]` | vector coverage, match count, fixed set `[[filter:N]]`, CLIP-estimated caveat, skipped examples, top and up to 4 borderline `[[image:N]]` scores (numbers); base file names (file_names labels) |
 | `find_near_duplicates` | `filter_number`, `similarity_min` (`0.50`–`1.0`, default `0.96`), `include_flagged`, `across_videos`, `keep_by` (`blur_score` / `aesthetic_score` / `resolution` / `earliest`) | numbers | `near_duplicate_service.find_near_duplicates` (CPU-only, pure NumPy over stored CLIP vectors, within each video by default or across all candidates); saves all grouped members in one fixed `ChatImageSet` (`part="keep"|"extra"`) numbered as two `[[filter:N]]` sets (extras and all members) | vector coverage, missing-vector and skipped-flagged counts, group/extra counts, fixed-set `[[filter:N]]` links, largest group size and chaining-drift note, `duplicate_threshold` note, sample groups with CLIP cosine and advisory pHash distances (numbers); base file names (file_names labels) |
 | `make_set` | `all_of`, `any_of`, `none_of` (up to 20 filter numbers each), `rank_by` (1–3 `{field, direction}` score columns) or `random`, `take` or `take_percent`, `per` (`folder` / `video` / `label` / `content_group`) | numbers (`per` adds `file_names` for `folder`/`video`, `tags` for `label`) | `make_set_service.build_make_set`: combines numbered filters (inverting look-for runs in `none_of` to opposite answer while excluding/counting unanswered images), averages midrank score percentiles or shuffles deterministically, slices overall or per group; returns a live filter on pure compatible `all_of`, else saves a fixed `ChatImageSet` (`kind="make_set"`) | match count, `[[filter:N]]`, `describe_filter_for_model` recipe, live-vs-fixed note, unanswered look-for count, missing-score and ungrouped counts, mixed `aesthetic_model` warning (numbers) |
-| `get_guide` | `topic` (dynamic enum of currently offered topics from `analyst_guides.GUIDES`, e.g. `recaption`, `content_groups`) | numbers (plus per-guide `needs`, e.g. `identity` for `content_groups`; omitted when no guide is offered) | `analyst_guides.GUIDES`: Crucible's own static syntax/rules for specialized confirmation blocks (kept last in `TOOLS` so `list_snapshots` stays tool #0 for e2e `[[fake:tool]]`); every guide fits inside `TOOL_RESULT_MIN_CHARS` (1,500) with zero truncation | `- Guide: <topic>` header (read by `format_tool_digest`, never raw arguments) plus Crucible's own block syntax and rules (`numbers`, `own=True`) |
+| `solve_quota` | `target_total`, `constraints` (`axis`, `value`, min/max count or percent), `balance_axes`, `filter_number`, `exclude_rejects`, `dedupe_similarity`, `no_dedupe`, `dedupe_across_videos`, `rank_by`, `diversity_weight` | numbers, identity, and `has_attributes=True` | `quota_solver.solve_and_save_quota_set`: pure-NumPy MRV + joint dedupe + incremental FPS diversity; saves `ChatImageSet(kind="quota_set")` with `part="keep"` and `part="runner_up"` numbered as `[[filter:N]]` | selected/runner-up counts, `[[filter:N]]` links, dedupe/vector/score/shortfall counts (numbers); per-constraint reports and balance distributions (identity) |
+| `get_guide` | `topic` (dynamic enum of currently offered topics from `analyst_guides.GUIDES`, e.g. `recaption`, `content_groups`, `attributes`) | numbers (plus per-guide `needs`, e.g. `identity` for `content_groups` and `attributes`; omitted when no guide is offered) | `analyst_guides.GUIDES`: Crucible's own static syntax/workflow rules (kept last in `TOOLS` so `list_snapshots` stays tool #0 for e2e `[[fake:tool]]`); every guide fits inside `TOOL_RESULT_MIN_CHARS` (1,500) with zero truncation; `analyst_actions.prompt_section` forwards `privacy` to `guide_index_prompt`, which splits action vs. workflow wording | `- Guide: <topic>` header (read by `format_tool_digest`, never raw arguments) plus Crucible's own block syntax or workflow rules (`numbers`, `own=True`) |
 
 Per-tool notes, filter rules, and breakdown view details are in
-[tool-catalog.md](tool-catalog.md); the three fixed-set tools (`make_set`,
-`search_visual`, `find_near_duplicates`) are in [tool-sets.md](tool-sets.md).
+[tool-catalog.md](tool-catalog.md); the four fixed-set tools (`make_set`,
+`search_visual`, `find_near_duplicates`, `solve_quota`) are in [tool-sets.md](tool-sets.md).
 
 ## Adding a tool
 
@@ -153,17 +157,18 @@ Per-tool notes, filter rules, and breakdown view details are in
 [tool-catalog.md](tool-catalog.md) § Tests; fixed-set tool tests are in
 [tool-sets.md](tool-sets.md) § Tests):
 
-- **The sentinel matrix:** a dataset with 16 sentinels across every privacy category
+- **The sentinel matrix:** a dataset with 17 sentinels across every privacy category
   (snapshot name and description, branch name, active and paused custom content-group names
-  and phrases/excludes, gallery look-for phrase/exclude, dismissal reason, captions, tags,
-  file names, subfolder, source names and custom license, label, detection class, and
-  generation prompts), and 60 tool calls (including `get_guide` for both topics, `scores`, `content_group` filters,
-  `breakdown(by="content")`, `breakdown(by="look_for")` with yes/no answers, filtered
-  `breakdown` calls with `filter_number`, example-only
-  `search_visual`, `find_near_duplicates` both within-video and `across_videos=True`,
-  `make_set` combinations and `per` gates, `list_images` plain/filtered/sorted, and sorted
-  `view_images` including `sort_by="filename"` and `sort_by="video_order"`)
-  under all 256 combinations of toggles. A tool needing an off category is not offered and refuses to run. One that
+  and phrases/excludes, gallery look-for phrase/exclude, dataset attribute axis and value
+  names, dismissal reason, captions, tags, file names, subfolder, source names and custom
+  license, label, detection class, and generation prompts), and 65 tool calls (including
+  `get_guide` for all topics, `scores`, `content_group` and `attributes` filters,
+  `breakdown(by="content")`, `breakdown(by="look_for")` with yes/no answers,
+  `breakdown(by="attributes")`, filtered `breakdown` calls with `filter_number`,
+  example-only `search_visual`, `find_near_duplicates` both within-video and
+  `across_videos=True`, `make_set` combinations and `per` gates, `solve_quota`,
+  `list_images` plain/filtered/sorted, and sorted `view_images` including
+  `sort_by="filename"` and `sort_by="video_order"`) under all 256 combinations of toggles. A tool needing an off category is not offered and refuses to run. One that
   runs sends no disabled category's sentinel, no absolute path, and none of the source URL,
   attribution, or raw metadata sentinels, and its `categories` are all on. With everything
   on, every sentinel arrives somewhere.

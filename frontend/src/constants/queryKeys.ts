@@ -106,6 +106,8 @@ const DATASET_CONTENT_SCOPE = [
   // what changed since are reads over these rows too. Matches `["content-groups", id]` and
   // the saved custom config under it (`contentGroupKeys` in `api/contentGroups.ts`).
   "content-groups",
+  // Dataset attributes (M13 Phase 3): axis counts, stale counts, cross-tabs, tag runs.
+  "attributes",
 ] as const;
 
 /**
@@ -155,6 +157,15 @@ export function invalidateLabelScope(qc: QueryClient) {
   qc.invalidateQueries({ queryKey: ["export-preview"] });
   qc.invalidateQueries({ queryKey: ["images"] });
   qc.invalidateQueries({ queryKey: ["label-counts"] });
+}
+
+/** Every query whose data depends on dataset attribute axes, assignments, or tag runs. */
+export function invalidateAttributeScope(qc: QueryClient, datasetId: string | undefined) {
+  qc.invalidateQueries({ queryKey: ["attributes", datasetId] });
+  qc.invalidateQueries({ queryKey: ["images", datasetId] });
+  qc.invalidateQueries({ queryKey: ["image"] });
+  qc.invalidateQueries({ queryKey: ["export-preview", datasetId] });
+  qc.invalidateQueries({ queryKey: ["dataset-health", datasetId] });
 }
 
 /**

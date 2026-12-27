@@ -89,6 +89,49 @@ export function usePaneGalleryFilter(): { encoded: string | undefined; consume: 
   return { encoded, consume };
 }
 
+export type ExportSetPart = "keep" | "extra" | "runner_up";
+
+function parseExportSetPart(raw: string | null | undefined): ExportSetPart | undefined {
+  return raw === "keep" || raw === "extra" || raw === "runner_up" ? raw : undefined;
+}
+
+/**
+ * The one-shot fixed image set an Export page was opened with (`?image_set=` /
+ * `?image_set_part=` in the routed case, `PaneView.exportSetId` / `exportSetPart`
+ * inside a pane), and `consume`, which clears it once applied. Same pane-wins-outright
+ * rule as `usePaneGalleryFilter` above: leaving it on the pane view would re-apply the
+ * set right after the user clicks "Clear set".
+ */
+export function usePaneExportSet(): {
+  setId: string | undefined;
+  setPart: ExportSetPart | undefined;
+  consume: () => void;
+} {
+  const ctx = usePaneContext();
+  const [params, setParams] = useSearchParams();
+  const setView = usePaneStore((s) => s.setView);
+  const setId = ctx ? ctx.view.exportSetId : (params.get("image_set") ?? undefined);
+  const setPart = ctx
+    ? parseExportSetPart(ctx.view.exportSetPart)
+    : parseExportSetPart(params.get("image_set_part"));
+  const consume = useCallback(() => {
+    if (ctx) {
+      if (ctx.view.exportSetId !== undefined || ctx.view.exportSetPart !== undefined) {
+        setView(ctx.paneId, { ...ctx.view, exportSetId: undefined, exportSetPart: undefined });
+      }
+      return;
+    }
+    setParams((prev) => {
+      if (!prev.has("image_set") && !prev.has("image_set_part")) return prev;
+      const next = new URLSearchParams(prev);
+      next.delete("image_set");
+      next.delete("image_set_part");
+      return next;
+    }, { replace: true });
+  }, [ctx, setView, setParams]);
+  return { setId, setPart, consume };
+}
+
 /**
  * The images a Compare page shows, in order: `compareIds` inside a pane, the
  * comma-separated `?ids=` outside one. Same pane-wins-outright rule as the two

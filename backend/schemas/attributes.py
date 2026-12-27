@@ -6,6 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from backend.schemas import UtcDatetime
+from backend.schemas.health import FilterSpec
 
 
 class AttributeValueDef(BaseModel):
@@ -179,9 +180,28 @@ class AttributeTagStartOut(BaseModel):
 
 class AttributeTagResumeRequest(BaseModel):
     max_tokens_budget: int | None = Field(default=None, ge=1, le=2**31 - 1)
+    clear_tokens_budget: bool = False
     batch_mode: BatchModeLiteral | None = None
     include_uncertain: bool | None = None
     label: str | None = Field(default=None, max_length=200)
+
+
+class AttributeTagResumeEstimateRequest(BaseModel):
+    max_tokens_budget: int | None = Field(default=None, ge=1, le=2**31 - 1)
+    clear_tokens_budget: bool = False
+    batch_mode: BatchModeLiteral | None = None
+
+
+class AttributeTagResumeEstimateOut(AttributeTagEstimateOut):
+    run_id: str
+    tokens_used: int
+    current_max_tokens_budget: int | None = None
+    effective_max_tokens_budget: int | None = None
+    cap_already_reached: bool
+    provider_name: str
+    provider_warning: str | None = None
+    is_remote: bool
+    promoting_to_full: bool
 
 
 class AttributeTagRunOut(BaseModel):
@@ -256,3 +276,70 @@ class CalibrationCorrectRequest(BaseModel):
     image_id: str = Field(..., min_length=1, max_length=64)
     corrections: dict[str, Any]
     apply_to_image: bool = True
+
+
+# ── Multi-axis quota solver schemas (M13 Phase 3 PR 3) ─────────────────────────
+
+
+class QuotaConstraintIn(BaseModel):
+    axis: str = Field(..., min_length=1, max_length=64)
+    value: str = Field(..., min_length=1, max_length=64)
+    min_count: int | None = Field(default=None, ge=0, le=100_000)
+    max_count: int | None = Field(default=None, ge=0, le=100_000)
+    min_percent: float | None = Field(default=None, ge=0.0, le=100.0)
+    max_percent: float | None = Field(default=None, ge=0.0, le=100.0)
+
+
+class QuotaRankTermIn(BaseModel):
+    field: str = Field(..., min_length=1, max_length=64)
+    direction: Literal["desc", "asc"] = "desc"
+
+
+class QuotaSolveRequest(BaseModel):
+    target_total: int = Field(..., ge=1, le=100_000)
+    constraints: list[QuotaConstraintIn] = Field(default_factory=list, max_length=64)
+    balance_axes: list[str] = Field(default_factory=list, max_length=20)
+    scope_spec: FilterSpec | None = None
+    exclude_rejects: bool = True
+    dedupe_similarity: float | None = Field(default=0.96, ge=0.5, le=1.0)
+    dedupe_across_videos: bool = False
+    rank_by: list[QuotaRankTermIn] | None = Field(default=None, max_length=3)
+    diversity_weight: float = Field(default=0.35, ge=0.0, le=1.0)
+    save_set: bool = True
+
+
+class QuotaBackfillRequest(BaseModel):
+    parent_set_id: str = Field(..., min_length=1, max_length=64)
+    drop_image_ids: list[str] = Field(..., min_length=1, max_length=20_000)
+
+
+class QuotaConstraintReportOut(BaseModel):
+    axis: str
+    value: str
+    min_count: int
+    max_count: int | None = None
+    supply_groups: int
+    selected_count: int
+    met: bool
+    shortfall: int
+
+
+class QuotaSolveOut(BaseModel):
+    dataset_id: str
+    set_id: str | None = None
+    parent_set_id: str | None = None
+    target_total: int
+    selected_count: int
+    runner_up_count: int
+    candidate_count: int
+    unique_group_count: int
+    dedupe_groups_collapsed: int
+    missing_vector_count: int
+    missing_score_count: int
+    stale_candidate_count: int = 0
+    stale_selected_count: int = 0
+    mixed_aesthetic_models: list[str] = []
+    constraints: list[QuotaConstraintReportOut] = []
+    balance_summary: dict[str, dict[str, int]] = {}
+    dropped_count: int = 0
+    elapsed_ms: float = 0.0

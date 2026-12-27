@@ -1,10 +1,14 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useLabels } from "../hooks/useLabels";
-import { usePaneDatasetId } from "../hooks/usePaneDatasetId";
+import { usePaneDatasetId, usePaneExportSet } from "../hooks/usePaneDatasetId";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import toast from "react-hot-toast";
+import { apiErrorDetail } from "../utils/apiError";
 import { exportApi } from "../api/export";
 import type { ExportPreviewFilters } from "../api/export";
+import { chatsApi, imageSetKey } from "../api/chats";
+import { attributeKeys, attributesApi, type AttrFilterClause } from "../api/attributes";
+import AttributesFilterPopover from "../components/gallery/AttributesFilterPopover";
 import { datasetsApi } from "../api/datasets";
 import { detectionApi } from "../api/detection";
 import { jobsApi } from "../api/jobs";
@@ -101,6 +105,14 @@ function SubfolderTickRow({ node, selected, onToggle }: {
 
 export default function ExportPage() {
   const datasetId = usePaneDatasetId();
+  const { setId: incomingSetId, setPart: incomingSetPart, consume: consumeExportSet } = usePaneExportSet();
+
+  const [exportSetId, setExportSetId] = useState<string | null>(() => incomingSetId ?? null);
+  const [exportSetPart, setExportSetPart] = useState<"keep" | "extra" | "runner_up" | null>(
+    () => incomingSetPart ?? null,
+  );
+  const [attrClauses, setAttrClauses] = useState<AttrFilterClause[]>([]);
+  const [attrStale, setAttrStale] = useState<boolean | null>(null);
 
   // Remembered "workflow" config — global, shared across all datasets.
   const [workflow] = useState(() => loadPersisted(EXPORT_WORKFLOW_KEY, EXPORT_WORKFLOW_DEFAULTS));
@@ -231,8 +243,21 @@ export default function ExportPage() {
     enabled: !!datasetId && exportMasks,
   });
 
+  const { data: exportAxesData } = useQuery({
+    queryKey: attributeKeys.axes(datasetId),
+    queryFn: () => attributesApi.listAxes(datasetId!),
+    enabled: !!datasetId,
+  });
+  const exportAxes = exportAxesData?.axes ?? [];
+
+  const { data: exportSetInfo } = useQuery({
+    queryKey: imageSetKey(datasetId ?? "", exportSetId ?? "", exportSetPart ?? undefined),
+    queryFn: () => chatsApi.getImageSet(datasetId!, exportSetId!, exportSetPart ?? undefined),
+    enabled: !!datasetId && !!exportSetId,
+  });
+
   // Debounced filter params for preview query
-  const [debouncedFilters, setDebouncedFilters] = useState<ExportPreviewFilters>({
+  const [debouncedFilters, setDebouncedFilters] = useState<ExportPreviewFilters>(() => ({
     aesthetic_min: null,
     captioned_only: filterCaptioned,
     exclude_flags: "has_watermark,gate_rejected",
@@ -246,7 +271,9 @@ export default function ExportPage() {
     commercial_only: false,
     exclude_unlicensed: false,
     exclude_no_derivatives: false,
-  });
+    ...(exportSetId ? { image_set: exportSetId } : {}),
+    ...(exportSetId && exportSetPart ? { image_set_part: exportSetPart } : {}),
+  }));
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -265,13 +292,17 @@ export default function ExportPage() {
         exclude_unlicensed: excludeUnlicensed,
         exclude_no_derivatives: excludeNoDerivatives,
         ...labelParams(labelFilter, labelMatch, labelMissing),
+        ...(attrClauses.length > 0 && { attr_filter: JSON.stringify(attrClauses) }),
+        ...(attrStale !== null && { attr_stale: attrStale }),
+        ...(exportSetId && { image_set: exportSetId }),
+        ...(exportSetId && exportSetPart && { image_set_part: exportSetPart }),
       });
     }, 350);
     // Cancel, not flush: this timer only drives the preview query, which should
     // not fire for a state the user has already navigated away from. Persistence
     // was split out below precisely because it needs the opposite semantics.
     return () => clearTimeout(t);
-  }, [datasetId, filterAesthetic, aestheticMin, filterCaptioned, excludeFlags, filterStyleSim, styleSimMin, subfolderFilterActive, effectiveSubfolders, exportMasks, captionsOnly, maskLabels, maskExcludeLabels, maskMissing, licenseFilter, commercialOnly, excludeUnlicensed, excludeNoDerivatives, labelFilter, labelMatch, labelMissing]);
+  }, [datasetId, filterAesthetic, aestheticMin, filterCaptioned, excludeFlags, filterStyleSim, styleSimMin, subfolderFilterActive, effectiveSubfolders, exportMasks, captionsOnly, maskLabels, maskExcludeLabels, maskMissing, licenseFilter, commercialOnly, excludeUnlicensed, excludeNoDerivatives, labelFilter, labelMatch, labelMissing, attrClauses, attrStale, exportSetId, exportSetPart]);
 
   // Persist "filters" config — per-dataset, debounced.
   useDebouncedPersist(
@@ -326,7 +357,24 @@ export default function ExportPage() {
     setLabelFilter(new Set(next.labelFilter));
     setLabelMatch(next.labelMatch === "all" ? "all" : "any");
     setLabelMissing(next.labelMissing);
+    setAttrClauses([]);
+    setAttrStale(null);
+    setExportSetId(null);
+    setExportSetPart(null);
   }, [datasetId]);
+
+  // Apply an incoming one-shot Export-this-Set target once and consume it from the
+  // pane view or URL so "Clear set" stays cleared and reloads do not restore it.
+  // Ordered after the datasetId-change reset above so switching datasets with a new
+  // target keeps the incoming set.
+  useEffect(() => {
+    if (incomingSetId === undefined && incomingSetPart === undefined) return;
+    if (incomingSetId !== undefined) {
+      setExportSetId(incomingSetId);
+      setExportSetPart(incomingSetPart ?? null);
+    }
+    consumeExportSet();
+  }, [incomingSetId, incomingSetPart, consumeExportSet]);
 
   const { data: preview } = useQuery({
     queryKey: ["export-preview", datasetId, debouncedFilters],
@@ -354,6 +402,10 @@ export default function ExportPage() {
     exclude_unlicensed: excludeUnlicensed,
     exclude_no_derivatives: excludeNoDerivatives,
     ...labelParams(labelFilter, labelMatch, labelMissing),
+    ...(attrClauses.length > 0 && { attr_filter: attrClauses }),
+    ...(attrStale !== null && { attr_stale: attrStale }),
+    ...(exportSetId && { image_set: exportSetId }),
+    ...(exportSetId && exportSetPart && { image_set_part: exportSetPart }),
   });
 
   const exportMutation = useMutation({
@@ -370,7 +422,7 @@ export default function ExportPage() {
       setActiveJobId(data.job_id);
       toast.success("Export started");
     },
-    onError: () => toast.error("Export failed"),
+    onError: (err) => toast.error(apiErrorDetail(err, "Export failed")),
   });
 
   const treePreview = () => {
@@ -450,6 +502,10 @@ export default function ExportPage() {
     setLabelFilter(new Set(EXPORT_FILTERS_DEFAULTS.labelFilter));
     setLabelMatch(EXPORT_FILTERS_DEFAULTS.labelMatch);
     setLabelMissing(EXPORT_FILTERS_DEFAULTS.labelMissing);
+    setAttrClauses([]);
+    setAttrStale(null);
+    setExportSetId(null);
+    setExportSetPart(null);
 
     toast.success("Configuration reset to defaults");
   }
@@ -757,6 +813,45 @@ export default function ExportPage() {
                         )}
                       </div>
                     )}
+                  </div>
+                )}
+
+                {/* Fixed image set pre-selection (from Gallery "Export this Set" or Quota Solver) */}
+                {exportSetId && (
+                  <div
+                    className="card"
+                    style={{ padding: "8px 10px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, borderColor: "var(--accent)" }}
+                    data-testid="export-image-set-banner"
+                  >
+                    <span style={{ fontSize: 12 }}>
+                      <strong>Fixed set:</strong>{" "}
+                      {exportSetInfo?.exists ? exportSetInfo.label : exportSetId}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn sm ghost"
+                      onClick={() => { setExportSetId(null); setExportSetPart(null); }}
+                      data-testid="export-clear-image-set"
+                    >
+                      Clear set
+                    </button>
+                  </div>
+                )}
+
+                {/* Dataset attributes filter (hidden when dataset has 0 axes) */}
+                {exportAxes.length > 0 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    <span style={{ fontSize: 12.5, color: "var(--fg-mute)" }}>Dataset attributes:</span>
+                    <AttributesFilterPopover
+                      inline
+                      axes={exportAxes}
+                      clauses={attrClauses}
+                      attrStale={attrStale}
+                      onChange={(nextClauses, nextStale) => {
+                        setAttrClauses(nextClauses);
+                        setAttrStale(nextStale);
+                      }}
+                    />
                   </div>
                 )}
               </div>

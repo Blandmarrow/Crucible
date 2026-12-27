@@ -573,7 +573,7 @@ async def _begin(
     _runs[reply.id] = run
     run.task = asyncio.create_task(
         _execute(run, cfg, model, messages, built.tools, built.privacy, window, built.sizing,
-                 images_ok=built.images_ok))
+                 images_ok=built.images_ok, has_attributes=built.has_attributes))
     # However the task ends, and after its usage is recorded: the rows speak for it then.
     run.task.add_done_callback(lambda _task: _release(hold))
     return run
@@ -801,7 +801,8 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                      tool_chars: int = 0, first_round: bool = False,
                      window: int | None = None, prompt_chars: int | None = None,
                      viewed: int = 0,
-                     last_actual_in: int | None = None, last_prompt_chars: int = 0) -> list[tuple]:
+                     last_actual_in: int | None = None, last_prompt_chars: int = 0,
+                     has_attributes: bool = False) -> list[tuple]:
     """Run one round's calls, store each as a `ChatToolCall` row, and merge the
     categories their results carried into the reply's manifest in the same commit, so
     the history rule withholds this reply once one of them is turned off. Returns
@@ -888,7 +889,8 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                         s, ds, call.name, call.arguments, privacy, call_cap, chat_id=run.chat_id,
                         vision=images_ok, images_left=call_images_left,
                         images_window_capped=call_images_capped,
-                        max_images=max_images)
+                        max_images=max_images,
+                        has_attributes=has_attributes)
                     round_chars += len(render.text)
                     # The numbers a call gave out (`analyst_refs`), committed now rather than
                     # with the round's rows: a flush holds SQLite's write lock, and a slower
@@ -959,6 +961,7 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
 async def _execute(
     run: _Run, cfg: _Provider, model: str, messages: list[dict], tools: list[dict], privacy: dict[str, bool],
     window: int | None = None, sizing: Sizing | None = None, *, images_ok: bool = False,
+    has_attributes: bool = False,
 ) -> None:
     """`window` is the model's context size when known, for the wording of a reply that
     outgrew it (`overflow_detail`, `length_ending`). `sizing` is what `build_context`
@@ -1157,7 +1160,8 @@ async def _execute(
                     images_ok=images_ok, images_left=reply_images_left,
                     window=window, prompt_chars=round_base_chars,
                     sizing=sizing, tool_chars=tool_chars, viewed=viewed, first_round=(rnd == 0),
-                    last_actual_in=last_actual_in, last_prompt_chars=last_prompt_chars)
+                    last_actual_in=last_actual_in, last_prompt_chars=last_prompt_chars,
+                    has_attributes=has_attributes)
                 messages.append(assistant_msg)
                 pictures: list[dict] = []
                 for call, text, parts in answers:

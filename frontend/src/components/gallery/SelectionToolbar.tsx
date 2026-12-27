@@ -1,6 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Trash2, X, Sparkles, Star, FolderInput, ArrowRightFromLine, ScanSearch, Pencil, Maximize2, Palette, Copy, Combine, Crop, ScrollText, Scissors, RefreshCw, Tags, Eraser, SquareSplitHorizontal, ScanEye, MessageSquarePlus, Layers } from "lucide-react";
+import { Trash2, X, Sparkles, Star, FolderInput, ArrowRightFromLine, ScanSearch, Pencil, Maximize2, Palette, Copy, Combine, Crop, ScrollText, Scissors, RefreshCw, Tags, Eraser, SquareSplitHorizontal, ScanEye, MessageSquarePlus, Layers, SlidersHorizontal } from "lucide-react";
 import { useOpenBeside } from "../../hooks/useOpenBeside";
 import { useOpenChatBeside } from "../../hooks/useOpenChatBeside";
 import { MAX_ATTACHED, useChatStore } from "../../store/chatStore";
@@ -38,6 +38,8 @@ import { useSelectionBarChoice } from "../../hooks/useSelectionBarChoice";
 import MoveToDatasetModal from "../common/MoveToDatasetModal";
 import AddToContentGroupModal from "./AddToContentGroupModal";
 import LabelsBulkModal from "./LabelsBulkModal";
+import AttributesBulkModal from "./AttributesBulkModal";
+import { attributeKeys, attributesApi } from "../../api/attributes";
 import SetProvenanceModal from "./SetProvenanceModal";
 import { invalidateLabelScope, invalidateProvenanceScope } from "../../constants/queryKeys";
 import { useCustomLicenses } from "../../hooks/useCustomLicenses";
@@ -145,6 +147,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
   const [showMoveDataset, setShowMoveDataset] = useState(false);
   const [showProvenance, setShowProvenance] = useState(false);
   const [showLabels, setShowLabels] = useState(false);
+  const [showAttributes, setShowAttributes] = useState(false);
   const [showCopyDataset, setShowCopyDataset] = useState(false);
   const [showDetect, setShowDetect] = useState(false);
   const [detectModel, setDetectModel] = useState("florence2_large");
@@ -433,6 +436,13 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
     onError: (err) => toast.error(apiErrorDetail(err, "Updating labels failed")),
   });
 
+  const { data: axesData } = useQuery({
+    queryKey: attributeKeys.axes(datasetId),
+    queryFn: () => attributesApi.listAxes(datasetId),
+    enabled: count > 0 && Boolean(datasetId),
+  });
+  const datasetAxes = axesData?.axes ?? [];
+
   const moveDatasetMutation = useMutation({
     mutationFn: (params: { targetId: string; subfolder: string; sourceDatasetIds: string[] }) =>
       imagesApi.batchMoveDataset({ image_ids: ids }, params.targetId, params.subfolder),
@@ -445,6 +455,12 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
       setShowMoveDataset(false);
       clear();
       toast.success(`Moved ${data.moved} image${data.moved !== 1 ? "s" : ""} to dataset`);
+      if (data.attribute_conflicts?.length) {
+        toast(`Attribute merge warnings: ${data.attribute_conflicts.join("; ")}`, {
+          icon: "⚠️",
+          duration: 6000,
+        });
+      }
     },
     onError: () => toast.error("Move to dataset failed"),
   });
@@ -462,8 +478,15 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
       qc.invalidateQueries({ queryKey: ["dataset-health", data.target_dataset_id] });
       qc.invalidateQueries({ queryKey: ["score-values", data.target_dataset_id] });
       qc.invalidateQueries({ queryKey: ["tag-cooccurrence", data.target_dataset_id] });
+      qc.invalidateQueries({ queryKey: ["attributes", data.target_dataset_id] });
       setShowCopyDataset(false);
       toast.success(`Copied ${data.copied} image${data.copied !== 1 ? "s" : ""} to dataset`);
+      if (data.attribute_conflicts?.length) {
+        toast(`Attribute merge warnings: ${data.attribute_conflicts.join("; ")}`, {
+          icon: "⚠️",
+          duration: 6000,
+        });
+      }
     },
     onError: () => toast.error("Copy to dataset failed"),
   });
@@ -594,7 +617,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
   // hand-maintained, so a new modal state belongs here in the same edit.
   // `showCustomize` matters more than most: its ↑/↓ are buttons, which the
   // handler's text-field check does not skip.
-  const anyModalOpen = showCaption || showCheck || showScore || showDetect || showBulkEdit || showUpscale || showLut || showCropDetect || showInpaint || showReextract || showThumbnails || showMoveSubfolder || showMoveDataset || showCopyDataset || showProvenance || showLabels || showDeleteConfirm || showCustomize || showContentExamples;
+  const anyModalOpen = showCaption || showCheck || showScore || showDetect || showBulkEdit || showUpscale || showLut || showCropDetect || showInpaint || showReextract || showThumbnails || showMoveSubfolder || showMoveDataset || showCopyDataset || showProvenance || showLabels || showAttributes || showDeleteConfirm || showCustomize || showContentExamples;
 
   const paneCtx = usePaneContext();
   const activePaneId = usePaneStore((s) => s.activePaneId);
@@ -643,6 +666,19 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
     score: { icon: <Star size={14} />, onClick: () => setShowScore(true) },
     edit: { icon: <Pencil size={14} />, onClick: () => setShowBulkEdit(true) },
     labels: { icon: <Tags size={14} />, onClick: () => setShowLabels(true), title: "Add or remove labels across the selection" },
+    attributes: {
+      icon: <SlidersHorizontal size={14} />,
+      disabled: datasetAxes.length === 0 || idsByDataset.length > 1 || ownIds.length === 0,
+      title:
+        idsByDataset.length > 1
+          ? "Attributes are dataset-scoped — select images from one dataset"
+          : ownIds.length === 0
+            ? "These images are in another dataset: edit their attributes from that dataset's gallery"
+            : datasetAxes.length === 0
+              ? "No attribute axes defined on this dataset yet (create them in Health → Attributes)"
+              : "Set or update dataset attributes across the selection",
+      onClick: () => setShowAttributes(true),
+    },
     "move-to": { icon: <FolderInput size={14} />, onClick: () => { setShowMoveSubfolder(true); setMoveSubfolderTarget(""); } },
     compare: {
       icon: <SquareSplitHorizontal size={14} />,
@@ -1680,6 +1716,16 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
           onConfirm={(edit) => labelsMutation.mutate(edit)}
           onClose={() => setShowLabels(false)}
           sourceInfo={datasetBreakdown}
+        />
+      )}
+
+      {/* Bulk attributes modal */}
+      {showAttributes && datasetAxes.length > 0 && (
+        <AttributesBulkModal
+          datasetId={datasetId}
+          imageIds={ownIds}
+          axes={datasetAxes}
+          onClose={() => setShowAttributes(false)}
         />
       )}
 

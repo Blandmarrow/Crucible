@@ -61,6 +61,18 @@ Executed splits, and what each one taught, are recorded newest first in
 [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md). Executing a split
 deletes its entry below and adds a paragraph to the top of that record.
 
-*(Queue empty.)*
+## docs/analyst.md
+
+- **Moves:** § Checking captions against images (583 words) and § Dataset attributes and quota solver (332 words)
+- **New files:** docs/caption-check.md (mirrors `docs/dev/analyst/caption-check.md`) and docs/attributes.md (mirrors `docs/dev/attributes.md`)
+- **Why here:** `docs/analyst.md` is at 2,553 / 2,500 words and mixes Health findings & Notes with two distinct subsystems: Caption check lives on the Captioning page, and Dataset attributes + calibrated batch tagging + quota solver has its own Health tab and will grow in M13 Phase 4. Moving both leaves Health findings & Notes around ~1,600 words (re-measure before executing to confirm headroom under 60% of the 2,500-word user budget)
+- **Watch for:** `docs/features.md`, `docs/gallery.md`, `docs/export.md`, `docs/image-detail.md`, `docs/analyst-tools.md`, `docs/analyst-context.md`, `docs/analyst-chat.md`, and `docs/captioning.md` link to `#checking-captions-against-images` and `#dataset-attributes-and-quota-solver` — update every inbound markdown link and anchor, and add the new topic docs to `README.md`'s Docs table and `docs/features.md`
+
+## docs/dev/gallery/filters.md
+
+- **Moves:** § Sorting (1,229 words)
+- **New file:** docs/dev/gallery/sorting.md
+- **Why here:** `docs/dev/gallery/filters.md` is at 3,509 / 3,500 words across two cleanly separated sections: Gallery filters (2,198 words, ~63% of budget) and Sorting (1,229 words, ~35% of budget), so moving § Sorting into the `docs/dev/gallery/` hub family gives both halves real headroom without touching `CLAUDE.md`
+- **Watch for:** update the `docs/dev/gallery.md` hub routing table (`SORT_OPTIONS`, `_ALLOWED_SORT_FIELDS`, `video_order`, `rowid` tiebreak) and check inbound links to `docs/dev/gallery/filters.md` § Sorting from `docs/dev/gallery/state.md`, `docs/dev/analyst/caption-check.md`, and `docs/dev/video/`
 
 

@@ -40,6 +40,8 @@ MAX_VALUE_DESC_LEN = 500
 MAX_RUBRIC_LEN = 4000
 
 _KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+# Reserved JSON key used by vision batching for the optional `include_uncertain` flag.
+RESERVED_AXIS_KEYS = frozenset({"uncertain"})
 _INSERT_CHUNK = 500
 
 
@@ -348,6 +350,8 @@ async def create_axis(
     sort_order: int | None = None,
 ) -> AttributeAxis:
     norm_key = normalize_slug_key(key, field_name="key")
+    if norm_key in RESERVED_AXIS_KEYS:
+        raise ValueError(f"Axis key {norm_key!r} is reserved and cannot be used as an attribute axis key")
     if kind not in ATTRIBUTE_KINDS:
         raise ValueError(f"kind must be one of {ATTRIBUTE_KINDS}")
     norm_name = (display_name or "").strip()[:MAX_DISPLAY_NAME_LEN]

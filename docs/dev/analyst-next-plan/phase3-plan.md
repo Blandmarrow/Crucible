@@ -24,8 +24,8 @@ once M13/M14 ship.
      `/count`, `/ids`, `FilterSpec`, and Export; `/api/v1/datasets/{dataset_id}/attributes`
      CRUD, summary/cross-tab, and assignment routes.
 
-2. **PR 2 (`feat/m13-phase3-batch-tagger`, Stage 3 — next):**
-   - Planned `vision_batching.py` (under `backend/services/`): shared Phase 1 batching contract
+2. **PR 2 (`feat/m13-phase3-batch-tagger`, Stage 3 — implemented, in review):**
+   - `backend/services/vision_batching.py`: shared Phase 1 batching contract
      (`classify_vision_regime`, aspect-bucketed `pack_batches`, `build_contact_sheet` with
      `A1..C3` header strips, `multi_part` builder, keyed JSON prompt + `json_schema` retry,
      strict OOV value rejection).
@@ -36,7 +36,7 @@ once M13/M14 ship.
      `LlmUsage.source == "chat"` while daily budget sums all billed rows; add shared
      `record_llm_usage` and wire `look_for_service.py` + `caption_check.py` to write
      `source="batch_job"`.
-   - Planned `attribute_tagger.py` (under `backend/services/`) + `backend/services/job_retry.py` + routes on
+   - `backend/services/attribute_tagger.py` + `backend/services/job_retry.py` + routes on
      `backend/routers/attributes.py`: eligibility gated on `provider_sends_images` +
      `vision_verdict` (never logprobs), stratified 30-image calibration sampler (CLIP ->
      video timeline -> hash), click-to-correct disagreement matrix, incremental `axes_needed`

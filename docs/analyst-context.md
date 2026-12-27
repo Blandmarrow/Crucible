@@ -68,6 +68,8 @@ When a provider reports cache hits, the token summary under a reply displays the
 
 Billed providers enforce two token budgets set in Settings → [Analyst](llm-providers.md#analyst): one **per chat** and one **per day**. Free providers have no token budgets.
 
+- The **per-chat** cap counts only interactive replies in that chat.
+- The **per-day** cap totals all billed usage today across Analyst Chat replies, model checks, billed [Caption checks](analyst.md#checking-captions-against-images), and billed [Look for](look-for.md) runs. Caption checks and Look for runs add to the daily total without stopping themselves, so a large billed check can fill the daily budget for Analyst Chat until tomorrow.
 - The status line under the message box shows the maximum tokens the next message could use and how much of each budget is spent.
 - If a message could exceed either budget, Crucible blocks sending and turns the line red with both totals and a link to raise the limits.
 - Cached input tokens count in full toward budgets, even if your provider bills them at a discount.

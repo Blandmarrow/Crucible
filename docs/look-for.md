@@ -19,7 +19,7 @@ The recommended model is **Gemma 4 31B with thinking off**. On real datasets, it
 
 Click **Run on all N** to skip the 25-image trial and check every image at once.
 
-Each image uses one model request (typically 1 to 2 seconds on a local model), and the dialog estimates the time remaining. Billed providers display a warning before you start. Click **Stop** to pause partway—completed answers are saved, and **Run the rest** later checks remaining and failed images.
+Each image uses one model request (typically 1 to 2 seconds on a local model), and the dialog estimates the time remaining. On billed providers, the dialog warns before you start, and each call counts toward today's daily billed token budget in Settings → [Analyst](llm-providers.md#analyst) without stopping the Look for run itself (so a large billed run can exhaust the daily budget for Analyst Chat until tomorrow). Click **Stop** to pause partway—completed answers are saved, and **Run the rest** later checks remaining and failed images.
 
 ## Using the matches
 

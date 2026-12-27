@@ -31,9 +31,10 @@ In `backend/models/chat.py`, migration `d4b8e2a6c1f9`:
   records whether the call counted, since a provider's `billed` can change later.
   `tokens_cached`, here and on the reply's row, is the part of the input the server read
   from its prompt cache, NULL when it did not say ([request-cost.md](request-cost.md)).
-  Migration `f3b8c2d9a4e1` also added `source` (default `"chat"`), `job_id` (`SET NULL` on
-  `background_jobs.id`), and `plan_id` as schema groundwork for PR 2's batch tagger and
-  Phase 4 plans.
+  Migration `f3b8c2d9a4e1` also added `source` (default `"chat"`, written as `"batch_job"`
+  by the attribute tagger, caption check, and Look for), `job_id` (`SET NULL` on
+  `background_jobs.id`, populated by those batch jobs), and `plan_id` (schema groundwork
+  for Phase 4 plans).
 
 Two budgets live on `ThresholdSettings`, `analyst_chat_budget_tokens` (default 200,000) and
 `analyst_daily_budget_tokens` (1,000,000), with a floor of 1,000 so a typo cannot block every

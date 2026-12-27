@@ -523,3 +523,34 @@ def test_export_rejects_unknown_attr_axis_or_value_while_gallery_stays_lenient(t
                 assert r_exp.status_code == 400, (clauses, r_exp.status_code, r_exp.text)
 
     run(scenario())
+
+
+def test_reserved_axis_key_uncertain_rejected_while_value_key_allowed(tmp_path):
+    """Finding 9: `uncertain` is reserved as an axis key (clashes with vision batching's
+    optional `uncertain` flag), while still valid as a value key inside an axis."""
+    async def scenario():
+        async with api_env(tmp_path, foreign_keys=True) as env:
+            ds_id = (await env.create_dataset("attr-reserved-key"))["id"]
+            bad = await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/axes",
+                json={
+                    "key": "uncertain",
+                    "display_name": "Uncertain",
+                    "kind": "single",
+                    "allowed_values": [{"key": "yes"}, {"key": "no"}],
+                },
+            )
+            assert bad.status_code == 400 and "reserved" in bad.json()["detail"].lower()
+
+            ok = await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/axes",
+                json={
+                    "key": "clarity",
+                    "display_name": "Clarity",
+                    "kind": "single",
+                    "allowed_values": [{"key": "clear"}, {"key": "uncertain"}],
+                },
+            )
+            assert ok.status_code == 201, ok.text
+
+    run(scenario())

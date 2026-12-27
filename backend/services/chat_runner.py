@@ -250,11 +250,65 @@ def estimate_tokens(chars: int) -> int:
 
 
 async def billed_used(db: AsyncSession, *, chat_id: str | None = None) -> int:
-    """Billed tokens used by one chat, or today (`local_day`) when `chat_id` is None.
-    Summed from `llm_usage` rows each time; there is no counter to drift."""
+    """Billed tokens used by one interactive chat (`source == "chat"`), or across all
+    billed calls today (`local_day`) when `chat_id` is None. Summed from `llm_usage` rows
+    each time so there is no counter to drift: batch/plan jobs never eat into a chat's
+    per-chat cap, while the daily total sums every billed source."""
     total = func.coalesce(func.sum(LlmUsage.tokens_in + LlmUsage.tokens_out), 0)
-    where = LlmUsage.chat_id == chat_id if chat_id is not None else LlmUsage.day == local_day()
-    return int(await db.scalar(select(total).where(where, LlmUsage.billed.is_(True))) or 0)
+    if chat_id is not None:
+        clauses = (
+            LlmUsage.chat_id == chat_id,
+            LlmUsage.source == "chat",
+            LlmUsage.billed.is_(True),
+        )
+    else:
+        clauses = (LlmUsage.day == local_day(), LlmUsage.billed.is_(True))
+    return int(await db.scalar(select(total).where(*clauses)) or 0)
+
+
+async def record_llm_usage(
+    *,
+    provider_id: str | None,
+    tokens_in: int,
+    tokens_out: int,
+    billed: bool,
+    source: str = "chat",
+    chat_id: str | None = None,
+    message_id: int | None = None,
+    tokens_cached: int | None = None,
+    estimated: bool = False,
+    job_id: str | None = None,
+    plan_id: str | None = None,
+    session: AsyncSession | None = None,
+) -> None:
+    """Persist one `llm_usage` row through the single shared ledger writer.
+
+    When `session` is provided, adds the row to that session (caller commits); otherwise
+    opens its own `AsyncSessionLocal()` and commits immediately."""
+    from backend.database import AsyncSessionLocal
+
+    async def _write(s: AsyncSession) -> None:
+        s.add(LlmUsage(
+            day=local_day(),
+            chat_id=chat_id,
+            message_id=message_id,
+            provider_id=await live_provider_id(s, provider_id),
+            tokens_in=max(0, int(tokens_in)),
+            tokens_out=max(0, int(tokens_out)),
+            tokens_cached=tokens_cached,
+            estimated=estimated,
+            billed=billed,
+            source=source,
+            job_id=job_id,
+            plan_id=plan_id,
+        ))
+
+    if session is not None:
+        await _write(session)
+        return
+    async with AsyncSessionLocal() as s:
+        await _write(s)
+        await s.commit()
 
 
 # The estimates of billed sends still in flight. A reply records its usage only when its
@@ -607,17 +661,18 @@ async def _record_round(
     """Commit one finished tool round's usage at once, before its tools run: a crash or
     a Stop later in the turn must not lose a call that may have been billed. `cached` is
     the part of the round's input the server read from its prompt cache, when it said."""
-    from backend.database import AsyncSessionLocal
-
     tokens_in, tokens_out, estimated = tokens
-    async with AsyncSessionLocal() as s:
-        s.add(LlmUsage(
-            day=local_day(), chat_id=run.chat_id, message_id=run.message_id,
-            provider_id=await live_provider_id(s, cfg.id),
-            tokens_in=tokens_in, tokens_out=tokens_out, tokens_cached=cached,
-            estimated=estimated, billed=cfg.billed,
-        ))
-        await s.commit()
+    await record_llm_usage(
+        provider_id=cfg.id,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
+        tokens_cached=cached,
+        estimated=estimated,
+        billed=cfg.billed,
+        source="chat",
+        chat_id=run.chat_id,
+        message_id=run.message_id,
+    )
     totals[0] += tokens_in
     totals[1] += tokens_out
     totals[2] = totals[2] or estimated
@@ -1290,13 +1345,18 @@ async def _finish(
     async with AsyncSessionLocal() as s:
         msg = await s.get(ChatMessage, run.message_id)
         if record:
-            s.add(LlmUsage(
-                day=local_day(),
+            await record_llm_usage(
+                provider_id=cfg.id,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                tokens_cached=cached,
+                estimated=estimated,
+                billed=cfg.billed,
+                source="chat",
                 chat_id=run.chat_id if msg is not None else None,
                 message_id=run.message_id if msg is not None else None,
-                provider_id=await live_provider_id(s, cfg.id), tokens_in=tokens_in, tokens_out=tokens_out,
-                tokens_cached=cached, estimated=estimated, billed=cfg.billed,
-            ))
+                session=s,
+            )
             # Usage before the reply: a failure writing the reply must not lose it.
             await s.commit()
             run.add_cached(cached)

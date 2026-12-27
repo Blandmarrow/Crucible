@@ -14,8 +14,8 @@ settings are [chat.md](chat.md), mid-turn budget stops between tool rounds are
   `live_provider_id`.
 - `backend/services/llm_limiter.py`: the 2-tier priority limit (`slot`, `interactive_turn`,
   `drain`, `resize`, `sync_provider`, `forget_provider`, `in_use`, `waiting`, `SlotSkipped`)
-  shared across analyst chat, UI probes, captioning, caption check, Look For, and ComfyUI
-  prompt generation.
+  shared across analyst chat, UI probes, captioning, caption check, Look For, attribute
+  batch tagging (`attribute_tag`), and ComfyUI prompt generation.
 
 ## Budgets
 
@@ -38,8 +38,10 @@ after its usage is recorded, or at once when the send is refused. `budget_status
 other sends' holds to the day's total (`BudgetOut.day_held`, named in the 409), and so does
 `_budget_stop` between tool rounds. It is in memory only, since a restart ends the replies
 with it. The chat's own budget needs none: a chat writes one reply at a time. **Known
-limit:** a caption check or look-for job on the same billed provider is not held. It
-records each call as it ends, so only its calls in flight are unseen.
+limit:** a caption check, look-for, or attribute batch tagger job on the same billed
+provider is not held. It records each call as it ends, so only its calls in flight are
+unseen (unlike caption check and Look For, the attribute batch tagger pauses itself when
+today's billed total reaches `analyst_daily_budget_tokens`).
 
 **A usage row outlives its provider** (`live_provider_id`). `llm_usage.provider_id` is an
 enforced foreign key, so a provider deleted while its call ran failed the insert: the call
@@ -54,15 +56,17 @@ A provider's `max_concurrent` is how many requests its server takes at once. By 
 ruling of 2026-11-18 and M13 Phase 2, every OpenAI-compatible request holds one slot of
 `llm_limiter.slot(...)` while in flight: Analyst chat, UI probes (`tool_probe`,
 `vision_probe`, `logprobs_probe`), captioning (`/captioning/run`, `/captioning/pipeline`),
-caption check, Look For, and ComfyUI prompt generation (`prompt_generator`: one-shot
+caption check, Look For, attribute batch tagging (`attribute_tagger.py`), and ComfyUI
+prompt generation (`prompt_generator`: one-shot
 `generate_prompts`, background `generate_prompts_job`, `generate_outline`, and
 `RewriteSession`). A job's `InOrderCalls` bound is unchanged and still sets its own window
 (`docs/dev/captioning/jobs.md` § Requests in flight).
 
 - **Two priority tiers (`INTERACTIVE = 0` over `BACKGROUND = 1`).** Interactive calls
   (Analyst chat, UI probes, one-shot `/comfy/generate-prompts`) always wake ahead of queued
-  background work (captioning, caption check, Look For, background prompt/outline/rewrite
-  jobs); FIFO within each tier. A waiter cancelled while queued leaves without a slot.
+  background work (captioning, caption check, Look For, attribute batch tagging, background
+  prompt/outline/rewrite jobs); FIFO within each tier. A waiter cancelled while queued leaves
+  without a slot.
 - **Local `server_root` keying.** Local providers (`not _is_remote(base_url)`) pointing at
   the same host+port share one limit (`local:<server_root>`). While multiple provider rows
   contend on that server at once, the effective cap is `min(max_concurrent)` across

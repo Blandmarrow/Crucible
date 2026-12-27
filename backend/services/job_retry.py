@@ -111,10 +111,45 @@ async def _retry_look_for(db: AsyncSession, job: BackgroundJob) -> dict:
     return await queue_answers(db, run, limit=limit, label_prefix="Retry: ", extra_config=_carried(job))
 
 
+async def _retry_attribute_tag(db: AsyncSession, job: BackgroundJob) -> dict:
+    from backend.models.attributes import AttributeTagRun
+    from backend.services.attribute_tagger import resume_run
+
+    config = job.config or {}
+    tag_run_id = config.get("tag_run_id")
+    if not isinstance(tag_run_id, str) or not tag_run_id:
+        raise RetryRefused(409, "This job's settings can no longer be replayed.")
+    run = await db.get(AttributeTagRun, tag_run_id)
+    if run is None:
+        raise RetryRefused(404, "This job's attribute tag run no longer exists.")
+    if await db.get(Dataset, run.dataset_id) is None:
+        raise RetryRefused(404, "This job's dataset no longer exists.")
+    if config.get("phase") == "calibration" and (
+        run.mode != "calibration" or run.status == "calibration_ready"
+    ):
+        raise RetryRefused(
+            409,
+            "This calibration has already finished or moved past calibration; review it and "
+            "resume from the tagger instead of retrying an older calibration job.",
+        )
+    include_uncertain = bool(config.get("include_uncertain", False))
+    custom_label = config.get("custom_label")
+    return await resume_run(
+        db,
+        run,
+        include_uncertain=include_uncertain,
+        label=custom_label if isinstance(custom_label, str) and custom_label.strip() else None,
+        label_prefix="Retry: ",
+        allow_promote=False,
+        extra_config=_carried(job),
+    )
+
+
 _HANDLERS: dict[str, Callable[[AsyncSession, BackgroundJob], Awaitable[dict]]] = {
     "quality_score": _retry_quality_score,
     "caption_check": _retry_caption_check,
     "look_for": _retry_look_for,
+    "attribute_tag": _retry_attribute_tag,
 }
 
 

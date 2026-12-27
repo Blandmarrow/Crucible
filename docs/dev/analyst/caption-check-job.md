@@ -119,8 +119,13 @@ and the 5b-4 action.
   (M9 stage 11). On
   Windows' Python 3.12 the clock ticks every 15.6 ms, so a write in the same tick as the
   read can pass unseen.
-- **Billing works like captioning** (the user's ruling of 2026-12-07): no token budget and no
-  `llm_usage` rows. `done_items` counts images, the progress unit (PM-008); `calls` in
+- **Billing (M13 Phase 3 unified ledger):** records an `LlmUsage` row via
+  `chat_runner.record_llm_usage` with `source="batch_job"` and `job_id` whenever a reply
+  arrives or a sent non-4xx request fails on a billed provider (a refused 4xx call, or a
+  failed call on a free provider, writes no row). Billed daily totals include caption checks
+  (without enforcing a daily-budget hard stop on caption checks themselves), while
+  `chat_runner.billed_used(chat_id=...)` keeps interactive chat budgets isolated to
+  `source == "chat"`. `done_items` counts images, the progress unit (PM-008); `calls` in
   `result_data` counts requests, 0 to 3 an image.
 - **Outcome.** A failed image never stops the job. `result_data` is `checked`, `yes`, `no`,
   `skipped`, `changed`, `calls`, `failed_count`, `failure_summary` (PM-023), the tallies

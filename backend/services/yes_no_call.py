@@ -20,7 +20,7 @@ import logging
 import openai
 
 from backend.ml import openai_compat_captioner, yes_no_logprobs
-from backend.models import LlmUsage
+from backend.ml.chat_stream import cached_tokens, usage_tokens
 from backend.services import chat_runner, llm_limiter
 
 logger = logging.getLogger(__name__)
@@ -66,27 +66,33 @@ def _status_text(exc: openai.APIStatusError) -> str:
     return text
 
 
-async def _record_usage(cfg, response, estimate_in: int) -> None:
-    from backend.database import AsyncSessionLocal
-
+async def _record_usage(
+    cfg,
+    response,
+    estimate_in: int,
+    *,
+    source: str = "chat",
+    job_id: str | None = None,
+) -> None:
     usage = getattr(response, "usage", None)
-    tokens_in = getattr(usage, "prompt_tokens", None)
-    tokens_out = getattr(usage, "completion_tokens", None)
+    tokens_in, tokens_out = usage_tokens(usage)
     estimated = tokens_in is None or tokens_out is None
-    async with AsyncSessionLocal() as s:
-        s.add(LlmUsage(
-            day=chat_runner.local_day(), chat_id=None, message_id=None,
-            provider_id=await chat_runner.live_provider_id(s, cfg.id),
-            tokens_in=tokens_in if tokens_in is not None else estimate_in,
-            tokens_out=tokens_out if tokens_out is not None else 1,
-            estimated=estimated, billed=cfg.billed,
-        ))
-        await s.commit()
+    await chat_runner.record_llm_usage(
+        provider_id=cfg.id,
+        tokens_in=tokens_in if tokens_in is not None else estimate_in,
+        tokens_out=tokens_out if tokens_out is not None else 1,
+        tokens_cached=cached_tokens(usage),
+        estimated=estimated,
+        billed=cfg.billed,
+        source=source,
+        job_id=job_id,
+    )
 
 
 async def ask(cfg, model: str, url: str, text: str, extra: dict | None, cap: int, *,
               client=None, stop=None, record_usage: bool = False, question: str | None = None,
-              priority: int = llm_limiter.BACKGROUND):
+              priority: int = llm_limiter.BACKGROUND, usage_source: str = "chat",
+              job_id: str | None = None):
     """Ask whether the image at `url` (a data URL) shows `text`, or ask `question` as
     written when given (the look-for job's). Returns the first choice of a non-streaming
     reply. `cfg` is a `chat_runner.provider_snapshot`. With `record_usage` the call is
@@ -133,7 +139,9 @@ async def ask(cfg, model: str, url: str, text: str, extra: dict | None, cap: int
     finally:
         if record_usage and (response is not None or (cfg.billed and sent and not refused)):
             try:
-                await asyncio.shield(_record_usage(cfg, response, estimate_in))
+                await asyncio.shield(
+                    _record_usage(cfg, response, estimate_in, source=usage_source, job_id=job_id)
+                )
             except Exception:  # noqa: BLE001 — never mask the call's own outcome
                 logger.error("Yes/no call: could not record usage for provider %s", cfg.id, exc_info=True)
     choices = getattr(response, "choices", None) or []

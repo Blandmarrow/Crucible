@@ -161,6 +161,10 @@ class JobQueue:
         """Non-raising cancellation check for loops that keep partial results."""
         return job_id in self._cancel_requested
 
+    def interrupted_by_stop(self, job_id: str) -> bool:
+        """Whether `stop()` (server shutdown) interrupted this job rather than a user Cancel."""
+        return self._stop_interrupted == job_id
+
     def raise_if_cancelled(self, job_id: str) -> None:
         """Raise CancelledError if the job was cancelled — for loops with per-item
         commits (or additive file output) where nothing needs preserving on stop."""
@@ -432,6 +436,16 @@ class JobQueue:
                 await analyst_actions.settle_after_job(job.id, status, error)
             except Exception:
                 logger.exception("Could not settle the analyst action of job %s", job.id)
+        if job.job_type == "attribute_tag" and not self._stopping:
+            try:
+                from backend.services import attribute_tagger
+
+                async with AsyncSessionLocal() as db:
+                    row = await db.get(BackgroundJob, job.id)
+                    status, error = (row.status, row.error_msg) if row is not None else ("failed", None)
+                await attribute_tagger.settle_after_job(job.id, status, error)
+            except Exception:
+                logger.exception("Could not settle the attribute tag run of job %s", job.id)
         run_id = (job.config or {}).get("run_id")
         if not run_id or self._stopping:
             return

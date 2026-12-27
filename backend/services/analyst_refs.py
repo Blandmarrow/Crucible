@@ -89,6 +89,28 @@ def canonicalize_filter(spec: dict) -> dict:
             if norm:
                 out[k] = json.dumps(norm, sort_keys=True, separators=(",", ":"))
             continue
+        if k == "attr_filter":
+            try:
+                raw = json.loads(v) if isinstance(v, str) else v
+                norm_clauses = []
+                for entry in (raw or []):
+                    if not isinstance(entry, dict) or not entry.get("axis"):
+                        continue
+                    axis = str(entry["axis"]).strip().lower()
+                    op = str(entry.get("op") or "in")
+                    vals = sorted({str(x).strip().lower() for x in (entry.get("values") or []) if str(x).strip()})
+                    norm_clauses.append({"axis": axis, "op": op, "values": vals})
+                norm_clauses.sort(key=lambda c: (c["axis"], c["op"], tuple(c["values"])))
+                deduped_a: list[dict] = []
+                for item in norm_clauses:
+                    if not deduped_a or deduped_a[-1] != item:
+                        deduped_a.append(item)
+                norm_clauses = deduped_a
+            except (TypeError, ValueError):
+                norm_clauses = []
+            if norm_clauses:
+                out[k] = json.dumps(norm_clauses, sort_keys=True, separators=(",", ":"))
+            continue
         out[k] = v
     # `label_match="any"` is the default and only applies when `label_filter` is set.
     if out.get("label_match") == "any" or "label_filter" not in out:
@@ -491,6 +513,7 @@ def describe_filter(
             part_prefix = (
                 "extras from " if img_set_part == "extra"
                 else "kept images from " if img_set_part == "keep"
+                else "runner-ups from " if img_set_part == "runner_up"
                 else ""
             )
             parts.insert(0, f"fixed set: {part_prefix}image set")
@@ -511,6 +534,34 @@ def describe_filter(
                     set_row, img_set_part, redact_phrases=redact, describe_subspec=sub_fn,
                     chat_id=chat_id,
                 ))
+    attr_raw = take("attr_filter")
+    if attr_raw is not None:
+        if not named:
+            parts.append("attribute filter")
+        else:
+            try:
+                clauses = json.loads(attr_raw) if isinstance(attr_raw, str) else attr_raw
+                for c in (clauses or []):
+                    if not isinstance(c, dict) or not c.get("axis"):
+                        continue
+                    ax = str(c["axis"])
+                    op = str(c.get("op") or "in")
+                    vals = [str(v) for v in (c.get("values") or [])]
+                    if op == "missing":
+                        parts.append(f"{ax} untagged")
+                    elif op == "present":
+                        parts.append(f"{ax} tagged")
+                    elif op == "not_in":
+                        parts.append(f"{ax} not {'/'.join(vals)}")
+                    elif op == "all":
+                        parts.append(f"{ax} has all of {', '.join(vals)}")
+                    else:
+                        parts.append(f"{ax} = {' or '.join(vals)}")
+            except (TypeError, ValueError):
+                parts.append("attribute filter")
+    attr_stale = take("attr_stale")
+    if attr_stale is not None:
+        parts.append("stale attributes" if attr_stale else "fresh attributes")
     parts += [f"{k}: {v}" for k, v in sorted(rest.items())]
     out = " · ".join(parts) or "all images"
     return _cap_filter_label(out) if _depth == 0 else out
@@ -708,6 +759,10 @@ async def _describe_filter_for_privacy_inner(
     if safe_spec.get("source_video_id") and not privacy.get("file_names"):
         safe_spec.pop("source_video_id", None)
         video_redacted = True
+    attr_redacted = False
+    if safe_spec.get("attr_filter") is not None and not privacy.get("identity"):
+        safe_spec.pop("attr_filter", None)
+        attr_redacted = True
     tags_redacted: list[str] = []
     if not privacy.get("tags"):
         if safe_spec.pop("label_filter", None) is not None:
@@ -768,6 +823,8 @@ async def _describe_filter_for_privacy_inner(
         extra.append("in the subfolder given")
     if video_redacted:
         extra.append("frames from the video given")
+    if attr_redacted:
+        extra.append("attribute filter")
     extra.extend(tags_redacted)
     parts_out: list[str] = []
     if set_desc:
@@ -887,6 +944,8 @@ async def attached_filter_categories(
         rid = str(spec["look_for_run"])
         if not await _run_belongs_to_chat(db, chat_id, dataset_id, rid):
             cats.add("identity")
+    if spec.get("attr_filter") is not None:
+        cats.add("identity")
     return cats
 
 

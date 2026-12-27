@@ -12,6 +12,7 @@ import numpy as np
 from sqlalchemy import func, select, update as sa_update
 
 from backend.models import (
+    AttributeAxis,
     Chat,
     ChatImageSet,
     ChatImageSetMember,
@@ -20,6 +21,7 @@ from backend.models import (
     ContentGroupMember,
     ContentGrouping,
     Image,
+    ImageAttribute,
     ImageLabel,
     Label,
     LookForResult,
@@ -295,6 +297,46 @@ async def _seed_rich_dataset(env):
             ChatImageSetMember(set_id=img_set.id, image_id=img_c.id, group_id=None, part=None, score=0.75, rank=2),
         ])
 
+        # Attributes: single axis `subject_type` and multi axis `scene_tags`.
+        # img_a: subject_type=character (fresh), scene_tags=[outdoors, night] (fresh)
+        # img_b: subject_type=scenery (STALE via mismatched pixel_tag), scene_tags=[outdoors] (fresh)
+        # img_c: subject_type=prop (STALE model via mismatched rubric_hash)
+        ax_subj = AttributeAxis(
+            dataset_id=ds_id,
+            key="subject_type",
+            display_name="Subject type",
+            kind="single",
+            allowed_values=[
+                {"key": "character", "label": "Character", "desc": ""},
+                {"key": "scenery", "label": "Scenery", "desc": ""},
+                {"key": "prop", "label": "Prop", "desc": ""},
+            ],
+            rubric="",
+            rubric_hash="hash_v2_current",
+        )
+        ax_tags = AttributeAxis(
+            dataset_id=ds_id,
+            key="scene_tags",
+            display_name="Scene tags",
+            kind="multi",
+            allowed_values=[
+                {"key": "outdoors", "label": "Outdoors", "desc": ""},
+                {"key": "night", "label": "Night", "desc": ""},
+            ],
+            rubric="",
+            rubric_hash="tags_v1",
+        )
+        db.add_all([ax_subj, ax_tags])
+        await db.flush()
+        db.add_all([
+            ImageAttribute(image_id=img_a.id, axis_id=ax_subj.id, value_key="character", source="manual", pixel_tag=img_a.pixel_tag),
+            ImageAttribute(image_id=img_a.id, axis_id=ax_tags.id, value_key="outdoors", source="manual", pixel_tag=img_a.pixel_tag),
+            ImageAttribute(image_id=img_a.id, axis_id=ax_tags.id, value_key="night", source="manual", pixel_tag=img_a.pixel_tag),
+            ImageAttribute(image_id=img_b.id, axis_id=ax_subj.id, value_key="scenery", source="manual", pixel_tag="stale_pixel_tag"),
+            ImageAttribute(image_id=img_b.id, axis_id=ax_tags.id, value_key="outdoors", source="manual", pixel_tag=img_b.pixel_tag),
+            ImageAttribute(image_id=img_c.id, axis_id=ax_subj.id, value_key="prop", source="model", rubric_hash="hash_v1_old", pixel_tag=img_c.pixel_tag),
+        ])
+
         await db.commit()
         return {
             "ds_id": ds_id,
@@ -365,6 +407,8 @@ TESTED_FILTER_FIELDS: frozenset[str] = frozenset({
     "content_typical",
     "image_set",
     "image_set_part",
+    "attr_filter",
+    "attr_stale",
 })
 
 
@@ -491,6 +535,14 @@ def test_every_filter_field_matches_expected_images_via_http(tmp_path):
                 ("image_set all", {"image_set": fx["set_id"]}, {"a", "b", "c"}),
                 ("image_set_part keep", {"image_set": fx["set_id"], "image_set_part": "keep"}, {"a"}),
                 ("image_set_part extra", {"image_set": fx["set_id"], "image_set_part": "extra"}, {"b"}),
+                # attr_filter / attr_stale
+                ("attr_filter in", {"attr_filter": json.dumps([{"axis": "subject_type", "op": "in", "values": ["character", "prop"]}])}, {"a", "c"}),
+                ("attr_filter all", {"attr_filter": json.dumps([{"axis": "scene_tags", "op": "all", "values": ["outdoors", "night"]}])}, {"a"}),
+                ("attr_filter not_in", {"attr_filter": json.dumps([{"axis": "subject_type", "op": "not_in", "values": ["character", "scenery"]}])}, {"c", "d", "e", "f"}),
+                ("attr_filter present", {"attr_filter": json.dumps([{"axis": "subject_type", "op": "present"}])}, {"a", "b", "c"}),
+                ("attr_filter missing", {"attr_filter": json.dumps([{"axis": "subject_type", "op": "missing"}])}, {"d", "e", "f"}),
+                ("attr_stale=true", {"attr_stale": "true"}, {"b", "c"}),
+                ("attr_stale=false", {"attr_stale": "false"}, {"a", "d", "e", "f"}),
             ]
 
             # Sanity-check that every declared field in TESTED_FILTER_FIELDS appeared in at least one case.

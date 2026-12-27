@@ -381,6 +381,8 @@ class ToolFilter(FilterSpec):
                 raise ValueError("a look-for run's images are named by their filter number")
             if data.get("image_set") is not None or data.get("image_set_part") is not None:
                 raise ValueError("an image set is named by its filter number")
+            if data.get("attr_filter") is not None or data.get("attr_stale") is not None:
+                raise ValueError("attribute filters are not yet exposed on count_images")
         return data
 
     @model_validator(mode="after")
@@ -437,6 +439,8 @@ class ToolFilter(FilterSpec):
             raise ValueError("a look-for run's images are named by their filter number")
         if self.image_set is not None or self.image_set_part is not None:
             raise ValueError("an image set is named by its filter number")
+        if self.attr_filter is not None or self.attr_stale is not None:
+            raise ValueError("attribute filters are not yet exposed on count_images")
         return self
 
 
@@ -524,6 +528,9 @@ async def _stored_refusal(
     if _has_custom_license(stored.get("license_filter")) and not privacy.get("sources"):
         return ("That filter picks a custom license, which needs sources, and this chat does not share them. "
                 "Count a filter without it, and use its number.")
+    if stored.get("attr_filter") is not None and not privacy.get("identity"):
+        return ("That filter picks dataset attributes, which need identity, and this chat does not share them. "
+                "Count a filter without them, and use its number.")
     if stored.get("image_set"):
         from backend.services import image_set_service
 

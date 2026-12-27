@@ -31,6 +31,9 @@ In `backend/models/chat.py`, migration `d4b8e2a6c1f9`:
   records whether the call counted, since a provider's `billed` can change later.
   `tokens_cached`, here and on the reply's row, is the part of the input the server read
   from its prompt cache, NULL when it did not say ([request-cost.md](request-cost.md)).
+  Migration `f3b8c2d9a4e1` also added `source` (default `"chat"`), `job_id` (`SET NULL` on
+  `background_jobs.id`), and `plan_id` as schema groundwork for PR 2's batch tagger and
+  Phase 4 plans.
 
 Two budgets live on `ThresholdSettings`, `analyst_chat_budget_tokens` (default 200,000) and
 `analyst_daily_budget_tokens` (1,000,000), with a floor of 1,000 so a typo cannot block every
@@ -127,7 +130,7 @@ What each category sends:
 | Category | What it sends |
 |---|---|
 | `numbers` | Counts, distributions, the "Also here" line (how many subfolders, labels in use, images with detections, videos including unextracted count, video frames, generated images, look-for runs outside this chat, and—when grouped—a compact content-groups mode/count/coverage/staleness cue, never a name: `analyst_breakdown.summary_line` + `_other_look_for_count`), the steady settings block (target resolution, caption token limit, default licence—a custom one only as "a custom licence", never its text, [proposals.md](proposals.md) § Settings and dismissals—active quality thresholds from `threshold_service.get_thresholds`, and versioning status with branch/snapshot counts), full score/embedding/caption-check coverage (with `StyleSimilarityRun` mode when present), the active findings with their ids, any out-of-date quality flags (earlier/current threshold and before/after counts), the dismissed ones by id and count, and "since your last reply" |
-| `identity` | The dataset's name, goal, and (when versioning is on) active branch name |
+| `identity` | The dataset's name, goal, (when versioning is on) active branch name, and attribute axis/value names in attached or stored `attr_filter` descriptions |
 | `notes` | Dataset notes and About me, numbered per section; a dismissal shows as a preference naming its finding |
 | `tags` | The top 30 tags over tag-style captions, the ones in nearly every caption, examples used once |
 | `captions` | A sample of up to 20 captions, each cut to 300 characters |

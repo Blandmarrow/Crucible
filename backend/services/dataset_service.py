@@ -20,6 +20,10 @@ from backend.media_types import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from backend.models import Dataset, DatasetVersion, Image, ImageLabel, StyleSimilarityRun, Video, VersionImageState
 from backend.services.caption_service import _write_txt_sidecar
 from backend.services.duplicate_service import carry_duplicate_flags
+from backend.services.attribute_service import (
+    clone_axes_and_restore_snapshot_attributes,
+    clone_dataset_axes_and_attributes,
+)
 from backend.services.label_service import copy_labels, live_label_ids
 from backend.services.image_service import decode_for_ingest, read_provenance_sidecar
 from backend.services.video_service import UnreadableVideoError, claimed_poster_stems, probe_and_poster
@@ -2415,7 +2419,7 @@ async def duplicate_dataset(
             Image.blur_score,
             Image.noise_score, Image.uniformity_score, Image.watermark_score, Image.color_score,
             Image.saturation_score, Image.luminance_score, Image.style_similarity_score,
-            Image.scores_stale, Image.dino_layer_scores,
+            Image.scores_stale, Image.pixel_tag, Image.dino_layer_scores,
             Image.generation_metadata, Image.processing_history, Image.sort_order,
             Image.source_name, Image.source_url, Image.license, Image.attribution,
             Image.source_meta,
@@ -2594,6 +2598,7 @@ async def duplicate_dataset(
                     luminance_score=row.luminance_score,
                     style_similarity_score=row.style_similarity_score,
                     scores_stale=row.scores_stale,
+                    pixel_tag=row.pixel_tag,
                     dino_layer_scores=row.dino_layer_scores,
                     generation_metadata=row.generation_metadata,
                     processing_history=row.processing_history,
@@ -2647,6 +2652,7 @@ async def duplicate_dataset(
         # Outside the loop, so a cancelled duplicate still keeps the labels for
         # whatever it did copy — the `break` above lands here too.
         await copy_labels(db, image_id_map)
+        await clone_dataset_axes_and_attributes(db, source_dataset.id, new_ds.id, image_id_map)
 
     # --- Step 2B: copy from snapshot ---
     else:
@@ -2670,6 +2676,7 @@ async def duplicate_dataset(
         snapshot_labels = await live_label_ids(
             db, {lid for s in states for lid in (s.label_ids or [])}
         )
+        snapshot_attrs_by_new_id: dict[str, dict] = {}
 
         for i, state in enumerate(states):
             if job_queue.cancel_requested(job_id):
@@ -2740,6 +2747,7 @@ async def duplicate_dataset(
                     luminance_score=state.luminance_score,
                     style_similarity_score=state.style_similarity_score,
                     scores_stale=state.scores_stale,
+                    pixel_tag=state.pixel_tag,
                     dino_layer_scores=state.dino_layer_scores,
                     generation_metadata=state.generation_metadata,
                     processing_history=state.processing_history,
@@ -2764,6 +2772,8 @@ async def duplicate_dataset(
                     ImageLabel(image_id=new_img.id, label_id=lid)
                     for lid in sorted(set(state.label_ids or []) & snapshot_labels)
                 ])
+                if state.attributes is not None:
+                    snapshot_attrs_by_new_id[new_img.id] = state.attributes
                 # The snapshot's `quality_flags` carry `duplicate_of` as a *live*
                 # image id, so the same remap the on-disk branch does applies
                 # here — keyed off `image_id`, the mirror's link back to the row
@@ -2794,6 +2804,9 @@ async def duplicate_dataset(
 
         if skipped:
             log.warning("duplicate_dataset: skipped %d/%d images (missing files)", skipped, total)
+        await clone_axes_and_restore_snapshot_attributes(
+            db, source_dataset.id, new_ds.id, snapshot_attrs_by_new_id
+        )
 
     # `duplicate_of` names another row, so it is remapped exactly as
     # `source_video_id` is: the clone's groups point at the clone's own rows, and

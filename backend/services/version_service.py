@@ -28,6 +28,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import shutil
 import time
 from dataclasses import dataclass
@@ -44,12 +45,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # get_thresholds(db)` as a local, so the plain name is a shadowing trap.
 from backend.config import settings as app_settings
 from backend.job_outcome import FAILURE_DETAIL_CAP, failure_summary
+from backend.models.attributes import ImageAttribute
 from backend.models.dataset import Dataset
 from backend.models.detection import Detection
 from backend.models.image import Image
 from backend.models.label import ImageLabel, Label
 from backend.models.versioning import DatasetBranch, DatasetVersion, VersionImageState
 from backend.models.video import Video
+from backend.services.attribute_service import (
+    attributes_by_image,
+    attributes_diff_signature,
+    attributes_summary,
+    canonical_attributes,
+    dataset_attributes_by_image,
+    set_attributes_from_snapshot,
+)
 from backend.services.detection_service import (
     canonical_detections, detections_by_image, set_detections,
 )
@@ -219,7 +229,7 @@ async def _write_object_atomically(
 # were measured on the surviving pixels; the geometry is re-measured on top.
 # Never `source_meta`: it is deferred, and it is provenance, not pixels.
 _PIXEL_QUALIFIERS = (
-    "aesthetic_model", "scores_stale", "quality_flags", "flag_thresholds", "dino_layer_scores",
+    "aesthetic_model", "scores_stale", "pixel_tag", "quality_flags", "flag_thresholds", "dino_layer_scores",
     "processing_history", "width", "height", "file_size_bytes", "format", "phash",
     # A caption-check verdict was given on these pixels (and a caption), so a failed
     # file write puts it back with them (PM-032's class). The caption keeps the
@@ -249,15 +259,22 @@ def caption_match_mirror(src) -> dict:
 
 
 def _forget_unrecorded_verdict(p) -> None:
-    """A restore wrote other pixels under a verdict the snapshot did not record.
+    """A restore wrote other pixels under state the snapshot did not record.
 
-    A recorded mirror was written back in Pass 2c and describes the restored pixels;
-    a NULL one ("not recorded") left the live verdict, which was given on the pixels
-    just replaced. NULLing its hash makes it read as stale, as `record_in_place` does
-    for any other pixel rewrite. Attribute assignment only, like `clear_embeddings`.
+    - Caption check: a recorded mirror was written back in Pass 2c and describes the
+      restored pixels; a NULL one ("not recorded") left the live verdict, which was
+      given on the pixels just replaced. NULLing its hash makes it read as stale, as
+      `record_in_place` does for any other pixel rewrite.
+    - Dataset attributes (M13 Phase 3): a pre-Phase-3 snapshot (`state.attributes is
+      None`) leaves live attributes in place; rotating `pixel_tag` when the pixels on
+      disk actually changed marks those live attributes stale over the replaced pixels.
+
+    Attribute assignment only, like `clear_embeddings`.
     """
     if p.state.caption_match is None:
         p.img.caption_match_hash = None
+    if p.state.attributes is None:
+        p.img.pixel_tag = secrets.token_hex(8)
 
 
 def caption_match_columns(mirror: dict | None) -> dict:
@@ -413,6 +430,10 @@ class _RestorePlan:
     # qualifier like `pre_pixel`: put back when the content could not be written.
     pre_detections: list[dict] | None = None
     detections_written: bool = False   # Pass 2c replaced this row's detections
+    # M13 Phase 3: the row's attributes before the restore, captured after Pass 0b
+    # and reconciled in Pass 3b on failed content writes (PM-032).
+    pre_attributes: dict[str, list[dict]] | None = None
+    attributes_written: bool = False   # Pass 2c replaced this row's attributes
     content_written: bool = False      # the snapshot's bytes are now at the target
     failure_recorded: bool = False     # counted once, however many steps then fail
 
@@ -730,6 +751,8 @@ async def create_snapshot(
     # Detections the same way (GPT-026). Their geometry is in the frame of the
     # pixels being snapshotted, which is why it is recorded here at all.
     detections_by_id = await detections_by_image(db, [img.id for img in images])
+    # Attributes for the whole dataset in one chunked query (M13 Phase 3).
+    attributes_by_id = await attributes_by_image(db, dataset_id, [img.id for img in images])
 
     version = DatasetVersion(
         dataset_id=dataset_id,
@@ -798,6 +821,7 @@ async def create_snapshot(
             luminance_score=img.luminance_score,
             style_similarity_score=img.style_similarity_score,
             scores_stale=img.scores_stale,
+            pixel_tag=img.pixel_tag,
             dino_layer_scores=img.dino_layer_scores,
             generation_metadata=img.generation_metadata,
             source_name=img.source_name,
@@ -818,6 +842,8 @@ async def create_snapshot(
             detections=detections_by_id.get(img.id, []),
             # Always a dict on a new snapshot (`{}` = unchecked); NULL is "not recorded".
             caption_match=caption_match_mirror(img),
+            # Always a dict on a new snapshot (`{}` = no attributes); NULL is "not recorded".
+            attributes=attributes_by_id.get(img.id, {}),
             is_present=True,
         ))
 
@@ -930,6 +956,8 @@ _DIFF_COLS = (
     # Compared on verdict, model and log-odds only, and only when both sides recorded
     # it — see `_caption_match_change`.
     VersionImageState.caption_match,
+    # Compared on `{axis_key: sorted_values}` only, and only when both sides recorded it.
+    VersionImageState.attributes,
     # Deliberately absent: source_video_id / source_timestamp_ms /
     # source_shot_index. Frame lineage is immutable for the life of an image —
     # extraction writes it once and nothing else ever changes it — so it can
@@ -954,7 +982,7 @@ _DIFF_COMPARE_FIELDS = (
     "style_similarity_score", "scores_stale",
     "dino_layer_scores", "generation_metadata", "processing_history",
     "source_name", "source_url", "license", "attribution",
-    "source_meta", "sort_order", "label_ids", "detections", "caption_match",
+    "source_meta", "sort_order", "label_ids", "detections", "caption_match", "attributes",
 )
 
 
@@ -1059,7 +1087,7 @@ _DIFF_STREAM_PAGE = 2000
 # peak RAM stays O(chunk) rather than O(N * blob_size); any differing digest pair where
 # both sides are non-NULL is re-read and semantically compared via `json.loads`.
 _RAW_TEXT_DIFF_FIELDS = _HEAVY_DIFF_FIELDS | frozenset({
-    "quality_flags", "processing_history", "label_ids", "detections", "caption_match",
+    "quality_flags", "processing_history", "label_ids", "detections", "caption_match", "attributes",
 })
 
 
@@ -1132,6 +1160,7 @@ class _DiffState:
     label_ids: str | list
     detections: str | list | None
     caption_match: str | dict | None
+    attributes: str | dict | None
 
 
 def _compare_states_sync(
@@ -1243,6 +1272,18 @@ def _compare_states_sync(
                     row = _caption_match_change(pa, pb)
                     if row is not None:
                         changes[field] = row
+                continue
+            if field == "attributes":
+                if va is None or vb is None:
+                    continue
+                if va == vb:
+                    continue
+                if va == "{}" and vb == {}:
+                    continue
+                pa = _parse_json_val(va, {})
+                pb = _parse_json_val(vb, {})
+                if attributes_diff_signature(pa) != attributes_diff_signature(pb):
+                    changes[field] = {"from": attributes_summary(pa), "to": attributes_summary(pb)}
                 continue
             if va != vb:
                 changes[field] = {"from": va, "to": vb}
@@ -1446,6 +1487,7 @@ async def _stream_version_states(db: AsyncSession, version_id: str) -> dict[str,
                 label_ids=s.label_ids if s.label_ids is not None else "[]",
                 detections=_norm_raw_nullable_json(s.detections),
                 caption_match=_norm_raw_nullable_json(s.caption_match),
+                attributes=_norm_raw_nullable_json(s.attributes),
             )
     return out
 
@@ -1540,6 +1582,7 @@ async def diff_version_to_live(
     states_a = await _stream_version_states(db, version_id)
     labels_by_id = await _dataset_labels_by_image(db, dataset_id)
     detections_by_id = await _dataset_detections_by_image(db, dataset_id)
+    attributes_by_id = await dataset_attributes_by_image(db, dataset_id)
 
     live_map: dict[str, _DiffState] = {}
     result = await db.stream(_live_diff_rows_stmt(dataset_id, None))
@@ -1578,6 +1621,7 @@ async def diff_version_to_live(
                 label_ids=labels_by_id.get(r.id, []),
                 detections=detections_by_id.get(r.id, []),
                 caption_match=caption_match_mirror(r),
+                attributes=attributes_by_id.get(r.id, {}),
             )
 
     return await _diff_state_maps(
@@ -1753,9 +1797,11 @@ async def restore_snapshot(
     # snapshot's id). Pass 2c compares against these to skip unchanged images,
     # and Pass 3b's reconcile puts them back.
     pre_dets = await detections_by_image(db, [p.img.id for p in plans if p.img is not None])
+    pre_attrs = await attributes_by_image(db, dataset_id, [p.img.id for p in plans if p.img is not None])
     for p in plans:
         if p.img is not None:
             p.pre_detections = pre_dets.get(p.img.id, [])
+            p.pre_attributes = pre_attrs.get(p.img.id, {})
 
     all_targets = {p.target_path for p in plans}
     extra_imgs = [
@@ -1906,6 +1952,7 @@ async def restore_snapshot(
         for chunk in chunked(extra_ids):
             await db.execute(delete(ImageLabel).where(ImageLabel.image_id.in_(chunk)))
             await db.execute(delete(Detection).where(Detection.image_id.in_(chunk)))
+            await db.execute(delete(ImageAttribute).where(ImageAttribute.image_id.in_(chunk)))
         for extra_img in extra_imgs:
             await db.delete(extra_img)
             images_removed += 1
@@ -2035,6 +2082,12 @@ async def restore_snapshot(
         img.source_meta = state.source_meta
         img.processing_history = state.processing_history
         img.scores_stale = state.scores_stale
+        # Only overwrite `pixel_tag` when the snapshot recorded attributes (M13 Phase 3).
+        # A pre-Phase-3 snapshot (`state.attributes is None`) leaves live attributes in
+        # place, so clobbering `pixel_tag` to NULL on an unchanged file would falsely mark
+        # them stale; if Pass 3 replaces the pixels, `_forget_unrecorded_verdict` rotates it.
+        if state.attributes is not None:
+            img.pixel_tag = state.pixel_tag
         img.sort_order = state.sort_order
         img.source_video_id = (
             state.source_video_id if state.source_video_id in live_video_ids else None
@@ -2116,6 +2169,22 @@ async def restore_snapshot(
         p.detections_written = True
     if wanted_detections:
         await set_detections(db, wanted_detections)
+
+    # First-class dataset attributes (M13 Phase 3): same nullable-NULL ("not recorded")
+    # contract as `detections`. Keyed on `p.img.id`, authoritative replace, skipping
+    # unchanged rows and pre-Phase-3 snapshots (`state.attributes is None`).
+    wanted_attributes: dict[str, dict] = {}
+    for p in plans:
+        if p.img is None or p.state.attributes is None:
+            continue
+        snap_attrs = canonical_attributes(p.state.attributes)
+        if p.pre_attributes is not None and p.pre_attributes == snap_attrs:
+            continue
+        wanted_attributes[p.img.id] = snap_attrs
+        p.attributes_written = True
+    attributes_dropped = 0
+    if wanted_attributes:
+        attributes_dropped = await set_attributes_from_snapshot(db, dataset_id, wanted_attributes)
 
     await db.commit()
 
@@ -2328,6 +2397,7 @@ async def restore_snapshot(
                     # connection without `PRAGMA foreign_keys` would orphan them.
                     await db.execute(delete(ImageLabel).where(ImageLabel.image_id == p.img.id))
                     await db.execute(delete(Detection).where(Detection.image_id == p.img.id))
+                    await db.execute(delete(ImageAttribute).where(ImageAttribute.image_id == p.img.id))
                     await db.delete(p.img)
                     images_re_created -= 1
                     p.img = None
@@ -2336,6 +2406,8 @@ async def restore_snapshot(
                         setattr(p.img, key, value)
                     if p.detections_written:
                         await set_detections(db, {p.img.id: p.pre_detections or []})
+                    if p.attributes_written:
+                        await set_attributes_from_snapshot(db, dataset_id, {p.img.id: p.pre_attributes or {}})
                     await _measure_into(p.img)
             except Exception as exc:
                 logger.warning("Could not reconcile %s after a failed restore: %s",
@@ -2430,6 +2502,7 @@ async def restore_snapshot(
         "thumbnails_stale": thumbnails_stale,
         "images_re_created": images_re_created,
         "images_removed": images_removed,
+        "attributes_dropped": attributes_dropped,
         "pre_restore_version_id": pre_restore_version_id,
         "failed_count": failed_count,
         "failure_summary": _failure_summary(failed_count, failures),

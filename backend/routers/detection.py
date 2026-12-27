@@ -32,6 +32,7 @@ from backend.services import version_service
 from backend.services.detection_service import remap_detections_for_crop
 from backend.services.image_scope import flag_exclusions, resolve_scope_ids, scope_query
 from backend.services.image_service import crop_image_to_dest, generate_thumbnail, temp_sibling
+from backend.services.attribute_service import copy_attributes_to_derivatives
 from backend.services.label_service import copy_labels
 from backend.job_outcome import failure_summary, note_failure
 from backend.utils import (
@@ -1240,6 +1241,7 @@ async def crop_to_detection(body: DetectionCropRequest, db: AsyncSession = Depen
 
             # After the loop, so a cancelled run still labels what it did copy.
             await copy_labels(session, derivative_ids)
+            await copy_attributes_to_derivatives(session, derivative_ids)
 
             job_row = await session.get(BackgroundJob, job_id)
             if job_row:

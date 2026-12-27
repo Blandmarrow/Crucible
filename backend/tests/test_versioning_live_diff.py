@@ -15,7 +15,7 @@ def test_live_diff_cols_cover_every_compare_field():
     """Structural parity guard: every field in `_DIFF_COMPARE_FIELDS` is either selected in
     `_LIVE_DIFF_COLS` or explicitly constructed from its join table / mirror columns."""
     live_col_names = {col.key for col in version_service._LIVE_DIFF_COLS}
-    derived = {"label_ids", "detections", "caption_match"}
+    derived = {"label_ids", "detections", "caption_match", "attributes"}
     missing = set(version_service._DIFF_COMPARE_FIELDS) - live_col_names - derived
     assert not missing, f"_LIVE_DIFF_COLS is missing: {sorted(missing)}"
 

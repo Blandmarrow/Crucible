@@ -22,11 +22,13 @@ from sqlalchemy import case, func, literal_column, or_, select
 from backend.models import Dataset, Image
 from backend.models.detection import Detection
 from backend.schemas.image import ImageFilterParams, ImageIdsParams, ImageListParams
+from backend.services import attribute_service
 from backend.services.gate_flags import under_rejects
 from backend.services.label_service import label_filter_clause
 from backend.utils import (
     ALLOWED_FLAG_KEYS,
     caption_match_clause,
+    parse_and_validate_attr_filter,
     parse_id_list_param,
     parse_license_filter_param,
     sql_subtree,
@@ -146,6 +148,9 @@ def _apply_image_filters(q, f: ImageFilterParams):
         raise HTTPException(400, f"Invalid image_set_part: {f.image_set_part}")
     if f.image_set_part is not None and f.image_set is None:
         raise HTTPException(400, "image_set_part needs image_set")
+    # Unconditionally validated up front so `/`, `/count`, and `/ids` reject bad
+    # `attr_filter` payloads identically with HTTP 400.
+    attr_clauses = parse_and_validate_attr_filter(f.attr_filter)
 
     q = q.where(Image.dataset_id == f.dataset_id)
 
@@ -304,6 +309,12 @@ def _apply_image_filters(q, f: ImageFilterParams):
     if label_ids or f.label_missing is not None:
         for clause in label_filter_clause(label_ids, f.label_match or "any", f.label_missing):
             q = q.where(clause)
+
+    if attr_clauses:
+        for clause in attribute_service.attr_filter_clauses(f.dataset_id, attr_clauses):
+            q = q.where(clause)
+    if f.attr_stale is not None:
+        q = q.where(attribute_service.attr_stale_clause(f.dataset_id, f.attr_stale))
 
     if f.score_filters:
         try:

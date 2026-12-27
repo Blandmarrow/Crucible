@@ -11,12 +11,14 @@ from backend.utils import (
     ALLOWED_FLAG_KEYS,
     InsufficientDiskSpaceError,
     normalize_license_filter,
+    parse_and_validate_attr_filter,
     parse_id_list_param,
     parse_license_filter_param,
     require_free_space,
     sanitize_abs_path,
     validate_label_filter_params,
 )
+from backend.services import attribute_service
 from backend.services.export_service import (
     export_aitoolkit,
     export_kohya,
@@ -67,6 +69,10 @@ class KohyaExportRequest(BaseModel):
     label_filter: list[str] | None = None
     label_match: Literal["any", "all"] = "any"
     label_missing: bool | None = None
+    attr_filter: list[dict] | None = None
+    attr_stale: bool | None = None
+    image_set: str | None = None
+    image_set_part: Literal["keep", "extra", "runner_up"] | None = None
     label: str | None = None
 
 
@@ -108,6 +114,10 @@ class AIToolkitExportRequest(BaseModel):
     label_filter: list[str] | None = None
     label_match: Literal["any", "all"] = "any"
     label_missing: bool | None = None
+    attr_filter: list[dict] | None = None
+    attr_stale: bool | None = None
+    image_set: str | None = None
+    image_set_part: Literal["keep", "extra", "runner_up"] | None = None
     label: str | None = None
 
 
@@ -147,6 +157,10 @@ class PlainExportRequest(BaseModel):
     label_filter: list[str] | None = None
     label_match: Literal["any", "all"] = "any"
     label_missing: bool | None = None
+    attr_filter: list[dict] | None = None
+    attr_stale: bool | None = None
+    image_set: str | None = None
+    image_set_part: Literal["keep", "extra", "runner_up"] | None = None
     label: str | None = None
 
 
@@ -254,15 +268,27 @@ EXPORT_REQUESTS: dict[str, type[BaseModel]] = {
 _KIND_LABELS = {"kohya": "kohya", "aitoolkit": "ai-toolkit", "plain": "plain"}
 
 
-def check_export_request(body: KohyaExportRequest | AIToolkitExportRequest | PlainExportRequest) -> dict:
+async def check_export_request(
+    db: AsyncSession,
+    body: KohyaExportRequest | AIToolkitExportRequest | PlainExportRequest,
+) -> dict:
     """Every request-path check an export runs, and the normalised filters they yield.
 
     Raises the HTTPExceptions the routes always raised (400 on an unknown flag, a bad
-    path or a bad label filter; 507 on a full disk). Kept separate so an automated run
-    can run them when it is started, not first at its export stage.
+    path or a bad label/attribute filter, including unknown attribute axes/values for
+    the dataset; 507 on a full disk). Kept separate so an automated run can run them
+    when it is started, not first at its export stage.
     """
     exclude_flags = _parse_flags(body.exclude_flags)
     _check_output_dir(body.output_dir)
+    norm_image_set = (body.image_set or "").strip() or None
+    if body.image_set_part is not None and not norm_image_set:
+        raise HTTPException(400, "image_set_part needs image_set")
+    attr_clauses = parse_and_validate_attr_filter(body.attr_filter)
+    try:
+        await attribute_service.validate_attr_filter_for_dataset(db, body.dataset_id, attr_clauses)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return {
         "exclude_flags": exclude_flags,
         "mask_labels": _normalize_mask_labels(body.mask_labels),
@@ -272,6 +298,8 @@ def check_export_request(body: KohyaExportRequest | AIToolkitExportRequest | Pla
         # a filter shape the gallery 400s must not be smuggled in here and fail an
         # already-enqueued job instead.
         "label_filter": validate_label_filter_params(body.label_filter, body.label_match, body.label_missing),
+        "attr_filter": attr_clauses,
+        "image_set": norm_image_set,
     }
 
 
@@ -290,12 +318,14 @@ async def start_export_job(
     the automated run passes `None` on purpose and never an id list.
     """
     from pathlib import Path as _Path
-    checked = check_export_request(body)
+    checked = await check_export_request(db, body)
     exclude_flags = checked["exclude_flags"]
     mask_labels = checked["mask_labels"]
     mask_exclude_labels = checked["mask_exclude_labels"]
     license_filter = checked["license_filter"]
     label_filter = checked["label_filter"]
+    attr_filter = checked["attr_filter"]
+    norm_image_set = checked["image_set"]
     auto_label = f"Export {_KIND_LABELS[kind]} — {_Path(body.output_dir).name}"
     job = BackgroundJob(
         job_type="export",
@@ -322,6 +352,10 @@ async def start_export_job(
             label_filter=label_filter,
             label_match=body.label_match,
             label_missing=body.label_missing,
+            attr_filter=attr_filter,
+            attr_stale=body.attr_stale,
+            image_set=norm_image_set,
+            image_set_part=body.image_set_part,
             job_id=job_id,
         )
         async with AsyncSessionLocal() as session:
@@ -379,11 +413,23 @@ async def preview(
     label_filter: str = Query(default="", description="JSON array of label ids; empty = no filter"),
     label_match: Literal["any", "all"] = Query(default="any"),
     label_missing: bool | None = Query(default=None),
+    attr_filter: str = Query(default="", description="JSON array of attribute filter clauses; empty = no filter"),
+    attr_stale: bool | None = Query(default=None),
+    image_set: str | None = Query(default=None),
+    image_set_part: Literal["keep", "extra", "runner_up"] | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
 ):
+    norm_image_set = (image_set or "").strip() or None
+    if image_set_part is not None and not norm_image_set:
+        raise HTTPException(400, "image_set_part needs image_set")
     subfolder_list = _parse_subfolders_param(subfolders)
     label_list = _parse_labels_json_param(mask_labels, "mask_labels")
     exclude_label_list = _parse_labels_json_param(mask_exclude_labels, "mask_exclude_labels")
+    attr_clauses = parse_and_validate_attr_filter(attr_filter)
+    try:
+        await attribute_service.validate_attr_filter_for_dataset(db, dataset_id, attr_clauses)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return await preview_export(
         db,
         dataset_id,
@@ -405,4 +451,8 @@ async def preview(
         ),
         label_match=label_match,
         label_missing=label_missing,
+        attr_filter=attr_clauses,
+        attr_stale=attr_stale,
+        image_set=norm_image_set,
+        image_set_part=image_set_part,
     )

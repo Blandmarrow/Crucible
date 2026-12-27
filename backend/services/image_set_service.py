@@ -2,7 +2,7 @@
 
 A `ChatImageSet` stores a fixed collection of image members (potentially tens of
 thousands) behind an ordinary `[[filter:N]]` ref (`{"image_set": id}` or
-`{"image_set": id, "image_set_part": "keep" | "extra"}`).
+`{"image_set": id, "image_set_part": "keep" | "extra" | "runner_up"}`).
 
 - **Flushed, never committed:** `create_set` flushes rows so the tool loop
   (`chat_runner._run_tools`) commits them with the tool's `ChatRef` numbers and rolls
@@ -243,6 +243,8 @@ async def spec_query_privacy_categories(
         cats.add("tags")
     if _has_custom_license(spec.get("license_filter")):
         cats.add("sources")
+    if spec.get("attr_filter"):
+        cats.add("identity")
     sid = spec.get("image_set")
     if sid:
         seen = _seen if _seen is not None else set()
@@ -291,6 +293,7 @@ def describe_set_brief(set_row: ChatImageSet | None, part: str | None = None) ->
     part_prefix = (
         "extras from " if part == "extra"
         else "kept images from " if part == "keep"
+        else "runner-ups from " if part == "runner_up"
         else ""
     )
     if set_row is None:
@@ -317,6 +320,7 @@ def describe_set(
     part_prefix = (
         "extras from " if part == "extra"
         else "kept images from " if part == "keep"
+        else "runner-ups from " if part == "runner_up"
         else ""
     )
     if set_row is None:

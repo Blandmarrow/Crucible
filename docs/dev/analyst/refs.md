@@ -114,7 +114,7 @@ Where numbers come from:
 
 ## The filter's words
 
-`describe_filter(spec)` writes Crucible's words for all 46 `FilterSpec` fields: "captioned
+`describe_filter(spec)` writes Crucible's words for all 48 `FilterSpec` fields: "captioned
 · short side under 768 px". The tool result shows them, and so does the chip, so **a chip
 always says what it opens**; the model never labels a link. The one exception is a
 `search`, whose text is the model's, shown in quotes, so the tool sends the description as

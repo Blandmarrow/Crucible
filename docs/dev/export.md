@@ -48,12 +48,22 @@ gallery's do. It is `placement="inline"`: the page body is `overflowY: auto` and
 an absolutely positioned panel (`docs/dev/menus-popovers.md` § Anchored popovers).
 
 Validation is **shared with the image endpoints**, not re-implemented: all four
-handlers (the three POSTs and `preview`) call `utils.validate_label_filter_params`,
-and the POSTs call it in the *request* path beside `_normalize_mask_labels`, for
-the same reason `_parse_flags` is called there — a 400 must reach the client
-rather than fail an already-enqueued job. `label_match` stays a `Literal` here, so
-a bad value is a 422 where the image endpoints give a 400; that asymmetry is the
+handlers (the three POSTs and `preview`) call `utils.validate_label_filter_params` and
+`utils.parse_and_validate_attr_filter`, and the POSTs run them in the *request* path
+(`check_export_request`, also called by `run_service.plan_run`) beside
+`_normalize_mask_labels`, for the same reason `_parse_flags` is called there — a 400 must
+reach the client rather than fail an already-enqueued job. `label_match` stays a `Literal`
+here, so a bad value is a 422 where the image endpoints give a 400; that asymmetry is the
 one the `_parse_flags` paragraph below already describes.
+
+**Attributes and fixed image sets narrow the export query the same way as labels:**
+`attr_filter`, `attr_stale`, `image_set`, and `image_set_part` (`"keep"` / `"extra"` /
+`"runner_up"`, requiring `image_set` → 400 otherwise) are applied in `_run_export_loop` and
+`preview_export` via `attribute_service` and `image_set_service`. Unlike the lenient gallery
+routes, Export start (`check_export_request`) and preview also call
+`attribute_service.validate_attr_filter_for_dataset` and reject any unknown axis or value key
+for the dataset with HTTP 400 so a typo or deleted axis in a `not_in`/`missing` clause never
+silently exports excluded images (`docs/dev/attributes.md` § Filters and export validation).
 
 Client side, `ExportPage` builds the trio through one `labelParams()` helper used
 by both the POST bodies and the preview query, **omitting falsy values**:

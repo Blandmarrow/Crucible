@@ -19,6 +19,7 @@ from backend.licenses import (
 )
 from backend.models import Dataset, Image
 from backend.models.detection import Detection
+from backend.services import attribute_service, image_set_service
 from backend.services.label_service import label_filter_clause
 from backend.utils import chunked, require_free_space, safe_external_url
 from backend.workers.job_queue import job_queue
@@ -568,6 +569,10 @@ async def _run_export_loop(
     label_filter: list[str] | None = None,
     label_match: str = "any",
     label_missing: bool | None = None,
+    attr_filter: list[dict] | None = None,
+    attr_stale: bool | None = None,
+    image_set: str | None = None,
+    image_set_part: str | None = None,
     manifest_dir: Path | None = None,
 ) -> dict:
     """
@@ -600,6 +605,15 @@ async def _run_export_loop(
     # drift into meaning different things.
     for clause in label_filter_clause(label_filter, label_match, label_missing):
         query = query.where(clause)
+    if attr_filter:
+        for clause in attribute_service.attr_filter_clauses(dataset_id, attr_filter):
+            query = query.where(clause)
+    if attr_stale is not None:
+        query = query.where(attribute_service.attr_stale_clause(dataset_id, attr_stale))
+    if image_set:
+        query = query.where(
+            image_set_service.set_filter(image_set, image_set_part, dataset_id=dataset_id)
+        )
     if image_ids:
         images = []
         for chunk in chunked(list(dict.fromkeys(image_ids))):
@@ -797,6 +811,10 @@ async def export_kohya(
     label_filter: list[str] | None = None,
     label_match: str = "any",
     label_missing: bool | None = None,
+    attr_filter: list[dict] | None = None,
+    attr_stale: bool | None = None,
+    image_set: str | None = None,
+    image_set_part: str | None = None,
     job_id: str | None = None,
 ) -> dict:
     exclude_flags = exclude_flags or []
@@ -818,6 +836,8 @@ async def export_kohya(
         exclude_no_derivatives=exclude_no_derivatives,
         exclude_unlicensed=exclude_unlicensed,
         label_filter=label_filter, label_match=label_match, label_missing=label_missing,
+        attr_filter=attr_filter, attr_stale=attr_stale,
+        image_set=image_set, image_set_part=image_set_part,
         manifest_dir=Path(output_dir),
     )
 
@@ -865,6 +885,10 @@ async def export_aitoolkit(
     label_filter: list[str] | None = None,
     label_match: str = "any",
     label_missing: bool | None = None,
+    attr_filter: list[dict] | None = None,
+    attr_stale: bool | None = None,
+    image_set: str | None = None,
+    image_set_part: str | None = None,
     job_id: str | None = None,
 ) -> dict:
     exclude_flags = exclude_flags or []
@@ -886,6 +910,8 @@ async def export_aitoolkit(
         exclude_no_derivatives=exclude_no_derivatives,
         exclude_unlicensed=exclude_unlicensed,
         label_filter=label_filter, label_match=label_match, label_missing=label_missing,
+        attr_filter=attr_filter, attr_stale=attr_stale,
+        image_set=image_set, image_set_part=image_set_part,
         manifest_dir=Path(output_dir),
     )
 
@@ -931,6 +957,10 @@ async def export_plain(
     label_filter: list[str] | None = None,
     label_match: str = "any",
     label_missing: bool | None = None,
+    attr_filter: list[dict] | None = None,
+    attr_stale: bool | None = None,
+    image_set: str | None = None,
+    image_set_part: str | None = None,
     job_id: str | None = None,
 ) -> dict:
     exclude_flags = exclude_flags or []
@@ -954,6 +984,8 @@ async def export_plain(
         exclude_no_derivatives=exclude_no_derivatives,
         exclude_unlicensed=exclude_unlicensed,
         label_filter=label_filter, label_match=label_match, label_missing=label_missing,
+        attr_filter=attr_filter, attr_stale=attr_stale,
+        image_set=image_set, image_set_part=image_set_part,
         manifest_dir=Path(output_dir),
     )
 
@@ -990,6 +1022,10 @@ async def preview_export(
     label_filter: list[str] | None = None,
     label_match: str = "any",
     label_missing: bool | None = None,
+    attr_filter: list[dict] | None = None,
+    attr_stale: bool | None = None,
+    image_set: str | None = None,
+    image_set_part: str | None = None,
 ) -> dict:
     exclude_flags = exclude_flags or []
 
@@ -1006,6 +1042,15 @@ async def preview_export(
     # the count the export actually writes.
     for clause in label_filter_clause(label_filter, label_match, label_missing):
         query = query.where(clause)
+    if attr_filter:
+        for clause in attribute_service.attr_filter_clauses(dataset_id, attr_filter):
+            query = query.where(clause)
+    if attr_stale is not None:
+        query = query.where(attribute_service.attr_stale_clause(dataset_id, attr_stale))
+    if image_set:
+        query = query.where(
+            image_set_service.set_filter(image_set, image_set_part, dataset_id=dataset_id)
+        )
     result = await db.execute(query)
     rows = result.all()
 

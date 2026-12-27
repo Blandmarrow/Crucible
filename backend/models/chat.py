@@ -38,8 +38,9 @@ PROPOSAL_OPS = ("add", "edit", "remove", "set", "dismiss")
 PROPOSAL_STATUSES = ("pending", "accepted", "rejected", "stale")
 ACTION_STATUSES = ("pending", "rejected", "running", "done", "partial", "failed", "stale")
 REF_KINDS = ("image", "filter")
-IMAGE_SET_KINDS = ("visual_search", "near_duplicates", "make_set")
-IMAGE_SET_PARTS = ("keep", "extra")
+IMAGE_SET_KINDS = ("visual_search", "near_duplicates", "make_set", "quota_set")
+IMAGE_SET_PARTS = ("keep", "extra", "runner_up")
+LLM_USAGE_SOURCES = ("chat", "plan_job", "batch_job")
 
 
 class Chat(Base):
@@ -331,6 +332,17 @@ class LlmUsage(Base):
     estimated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     # Whether the provider counted as billed at call time; only billed calls meet a budget.
     billed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    # Origin of the call (`chat`, `plan_job`, `batch_job` — M13 Phase 3 schema groundwork
+    # for PR 2's batch tagger, where `chat_runner.billed_used` will scope interactive chat
+    # budgets to `source == "chat"` while daily budgets sum all billed calls).
+    source: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="chat", server_default="chat", index=True
+    )
+    job_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("background_jobs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # Placeholder for M13 Phase 4 `analyst_plans.id` (no FK yet until that table lands).
+    plan_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
 
@@ -390,7 +402,7 @@ class ChatImageSet(Base):
     dataset_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    # `visual_search`, `near_duplicates`, or `make_set` (`IMAGE_SET_KINDS`).
+    # `visual_search`, `near_duplicates`, `make_set`, or `quota_set` (`IMAGE_SET_KINDS`).
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
     recipe: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     privacy_categories: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
@@ -416,7 +428,7 @@ class ChatImageSetMember(Base):
     image_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     # Optional 0-based group index (Step 7 near-duplicate groups); NULL for flat sets.
     group_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # Optional `"keep"` or `"extra"` (`IMAGE_SET_PARTS`); NULL for single-part sets.
+    # Optional `"keep"`, `"extra"`, or `"runner_up"` (`IMAGE_SET_PARTS`); NULL for single-part sets.
     part: Mapped[str | None] = mapped_column(String(16), nullable=True)
     score: Mapped[float | None] = mapped_column(Float, nullable=True)
     rank: Mapped[int] = mapped_column(Integer, nullable=False)

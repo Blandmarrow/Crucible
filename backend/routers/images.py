@@ -47,6 +47,7 @@ from backend.schemas.image import (
     BulkProvenanceResult,
     BulkRenameRequest,
     BulkThumbnailRequest,
+    ImageAttributeEntryOut,
     ImageCropRequest,
     ImageFilterParams,
     ImageIdsParams,
@@ -69,6 +70,13 @@ from backend.services.duplicate_service import carry_duplicate_flags, prune_orph
 from backend.services.gate_flags import clear_gate_flags_outside_rejects
 from backend.services.image_move import move_to_subfolder
 from backend.services.image_delete import unlink_files_for_rows, unlink_image_files
+from backend.services.attribute_service import (
+    copy_attributes_cross_dataset,
+    copy_attributes_to_derivatives,
+    image_attributes_detail,
+    image_attributes_summary_bulk,
+    merge_and_remap_attributes_for_move,
+)
 from backend.services.label_service import copy_labels, labels_by_image
 from backend.services.image_service import (
     aspect_crop_rect,
@@ -200,12 +208,20 @@ async def _stamped_items(
     }
     # Label ids for every row in one query, bucketed into a dict.
     labels_by_id = await labels_by_image(db, [img.id for img in images])
+    # Compact attribute summaries per dataset (fast-paths on datasets with 0 axes).
+    attrs_by_id: dict[str, dict[str, list[str]]] = {}
+    ids_by_ds: dict[str, list[str]] = {}
+    for img in images:
+        ids_by_ds.setdefault(img.dataset_id, []).append(img.id)
+    for ds_id, ds_img_ids in ids_by_ds.items():
+        attrs_by_id.update(await image_attributes_summary_bulk(db, ds_id, ds_img_ids))
     out = []
     for img in images:
         item = item_cls.model_validate(img)
         name, ds_license = ds_info.get(img.dataset_id, ("", ""))
         item.license = img.license or ds_license
         item.label_ids = labels_by_id.get(img.id, [])
+        item.attr_summary = attrs_by_id.get(img.id, {})
         item.has_generation_metadata = has_meta.get(img.id, False)
         if isinstance(item, CompareImage):
             item.dataset_name = name
@@ -546,6 +562,11 @@ async def get_image(image_id: str, db: AsyncSession = Depends(get_db)):
     img_out = ImageOut.model_validate(img)
     img_out.detections = [DetectionOut.model_validate(d) for d in detections]
     img_out.label_ids = (await labels_by_image(db, [image_id])).get(image_id, [])
+    raw_attrs = await image_attributes_detail(db, img.dataset_id, image_id, img.pixel_tag)
+    img_out.attributes = {
+        k: [ImageAttributeEntryOut.model_validate(e) for e in entries]
+        for k, entries in raw_attrs.items()
+    }
     ds = await db.get(Dataset, img.dataset_id)
     img_out.provenance = resolve_provenance(img, ds)
     return img_out
@@ -698,6 +719,11 @@ async def update_image_provenance(
     # And for the same reason: `ImageOut.label_ids` is required on the TS type, so
     # a client seeding its cache from this response would blank the label chips.
     img_out.label_ids = (await labels_by_image(db, [image_id])).get(image_id, [])
+    raw_attrs = await image_attributes_detail(db, img.dataset_id, image_id, img.pixel_tag)
+    img_out.attributes = {
+        k: [ImageAttributeEntryOut.model_validate(e) for e in entries]
+        for k, entries in raw_attrs.items()
+    }
     return img_out
 
 
@@ -1945,6 +1971,7 @@ async def crop(image_id: str, body: ImageCropRequest, db: AsyncSession = Depends
                 # label rows have nothing to point at until the insert runs.
                 await session.flush()
                 await copy_labels(session, {cfg["parent_id"]: new_img.id})
+                await copy_attributes_to_derivatives(session, {cfg["parent_id"]: new_img.id})
                 await session.commit()
                 await session.refresh(new_img)
 
@@ -1986,6 +2013,7 @@ async def crop(image_id: str, body: ImageCropRequest, db: AsyncSession = Depends
     # `copy_provenance` above — and in the same transaction as the row they belong
     # to, so a crop never exists momentarily unlabelled.
     await copy_labels(db, {img.id: new_img.id})
+    await copy_attributes_to_derivatives(db, {img.id: new_img.id})
     await db.commit()
     await db.refresh(new_img)
     return {"id": new_img.id, "filename": new_img.filename, "width": new_img.width, "height": new_img.height}
@@ -2216,6 +2244,13 @@ async def batch_move_dataset(body: BatchMoveDatasetRequest, db: AsyncSession = D
     # 2026-11-04); staged with the rest, ahead of the commit.
     await clear_gate_flags_outside_rejects(db, body.target_dataset_id)
 
+    # First-class attributes are dataset-scoped (unlike global labels): merge/upsert
+    # axes from every source dataset into the target by `key` and remap `axis_id`
+    # ahead of the commit (PM-029). Conflicting `kind` axes are skipped with warnings.
+    attribute_conflicts = await merge_and_remap_attributes_for_move(
+        db, [row.id for row in rows], body.target_dataset_id
+    )
+
     # Commit DB before filesystem operations so the DB always reflects the intended
     # final state. If a rename fails mid-batch the images that were already moved
     # remain accessible; only not-yet-moved files are temporarily at the wrong path.
@@ -2242,7 +2277,11 @@ async def batch_move_dataset(body: BatchMoveDatasetRequest, db: AsyncSession = D
     finally:
         for ds_id in {*source_dataset_ids, body.target_dataset_id}:
             await _refresh_stats_after_edit(db, ds_id)
-    return {"moved": len(rows), "target_dataset_id": body.target_dataset_id}
+    return {
+        "moved": len(rows),
+        "target_dataset_id": body.target_dataset_id,
+        "attribute_conflicts": attribute_conflicts,
+    }
 
 
 @router.post("/batch/copy-dataset", response_model=BatchCopyDatasetResult)
@@ -2257,7 +2296,7 @@ async def batch_copy_dataset(body: BatchMoveDatasetRequest, db: AsyncSession = D
         Image.blur_score,
         Image.noise_score, Image.uniformity_score, Image.watermark_score, Image.color_score,
         Image.saturation_score, Image.luminance_score, Image.style_similarity_score,
-        Image.scores_stale, Image.dino_layer_scores,
+        Image.scores_stale, Image.pixel_tag, Image.dino_layer_scores,
         Image.generation_metadata, Image.processing_history, Image.sort_order, Image.created_at,
         Image.source_name, Image.source_url, Image.license, Image.attribution,
         Image.source_meta,
@@ -2390,6 +2429,7 @@ async def batch_copy_dataset(body: BatchMoveDatasetRequest, db: AsyncSession = D
             luminance_score=row.luminance_score,
             style_similarity_score=row.style_similarity_score,
             scores_stale=row.scores_stale,
+            pixel_tag=row.pixel_tag,
             dino_layer_scores=row.dino_layer_scores,
             generation_metadata=row.generation_metadata,
             processing_history=row.processing_history,
@@ -2426,6 +2466,7 @@ async def batch_copy_dataset(body: BatchMoveDatasetRequest, db: AsyncSession = D
     # file copies, preserving this function's stage-DB → copy-files → commit
     # ordering: an incomplete copy must leave nothing behind.
     await copy_labels(db, id_map)
+    attribute_conflicts = await copy_attributes_cross_dataset(db, id_map, body.target_dataset_id)
     # The copy keeps its flags (`quality_flags` is copied whole), so one landing outside
     # `rejects/` loses the gate's (the user's ruling, 2026-11-04). Staged DB work, so
     # it sits ahead of the file copies.
@@ -2438,5 +2479,9 @@ async def batch_copy_dataset(body: BatchMoveDatasetRequest, db: AsyncSession = D
 
     await db.commit()
     await refresh_stats(db, body.target_dataset_id)
-    return {"copied": len(rows), "target_dataset_id": body.target_dataset_id}
+    return {
+        "copied": len(rows),
+        "target_dataset_id": body.target_dataset_id,
+        "attribute_conflicts": attribute_conflicts,
+    }
 

@@ -253,7 +253,7 @@ async def plan_run(db: AsyncSession, body: RunStartRequest) -> RunPlanReport:
     if "export" in stages:
         assert recipe.export is not None
         await checks.run("export", lambda: export_router.check_export_request(
-            _export_body(plan.dataset_id, recipe.export)))
+            db, _export_body(plan.dataset_id, recipe.export)))
     rewrite_ok = False
     if "rewrite" in stages:
         rewrite_ok, _ = await checks.run("rewrite", lambda: _preflight_rewrite(db, plan, recipe))

@@ -1,4 +1,5 @@
 from datetime import datetime
+import secrets
 from typing import Any
 from uuid import uuid4
 
@@ -142,6 +143,16 @@ class Image(Base):
     # `backend/tests/test_video_lineage_mirrors.py` is suffix-derived and would
     # enrol a boolean in the float-seeding guards.
     scores_stale: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+
+    # Opaque token rotated purely in memory inside `utils.record_in_place` whenever
+    # an image's pixels are rewritten in place (M13 Phase 3). `image_attributes` rows
+    # stamp this value on write so staleness is a pure SQL comparison with zero SQL
+    # inside `record_in_place` (PM-013). Nullable so pre-migration rows need no backfill;
+    # new rows receive a fresh token on creation so copy-mode derivatives diverge from
+    # their parent's copied attributes automatically.
+    pixel_tag: Mapped[str | None] = mapped_column(
+        String(16).evaluates_none(), nullable=True, default=lambda: secrets.token_hex(8)
+    )
 
     # Manual sort order (NULL = no custom order set; NULLS LAST when sorting)
     sort_order: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)

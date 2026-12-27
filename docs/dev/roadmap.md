@@ -16,15 +16,14 @@ rationale in [decisions.md](decisions.md).
 
 Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **Landed**.
 
-## Next session (updated 2026-12-27, M13 Phase 3 complete on `feat/m13-phase3-quota-analyst-ui`)
+## Next session (updated 2026-12-27, M13 Phase 3b implemented)
 
-1. **M13 Phase 3b (standalone ~150-line follow-up PR):** add `dataset_exports` table +
-   `.crucible-export.json` sidecar in `backend/services/export_service.py` so M13 exports
-   survive 30-day job pruning and auto-link when M14 ships.
-2. **M13 Phase 4 — Plan-and-Run Auto Mode:** `propose_plan` tool + Plan Card,
+1. **M13 Phase 4 — Plan-and-Run Auto Mode:** `propose_plan` tool + Plan Card,
    `analyst_plans` tables (covered by `dataset_busy`), Tier 0 auto-run default + opt-in
    Tier 1 reversible edits (with formal Decision + Undo/snapshot), unified `LlmUsage` caps,
    and resumable `visual_audit` + immutable child-set backfill.
+2. **UI placement pass (after Phase 4 shapes settle):** confirm the proposed +1-sidebar-item
+   layout before M14 lands.
 
 Earlier handoffs: [roadmap-archive/handoff-2026-12-26.md](roadmap-archive/handoff-2026-12-26.md).
 
@@ -34,7 +33,7 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-26.md](roadmap-archive/handof
 
 | Milestone | Goal | Design / Plan | Status |
 |---|---|---|---|
-| **M13 — Autonomous Analyst & Dataset Attributes** | Start-to-finish curation across 1,000–10,000+ images across all LLM providers: GPU handoff, first-class Attributes, batch multi-axis tagger, quota solver, Plan-and-Run Auto Mode | [analyst-next-plan/README.md](analyst-next-plan/README.md), [phase3-plan.md](analyst-next-plan/phase3-plan.md) | **In progress (Phases 1–3 done; Phase 3b next)** |
+| **M13 — Autonomous Analyst & Dataset Attributes** | Start-to-finish curation across 1,000–10,000+ images across all LLM providers: GPU handoff, first-class Attributes, batch multi-axis tagger, quota solver, Plan-and-Run Auto Mode | [analyst-next-plan/README.md](analyst-next-plan/README.md), [phase3-plan.md](analyst-next-plan/phase3-plan.md) | **In progress (Phases 1–3b done; Phase 4 next)** |
 | **M14 — LoRA Training Iteration Loop** | Track external LoRA runs (AI-Toolkit and other trainers — configs, linked Snapshots/Exports, checkpoint samples, notes) so the Analyst can guide `v1 → v2` dataset iteration | [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14) | Queued after M13 |
 
 ### M13 — Autonomous Analyst & Dataset Attributes
@@ -74,9 +73,11 @@ LLM providers (Strata, LM Studio, llama.cpp, Ollama, and billed remote APIs).
     (`breakdown(by="attributes")`, `ToolFilter.attributes`, `has_attributes`-gated
     `solve_quota`, `get_guide("attributes")`), and frontend UI (`Health | Attributes` tab,
     Gallery/Detail/SelectionToolbar/Export/VisionCheck) + E2E.
-- [ ] **Phase 3b — Durable export provenance (ahead of M14):** `dataset_exports` table +
-  `.crucible-export.json` sidecar in `backend/services/export_service.py` so M13 exports
-  survive 30-day job pruning and auto-link when M14 ships.
+- [x] **Phase 3b — Durable export provenance (2026-12-27):** `dataset_exports` table
+  (`backend/models/dataset_export.py`, migration `c8e4f1a2b9d3`) + atomic
+  `.crucible-export.json` sidecar (IDs + counts only, zero host paths) in
+  `backend/services/export_service.py` (`export_id` returned in `result_data`) so M13
+  exports survive 30-day job pruning and auto-link when M14 ships.
 - [ ] **Phase 4 — Plan-and-Run Auto Mode:** `propose_plan` tool + Plan Card, dedicated
   `analyst_plans` tables (covered by `dataset_busy`), Tier 0 auto-run default + opt-in
   Tier 1 reversible edits (with Undo/snapshot + formal Decision), unified `LlmUsage` caps,

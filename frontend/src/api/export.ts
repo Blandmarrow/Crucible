@@ -33,6 +33,13 @@ interface ExportFilters {
   label_match?: "any" | "all";
   /** true = only images carrying no label at all. */
   label_missing?: boolean;
+  /** JSON array of dataset attribute filter clauses (M13 Phase 3). */
+  attr_filter?: string | null;
+  /** Filter by attribute staleness. */
+  attr_stale?: boolean | null;
+  /** Export only images belonging to a fixed image set (and optional part). */
+  image_set?: string | null;
+  image_set_part?: "keep" | "extra" | "runner_up" | null;
   label?: string;
 }
 
@@ -57,6 +64,10 @@ export interface ExportPreviewFilters {
   label_filter?: string[] | null;
   label_match?: "any" | "all";
   label_missing?: boolean;
+  attr_filter?: string | null;
+  attr_stale?: boolean | null;
+  image_set?: string | null;
+  image_set_part?: "keep" | "extra" | "runner_up" | null;
 }
 
 export interface ExportPreview {
@@ -150,6 +161,10 @@ export const exportApi = {
           ...(filters?.label_filter?.length && { label_filter: JSON.stringify(filters.label_filter) }),
           ...(filters?.label_match === "all" && { label_match: "all" }),
           ...(filters?.label_missing && { label_missing: true }),
+          ...(filters?.attr_filter && { attr_filter: filters.attr_filter }),
+          ...(filters?.attr_stale != null && { attr_stale: filters.attr_stale }),
+          ...(filters?.image_set && { image_set: filters.image_set }),
+          ...(filters?.image_set && filters?.image_set_part && { image_set_part: filters.image_set_part }),
         },
       })
       .then((r) => r.data),

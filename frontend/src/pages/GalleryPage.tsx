@@ -1,12 +1,12 @@
 import { useState, useCallback, useEffect, useRef, useMemo, type CSSProperties, type ReactNode } from "react";
-import { ArrowRightFromLine, Copy, Edit2, Folder, FolderInput, MessageSquarePlus, Plus, Trash2, Undo2 } from "lucide-react";
+import { ArrowRightFromLine, Copy, Download, Edit2, Folder, FolderInput, MessageSquarePlus, Plus, Tag, Trash2, Undo2 } from "lucide-react";
 import { usePaneDatasetId, usePaneGalleryFilter, usePaneGallerySourceVideo, usePaneGallerySubfolder } from "../hooks/usePaneDatasetId";
 import { usePaneContext } from "../contexts/PaneContext";
 import { usePaneStore } from "../store/paneStore";
 import { usePaneNavigate } from "../hooks/usePaneNavigate";
 import { hasOpenModal, isInOverlay, isTextEntryTarget } from "../utils/keyboard";
 import { useOpenChatBeside } from "../hooks/useOpenChatBeside";
-import { decodeFilterLink, parseLabelIds, parseLicenseIds, parseScoreFilters, sanitizeFilterLink, sanitizeFilterSpec, type FilterLink } from "../utils/filterLink";
+import { decodeFilterLink, parseAttrFilter, parseLabelIds, parseLicenseIds, parseScoreFilters, sanitizeFilterLink, sanitizeFilterSpec, type FilterLink } from "../utils/filterLink";
 import { filterSpecParams, type FilterSpec } from "../api/health";
 import { chatsApi, imageSetKey } from "../api/chats";
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
@@ -42,6 +42,8 @@ import SubfolderRowDnd from "../components/gallery/SubfolderRowDnd";
 import MoveSubfolderModal from "../components/gallery/MoveSubfolderModal";
 import ContextMenu, { type ContextMenuAction } from "../components/common/ContextMenu";
 import SelectionToolbar from "../components/gallery/SelectionToolbar";
+import AttributesFilterPopover from "../components/gallery/AttributesFilterPopover";
+import { attributeKeys, attributesApi, type AttrFilterClause } from "../api/attributes";
 import VideoStrip from "../components/gallery/VideoStrip";
 import PageGuide from "../components/common/PageGuide";
 import { videosApi } from "../api/videos";
@@ -591,6 +593,13 @@ export default function GalleryPage() {
   });
   const [showContentModal, setShowContentModal] = useState(false);
 
+  // Dataset attributes faceted filter (M13 Phase 3): hidden when dataset has 0 axes.
+  const [attrClauses, setAttrClauses] = useState<AttrFilterClause[]>([]);
+  const [attrStale, setAttrStale] = useState<boolean | null>(null);
+  // Inline "Save as Label" prompt on an active fixed image_set chip.
+  const [saveSetLabelOpen, setSaveSetLabelOpen] = useState(false);
+  const [saveSetLabelName, setSaveSetLabelName] = useState("");
+
   // The `?filter=` deep link (M12; `utils/filterLink.ts`): "the images this filter
   // selects", from a Health finding today and the analyst's buttons later. Keys the
   // toolbar has a control for go into that control; the rest stay here as one
@@ -655,9 +664,12 @@ export default function GalleryPage() {
       const {
         captioned, search: q, quality_flag, license_missing, license_filter, subfolder,
         label_filter, label_match, label_missing, detection_label, score_filters,
-        source_video_id, content_group, content_typical, ...rest
+        source_video_id, content_group, content_typical, attr_filter, attr_stale, ...rest
       } = link.spec;
       const extra: FilterSpec = { ...rest };
+      const parsedAttrs = parseAttrFilter(attr_filter);
+      setAttrClauses(parsedAttrs ?? []);
+      setAttrStale(attr_stale ?? null);
       // The licence select can say "missing" or a single license, not "has one" or multiple.
       if (license_missing === false) extra.license_missing = false;
       const licIds = parseLicenseIds(license_filter);
@@ -1124,6 +1136,8 @@ export default function GalleryPage() {
     label_match: labelFilter.length > 1 ? labelMatch : undefined,
     content_group: contentGroupId || undefined,
     content_typical: contentGroupId && contentTypical ? contentTypical : undefined,
+    attr_filter: attrClauses.length ? JSON.stringify(attrClauses) : undefined,
+    attr_stale: attrStale ?? undefined,
     // Last, though its keys never overlap the controls' above (the apply block puts
     // those into their controls): a control's `undefined` must not erase a link key.
     ...(linkFilter ? filterSpecParams(linkFilter.spec) : {}),
@@ -1135,7 +1149,7 @@ export default function GalleryPage() {
         ? { license_filter: JSON.stringify([licenseFilter]), license_missing: undefined }
         : {}),
     ...(labelMissing ? { label_missing: true } : {}),
-  }), [datasetId, captionedFilter, search, qualityFilter, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, linkFilter]);
+  }), [datasetId, captionedFilter, search, qualityFilter, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, attrClauses, attrStale, linkFilter]);
 
   const openChatBeside = useOpenChatBeside();
   const attachFilterToChat = useChatStore((s) => s.attachFilter);
@@ -1178,9 +1192,33 @@ export default function GalleryPage() {
   const hasActiveFilterForAnalyst = Object.keys(activeGalleryFilterSpec).length > 0;
 
   const imagesQueryKey = useMemo(
-    () => ["images", datasetId, page, pageSize, effectiveSort, effectiveOrder, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, linkFilter],
-    [datasetId, page, pageSize, effectiveSort, effectiveOrder, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, linkFilter]
+    () => ["images", datasetId, page, pageSize, effectiveSort, effectiveOrder, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, attrClauses, attrStale, linkFilter],
+    [datasetId, page, pageSize, effectiveSort, effectiveOrder, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, attrClauses, attrStale, linkFilter]
   );
+
+  const { data: datasetAxesData } = useQuery({
+    queryKey: attributeKeys.axes(datasetId),
+    queryFn: () => attributesApi.listAxes(datasetId!),
+    enabled: !!datasetId,
+  });
+  const datasetAxes = datasetAxesData?.axes ?? [];
+
+  const saveImageSetAsLabelMutation = useMutation({
+    mutationFn: (vars: { setId: string; part?: "keep" | "extra" | "runner_up"; name: string }) =>
+      attributesApi.saveImageSetAsLabel(datasetId!, vars.setId, {
+        name: vars.name,
+        part: vars.part ?? null,
+      }),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ["labels"] });
+      qc.invalidateQueries({ queryKey: ["images", datasetId] });
+      qc.invalidateQueries({ queryKey: ["label-counts"] });
+      toast.success(`Saved ${res.total_in_set} image${res.total_in_set !== 1 ? "s" : ""} to label "${res.label_name}"`);
+      setSaveSetLabelOpen(false);
+      setSaveSetLabelName("");
+    },
+    onError: (err) => toast.error(apiErrorDetail(err, "Could not save set as label")),
+  });
 
   const { data: images = [], isLoading, isPlaceholderData, refetch } = useQuery({
     queryKey: imagesQueryKey,
@@ -1812,6 +1850,12 @@ export default function GalleryPage() {
         });
       }
       toast.success(`Moved ${data.moved} image${data.moved !== 1 ? "s" : ""} to dataset`);
+      if (data.attribute_conflicts?.length) {
+        toast(`Attribute merge warnings: ${data.attribute_conflicts.join("; ")}`, {
+          icon: "⚠️",
+          duration: 6000,
+        });
+      }
       setPendingMoveSubfolder(null);
     },
     onError: () => toast.error("Move to dataset failed"),
@@ -1830,6 +1874,12 @@ export default function GalleryPage() {
       qc.invalidateQueries({ queryKey: ["datasets"] });
       qc.invalidateQueries({ queryKey: ["dataset", data.target_dataset_id] });
       toast.success(`Copied ${data.copied} image${data.copied !== 1 ? "s" : ""} to dataset`);
+      if (data.attribute_conflicts?.length) {
+        toast(`Attribute merge warnings: ${data.attribute_conflicts.join("; ")}`, {
+          icon: "⚠️",
+          duration: 6000,
+        });
+      }
       setPendingCopySubfolder(null);
     },
     onError: () => toast.error("Copy to dataset failed"),
@@ -1950,6 +2000,8 @@ export default function GalleryPage() {
     setContentTypical(cleared.contentTypical);
     setContentSort(cleared.contentSort);
     setLinkFilter(cleared.linkFilter);
+    setAttrClauses([]);
+    setAttrStale(null);
     setActiveLinkSpec(null);
     setPreviousFilters(null);
     dropScrollRestore();
@@ -2186,7 +2238,7 @@ export default function GalleryPage() {
   };
   const isOnRow = (k: FilterKey) => pins.includes(k) && filterDefs[k].available;
   const activeFilterCount = FILTER_KEYS.filter((k) => filterDefs[k].active).length;
-  const canClearFilters = activeFilterCount > 0 || linkFilter !== null;
+  const canClearFilters = activeFilterCount > 0 || linkFilter !== null || attrClauses.length > 0 || attrStale !== null;
   // "Clear all" empties the filters behind the panel and the link's chip, and leaves
   // search, sort and captions alone: those are on the row in plain sight. "Reset sort and
   // filters" is the everything button.
@@ -2203,6 +2255,8 @@ export default function GalleryPage() {
     setContentGroupId("");
     setContentTypical("");
     setContentSort("most");
+    setAttrClauses([]);
+    setAttrStale(null);
     setLinkFilter(null);
     resetPage();
   };
@@ -2695,6 +2749,17 @@ export default function GalleryPage() {
             onReset={handleResetFilters}
           />
 
+          <AttributesFilterPopover
+            axes={datasetAxes}
+            clauses={attrClauses}
+            attrStale={attrStale}
+            onChange={(nextClauses, nextStale) => {
+              setAttrClauses(nextClauses);
+              setAttrStale(nextStale);
+              resetPage();
+            }}
+          />
+
           {/* Pinned filters show their real control on the row, in the panel's order. */}
           {FILTER_KEYS.filter(isOnRow).map((k) => (
             <div key={k} style={{ display: "flex", alignItems: "center" }}>{renderFilterControl(k, "row")}</div>
@@ -2747,21 +2812,93 @@ export default function GalleryPage() {
                   : "Fixed image set (does not update when images change). Normal gallery filters narrow it further; remove it to see the rest."
                 : "Opened from a link; remove it to see the rest";
             return (
-              <span
-                className={setGone ? "badge warn" : "badge info"}
-                data-testid="link-filter"
-                data-set={isImageSet ? "true" : undefined}
-                data-set-gone={setGone ? "true" : undefined}
-                title={chipTitle}
-              >
-                {chipLabel}
-                <button
-                  type="button"
-                  className="icon-btn"
-                  aria-label={`Remove filter: ${chipLabel}`}
-                  onClick={() => { setLinkFilter(null); resetPage(); }}
-                  style={{ marginLeft: 4, width: 16, height: 16, fontSize: 13 }}
-                >×</button>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <span
+                  className={setGone ? "badge warn" : "badge info"}
+                  data-testid="link-filter"
+                  data-set={isImageSet ? "true" : undefined}
+                  data-set-gone={setGone ? "true" : undefined}
+                  title={chipTitle}
+                >
+                  {chipLabel}
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={`Remove filter: ${chipLabel}`}
+                    onClick={() => { setLinkFilter(null); setSaveSetLabelOpen(false); resetPage(); }}
+                    style={{ marginLeft: 4, width: 16, height: 16, fontSize: 13 }}
+                  >×</button>
+                </span>
+
+                {isImageSet && !setGone && activeImageSetId && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      data-testid="image-set-save-as-label-btn"
+                      onClick={() => setSaveSetLabelOpen((o) => !o)}
+                      style={{ whiteSpace: "nowrap" }}
+                    >
+                      <Tag size={12} /> Save as Label
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      data-testid="image-set-export-btn"
+                      onClick={() => {
+                        const qs = new URLSearchParams({
+                          image_set: activeImageSetId,
+                          ...(activeImageSetPart ? { image_set_part: activeImageSetPart } : {}),
+                        }).toString();
+                        paneGo(`/datasets/${datasetId}/export?${qs}`, {
+                          page: "export",
+                          datasetId: datasetId!,
+                          exportSetId: activeImageSetId,
+                          ...(activeImageSetPart ? { exportSetPart: activeImageSetPart } : {}),
+                        });
+                      }}
+                      style={{ whiteSpace: "nowrap" }}
+                    >
+                      <Download size={12} /> Export this Set
+                    </button>
+                    {saveSetLabelOpen && (
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                        <input
+                          className="input"
+                          placeholder="Label name…"
+                          value={saveSetLabelName}
+                          onChange={(e) => setSaveSetLabelName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && saveSetLabelName.trim()) {
+                              saveImageSetAsLabelMutation.mutate({
+                                setId: activeImageSetId,
+                                part: activeImageSetPart,
+                                name: saveSetLabelName.trim(),
+                              });
+                            }
+                          }}
+                          style={{ width: 150, height: 26, fontSize: 12 }}
+                          data-testid="image-set-label-name-input"
+                        />
+                        <button
+                          type="button"
+                          className="btn sm primary"
+                          disabled={!saveSetLabelName.trim() || saveImageSetAsLabelMutation.isPending}
+                          onClick={() =>
+                            saveImageSetAsLabelMutation.mutate({
+                              setId: activeImageSetId,
+                              part: activeImageSetPart,
+                              name: saveSetLabelName.trim(),
+                            })
+                          }
+                          data-testid="image-set-label-save-confirm"
+                        >
+                          Save
+                        </button>
+                      </span>
+                    )}
+                  </>
+                )}
               </span>
             );
           })()}

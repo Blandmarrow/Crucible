@@ -3,6 +3,7 @@ and sending a message with its streamed reply. See docs/dev/analyst/chat.md and
 docs/dev/analyst/sending.md.
 """
 import json
+import re
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -11,7 +12,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
 from backend.database import get_db
-from backend.models import Chat, ChatAction, ChatMessage, ChatProposal, Dataset, OpenAIProvider
+from backend.models import (
+    Chat,
+    ChatAction,
+    ChatImageSetMember,
+    ChatMessage,
+    ChatProposal,
+    Dataset,
+    Image,
+    OpenAIProvider,
+)
 from backend.schemas.chat import (
     ActionConfirm,
     ActionContinue,
@@ -29,6 +39,8 @@ from backend.schemas.chat import (
     PreviewRequest,
     ProposalOut,
     RecaptionContinuePreviewOut,
+    SaveSetAsLabelOut,
+    SaveSetAsLabelRequest,
     SendRequest,
 )
 from backend.services import (
@@ -38,9 +50,13 @@ from backend.services import (
     chat_runner,
     context_window,
     image_set_service,
+    label_service,
     note_proposals,
 )
 from backend.services.analyst_context import build_context
+from backend.services.dataset_busy import ensure_not_busy
+
+_LABEL_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
 
 router = APIRouter(tags=["chats"])
 
@@ -351,6 +367,64 @@ async def get_image_set_info(
         label=label,
         part=part,
         member_count=img_set.member_count,
+    )
+
+
+@router.post(
+    "/datasets/{dataset_id}/image-sets/{set_id}/save-as-label",
+    response_model=SaveSetAsLabelOut,
+)
+async def save_image_set_as_label(
+    dataset_id: str,
+    set_id: str,
+    body: SaveSetAsLabelRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Attach a global label (creating it if needed) to every live image in an image set."""
+    if await db.get(Dataset, dataset_id) is None:
+        raise HTTPException(404, "Dataset not found")
+    ensure_not_busy(dataset_id)
+    img_set = await image_set_service.get_set(db, dataset_id, set_id)
+    if img_set is None:
+        raise HTTPException(404, "Image set not found")
+
+    name = label_service.clean_label_name(body.name)
+    color = (body.color or "").strip() or label_service.DEFAULT_COLOR
+    if not _LABEL_COLOR_RE.match(color):
+        raise HTTPException(400, "color must be a hex value like #6b7280")
+
+    stmt = (
+        select(Image.id)
+        .join(ChatImageSetMember, ChatImageSetMember.image_id == Image.id)
+        .where(
+            ChatImageSetMember.set_id == img_set.id,
+            Image.dataset_id == dataset_id,
+        )
+        .order_by(ChatImageSetMember.rank)
+    )
+    if body.part is not None:
+        stmt = stmt.where(ChatImageSetMember.part == body.part)
+    image_ids = list((await db.scalars(stmt)).all())
+
+    existing = await label_service.label_by_name(db, name)
+    created = existing is None
+    if existing is None:
+        label = await label_service.create_label_row(db, name, color=color)
+    else:
+        label = existing
+
+    assigned = 0
+    if image_ids:
+        res = await label_service.assign(db, image_ids, add=[label.id], remove=[])
+        assigned = res.added
+    await db.commit()
+
+    return SaveSetAsLabelOut(
+        label_id=label.id,
+        label_name=label.name,
+        created=created,
+        assigned_count=assigned,
+        total_in_set=len(image_ids),
     )
 
 

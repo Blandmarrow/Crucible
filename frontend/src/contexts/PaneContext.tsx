@@ -60,6 +60,9 @@ export interface PaneView {
   /** Chat only: the chat this pane shows. Per pane, so two panes on one dataset can
    *  show two chats; persisted with the layout, so a pinned chat survives a reload. */
   chatId?: string;
+  /** Export only: one-shot image-set pre-selection from Gallery ("Export this Set"). */
+  exportSetId?: string;
+  exportSetPart?: "keep" | "extra" | "runner_up";
 }
 
 interface PaneContextValue {

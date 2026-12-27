@@ -59,11 +59,13 @@ export function keptImagesMessage(r: DeleteResult): string | null {
 export interface BatchMoveDatasetResult {
   moved: number;
   target_dataset_id: string;
+  attribute_conflicts?: string[];
 }
 
 export interface BatchCopyDatasetResult {
   copied: number;
   target_dataset_id: string;
+  attribute_conflicts?: string[];
 }
 
 export interface BulkFilterParams {
@@ -167,10 +169,14 @@ export interface ImageListParams {
   content_group?: string;
   content_typical?: "most" | "least";
   /** A fixed image set built by an analyst tool (Decision 25 Step 6): `image_set` is the
-   *  set id; optional `image_set_part` narrows to `"keep"` or `"extra"` (omitted = all).
-   *  `image_set_part` alone is a 400. */
+   *  set id; optional `image_set_part` narrows to `"keep"`, `"extra"`, or `"runner_up"`
+   *  (omitted = all). `image_set_part` alone is a 400. */
   image_set?: string;
-  image_set_part?: "keep" | "extra";
+  image_set_part?: "keep" | "extra" | "runner_up";
+  /** JSON array of `{axis, op, values?}` dataset attribute filter clauses (M13 Phase 3). */
+  attr_filter?: string;
+  /** true = only images carrying at least one stale attribute; false = fresh only. */
+  attr_stale?: boolean;
 }
 
 export type CaptionMatch = "no" | "unchecked" | "stale" | "needs_check";

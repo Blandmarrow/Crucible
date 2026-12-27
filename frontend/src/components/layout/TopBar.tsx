@@ -347,6 +347,12 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
           qc.invalidateQueries({ queryKey: ["images", progress.dataset_id] });
           qc.invalidateQueries({ queryKey: ["look-for", progress.dataset_id] });
         }
+        if (progress.job_type === "attribute_tag" && progress.dataset_id) {
+          qc.invalidateQueries({ queryKey: ["attributes", progress.dataset_id] });
+          qc.invalidateQueries({ queryKey: ["images", progress.dataset_id] });
+          qc.invalidateQueries({ queryKey: ["image"] });
+          qc.invalidateQueries({ queryKey: ["export-preview", progress.dataset_id] });
+        }
         if (progress.dataset_id && IMAGE_MODIFYING_JOB_TYPES.has(progress.job_type)) {
           // A live job's throttled refetch may still be waiting. The two keys
           // below cover its `images` and `dataset`; anything else it held (a

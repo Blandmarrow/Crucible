@@ -43,14 +43,21 @@ def test_every_guide_fits_inside_tool_result_min_chars():
 
 
 def test_privacy_gates_offered_guides_and_dynamic_enum():
-    # Numbers + identity: both guides offered.
+    # Numbers + identity: all three guides offered.
     all_specs = {s["function"]["name"]: s["function"] for s in analyst_tools.tool_specs(ALL_ON)}
-    assert all_specs["get_guide"]["parameters"]["properties"]["topic"]["enum"] == ["recaption", "content_groups"]
+    assert all_specs["get_guide"]["parameters"]["properties"]["topic"]["enum"] == [
+        "recaption", "content_groups", "attributes",
+    ]
 
-    # Numbers only (identity off): only recaption offered (content_groups needs identity).
+    # Numbers only (identity off): only recaption offered (content_groups & attributes need identity).
     num_only = _privacy({"numbers"})
     num_specs = {s["function"]["name"]: s["function"] for s in analyst_tools.tool_specs(num_only)}
     assert num_specs["get_guide"]["parameters"]["properties"]["topic"]["enum"] == ["recaption"]
+    # Privacy propagation: prompt_section must not advertise identity-gated workflow guides when identity is off.
+    num_only_prompt = analyst_actions.prompt_section(analyst_actions.offered(num_only), tools=True, privacy=num_only)
+    assert "attributes" not in num_only_prompt
+    assert "content_groups" not in num_only_prompt
+    assert "recaption" in num_only_prompt
 
     # Numbers off: get_guide is not offered at all.
     no_num = _privacy({"identity", "captions", "tags"})

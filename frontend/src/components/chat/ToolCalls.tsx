@@ -43,12 +43,14 @@ const BREAKDOWN_WORDS: Record<string, string> = {
   look_for: "look-for run",
   scores: "score spread",
   duplicates: "duplicate group",
+  attributes: "dataset attributes",
 };
 
 /** `get_guide` topics in words (`backend/services/analyst_guides.py::GUIDES`). */
 const GUIDE_WORDS: Record<string, string> = {
   recaption: "recaptioning",
   content_groups: "custom content groups",
+  attributes: "dataset attributes & quotas",
 };
 
 /** A call in words: what the analyst looked up. An unknown tool shows its name. */
@@ -161,6 +163,10 @@ function describeCall(name: string, raw: string): string {
         if (fields.length) bits.push(`by ${fields.join(" & ")}`);
       }
       return bits.length ? `Built an image set (${bits.join(" ")})` : "Combined filters into an image set";
+    }
+    case "solve_quota": {
+      const t = typeof a.target_total === "number" && Number.isFinite(a.target_total) ? a.target_total : null;
+      return t !== null ? `Solved a balanced quota set (target ${t})` : "Solved a balanced quota set";
     }
     case "get_guide": {
       const rawTopic = typeof a.topic === "string" ? a.topic.trim().toLowerCase() : "";

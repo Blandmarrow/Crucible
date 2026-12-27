@@ -2,6 +2,20 @@ import { providersApi, type VisionProbe } from "../../api/providers";
 import ProbeCheck from "./ProbeCheck";
 import { isVisionResolutionStale, VISION_VERDICT } from "./probeVerdicts";
 
+const REGIME_LABELS: Record<string, string> = {
+  flat_cost: "Flat cost",
+  area_scaled: "Area-scaled",
+  low_ceiling: "Low token ceiling",
+  single_point: "Single-point",
+  unmeasured: "Unmeasured",
+};
+
+const BATCH_MODE_LABELS: Record<string, string> = {
+  contact_sheet: "2×2 contact sheets",
+  multi_part: "4×1 multi-part",
+  "1x1": "1×1 single-image",
+};
+
 /** Whether one model on one provider can see images, and the button that checks it
  *  (`POST /providers/{id}/probe-vision`). Used on Settings → LLM Providers for a
  *  provider's default model, and in "What gets sent" for the chat's own model. */
@@ -15,6 +29,8 @@ export default function VisionCheck({ providerId, model, verdict, compact, maxIm
   maxImagePx?: number;
 }) {
   const staleResolution = isVisionResolutionStale(verdict, maxImagePx);
+  const regime = verdict?.ok ? verdict.vision_regime : null;
+  const recMode = verdict?.ok ? verdict.recommended_batch_mode : null;
   return (
     <>
       <ProbeCheck
@@ -31,6 +47,26 @@ export default function VisionCheck({ providerId, model, verdict, compact, maxIm
         // and updates the per-image token estimate in the preview.
         invalidates={[["providers"], ["chat-preview"]]}
       />
+      {regime && (
+        <div
+          style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: 11.5, color: "var(--fg-dim)", marginTop: 4 }}
+          data-testid="vision-regime-badge"
+        >
+          <span className="badge info" style={{ fontSize: 10.5 }}>
+            {REGIME_LABELS[regime] ?? regime}
+          </span>
+          {recMode && (
+            <span>
+              Recommended batching: <strong>{BATCH_MODE_LABELS[recMode] ?? recMode}</strong>
+            </span>
+          )}
+          {verdict?.image_tokens_512 != null && verdict?.image_tokens != null && (
+            <span className="mono" style={{ color: "var(--fg-mute)" }}>
+              ({verdict.image_tokens_512.toLocaleString()} tok @ 512px → {verdict.image_tokens.toLocaleString()} tok @ {verdict.max_image_px ?? "?"}px)
+            </span>
+          )}
+        </div>
+      )}
       {staleResolution && (
         <div style={{ fontSize: 11.5, color: "var(--fg-dim)", marginTop: 4 }} data-testid="vision-check-stale-px">
           Max image size changed ({verdict!.max_image_px!.toLocaleString()} → {maxImagePx!.toLocaleString()} px).

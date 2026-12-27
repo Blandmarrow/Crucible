@@ -126,6 +126,14 @@ Working with notes:
 - Notes stay short so they fit alongside findings in smaller models: defaults are 4,000 characters per dataset and 2,000 for **About me**, with a counter and bar above each tab. Once the dataset has a chat, the counter estimates context usage against the latest chat's model (for example, `≈ 2% of qwen's context`). Adjust both caps in Settings → [Analyst](llm-providers.md#analyst).
 - Deleting a dataset deletes its notes. Notes are not included in snapshots or duplicated datasets, though duplicating a dataset copies its goal, target resolution, and caption token limit.
 
+## Dataset attributes and quota solver
+
+Switch to the **Attributes** tab on the **Health** page to define dataset-scoped enum axes (such as `subject_type` or `camera_angle`), each with single- or multi-choice allowed values and an optional tagging rubric:
+
+- **Manual & bulk editing:** Once a dataset has at least one axis, an **Attributes** panel appears beside **Labels** on Image Detail, a bulk **Attributes** button activates in the Gallery selection bar, and a faceted **Attributes** filter popover appears in the Gallery and Export pages. When zero axes exist, those controls stay hidden.
+- **Calibrated vision batch tagging:** Click **Batch tag** to tag images across multiple axes with any vision-checked LLM provider (Settings → LLM Providers shows each model's measured vision regime and recommended batch layout). Run a 30-image **Calibration** sample first, click to correct any mistakes in the review modal's disagreement matrix, adjust rubrics if needed, and then promote to a **Full** run. Editing pixels or changing an axis rubric marks affected AI tags as stale so re-runs only tag missing or stale axes.
+- **Cross-tab & quota solver:** With two or more axes, the **2-axis cross-tab** table lets you click any count cell to open those images in the Gallery. Click **Quota solver** (or ask the Analyst chat) to select a balanced, deduplicated, visually diverse fixed image set meeting min/max counts or percentages plus ranked runner-ups. On any active image-set chip in the Gallery, click **Save as Label** or **Export this Set** to turn the set into a global label or pre-select it in Export.
+
 ## The analyst chat
 
 For chat setup, model choices, privacy controls, and budgets, see [Analyst Chat](analyst-chat.md) and [What the Analyst Sees](analyst-context.md). For read-only lookups and reply links, see [Analyst Tools](analyst-tools.md); for proposed note edits, setting updates, and actions, see [Analyst Suggestions](analyst-suggestions.md).

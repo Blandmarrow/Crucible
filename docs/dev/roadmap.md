@@ -16,18 +16,15 @@ rationale in [decisions.md](decisions.md).
 
 Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **Landed**.
 
-## Next session (updated 2026-12-27, M13 Phase 3 PR 2 ready)
+## Next session (updated 2026-12-27, M13 Phase 3 complete on `feat/m13-phase3-quota-analyst-ui`)
 
-1. **M13 Phase 3 PR 3 (`feat/m13-phase3-quota-analyst-ui`, Stages 4–5):** build the
-   pure-NumPy MRV quota solver (`quota_solver.py`) + immutable child-set backfill, fix the
-   `analyst_guides.py` non-action seam, wire `breakdown(by="attributes")`,
-   `ToolFilter.attributes`, `has_attributes`-gated `solve_quota`, and
-   `get_guide("attributes")`, and ship the frontend UI (`Health | Attributes` tab,
-   calibration review, quota solver, Gallery faceted popover + Save as Label / Export this
-   Set, `AttributesPanel`, `SelectionToolbar` bulk edit, `VisionCheck` regime badge) +
-   Playwright E2E ([phase3-plan.md](analyst-next-plan/phase3-plan.md)).
-2. **M13 Phase 3b (standalone ~150-line follow-up PR):** `dataset_exports` +
-   `.crucible-export.json` sidecar ahead of Phase 4 and M14.
+1. **M13 Phase 3b (standalone ~150-line follow-up PR):** add `dataset_exports` table +
+   `.crucible-export.json` sidecar in `backend/services/export_service.py` so M13 exports
+   survive 30-day job pruning and auto-link when M14 ships.
+2. **M13 Phase 4 — Plan-and-Run Auto Mode:** `propose_plan` tool + Plan Card,
+   `analyst_plans` tables (covered by `dataset_busy`), Tier 0 auto-run default + opt-in
+   Tier 1 reversible edits (with formal Decision + Undo/snapshot), unified `LlmUsage` caps,
+   and resumable `visual_audit` + immutable child-set backfill.
 
 Earlier handoffs: [roadmap-archive/handoff-2026-12-26.md](roadmap-archive/handoff-2026-12-26.md).
 
@@ -37,7 +34,7 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-26.md](roadmap-archive/handof
 
 | Milestone | Goal | Design / Plan | Status |
 |---|---|---|---|
-| **M13 — Autonomous Analyst & Dataset Attributes** | Start-to-finish curation across 1,000–10,000+ images across all LLM providers: GPU handoff, first-class Attributes, batch multi-axis tagger, quota solver, Plan-and-Run Auto Mode | [analyst-next-plan/README.md](analyst-next-plan/README.md), [phase3-plan.md](analyst-next-plan/phase3-plan.md) | **In progress (Phases 1–2 done; Phase 3 PRs 1–2 ready, PR 3 next)** |
+| **M13 — Autonomous Analyst & Dataset Attributes** | Start-to-finish curation across 1,000–10,000+ images across all LLM providers: GPU handoff, first-class Attributes, batch multi-axis tagger, quota solver, Plan-and-Run Auto Mode | [analyst-next-plan/README.md](analyst-next-plan/README.md), [phase3-plan.md](analyst-next-plan/phase3-plan.md) | **In progress (Phases 1–3 done; Phase 3b next)** |
 | **M14 — LoRA Training Iteration Loop** | Track external LoRA runs (AI-Toolkit and other trainers — configs, linked Snapshots/Exports, checkpoint samples, notes) so the Analyst can guide `v1 → v2` dataset iteration | [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14) | Queued after M13 |
 
 ### M13 — Autonomous Analyst & Dataset Attributes
@@ -60,7 +57,7 @@ LLM providers (Strata, LM Studio, llama.cpp, Ollama, and billed remote APIs).
   upscaler/GDINO pre-load; upgraded `backend/services/llm_limiter.py` to 2-tier priority +
   `server_root` keying + KV-cache grace + `waiting_for_slot` SSE + `prompt_generator.py`
   coverage; moved Local GPU Handoff to Settings → LLM Providers.
-- [ ] **Phase 3 — First-class Attributes, Batch Tagger & Multi-Axis Quota Solver**
+- [x] **Phase 3 — First-class Attributes, Batch Tagger & Multi-Axis Quota Solver**
   ([phase3-plan.md](analyst-next-plan/phase3-plan.md)):
   - [x] **PR 1 (`feat/m13-phase3-attributes-core`, Stages 1–2):** `attribute_axes` /
     `image_attributes` / `attribute_tag_runs` / `attribute_tag_results` migration
@@ -71,9 +68,10 @@ LLM providers (Strata, LM Studio, llama.cpp, Ollama, and billed remote APIs).
   - [x] **PR 2 (`feat/m13-phase3-batch-tagger`, Stage 3):** two-point `vision_probe`,
     shared `vision_batching.py`, unified `LlmUsage` budget isolation (`source="batch_job"`),
     and resumable multi-axis batch tagger with stratified calibration + disagreement matrix.
-  - [ ] **PR 3 (`feat/m13-phase3-quota-analyst-ui`, Stages 4–5):** pure-NumPy MRV quota
-    solver with immutable child-set backfill, `analyst_guides.py` seam fix + lean Analyst
-    surface (`breakdown(by="attributes")`, `ToolFilter.attributes`, `has_attributes`-gated
+  - [x] **PR 3 (`feat/m13-phase3-quota-analyst-ui`, Stages 4–5):** pure-NumPy MRV quota
+    solver with immutable child-set backfill + nullable `chat_image_sets.chat_id`
+    (`a7c9e2b4d6f8`), `analyst_guides.py` seam fix + lean Analyst surface
+    (`breakdown(by="attributes")`, `ToolFilter.attributes`, `has_attributes`-gated
     `solve_quota`, `get_guide("attributes")`), and frontend UI (`Health | Attributes` tab,
     Gallery/Detail/SelectionToolbar/Export/VisionCheck) + E2E.
 - [ ] **Phase 3b — Durable export provenance (ahead of M14):** `dataset_exports` table +

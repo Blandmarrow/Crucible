@@ -37,6 +37,7 @@ import PromptPresetManager from "../components/caption/PromptPresetManager";
 import ResolutionPicker from "../components/caption/ResolutionPicker";
 import GenerationMetadata from "../components/image/GenerationMetadata";
 import LabelsPanel from "../components/image/LabelsPanel";
+import AttributesPanel from "../components/image/AttributesPanel";
 import ProvenancePanel from "../components/image/ProvenancePanel";
 import OtherCaptionsPanel from "../components/caption/OtherCaptionsPanel";
 import CaptionCheckLine from "../components/caption/CaptionCheckLine";
@@ -2683,6 +2684,13 @@ export default function ImageDetailPage() {
             key={`labels-${image.id}`}
             imageId={image.id}
             labelIds={image.label_ids ?? []}
+          />
+
+          <AttributesPanel
+            key={`attrs-${image.id}`}
+            datasetId={image.dataset_id}
+            imageId={image.id}
+            attributes={image.attributes}
           />
 
           {/* AI generation metadata */}

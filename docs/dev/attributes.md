@@ -256,3 +256,54 @@ Key rules:
   writes no row; shared with `look_for` and `caption_check`).
   `chat_runner.billed_used(chat_id=...)` scopes interactive chat budgets to
   `LlmUsage.source == "chat"`, while `billed_used()` (daily budget) sums all billed sources.
+
+## Multi-axis quota solver (`quota_solver.py`)
+
+`backend/services/quota_solver.py` solves balanced, deduplicated, visually diverse subsets
+using pure Python + NumPy (zero `scipy`, `<100 ms` on 10k images on CPU) and saves immutable
+`ChatImageSet(kind="quota_set")` rows:
+
+- **Nullable `chat_image_sets.chat_id` (migration `a7c9e2b4d6f8`):** chat-owned sets keep
+  `chat_id` and cascade when their chat is deleted; standalone sets solved from the
+  **Health → Attributes** UI set `chat_id = NULL` and cascade on dataset delete.
+- **Reused primitives:** optional `scope_spec` via `make_set_service._eval_spec_ids`,
+  1–3 `rank_by` quality percentiles via `make_set_service._midrank_percentiles` (missing
+  scores take a `0.25` fallback rather than dropping scarce-bucket candidates), and CLIP
+  near-duplicate grouping via `near_duplicate_service.compute_near_duplicates_sync`.
+- **Joint dedupe + MRV + FPS diversity (`solve_quota_sync`):** counts constraint supply in
+  distinct `dup_group_id`s and blocks all other members of a group as soon as one image is
+  picked (`<= 1` per group). Satisfies hard `min_count` deficits in MRV (scarcest slack)
+  order, rewarding candidates that satisfy multiple active deficits and optional
+  `balance_axes` even-share targets, blended with vectorized incremental FPS diversity
+  (`np.maximum(max_sim, X @ X[i_star])`). Stores selected images as `part="keep"` and up to
+  2,000 deduplicated backups as `part="runner_up"`.
+- **Immutable child-set backfill (`backfill_quota_set`):** dropping audited images never
+  mutates the parent `ChatImageSet`; it creates a new child `ChatImageSet(kind="quota_set")`
+  carrying `parent_set_id` and cumulative `dropped_image_ids`, preserving surviving keeps and
+  refilling open deficits from remaining candidates.
+- **Routes:** `POST /datasets/{id}/attributes/quota-solve`,
+  `POST /datasets/{id}/attributes/quota-backfill`, and
+  `POST /datasets/{id}/image-sets/{set_id}/save-as-label` (in `backend/routers/chats.py`,
+  reusing `label_service`).
+
+## Analyst integration and frontend UI
+
+- **Analyst tools & guides:** `breakdown(by="attributes")` (unfiltered + `filter_number`),
+  compact `ToolFilter.attributes` + `attr_stale` (resolved to canonical `attr_filter` and
+  merged in `_merge_filters`), per-image attributes under `identity` in `get_image`,
+  `solve_quota` gated on `has_attributes=True` (checked once per turn in
+  `analyst_context.build_context` and passed through `chat_runner`), and workflow guide
+  `get_guide("attributes")` (`action=None`, `needs={"numbers", "identity"}`, `<= 1,500`
+  chars) after fixing `analyst_guides.py`'s non-action `privacy` propagation seam.
+- **Frontend:** `HealthPage` adds a **Health** | **Attributes** tab (`AttributesTab.tsx`,
+  keeping `ContentSection` on Health) with `AxisEditorModal`, 2-axis cross-tab click-through,
+  `BatchTaggerModal`, `CalibrationReviewModal`, and `QuotaSolverModal`. `GalleryPage` adds
+  `AttributesFilterPopover` (hidden at 0 axes) and one-click **Save as Label** / **Export
+  this Set** on active `image_set` chips; `ImageDetailPage` adds `AttributesPanel` beside
+  `LabelsPanel` (hidden at 0 axes); `SelectionToolbar` adds `AttributesBulkModal` and
+  surfaces `attribute_conflicts` warnings on cross-dataset move/copy; `ExportPage` supports
+  `attr_filter`, `attr_stale`, and `image_set` pre-selection; `VisionCheck` shows the
+  two-point `vision_regime` and `recommended_batch_mode` badge.
+- **PR 3 tests:** `backend/tests/test_quota_solver.py`, `backend/tests/test_analyst_tools.py`
+  (256-combination privacy sentinel matrix with `axissent`), `backend/tests/test_analyst_guides.py`,
+  and `frontend/e2e/attributes.spec.ts`.

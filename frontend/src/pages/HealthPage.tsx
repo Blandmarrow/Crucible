@@ -11,6 +11,8 @@ import { apiErrorDetail } from "../utils/apiError";
 import { formatTimeAgo } from "../utils/duration";
 import FilteredImagesModal from "../components/common/FilteredImagesModal";
 import ContentSection from "../components/health/ContentSection";
+import AttributesTab from "../components/health/AttributesTab";
+import { attributeKeys } from "../api/attributes";
 import { contentGroupKeys } from "../api/contentGroups";
 import DismissDialog from "../components/health/DismissDialog";
 import FindingCard from "../components/health/FindingCard";
@@ -40,6 +42,7 @@ function HealthBody({ datasetId }: { datasetId: string }) {
   const [showing, setShowing] = useState<Finding | null>(null);
   const [dismissing, setDismissing] = useState<Finding | null>(null);
   const [reflagChecks, setReflagChecks] = useState<ReflagCheckKey[] | null>(null);
+  const [activeTab, setActiveTab] = useState<"health" | "attributes">("health");
   const [severity, setSeverity] = useState<SeverityFilter>("all");
   // Cards the user opened or closed; the rest follow their default (`openByDefault`).
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
@@ -81,6 +84,7 @@ function HealthBody({ datasetId }: { datasetId: string }) {
               onClick={() => {
                 qc.invalidateQueries({ queryKey: ["dataset-health", datasetId] });
                 qc.invalidateQueries({ queryKey: contentGroupKeys.summary(datasetId) });
+                qc.invalidateQueries({ queryKey: attributeKeys.all(datasetId) });
               }}
             >
               <RefreshCw size={13} /> Check again
@@ -91,6 +95,38 @@ function HealthBody({ datasetId }: { datasetId: string }) {
           </div>
         </div>
 
+        {/* Health | Attributes tab bar (keeps ContentSection on Health tab until UI placement pass). */}
+        <div
+          role="tablist"
+          aria-label="Health sections"
+          style={{ display: "flex", gap: 6, borderBottom: "1px solid var(--line)", paddingBottom: 8 }}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "health"}
+            className={activeTab === "health" ? "btn sm primary" : "btn sm ghost"}
+            onClick={() => setActiveTab("health")}
+            data-testid="health-tab-btn"
+          >
+            Health
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "attributes"}
+            className={activeTab === "attributes" ? "btn sm primary" : "btn sm ghost"}
+            onClick={() => setActiveTab("attributes")}
+            data-testid="attributes-tab-btn"
+          >
+            Attributes
+          </button>
+        </div>
+
+        {activeTab === "attributes" ? (
+          <AttributesTab datasetId={datasetId} />
+        ) : (
+          <>
         {report && <SummaryTiles report={report} value={severity} onChange={setSeverity} />}
 
         <GoalCard dataset={dataset} report={report} />
@@ -143,6 +179,8 @@ function HealthBody({ datasetId }: { datasetId: string }) {
 
           <NotesRail datasetId={datasetId} />
         </div>
+          </>
+        )}
       </div>
 
       {showing?.filter_spec && (

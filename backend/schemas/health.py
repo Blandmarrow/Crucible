@@ -4,12 +4,13 @@ import math
 from datetime import datetime
 from typing import Literal
 
+from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend import licenses
 from backend.schemas import UtcDatetime
 from backend.services.notes_service import NOTES_CAP_MAX
-from backend.utils import MAX_LABEL_FILTER_IDS
+from backend.utils import MAX_LABEL_FILTER_IDS, parse_and_validate_attr_filter
 
 Severity = Literal["error", "warn", "info"]
 
@@ -96,10 +97,13 @@ class FilterSpec(BaseModel):
     # Batch H: a content group, or its quarter nearest or farthest from the centre.
     content_group: str | None = Field(default=None, max_length=64)
     content_typical: Literal["most", "least"] | None = None
-    # Decision 25 Step 6: a fixed image set built by an analyst tool, optionally
-    # narrowed to `keep` or `extra` members (omitted = all members).
+    # Decision 25 Step 6 + M13 Phase 3: a fixed image set built by an analyst tool,
+    # optionally narrowed to `keep`, `extra`, or `runner_up` members (omitted = all).
     image_set: str | None = Field(default=None, max_length=64)
-    image_set_part: Literal["keep", "extra"] | None = None
+    image_set_part: Literal["keep", "extra", "runner_up"] | None = None
+    # M13 Phase 3: first-class dataset attribute clauses & staleness filter.
+    attr_filter: str | None = Field(default=None, max_length=10_000)
+    attr_stale: bool | None = None
 
     @model_validator(mode="after")
     def _check_spec(self):
@@ -154,6 +158,11 @@ class FilterSpec(BaseModel):
             label_ids = parsed
         if self.label_missing is True and label_ids:
             raise ValueError("label_missing=true cannot be combined with label_filter")
+        if self.attr_filter is not None:
+            try:
+                parse_and_validate_attr_filter(self.attr_filter)
+            except HTTPException as exc:
+                raise ValueError(str(exc.detail)) from exc
         return self
 
 

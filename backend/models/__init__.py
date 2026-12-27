@@ -21,5 +21,8 @@ from backend.models.look_for import LookForResult, LookForRun
 from backend.models.content_groups import (
     ContentCustomConfig, ContentGroup, ContentGroupMember, ContentGrouping,
 )
+from backend.models.attributes import (
+    AttributeAxis, AttributeTagResult, AttributeTagRun, ImageAttribute,
+)
 
-__all__ = ["Dataset", "Image", "Video", "BackgroundJob", "Detection", "Label", "ImageLabel", "ThresholdSettings", "DatasetBranch", "DatasetVersion", "VersionImageState", "OpenAIProvider", "ComfyPlan", "ComfyRow", "ComfyLibraryPrompt", "ComfyBlueprint", "ComfyLeaf", "StyleSimilarityRun", "CaptionPromptPreset", "DeclaredCategory", "PromptGenPreset", "Run", "SavedRunRecipe", "DatasetNoteItem", "AppNoteItem", "NoteItemHistory", "Chat", "ChatMessage", "ChatProposal", "ChatAction", "ChatActionChange", "ChatToolCall", "ChatRef", "ChatImageSet", "ChatImageSetMember", "LlmUsage", "LookForRun", "LookForResult", "ContentCustomConfig", "ContentGrouping", "ContentGroup", "ContentGroupMember"]
+__all__ = ["Dataset", "Image", "Video", "BackgroundJob", "Detection", "Label", "ImageLabel", "ThresholdSettings", "DatasetBranch", "DatasetVersion", "VersionImageState", "OpenAIProvider", "ComfyPlan", "ComfyRow", "ComfyLibraryPrompt", "ComfyBlueprint", "ComfyLeaf", "StyleSimilarityRun", "CaptionPromptPreset", "DeclaredCategory", "PromptGenPreset", "Run", "SavedRunRecipe", "DatasetNoteItem", "AppNoteItem", "NoteItemHistory", "Chat", "ChatMessage", "ChatProposal", "ChatAction", "ChatActionChange", "ChatToolCall", "ChatRef", "ChatImageSet", "ChatImageSetMember", "LlmUsage", "LookForRun", "LookForResult", "ContentCustomConfig", "ContentGrouping", "ContentGroup", "ContentGroupMember", "AttributeAxis", "ImageAttribute", "AttributeTagRun", "AttributeTagResult"]

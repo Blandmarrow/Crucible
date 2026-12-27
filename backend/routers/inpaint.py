@@ -38,6 +38,7 @@ from backend.services import version_service
 from backend.services.dataset_service import refresh_stats, refresh_stats_after_abort
 from backend.services.image_scope import resolve_scope_ids
 from backend.services.image_service import generate_thumbnail
+from backend.services.attribute_service import copy_attributes_to_derivatives
 from backend.services.label_service import copy_labels
 from backend.job_outcome import failure_summary, note_failure
 from backend.utils import (
@@ -592,6 +593,7 @@ async def run_inpaint(body: InpaintRunRequest, db: AsyncSession = Depends(get_db
 
             # After the loop, so a cancelled run still labels what it did copy.
             await copy_labels(session, derivative_ids)
+            await copy_attributes_to_derivatives(session, derivative_ids)
 
             job_row = await session.get(BackgroundJob, job_id)
             if job_row:

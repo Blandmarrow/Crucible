@@ -16,17 +16,26 @@ rationale in [decisions.md](decisions.md).
 
 Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **Landed**.
 
-## Next session (updated 2026-12-27, M13 Phase 2 live checks done)
+## Next session (updated 2026-12-27, M13 Phase 3 PR 1 ready)
 
-1. **Kick off M13 Phase 3 (First-class Attributes, Batch Tagger & Multi-Axis Quota Solver):**
-   add `attribute_axes` / `image_attributes` + `Image.pixel_tag` staleness + nullable
-   `VersionImageState.attributes` mirror (Pass 3b reconcile + PM-029 cross-dataset merge),
-   build the resumable multi-axis vision tagger with stratified calibration and unified
-   `LlmUsage` (`source="batch_job"`), implement the pure-Python + NumPy MRV quota solver
-   with immutable child-set backfill, fold attributes into `breakdown(by="attributes")`,
-   and fix the `analyst_guides.py` non-action seam before adding `get_guide("attributes")`
-   ([analyst-next-plan/README.md](analyst-next-plan/README.md),
-   [design-review-2026-12-26.md](analyst-next-plan/design-review-2026-12-26.md)).
+1. **M13 Phase 3 PR 2 (`feat/m13-phase3-batch-tagger`, Stage 3):** extract Phase 1's
+   batching contract into `vision_batching.py`, extend `vision_probe.py`
+   with the two-point (`512 px` + `max_image_px`) regime classifier, isolate
+   `LlmUsage.source` in `chat_runner.billed_used` (plus `look_for` / `caption_check`
+   billing), and build the resumable multi-axis batch tagger (`attribute_tagger.py`,
+   config key `tag_run_id`, stratified 30-image calibration + click-to-correct
+   disagreement matrix, `job_retry` handler)
+   ([phase3-plan.md](analyst-next-plan/phase3-plan.md)).
+2. **M13 Phase 3 PR 3 (`feat/m13-phase3-quota-analyst-ui`, Stages 4–5):** build the
+   pure-NumPy MRV quota solver (`quota_solver.py`) + immutable child-set backfill, fix the
+   `analyst_guides.py` non-action seam, wire `breakdown(by="attributes")`,
+   `ToolFilter.attributes`, `has_attributes`-gated `solve_quota`, and
+   `get_guide("attributes")`, and ship the frontend UI (`Health | Attributes` tab,
+   calibration review, quota solver, Gallery faceted popover + Save as Label / Export this
+   Set, `AttributesPanel`, `SelectionToolbar` bulk edit, `VisionCheck` regime badge) +
+   Playwright E2E ([phase3-plan.md](analyst-next-plan/phase3-plan.md)).
+3. **M13 Phase 3b (standalone ~150-line follow-up PR):** `dataset_exports` +
+   `.crucible-export.json` sidecar ahead of Phase 4 and M14.
 
 Earlier handoffs: [roadmap-archive/handoff-2026-12-26.md](roadmap-archive/handoff-2026-12-26.md).
 
@@ -36,7 +45,7 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-26.md](roadmap-archive/handof
 
 | Milestone | Goal | Design / Plan | Status |
 |---|---|---|---|
-| **M13 — Autonomous Analyst & Dataset Attributes** | Start-to-finish curation across 1,000–10,000+ images across all LLM providers: GPU handoff, first-class Attributes, batch multi-axis tagger, quota solver, Plan-and-Run Auto Mode | [analyst-next-plan/README.md](analyst-next-plan/README.md) | **In progress (Phases 1–2 done; Phase 3 next)** |
+| **M13 — Autonomous Analyst & Dataset Attributes** | Start-to-finish curation across 1,000–10,000+ images across all LLM providers: GPU handoff, first-class Attributes, batch multi-axis tagger, quota solver, Plan-and-Run Auto Mode | [analyst-next-plan/README.md](analyst-next-plan/README.md), [phase3-plan.md](analyst-next-plan/phase3-plan.md) | **In progress (Phases 1–2 done; Phase 3 PR 1 ready, PRs 2–3 next)** |
 | **M14 — LoRA Training Iteration Loop** | Track external LoRA runs (AI-Toolkit and other trainers — configs, linked Snapshots/Exports, checkpoint samples, notes) so the Analyst can guide `v1 → v2` dataset iteration | [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14) | Queued after M13 |
 
 ### M13 — Autonomous Analyst & Dataset Attributes
@@ -59,11 +68,22 @@ LLM providers (Strata, LM Studio, llama.cpp, Ollama, and billed remote APIs).
   upscaler/GDINO pre-load; upgraded `backend/services/llm_limiter.py` to 2-tier priority +
   `server_root` keying + KV-cache grace + `waiting_for_slot` SSE + `prompt_generator.py`
   coverage; moved Local GPU Handoff to Settings → LLM Providers.
-- [ ] **Phase 3 — First-class Attributes, Batch Tagger & Multi-Axis Quota Solver:**
-  `single`/`multi` dataset attributes (`Image.pixel_tag` staleness, nullable snapshot
-  mirror + Pass 3b reconcile), resumable multi-axis tagger with stratified calibration and
-  unified `LlmUsage` billing, and pure-NumPy MRV quota solver with immutable child-set
-  backfill.
+- [ ] **Phase 3 — First-class Attributes, Batch Tagger & Multi-Axis Quota Solver**
+  ([phase3-plan.md](analyst-next-plan/phase3-plan.md)):
+  - [x] **PR 1 (`feat/m13-phase3-attributes-core`, Stages 1–2):** `attribute_axes` /
+    `image_attributes` / `attribute_tag_runs` / `attribute_tag_results` migration
+    (`f3b8c2d9a4e1`), `Image.pixel_tag` staleness via `record_in_place`, nullable
+    `VersionImageState.attributes` mirror + Pass 3b reconcile, PM-029 cross-dataset merge
+    & stale-on-copy derivative hooks, Gallery/Export `attr_filter` + `attr_stale` +
+    `image_set`, and `/datasets/{id}/attributes` CRUD/summary/assign API.
+  - [ ] **PR 2 (`feat/m13-phase3-batch-tagger`, Stage 3):** two-point `vision_probe`,
+    shared `vision_batching.py`, unified `LlmUsage` budget isolation (`source="batch_job"`),
+    and resumable multi-axis batch tagger with stratified calibration + disagreement matrix.
+  - [ ] **PR 3 (`feat/m13-phase3-quota-analyst-ui`, Stages 4–5):** pure-NumPy MRV quota
+    solver with immutable child-set backfill, `analyst_guides.py` seam fix + lean Analyst
+    surface (`breakdown(by="attributes")`, `ToolFilter.attributes`, `has_attributes`-gated
+    `solve_quota`, `get_guide("attributes")`), and frontend UI (`Health | Attributes` tab,
+    Gallery/Detail/SelectionToolbar/Export/VisionCheck) + E2E.
 - [ ] **Phase 3b — Durable export provenance (ahead of M14):** `dataset_exports` table +
   `.crucible-export.json` sidecar in `backend/services/export_service.py` so M13 exports
   survive 30-day job pruning and auto-link when M14 ships.

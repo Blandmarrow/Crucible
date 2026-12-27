@@ -114,6 +114,12 @@ class VersionImageState(Base):
     # them trustworthy. Mutable state, so it is diffed as well as mirrored.
     scores_stale: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
 
+    # Pixel-revision token mirrored alongside `Image.pixel_tag` (M13 Phase 3).
+    # Restored with the pixels (and reconciled in Pass 3b on failed writes) so
+    # restored attributes match their pixels' staleness state; deliberately not
+    # diffed (`processing_history` and `attributes` already show the visible change).
+    pixel_tag: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
     dino_layer_scores: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     generation_metadata: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
@@ -186,6 +192,14 @@ class VersionImageState(Base):
     # means "not recorded" (a snapshot from before this column), and a restore leaves
     # that image's verdict alone. Every snapshot written since records a dict.
     caption_match: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+    # First-class dataset attributes mirror (M13 Phase 3): keyed canonically by
+    # `axis_key` -> sorted list of serialized value dicts (`attribute_service.serialize_attributes`).
+    # **Nullable with no server default**: NULL means a pre-Phase-3 snapshot (restore
+    # leaves live attributes alone); every snapshot written since records a dict (`{}`
+    # when an image has no attributes). Reconciled in Pass 3b on failed content writes
+    # (PM-032) because framing/visual attributes qualify the pixels on disk.
+    attributes: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     is_present: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 

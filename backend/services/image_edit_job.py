@@ -33,6 +33,7 @@ from backend.models import BackgroundJob, Image
 from backend.services import version_service
 from backend.services.dataset_service import refresh_stats, refresh_stats_after_abort
 from backend.services.image_service import generate_thumbnail
+from backend.services.attribute_service import copy_attributes_to_derivatives
 from backend.services.label_service import copy_labels
 from backend.utils import (
     OUT_OF_TREE_MSG,
@@ -428,6 +429,7 @@ async def _edit_loop(
 
         # After the loop, so a cancelled run still labels what it did copy.
         await copy_labels(session, derivative_ids)
+        await copy_attributes_to_derivatives(session, derivative_ids)
 
         job_row = await session.get(BackgroundJob, job_id)
         if job_row:

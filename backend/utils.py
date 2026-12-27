@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import stat
 import sys
@@ -601,6 +602,79 @@ def parse_id_list_param(value: str | None, param_name: str) -> list[str] | None:
 # 400. Nobody selects a hundred chips — the cap is a guard, not a budget.
 MAX_LABEL_FILTER_IDS = 100
 
+MAX_ATTR_FILTER_CLAUSES = 20
+MAX_ATTR_FILTER_VALUES = 50
+ATTR_FILTER_OPS = frozenset({"in", "all", "not_in", "missing", "present"})
+_ATTR_CLAUSE_KEYS = frozenset({"axis", "op", "values"})
+
+
+def parse_and_validate_attr_filter(raw: str | list | None) -> list[dict]:
+    """Parse and validate `attr_filter` (JSON string or list of clause dicts).
+
+    The single validator shared by `GET /images/`, `/images/count`, `/images/ids`,
+    `FilterSpec`, and Export so every surface accepts and rejects the exact same
+    shape with HTTP 400.
+
+    Each clause is ``{"axis": "<axis_key>", "op": "in"|"all"|"not_in"|"missing"|"present", "values": [...]}``
+    (``op`` defaults to ``"in"``; ``values`` is required and non-empty for ``in``/``all``/``not_in``
+    and must be omitted or empty for ``missing``/``present``).
+    """
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            raise HTTPException(400, "attr_filter must be a JSON array of clause objects")
+    else:
+        parsed = raw
+    if not isinstance(parsed, list):
+        raise HTTPException(400, "attr_filter must be a JSON array of clause objects")
+    if len(parsed) > MAX_ATTR_FILTER_CLAUSES:
+        raise HTTPException(400, f"attr_filter accepts at most {MAX_ATTR_FILTER_CLAUSES} clauses")
+    out: list[dict] = []
+    for idx, item in enumerate(parsed):
+        if not isinstance(item, dict):
+            raise HTTPException(400, f"attr_filter[{idx}] must be an object")
+        extra = set(item) - _ATTR_CLAUSE_KEYS
+        if extra:
+            raise HTTPException(400, f"attr_filter[{idx}] has unknown keys: {sorted(extra)}")
+        axis_raw = item.get("axis")
+        if not isinstance(axis_raw, str) or not axis_raw.strip():
+            raise HTTPException(400, f"attr_filter[{idx}].axis must be a non-empty string")
+        axis = axis_raw.strip().lower()
+        if len(axis) > 64:
+            raise HTTPException(400, f"attr_filter[{idx}].axis is too long (max 64 chars)")
+        op_raw = item.get("op")
+        op = "in" if op_raw is None else op_raw
+        if not isinstance(op, str) or op not in ATTR_FILTER_OPS:
+            raise HTTPException(400, f"Invalid attr_filter[{idx}].op: {op_raw!r}")
+        vals_raw = item.get("values")
+        if op in ("missing", "present"):
+            if vals_raw is not None and vals_raw != []:
+                raise HTTPException(400, f"attr_filter[{idx}].values cannot be set when op={op!r}")
+            out.append({"axis": axis, "op": op, "values": []})
+            continue
+        if not isinstance(vals_raw, list) or not vals_raw:
+            raise HTTPException(400, f"attr_filter[{idx}].values must be a non-empty array of strings")
+        if len(vals_raw) > MAX_ATTR_FILTER_VALUES:
+            raise HTTPException(
+                400, f"attr_filter[{idx}].values accepts at most {MAX_ATTR_FILTER_VALUES} entries"
+            )
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for v in vals_raw:
+            if not isinstance(v, str) or not v.strip():
+                raise HTTPException(400, f"attr_filter[{idx}].values contains an empty entry")
+            key = v.strip().lower()
+            if len(key) > 64:
+                raise HTTPException(400, f"attr_filter[{idx}].values entry is too long (max 64 chars)")
+            if key not in seen:
+                seen.add(key)
+                deduped.append(key)
+        out.append({"axis": axis, "op": op, "values": deduped})
+    return out
+
 
 def validate_label_filter_params(
     label_ids: list[str] | None,
@@ -1126,6 +1200,10 @@ def record_in_place(img: "Image", op: str, **params) -> None:
     # makes it read as stale (`caption_match_clause`) while keeping it on show. A write
     # only, like the line below.
     img.caption_match_hash = None
+    # First-class dataset attributes (M13 Phase 3): rotating `pixel_tag` purely in memory
+    # marks any existing `image_attributes` rows stale via SQL comparison, with zero SQL
+    # inside `record_in_place` so PM-013 placement stays intact.
+    img.pixel_tag = secrets.token_hex(8)
     # Writes only, to columns that *are* deferred: assignment never loads them.
     clear_embeddings(img)
 

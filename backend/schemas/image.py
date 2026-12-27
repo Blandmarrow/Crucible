@@ -6,6 +6,15 @@ from backend.schemas import UtcDatetime
 from backend.schemas.detection import DetectionOut
 
 
+class ImageAttributeEntryOut(BaseModel):
+    value_key: str
+    source: str
+    confidence: float | None = None
+    model: str | None = None
+    stale: bool = False
+    updated_at: UtcDatetime
+
+
 class ImageOut(BaseModel):
     id: str
     dataset_id: str
@@ -69,6 +78,10 @@ class ImageOut(BaseModel):
     # `select(ImageLabel...)` — there is no `Image.labels` relationship, because a
     # lazy load on an async session raises `MissingGreenlet` only on the live path.
     label_ids: list[str] = []
+
+    # First-class dataset attributes (M13 Phase 3): `{axis_key: [ImageAttributeEntryOut]}`.
+    # Filled explicitly by the router (`attribute_service.image_attributes_detail`).
+    attributes: dict[str, list[ImageAttributeEntryOut]] = {}
 
     # The caption check's verdict (M12 5b), NULL until one runs. The two hashes are read
     # only to work out `caption_match_stale` and never sent.
@@ -151,6 +164,9 @@ class ImageListItem(BaseModel):
     # Drives the coloured dots on `ImageCard`. Filled by the router from one
     # bucketed query for the whole page, not per row.
     label_ids: list[str] = []
+    # Compact `{axis_key: [value_keys]}` map when the dataset has attribute axes
+    # (M13 Phase 3); empty dict with zero extra query cost on datasets without axes.
+    attr_summary: dict[str, list[str]] = {}
 
     model_config = {"from_attributes": True}
 
@@ -286,10 +302,16 @@ class ImageFilterParams(BaseModel):
     content_group: str | None = None
     content_typical: str | None = None
     # A fixed image set built by an analyst tool (Decision 25 Step 6): `image_set` is
-    # the set id; optional `image_set_part` narrows to `keep` or `extra` (omitted = all).
-    # Plain `str`s so bad values return 400 identically across `/`, `/count`, and `/ids`.
+    # the set id; optional `image_set_part` narrows to `keep`, `extra`, or `runner_up`
+    # (omitted = all). Plain `str`s so bad values return 400 identically across `/`, `/count`, and `/ids`.
     image_set: str | None = None
     image_set_part: str | None = None
+    # First-class dataset attributes (M13 Phase 3): JSON array of
+    # `{"axis", "op"?, "values"?}` clauses and boolean staleness filter.
+    attr_filter: str | None = Field(
+        None, description="JSON array of attribute filter clauses; empty = no filter"
+    )
+    attr_stale: bool | None = None
 
 
 class ImageIdsParams(ImageFilterParams):
@@ -385,6 +407,7 @@ class BatchMoveDatasetRequest(BaseModel):
 class BatchCopyDatasetResult(BaseModel):
     copied: int
     target_dataset_id: str
+    attribute_conflicts: list[str] = []
 
 
 class BulkFilterBase(BaseModel):

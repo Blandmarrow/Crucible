@@ -48,7 +48,7 @@ Every export writes two manifests at the top level of the output directory acros
 - **`CREDITS.md`** — human-readable credits grouped by license, then by source. Attribution-required licenses appear first.
 - **`licenses.csv`** — one row per exported file (`file,source_name,source_url,license,attribution`). The `file` column is relative to the output directory.
 
-Both manifests record each image's *resolved* license, so images inheriting from the dataset display the real license rather than a blank.
+Both manifests record each image's *resolved* license, so images inheriting from the dataset display the real license rather than a blank. Completed exports also write a `.crucible-export.json` export-metadata sidecar (internal IDs and counts only, no licensing prose); see [Export — Provenance manifests](export.md#provenance-manifests).
 
 If an export stops early (canceled, or failed on an unreadable image or full disk), Crucible still writes **`CREDITS.partial.md`** and **`licenses.partial.csv`** for the files already written, marked as partial at the top. Using separate filenames ensures an incomplete manifest never collides with a later complete export's `CREDITS.md`.
 

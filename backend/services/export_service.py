@@ -1,10 +1,13 @@
 import asyncio
+from datetime import datetime, timezone
 import json
+import logging
 import os
 import re
 import shutil
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from PIL import Image as PilImage, ImageOps
 from sqlalchemy import select
@@ -17,12 +20,30 @@ from backend.licenses import (
     license_label,
     resolve_provenance,
 )
-from backend.models import Dataset, Image
+from backend.models import (
+    BackgroundJob,
+    ChatImageSet,
+    Dataset,
+    DatasetBranch,
+    DatasetExport,
+    DatasetVersion,
+    Image,
+    VersionImageState,
+)
 from backend.models.detection import Detection
 from backend.services import attribute_service, image_set_service
 from backend.services.label_service import label_filter_clause
-from backend.utils import chunked, require_free_space, safe_external_url
+from backend.utils import (
+    FileInUseError,
+    chunked,
+    is_locked_error,
+    replace_retrying,
+    require_free_space,
+    safe_external_url,
+)
 from backend.workers.job_queue import job_queue
+
+logger = logging.getLogger(__name__)
 
 # Only the columns the export loop actually reads — avoids loading multi-MB blob fields
 _EXPORT_COLS = (
@@ -310,14 +331,57 @@ def _csv_cell(value: str | None) -> str:
     return "'" + s if s[:1] in _CSV_FORMULA_PREFIXES else s
 
 
+def _unlink_temp_best_effort(tmp: Path) -> None:
+    """Remove a temp file without masking an earlier result or exception (e.g. AV lock)."""
+    try:
+        tmp.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("Could not remove temp file %s: %s", tmp, exc)
+
+
 def _write_atomic(path: Path, payload: bytes) -> None:
-    """Write bytes via a temp file + `os.replace` so a reader never sees a partial manifest."""
-    tmp = path.with_name(f".{path.name}.tmp")
+    """Write bytes via a unique temp file + `os.replace` so a reader never sees a partial file.
+
+    On Windows/CIFS, if another process holds a shared read handle on an existing target,
+    `os.replace` raises a locked-file error while an in-place write still succeeds; fall
+    back to `path.write_bytes(payload)` in that case. Genuine disk/ACL errors propagate.
+    """
+    tmp = path.with_name(f".{path.name}.{uuid4().hex[:8]}.tmp")
     try:
         tmp.write_bytes(payload)
-        os.replace(tmp, path)
+        try:
+            os.replace(tmp, path)
+        except OSError as exc:
+            if is_locked_error(exc) and path.exists():
+                path.write_bytes(payload)
+            else:
+                raise
     finally:
-        tmp.unlink(missing_ok=True)
+        _unlink_temp_best_effort(tmp)
+
+
+async def _write_file_resilient(
+    path: Path, payload: bytes, *, fallback_inplace: bool = True
+) -> None:
+    """Write bytes via a unique temp file + `replace_retrying` (PM-021).
+
+    Retries transient locks via `replace_retrying`. If the target stays open for reading
+    on Windows (`FileInUseError`) and `fallback_inplace` is True on an existing target,
+    falls back to writing in place.
+    """
+    tmp = path.with_name(f".{path.name}.{uuid4().hex[:8]}.tmp")
+    loop = asyncio.get_running_loop()
+    try:
+        await loop.run_in_executor(None, tmp.write_bytes, payload)
+        try:
+            await replace_retrying(tmp, path)
+        except FileInUseError:
+            if fallback_inplace and path.exists():
+                await loop.run_in_executor(None, path.write_bytes, payload)
+            else:
+                raise
+    finally:
+        _unlink_temp_best_effort(tmp)
 
 
 def _supersedes_existing_manifest(manifest_dir: Path, dest_dir: Path) -> bool:
@@ -538,6 +602,240 @@ async def _dataset_defaults(db: AsyncSession, dataset_id: str):
     )).one_or_none()
 
 
+EXPORT_SIDECAR_FILENAME = ".crucible-export.json"
+EXPORT_SIDECAR_SCHEMA_VERSION = 1
+
+
+async def _current_head_version_id(db: AsyncSession, dataset_id: str) -> str | None:
+    """Return the active branch's head `DatasetVersion.id` (verified to exist), or None.
+
+    Resolves through `Dataset.current_branch_id` (never hardcoded `"main"`, PM-002)
+    and joins `dataset_versions` so a stale decorative `head_version_id` can never
+    violate `dataset_exports.version_id`'s FK under `PRAGMA foreign_keys=ON` (PM-016).
+    """
+    stmt = (
+        select(DatasetVersion.id)
+        .join(DatasetBranch, DatasetBranch.head_version_id == DatasetVersion.id)
+        .join(Dataset, Dataset.current_branch_id == DatasetBranch.id)
+        .where(
+            Dataset.id == dataset_id,
+            DatasetBranch.dataset_id == dataset_id,
+            DatasetVersion.dataset_id == dataset_id,
+        )
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def _is_version_dirty(db: AsyncSession, dataset_id: str, version_id: str) -> bool:
+    """True when the live dataset differs from head snapshot `version_id`.
+
+    Compares exact image ID membership, filename, subfolder, caption_text,
+    pixel_tag, geometry/size/format, and processing_history against
+    `VersionImageState` (`is_present=True`). O(N) on two indexed queries.
+    """
+    snap_rows = (await db.execute(
+        select(
+            VersionImageState.image_id,
+            VersionImageState.filename,
+            VersionImageState.subfolder,
+            VersionImageState.caption_text,
+            VersionImageState.pixel_tag,
+            VersionImageState.width,
+            VersionImageState.height,
+            VersionImageState.file_size_bytes,
+            VersionImageState.format,
+            VersionImageState.processing_history,
+        ).where(
+            VersionImageState.version_id == version_id,
+            VersionImageState.is_present.is_(True),
+        )
+    )).all()
+    live_rows = (await db.execute(
+        select(
+            Image.id,
+            Image.filename,
+            Image.subfolder,
+            Image.caption_text,
+            Image.pixel_tag,
+            Image.width,
+            Image.height,
+            Image.file_size_bytes,
+            Image.format,
+            Image.processing_history,
+        ).where(Image.dataset_id == dataset_id)
+    )).all()
+
+    if len(snap_rows) != len(live_rows):
+        return True
+
+    snap_by_id: dict[str, Any] = {}
+    for row in snap_rows:
+        if row.image_id is None:
+            return True
+        snap_by_id[row.image_id] = row
+
+    if len(snap_by_id) != len(live_rows):
+        return True
+
+    for live in live_rows:
+        snap = snap_by_id.get(live.id)
+        if snap is None:
+            return True
+        if (
+            (live.filename or "") != (snap.filename or "")
+            or (live.subfolder or "") != (snap.subfolder or "")
+            or (live.caption_text or "") != (snap.caption_text or "")
+            or (live.pixel_tag or "") != (snap.pixel_tag or "")
+            or live.width != snap.width
+            or live.height != snap.height
+            or live.file_size_bytes != snap.file_size_bytes
+            or (live.format or "") != (snap.format or "")
+            or (live.processing_history or []) != (snap.processing_history or [])
+        ):
+            return True
+    return False
+
+
+async def _resolve_optional_fk_ids(
+    db: AsyncSession,
+    dataset_id: str,
+    image_set: str | None,
+    job_id: str | None,
+) -> tuple[str | None, str | None]:
+    """Verify optional FK targets exist before inserting `DatasetExport`."""
+    resolved_set_id: str | None = None
+    if image_set:
+        resolved_set_id = (await db.execute(
+            select(ChatImageSet.id).where(
+                ChatImageSet.id == image_set,
+                ChatImageSet.dataset_id == dataset_id,
+            )
+        )).scalar_one_or_none()
+
+    resolved_job_id: str | None = None
+    if job_id:
+        resolved_job_id = (await db.execute(
+            select(BackgroundJob.id).where(BackgroundJob.id == job_id)
+        )).scalar_one_or_none()
+
+    return resolved_set_id, resolved_job_id
+
+
+def _build_sidecar_payload(
+    export_row: DatasetExport,
+    *,
+    captions_only: bool,
+    export_masks: bool,
+) -> bytes:
+    """Serialize `.crucible-export.json` — IDs, counts, enums, and UTC timestamp only.
+
+    Strictly omits host paths (`output_dir`, `folder_path`), dataset/label names, and
+    free-text notes so exported folders stay safe to move or upload to cloud trainers.
+    """
+    created = export_row.created_at
+    created_utc = (
+        created.replace(tzinfo=timezone.utc)
+        if created.tzinfo is None
+        else created.astimezone(timezone.utc)
+    )
+    doc = {
+        "schema_version": EXPORT_SIDECAR_SCHEMA_VERSION,
+        "export_id": export_row.id,
+        "dataset_id": export_row.dataset_id,
+        "version_id": export_row.version_id,
+        "version_dirty": export_row.version_dirty,
+        "image_set_id": export_row.image_set_id,
+        "image_set_part": export_row.image_set_part,
+        "export_kind": export_row.export_kind,
+        "image_count": export_row.image_count,
+        "captions_only": bool(captions_only),
+        "export_masks": bool(export_masks),
+        "created_at": created_utc.isoformat(),
+    }
+    return (json.dumps(doc, indent=2) + "\n").encode("utf-8")
+
+
+async def _write_sidecar_atomic(sidecar_path: Path, payload: bytes) -> None:
+    """Write `.crucible-export.json` via `_write_file_resilient` (PM-021)."""
+    await _write_file_resilient(sidecar_path, payload, fallback_inplace=True)
+
+
+def _mark_sidecar_stale_sync(sidecar_path: Path) -> None:
+    """Best-effort: mark an existing `.crucible-export.json` stale after a partial overwrite."""
+    if not sidecar_path.exists():
+        return
+    raw = sidecar_path.read_text(encoding="utf-8")
+    doc = json.loads(raw)
+    if not isinstance(doc, dict):
+        return
+    doc["stale"] = True
+    doc["stale_at"] = datetime.now(timezone.utc).isoformat()
+    payload = (json.dumps(doc, indent=2) + "\n").encode("utf-8")
+    _write_atomic(sidecar_path, payload)
+
+
+async def _record_export_provenance(
+    db: AsyncSession,
+    *,
+    dataset_id: str,
+    export_kind: str,
+    sidecar_target: Path,
+    exported_image_ids: list[str],
+    image_set: str | None,
+    image_set_part: str | None,
+    job_id: str | None,
+    config_json: dict[str, Any],
+    captions_only: bool,
+    export_masks: bool,
+) -> str:
+    """Persist `DatasetExport` and write `.crucible-export.json` atomically.
+
+    Follows stage -> flush -> atomic file write -> commit (PM-013) so FK/DB validation
+    runs before touching disk and any flush, sidecar write, or commit error rolls back
+    the DB row cleanly.
+    """
+    version_id = await _current_head_version_id(db, dataset_id)
+    version_dirty = (
+        await _is_version_dirty(db, dataset_id, version_id)
+        if version_id is not None
+        else None
+    )
+    resolved_set_id, resolved_job_id = await _resolve_optional_fk_ids(
+        db, dataset_id, image_set, job_id
+    )
+    export_row = DatasetExport(
+        dataset_id=dataset_id,
+        version_id=version_id,
+        version_dirty=version_dirty,
+        image_set_id=resolved_set_id,
+        image_set_part=image_set_part if resolved_set_id else None,
+        job_id=resolved_job_id,
+        export_kind=export_kind,
+        output_dir=str(sidecar_target),
+        image_count=len(exported_image_ids),
+        image_ids=exported_image_ids,
+        config_json=config_json,
+        created_at=datetime.utcnow(),
+    )
+    try:
+        db.add(export_row)
+        await db.flush()
+        # Capture before commit so callers with expire_on_commit=True never hit MissingGreenlet.
+        export_id = export_row.id
+
+        payload = _build_sidecar_payload(
+            export_row, captions_only=captions_only, export_masks=export_masks
+        )
+        sidecar_target.mkdir(parents=True, exist_ok=True)
+        sidecar_path = sidecar_target / EXPORT_SIDECAR_FILENAME
+        await _write_sidecar_atomic(sidecar_path, payload)
+        await db.commit()
+    except BaseException:
+        await db.rollback()
+        raise
+    return export_id
+
+
 async def _run_export_loop(
     db: AsyncSession,
     dataset_id: str,
@@ -574,19 +872,29 @@ async def _run_export_loop(
     image_set: str | None = None,
     image_set_part: str | None = None,
     manifest_dir: Path | None = None,
+    sidecar_dir: Path | None = None,
+    export_kind: str = "plain",
+    extra_config: dict[str, Any] | None = None,
 ) -> dict:
     """
-    Shared export loop. Always returns 'exported', 'jsonl_entries',
-    'unlicensed_count' and 'manifest_files' — the last being the names actually
-    written, since a supersede or a numbered alternate produces something other
-    than CREDITS.md/licenses.csv. When mask_dir is set (and captions_only is not),
+    Shared export loop. Always returns 'exported', 'unlicensed_count' and
+    'manifest_files' — the last being the names actually written, since a
+    supersede or a numbered alternate produces something other than
+    CREDITS.md/licenses.csv. When mask_dir is set (and captions_only is not),
     a grayscale loss-mask PNG is written per exported image and 'masks_written'
     and 'masks_full_white' join the result, plus 'excluded_no_mask' under
     mask_missing="skip". CREDITS.md and licenses.csv are written into
     manifest_dir (defaulting to dest_dir).
 
-    `accumulate_plain` fills the caller's plain-format accumulators; it does not
-    add a key here. There is no 'csv_rows' and never was.
+    When `exported > 0`, persists a `DatasetExport` row (`export_kind`, merged
+    with `extra_config`) and writes `.crucible-export.json` into `sidecar_dir`
+    (defaulting to `manifest_target`), adding 'export_id' to the result. If
+    post-finalization provenance saving fails, the export still completes and
+    'provenance_warning' is returned instead (PM-013).
+
+    `accumulate_plain` fills the plain-format `captions.jsonl` buffer written
+    into `manifest_target`; it does not add a key here. There is no 'csv_rows'
+    and never was.
     """
     from backend.workers.progress import broadcaster
 
@@ -645,6 +953,7 @@ async def _run_export_loop(
 
     jsonl_entries: list[dict] = []
     credits: list[dict] = []
+    exported_image_ids: list[str] = []
     used_stems: set[str] = set()
     exported = 0
     masks_written = 0
@@ -652,6 +961,7 @@ async def _run_export_loop(
     excluded_no_mask = 0
 
     manifest_target = manifest_dir or dest_dir
+    sidecar_target = sidecar_dir or manifest_target
     manifest_target.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -722,6 +1032,7 @@ async def _run_export_loop(
                 "license": prov["license"],
                 "attribution": prov["attribution"],
             })
+            exported_image_ids.append(img.id)
             exported += 1
 
             if job_id and i % 5 == 0:
@@ -731,6 +1042,15 @@ async def _run_export_loop(
                     "percent": round((i + 1) / len(images) * 100, 1),
                     "current_item": img.filename, "message": f"Exporting {img.filename}",
                 })
+
+        # Write captions.jsonl inside the try block — before canonical CREDITS.md
+        # and before _record_export_provenance — so a write failure here ships
+        # partial manifests and never commits DatasetExport or clobbers the sidecar.
+        if accumulate_plain or (caption_format == "jsonl" and jsonl_entries):
+            jsonl_payload = "".join(
+                json.dumps(entry, ensure_ascii=False) + "\n" for entry in jsonl_entries
+            ).encode("utf-8")
+            await _write_file_resilient(manifest_target / "captions.jsonl", jsonl_payload)
     except BaseException:
         # Any non-completion — cancellation, a truncated image, ENOSPC, EACCES —
         # leaves the files written so far on disk. Ship the manifests for that
@@ -746,21 +1066,96 @@ async def _run_export_loop(
             _write_credits(manifest_target, credits, partial=True)
         except Exception:
             pass
+        if exported > 0:
+            try:
+                _mark_sidecar_stale_sync(sidecar_target / EXPORT_SIDECAR_FILENAME)
+            except Exception:
+                pass
         raise
 
     manifest_files = await asyncio.get_running_loop().run_in_executor(
         None, _write_credits, manifest_target, credits, False, dest_dir
     )
 
+    export_id: str | None = None
+    provenance_warning: str | None = None
+    if exported > 0:
+        export_config: dict[str, Any] = {
+            "output_format": output_format,
+            "jpeg_quality": jpeg_quality,
+            "resize_to": resize_to,
+            "caption_format": caption_format,
+            "strip_metadata": strip_metadata,
+            "captions_only": captions_only,
+            "export_masks": export_masks,
+            "mask_labels": mask_labels,
+            "mask_exclude_labels": mask_exclude_labels,
+            "mask_invert": mask_invert,
+            "mask_missing": mask_missing,
+            "aesthetic_min": aesthetic_min,
+            "captioned_only": captioned_only,
+            "exclude_flags": exclude_flags,
+            "style_sim_min": style_sim_min,
+            "subfolders": subfolders,
+            "license_filter": license_filter,
+            "commercial_only": commercial_only,
+            "exclude_unlicensed": exclude_unlicensed,
+            "exclude_no_derivatives": exclude_no_derivatives,
+            "label_filter": label_filter,
+            "label_match": label_match,
+            "label_missing": label_missing,
+            "attr_filter": attr_filter,
+            "attr_stale": attr_stale,
+            "image_set": image_set,
+            "image_set_part": image_set_part,
+        }
+        if image_ids:
+            export_config["explicit_image_ids_count"] = len(image_ids)
+        if extra_config:
+            export_config.update(extra_config)
+        try:
+            export_id = await _record_export_provenance(
+                db,
+                dataset_id=dataset_id,
+                export_kind=export_kind,
+                sidecar_target=sidecar_target,
+                exported_image_ids=exported_image_ids,
+                image_set=image_set,
+                image_set_part=image_set_part,
+                job_id=job_id,
+                config_json=export_config,
+                captions_only=captions_only,
+                export_masks=export_masks,
+            )
+        except Exception as exc:
+            # PM-013: all exported files and final manifests are already on disk;
+            # never fail a finished export if provenance recording fails. Mark any
+            # pre-existing sidecar stale best-effort so it never falsely describes
+            # the newly overwritten folder as fresh.
+            logger.warning(
+                "Export finished (%d images) but failed to record provenance for dataset %s: %s",
+                exported, dataset_id, exc, exc_info=True,
+            )
+            try:
+                _mark_sidecar_stale_sync(sidecar_target / EXPORT_SIDECAR_FILENAME)
+            except Exception:
+                pass
+            provenance_warning = (
+                f"Export finished, but provenance could not be saved: {exc}"
+            )
+
     loop_result: dict = {
         "exported": exported,
-        "jsonl_entries": jsonl_entries,
         "unlicensed_count": sum(1 for c in credits if not c["license"]),
         # The names actually written — a supersede, a numbered alternate and an
         # unchanged no-op all produce something other than CREDITS.md/licenses.csv,
         # so the completion message must not hardcode those two.
         "manifest_files": manifest_files,
     }
+    if export_id is not None:
+        loop_result["export_id"] = export_id
+    if provenance_warning is not None:
+        loop_result["provenance_warning"] = provenance_warning
     if export_masks:
         loop_result["masks_written"] = masks_written
         loop_result["masks_full_white"] = masks_full_white
@@ -839,19 +1234,20 @@ async def export_kohya(
         attr_filter=attr_filter, attr_stale=attr_stale,
         image_set=image_set, image_set_part=image_set_part,
         manifest_dir=Path(output_dir),
+        sidecar_dir=dest,
+        export_kind="kohya",
+        extra_config={"n_repeats": n_repeats, "concept_token": concept_token},
     )
-
-    if caption_format == "jsonl" and loop_result["jsonl_entries"]:
-        out = Path(output_dir) / "captions.jsonl"
-        with out.open("w", encoding="utf-8") as f:
-            for entry in loop_result["jsonl_entries"]:
-                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     result = {"exported": loop_result["exported"], "output_dir": str(dest)}
     if mask_dir is not None:
         result["mask_dir"] = str(mask_dir)
     result["unlicensed_count"] = loop_result["unlicensed_count"]
     result["manifest_files"] = loop_result["manifest_files"]
+    if "export_id" in loop_result:
+        result["export_id"] = loop_result["export_id"]
+    if "provenance_warning" in loop_result:
+        result["provenance_warning"] = loop_result["provenance_warning"]
     result.update({k: loop_result[k] for k in _MASK_RESULT_KEYS if k in loop_result})
     return result
 
@@ -913,19 +1309,20 @@ async def export_aitoolkit(
         attr_filter=attr_filter, attr_stale=attr_stale,
         image_set=image_set, image_set_part=image_set_part,
         manifest_dir=Path(output_dir),
+        sidecar_dir=dest,
+        export_kind="aitoolkit",
+        extra_config={"concept_name": concept_name},
     )
-
-    if caption_format == "jsonl" and loop_result["jsonl_entries"]:
-        out = Path(output_dir) / "captions.jsonl"
-        with out.open("w", encoding="utf-8") as f:
-            for entry in loop_result["jsonl_entries"]:
-                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     result = {"exported": loop_result["exported"], "output_dir": str(dest)}
     if mask_dir is not None:
         result["mask_dir"] = str(mask_dir)
     result["unlicensed_count"] = loop_result["unlicensed_count"]
     result["manifest_files"] = loop_result["manifest_files"]
+    if "export_id" in loop_result:
+        result["export_id"] = loop_result["export_id"]
+    if "provenance_warning" in loop_result:
+        result["provenance_warning"] = loop_result["provenance_warning"]
     result.update({k: loop_result[k] for k in _MASK_RESULT_KEYS if k in loop_result})
     return result
 
@@ -987,18 +1384,19 @@ async def export_plain(
         attr_filter=attr_filter, attr_stale=attr_stale,
         image_set=image_set, image_set_part=image_set_part,
         manifest_dir=Path(output_dir),
+        sidecar_dir=Path(output_dir),
+        export_kind="plain",
     )
-
-    jsonl_path = Path(output_dir) / "captions.jsonl"
-    with jsonl_path.open("w", encoding="utf-8") as f:
-        for entry in loop_result["jsonl_entries"]:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     result = {"exported": loop_result["exported"], "output_dir": output_dir}
     if mask_dir is not None:
         result["mask_dir"] = str(mask_dir)
     result["unlicensed_count"] = loop_result["unlicensed_count"]
     result["manifest_files"] = loop_result["manifest_files"]
+    if "export_id" in loop_result:
+        result["export_id"] = loop_result["export_id"]
+    if "provenance_warning" in loop_result:
+        result["provenance_warning"] = loop_result["provenance_warning"]
     result.update({k: loop_result[k] for k in _MASK_RESULT_KEYS if k in loop_result})
     return result
 

@@ -891,11 +891,14 @@ _LOCKED_ERRNOS = (errno.EACCES, errno.EBUSY, errno.ETXTBSY)
 _LOCK_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.4)  # ~0.75 s worst case; zero cost when the first try wins
 
 
-def _is_locked_error(exc: OSError) -> bool:
+def is_locked_error(exc: OSError) -> bool:
     """True when `exc` means 'another handle holds this file', not a real failure."""
     if getattr(exc, "winerror", None) in _LOCKED_WINERRORS:
         return True
     return exc.errno in _LOCKED_ERRNOS
+
+
+_is_locked_error = is_locked_error
 
 
 async def _retry_locked(op: Callable[[], None], description: str, attempts: int) -> None:
@@ -915,7 +918,7 @@ async def _retry_locked(op: Callable[[], None], description: str, attempts: int)
             op()
             return
         except OSError as exc:
-            if not _is_locked_error(exc):
+            if not is_locked_error(exc):
                 raise
             last = exc
             if attempt == attempts - 1:

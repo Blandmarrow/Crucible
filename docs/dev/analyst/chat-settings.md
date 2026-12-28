@@ -51,24 +51,31 @@ reads it too, `ui.md` § The notes rail) against `GET /providers/{id}/context-wi
 `["provider-context-window", id, model]` key the LLM Providers tab invalidates on save. Past a
 quarter it warns. An unknown or unloaded window, or no default model, says so instead.
 
-Five more sections save thresholds fields. **History for local providers** and
-**History for billed providers** are one component, `HistoryLimit`, rendered for
-`analyst_local_history_chars` and `analyst_billed_history_chars`, each on its own **Save**
-([chat-history.md](chat-history.md) § Sizing to the window). Its field is in tokens: it shows the column ÷ 4,
-clamps to the schema's bounds ÷ 4, and saves tokens × 4. Each section is a region named by
-its heading, since the two share the field's label and the button's name. **Tool loop limits**
-(`ToolLoopLimits`, Decision 25 Step 4) renders two `role="group"` rows (**Local providers**
-and **Billed providers**) by three `NumberField` inputs (`1`–`10,000`: max tool steps, max
-calls per step, and max images per reply — local defaults `12`/`10`/`16`, billed defaults
-`4`/`5`/`8`), shows each row's tool-result character/token cap derived from the history
-limits (noting that four full-size results fill a turn whatever the step limit says), saves
-all six fields on **Save loop limits**, and invalidates `["chat-preview"]`. **Snapshots before actions**
-(`ActionSnapshots`) saves `analyst_snapshot_before_action` as the box is ticked
-([action-lifecycle.md](action-lifecycle.md) § The snapshot setting). **CLIP text queries on CPU**
-(`ClipTextOnCpu`) saves `clip_text_on_cpu` using `ProviderRow`'s optimistic
-`pending`-checkbox pattern (`0 VRAM, ~0.6 GB extra RAM peak while running, ~0.2 GB kept afterwards on open_clip 3+; ~3–4 GB peak / ~1.5–2 GB kept on open_clip 2.x`), applying
-to analyst visual search, custom content groups, and Look For
-([decision 24](../decisions/24-analyst-custom-content-groups.md)).
+Six more sections save thresholds fields:
+
+- **History for local providers** and **History for billed providers** are one component,
+  `HistoryLimit`, rendered for `analyst_local_history_chars` and
+  `analyst_billed_history_chars`, each on its own **Save** ([chat-history.md](chat-history.md)
+  § Sizing to the window). Its field is in tokens: it shows the column ÷ 4, clamps to the
+  schema's bounds ÷ 4, and saves tokens × 4. Each section is a region named by its heading,
+  since the two share the field's label and the button's name.
+- **Tool loop limits** (`ToolLoopLimits`, Decision 25 Step 4) renders two `role="group"`
+  rows (**Local providers** and **Billed providers**) by three `NumberField` inputs
+  (`1`–`10,000`: max tool steps, max calls per step, and max images per reply — local
+  defaults `12`/`10`/`16`, billed defaults `4`/`5`/`8`), shows each row's tool-result
+  character/token cap derived from the history limits (noting that four full-size results
+  fill a turn whatever the step limit says), saves all six fields on **Save loop limits**,
+  and invalidates `["chat-preview"]`.
+- **Plan-and-Run Auto Mode** (`PlanAutoMode`, [decision 27](../decisions/27-analyst-plan-and-run.md))
+  saves `analyst_plan_budget_tokens` (`NumberField`, default `500,000`, `10,000`–`2**31 - 1`,
+  on **Save plan budget**) and `analyst_plan_allow_tier1` (OFF by default, optimistic pending
+  checkbox matching `ProviderRow`), invalidating `["chat-preview"]` and `["plan"]`.
+- **Snapshots before actions** (`ActionSnapshots`) saves `analyst_snapshot_before_action` as
+  the box is ticked ([action-lifecycle.md](action-lifecycle.md) § The snapshot setting).
+- **CLIP text queries on CPU** (`ClipTextOnCpu`) saves `clip_text_on_cpu` using
+  `ProviderRow`'s optimistic `pending`-checkbox pattern (`0 VRAM, ~0.6 GB extra RAM peak while running, ~0.2 GB kept afterwards on open_clip 3+; ~3–4 GB peak / ~1.5–2 GB kept on open_clip 2.x`),
+  applying to analyst visual search, custom content groups, and Look For
+  ([decision 24](../decisions/24-analyst-custom-content-groups.md)).
 
 Each row also has `ToolSupport`: `ToolCheck` for the provider's default model, and the
 other models checked on it (`OtherModelsChecked`, shared with the vision and logprobs rows
@@ -96,4 +103,6 @@ Settings → Analyst: a provider's privacy and its reset, a budget, and **Tool l
 `frontend/e2e/notes-limits.spec.ts` raises the dataset notes limit there, sees a typed
 context's bar move past a quarter and warn, then adds a 2,500-character note on the Health
 page against the new limit. `frontend/e2e/chat-content-groups.spec.ts` toggles **CLIP text
-queries on CPU** and verifies persistence across reloads.
+queries on CPU** and verifies persistence across reloads. `frontend/e2e/chat-plan.spec.ts`
+exercises **Plan-and-Run Auto Mode** (default plan budget save and `analyst_plan_allow_tier1`
+toggle persistence across reloads).

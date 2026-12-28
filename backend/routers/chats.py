@@ -90,6 +90,19 @@ def _out(chat: Chat, count: int) -> ChatOut:
     return out
 
 
+def _serialize_message(m: ChatMessage) -> ChatMessageOut:
+    out = ChatMessageOut.model_validate(m)
+    if out.plans and getattr(m, "plans", None):
+        from backend.services import analyst_plan_service
+
+        plans_by_id = {p.id: p for p in m.plans}
+        for plan_out in out.plans:
+            orm_plan = plans_by_id.get(plan_out.id)
+            if orm_plan is not None:
+                analyst_plan_service.enrich_plan_out(orm_plan, plan_out)
+    return out
+
+
 @router.get("/datasets/{dataset_id}/chats", response_model=list[ChatOut])
 async def list_chats(dataset_id: str, db: AsyncSession = Depends(get_db)):
     if await db.get(Dataset, dataset_id) is None:
@@ -121,7 +134,7 @@ async def get_chat(chat_id: str, db: AsyncSession = Depends(get_db)):
     )).scalars().all())
     base = _out(chat, len(messages))
     refs = await analyst_refs.chat_refs(db, chat.id, chat.dataset_id)
-    return ChatDetail(**base.model_dump(), messages=[ChatMessageOut.model_validate(m) for m in messages],
+    return ChatDetail(**base.model_dump(), messages=[_serialize_message(m) for m in messages],
                       refs=ChatRefsOut.model_validate(refs))
 
 
@@ -251,7 +264,7 @@ async def resume_stream(chat_id: str, message_id: int, db: AsyncSession = Depend
     # The run may have ended during the read above: read the row again, as it is now.
     db.expire_all()
     msg = await _get_message(db, chat_id, message_id)
-    final = ChatMessageOut.model_validate(msg).model_dump(mode="json")
+    final = _serialize_message(msg).model_dump(mode="json")
     start = {"chat_id": chat_id, "message_id": msg.id, "user_message_id": None, "content": msg.content,
              "tool_calls": final["tool_calls"]}
 
@@ -295,7 +308,7 @@ async def cancel_message(chat_id: str, message_id: int, db: AsyncSession = Depen
     await _get_message(db, chat_id, message_id)
     await chat_runner.cancel(message_id)
     db.expire_all()
-    return ChatMessageOut.model_validate(await _get_message(db, chat_id, message_id))
+    return _serialize_message(await _get_message(db, chat_id, message_id))
 
 
 async def _get_action(db: AsyncSession, chat: Chat, action_id: int) -> ChatAction:

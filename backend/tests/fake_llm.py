@@ -451,6 +451,202 @@ def _folder_action_tool(body: dict) -> Reply:
     )
 
 
+def _plan_guide_round0(marker: str) -> Callable[[dict], Reply]:
+    """M13 Phase 4 E2E helper: round 0 calls `get_guide("plan")`; round 1 (in `_pick`)
+    calls `propose_plan` with the preset's steps."""
+    def _fn(body: dict) -> Reply:
+        offered = {(t.get("function") or {}).get("name") for t in body.get("tools") or [] if isinstance(t, dict)}
+        if "get_guide" not in offered or "propose_plan" not in offered:
+            return Reply(text=f"[[fake:{marker}]] needs get_guide and propose_plan.")
+        return Reply(
+            text="",
+            tool_calls=[ToolCall("get_guide", json.dumps({"topic": "plan"}))],
+            finish_reason="tool_calls",
+        )
+    return _fn
+
+
+_PLAN_PRESET_PAYLOADS: dict[str, dict] = {
+    "plan": {
+        "title": "Balanced subject curation with visual audit",
+        "goal": "Tag subject types, solve a balanced 2-image quota, visually audit, and backfill dropped outliers.",
+        "steps": [
+            {
+                "kind": "create_axes",
+                "title": "Create subject axis",
+                "params": {
+                    "axes": [
+                        {
+                            "key": "subject",
+                            "display_name": "Subject",
+                            "kind": "single",
+                            "allowed_values": [
+                                {"key": "character", "label": "Character", "desc": "Person or character portrait"},
+                                {"key": "scenery", "label": "Scenery", "desc": "Landscape or environment"},
+                            ],
+                            "rubric": "Classify by primary subject.",
+                        }
+                    ]
+                },
+            },
+            {
+                "kind": "tag_attributes",
+                "title": "Tag subject attribute",
+                "params": {"axes": ["subject"], "batch_mode": "1x1"},
+            },
+            {
+                "kind": "solve_quota",
+                "title": "Solve balanced 3-image quota",
+                "params": {
+                    "target_total": 3,
+                    "constraints": [
+                        {"axis": "subject", "value": "character", "min_count": 2},
+                        {"axis": "subject", "value": "scenery", "min_count": 1},
+                    ],
+                    "no_dedupe": True,
+                    "diversity_weight": 0.0,
+                },
+            },
+            {
+                "kind": "visual_audit",
+                "title": "Visually audit selected set",
+                "params": {
+                    "from_step": 2,
+                    "audit_goal": "Drop red-tinted outlier frames (drop-red) and keep clean sharp images.",
+                    "batch_mode": "1x1",
+                },
+            },
+            {
+                "kind": "backfill_quota",
+                "title": "Backfill dropped quota slots",
+                "params": {"from_step": 2, "audit_step": 3},
+            },
+        ],
+    },
+    "plan-tier1": {
+        "title": "Curate and label top images",
+        "goal": "Build a fixed set of 2 images and apply the plan-curated label.",
+        "steps": [
+            {
+                "kind": "make_set",
+                "title": "Pick 2 images into a fixed set",
+                "params": {"take": 2},
+            },
+            {
+                "kind": "apply_action",
+                "title": "Add label plan-curated",
+                "params": {"action": "add_label", "arg": "plan-curated", "from_step": 0},
+            },
+        ],
+    },
+    "plan-audit": {
+        "title": "Audit top 3 images",
+        "goal": "Pick 3 images and run a visual audit pass.",
+        "steps": [
+            {
+                "kind": "make_set",
+                "title": "Pick 3 images",
+                "params": {"take": 3},
+            },
+            {
+                "kind": "visual_audit",
+                "title": "Audit selected images",
+                "params": {
+                    "from_step": 0,
+                    "audit_goal": "Drop red-tinted defects (drop-red) and flag blue frames (flag-blue).",
+                    "batch_mode": "1x1",
+                },
+            },
+        ],
+    },
+    "plan-make-set": {
+        "title": "Build 3-image fixed set",
+        "goal": "Pick 3 images into a fixed set for export.",
+        "steps": [
+            {
+                "kind": "make_set",
+                "title": "Pick 3 images",
+                "params": {"take": 3},
+            },
+        ],
+    },
+    "plan-caption-edit": {
+        "title": "Replace cat with dog in captions",
+        "goal": "Replace cat with dog across all captions.",
+        "steps": [
+            {
+                "kind": "apply_action",
+                "title": "Update captions",
+                "params": {
+                    "action": "replace_text",
+                    "arg": "cat",
+                    "arg2": "dog",
+                    "scope": "all",
+                },
+            },
+        ],
+    },
+    "plan-cal-cap": {
+        "title": "Calibrated subject tagging (slow-summary)",
+        "goal": "Create subject axis and tag all images with calibration and a slow high-token summary.",
+        "steps": [
+            {
+                "kind": "create_axes",
+                "title": "Create subject axis",
+                "params": {
+                    "axes": [
+                        {
+                            "key": "subject",
+                            "display_name": "Subject",
+                            "kind": "single",
+                            "allowed_values": [
+                                {"key": "character", "label": "Character", "desc": "Person or character portrait"},
+                                {"key": "scenery", "label": "Scenery", "desc": "Landscape or environment"},
+                            ],
+                            "rubric": "Classify by primary subject.",
+                        }
+                    ]
+                },
+            },
+            {
+                "kind": "tag_attributes",
+                "title": "Tag subject attribute",
+                "params": {"axes": ["subject"], "batch_mode": "1x1", "calibration_size": 3},
+            },
+        ],
+    },
+    "plan-slow-pause": {
+        "title": "Audit pause check (slow-summary)",
+        "goal": "Select 3 images, audit for red outliers, and pause before backfill with a slow summary.",
+        "steps": [
+            {
+                "kind": "solve_quota",
+                "title": "Select 3 images",
+                "params": {
+                    "target_total": 3,
+                    "no_dedupe": True,
+                    "diversity_weight": 0.0,
+                },
+            },
+            {
+                "kind": "visual_audit",
+                "title": "Audit selected images",
+                "params": {
+                    "from_step": 0,
+                    "audit_goal": "Drop red-tinted outlier frames (drop-red).",
+                    "batch_mode": "1x1",
+                },
+            },
+            {
+                "kind": "backfill_quota",
+                "title": "Backfill dropped quota slots",
+                "params": {"from_step": 0, "audit_step": 1},
+            },
+        ],
+    },
+}
+
+
 # The tool-call probe's tool (`services/tool_probe.py`) and how its prompt names the word.
 PROBE_TOOL = "crucible_echo"
 _PROBE_WORD_RE = re.compile(r"with the word '([^']*)'")
@@ -507,6 +703,13 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "make-set": _make_set_tool,
     "filter-actions": _filter_actions_tool,
     "folder-action": _folder_action_tool,
+    "plan": _plan_guide_round0("plan"),
+    "plan-tier1": _plan_guide_round0("plan-tier1"),
+    "plan-audit": _plan_guide_round0("plan-audit"),
+    "plan-make-set": _plan_guide_round0("plan-make-set"),
+    "plan-caption-edit": _plan_guide_round0("plan-caption-edit"),
+    "plan-cal-cap": _plan_guide_round0("plan-cal-cap"),
+    "plan-slow-pause": _plan_guide_round0("plan-slow-pause"),
     "no-usage": lambda _b: Reply(usage=False),
     "cached": lambda _b: Reply(text=FAKE_REPLY, cached_tokens=12),
     "slow": lambda _b: Reply(text=FAKE_REPLY + " It arrives slowly, a few characters at a time.",
@@ -616,6 +819,137 @@ def _seen_colours(content) -> list[str]:
                 rgb = img.convert("RGB")
                 seen.append(f"{label} {_colour_name(*rgb.getpixel((rgb.width // 2, rgb.height // 2)))}")
     return seen
+
+
+def _extract_image_colours(content) -> list[str]:
+    """Read the centre pixel colour of every `image_url` part in `content`."""
+    if not isinstance(content, list):
+        return []
+    import base64
+    import io
+
+    from PIL import Image
+
+    colours: list[str] = []
+    for p in content:
+        if not isinstance(p, dict) or p.get("type") != "image_url":
+            continue
+        url = (p.get("image_url") or {}).get("url", "")
+        if "," not in url:
+            colours.append("grey")
+            continue
+        with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as img:
+            rgb = img.convert("RGB")
+            colours.append(_colour_name(*rgb.getpixel((rgb.width // 2, rgb.height // 2))))
+    return colours
+
+
+_CELL_KEYS_RE = re.compile(r"keyed by the exact IDs \(([^)]+)\)")
+_AXIS_LINE_RE = re.compile(r'^- "([^"]+)" \(([^)]+)\): (.+)$')
+_QUOTED_KEY_RE = re.compile(r'"([^"]+)"')
+
+
+def _vision_classifier_answer(messages: list[dict]) -> Reply | None:
+    """Answer `vision_batching.py` (`attribute_tag` and `visual_audit`) prompts
+    deterministically by inspecting attached image centre colours, so E2E plans run
+    multi-axis tagging and visual audits without scripting."""
+    if not messages:
+        return None
+    sys_text = _text_of(messages[0].get("content")) if messages[0].get("role") == "system" else ""
+    if "precise visual dataset classifier" not in sys_text:
+        return None
+    last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+    if last_user is None:
+        return None
+    user_text = _text_of(last_user.get("content"))
+    colours = _extract_image_colours(last_user.get("content")) or ["grey"]
+    m_keys = _CELL_KEYS_RE.search(user_text)
+    cell_keys = _QUOTED_KEY_RE.findall(m_keys.group(1)) if m_keys else None
+
+    # Visual audit task
+    if '"verdict": "keep" | "drop" | "flag_retag"' in user_text:
+        drop_red = "drop-red" in user_text
+        flag_blue = "flag-blue" in user_text
+
+        def _audit_one(col: str) -> dict[str, str]:
+            if drop_red and col == "red":
+                return {"verdict": "drop", "reason": "Strong red color cast outlier"}
+            if flag_blue and col == "blue":
+                return {"verdict": "flag_retag", "reason": "Borderline blue lighting needs review"}
+            return {"verdict": "keep", "reason": "Clean and sharp on-goal frame"}
+
+        if cell_keys:
+            obj = {
+                k: _audit_one(colours[i] if i < len(colours) else colours[-1])
+                for i, k in enumerate(cell_keys)
+            }
+        else:
+            obj = _audit_one(colours[0])
+        return Reply(text=json.dumps(obj))
+
+    # Multi-axis attribute tagging task
+    if "Classify using ONLY these exact keys and allowed values:" in user_text:
+        axes: list[tuple[str, bool, list[str]]] = []
+        include_uncertain = False
+        for raw_line in user_text.splitlines():
+            line = raw_line.strip()
+            if line.startswith('- "uncertain"'):
+                include_uncertain = True
+                continue
+            m_ax = _AXIS_LINE_RE.match(line)
+            if not m_ax:
+                continue
+            ax_key, kind_note, vals_part = m_ax.group(1), m_ax.group(2), m_ax.group(3)
+            vals_part = vals_part.split("| Guidance:", 1)[0]
+            allowed: list[str] = []
+            for seg in vals_part.split(";"):
+                m_v = _QUOTED_KEY_RE.search(seg)
+                if m_v:
+                    allowed.append(m_v.group(1))
+            if allowed:
+                axes.append((ax_key, "ONE" not in kind_note, allowed))
+        if not axes:
+            return None
+
+        def _tag_one(col: str) -> dict:
+            item: dict = {}
+            for ax_key, is_multi, allowed in axes:
+                # Deterministic mapping: green -> index 1 (e.g. scenery), others -> index 0 (e.g. character)
+                idx = 1 if (col == "green" and len(allowed) > 1) else 0
+                val = allowed[idx]
+                item[ax_key] = [val] if is_multi else val
+            if include_uncertain:
+                item["uncertain"] = False
+            return item
+
+        if cell_keys:
+            obj = {
+                k: _tag_one(colours[i] if i < len(colours) else colours[-1])
+                for i, k in enumerate(cell_keys)
+            }
+        else:
+            obj = _tag_one(colours[0])
+        return Reply(text=json.dumps(obj))
+
+    return None
+
+
+def _plan_wakeup_answer(messages: list[dict], last_user_text: str) -> Reply | None:
+    """When an automated plan wakeup runs for a plan whose title/history includes
+    `slow-summary`, stream a delayed high-token summary so E2E tests can deterministically
+    exercise slow paused wakeups (Finding 3) and post-calibration cap exhaustion (Finding 1)."""
+    if "[Crucible Plan Update:" not in last_user_text:
+        return None
+    all_text = "\n".join(_text_of(m.get("content")) for m in messages).lower()
+    if "slow-summary" not in all_text:
+        return None
+    return Reply(
+        text="Slow plan summary arrived cleanly after pause.",
+        chunk_size=12,
+        chunk_delay=0.75,
+        prompt_tokens=3000,
+        completion_tokens=500,
+    )
 
 
 def _text_of(content) -> str:
@@ -822,14 +1156,34 @@ class FakeLLM:
                             }))],
                             finish_reason="tool_calls",
                         )
+            last_user_text = _text_of((last_user or {}).get("content"))
+            for plan_marker, payload in _PLAN_PRESET_PAYLOADS.items():
+                if f"[[fake:{plan_marker}]]" in last_user_text:
+                    joined = "\n".join(answers)
+                    if "Result of propose_plan" in joined:
+                        return Reply(
+                            text=f"I drafted the plan **{payload['title']}**. Review and approve the Plan Card below."
+                        )
+                    return Reply(
+                        text="",
+                        tool_calls=[ToolCall("propose_plan", json.dumps(payload))],
+                        finish_reason="tool_calls",
+                    )
             text = "The tool returned: " + "\n\n".join(reversed(answers))
             if seen:
                 text += "\n\nI see: " + "; ".join(seen)
             return Reply(text=text)
         last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
-        found = _MARKER_RE.search(_text_of((last_user or {}).get("content")))
+        last_user_text = _text_of((last_user or {}).get("content"))
+        found = _MARKER_RE.search(last_user_text)
         if found is None:
-            probe = _probe_call(body, _text_of((last_user or {}).get("content")))
+            classifier = _vision_classifier_answer(messages)
+            if classifier is not None:
+                return classifier
+            wakeup_reply = _plan_wakeup_answer(messages, last_user_text)
+            if wakeup_reply is not None:
+                return wakeup_reply
+            probe = _probe_call(body, last_user_text)
             if probe is not None:
                 return probe
             seen = _vision_answer((last_user or {}).get("content"))

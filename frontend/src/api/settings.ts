@@ -39,6 +39,10 @@ export interface Thresholds {
   /** Whether an analyst action takes a snapshot before it runs. Deleting duplicates
    *  always takes one. */
   analyst_snapshot_before_action: boolean;
+  /** Allow approved Analyst plans to auto-run reversible Tier 1 edits (double opt-in). */
+  analyst_plan_allow_tier1: boolean;
+  /** Default per-plan token budget for billed providers (10,000–2,147,483,647). */
+  analyst_plan_budget_tokens: number;
   /** Opt-in CPU CLIP text encoding (0 VRAM, ~0.6 GB extra RAM peak / ~0.2 GB kept on open_clip 3+; ~3–4 GB / ~1.5–2 GB on 2.x). */
   clip_text_on_cpu: boolean;
 }

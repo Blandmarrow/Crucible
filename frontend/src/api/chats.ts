@@ -1,6 +1,7 @@
 import client from "./client";
 import { apiErrorDetail } from "../utils/apiError";
 import type { FilterSpec } from "./health";
+import type { AnalystPlan } from "./plans";
 
 /** What the analyst's context can carry, each behind its own toggle. `images` is sent only
  *  when the provider's Send images switch is on and the model has passed the vision check
@@ -313,6 +314,8 @@ export interface ChatMessage {
   proposals: Proposal[];
   /** The reply's proposed actions; empty on a user message. */
   actions: Action[];
+  /** The reply's proposed Plan-and-Run curation plans; empty when none. */
+  plans?: AnalystPlan[];
   /** The reply's tool calls, in order; empty when it made none. */
   tool_calls: ToolCall[];
   created_at: string;

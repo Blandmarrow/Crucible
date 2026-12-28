@@ -10,6 +10,7 @@ import { FilterRefChip, ImageRefChip } from "./chatRefs";
 import { useChatRefs } from "./chatRefIndex";
 import ChatMarkdown from "./ChatMarkdown";
 import ActionList from "./ActionList";
+import PlanCard from "./PlanCard";
 import ProposalList from "./ProposalList";
 import ToolCalls from "./ToolCalls";
 
@@ -216,6 +217,17 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
   const text = stripBlocks(row.content, writing);
   const proposals = m?.proposals ?? [];
   const actions = m?.actions ?? [];
+  const plans = m?.plans ?? [];
+  // Tier 1 plan steps create real ChatAction rows attached to the plan's message for Undo;
+  // render their Undo controls inside PlanCard rather than duplicating them in ActionList.
+  const planActionIds = new Set<number>();
+  for (const p of plans) {
+    for (const s of p.steps) {
+      if (s.chat_action_id != null) planActionIds.add(s.chat_action_id);
+    }
+  }
+  const nonPlanActions = planActionIds.size ? actions.filter((a) => !planActionIds.has(a.id)) : actions;
+  const actionsById = actions.length ? new Map(actions.map((a) => [a.id, a])) : undefined;
   const droppedActions = m?.dropped_actions ?? [];
   const invalidRefs = m?.invalid_refs ?? [];
   // The stream's calls while it is the live copy; the stored ones after.
@@ -241,7 +253,7 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
       )}
       {writing && text && !stream?.waitingReason && <span className="chat-cursor" aria-hidden />}
 
-      {!writing && !text && row.content && proposals.length === 0 && actions.length === 0 && droppedActions.length === 0 && (
+      {!writing && !text && row.content && proposals.length === 0 && actions.length === 0 && plans.length === 0 && droppedActions.length === 0 && (
         <span style={{ color: "var(--fg-mute)", fontSize: 12.5 }}>
           The reply held only suggestions, and none of them could be read.
         </span>
@@ -250,7 +262,10 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
       {!writing && <InvalidRefsNotice invalidRefs={invalidRefs} />}
 
       {!writing && <ProposalList chatId={chatId} datasetId={datasetId} proposals={proposals} liveNotes={liveNotes} findings={findings} />}
-      {!writing && <ActionList chatId={chatId} datasetId={datasetId} actions={actions} onShowImages={onShowImages} onEditContentGroups={onEditContentGroups} onReflagCheck={onReflagCheck} />}
+      {!writing && <ActionList chatId={chatId} datasetId={datasetId} actions={nonPlanActions} onShowImages={onShowImages} onEditContentGroups={onEditContentGroups} onReflagCheck={onReflagCheck} />}
+      {!writing && plans.map((p) => (
+        <PlanCard key={p.id} chatId={chatId} datasetId={datasetId} plan={p} actionsById={actionsById} />
+      ))}
       {!writing && <DroppedActionsNotice dropped={droppedActions} />}
       {!writing && onAskForNotes && m?.status === "complete" && proposals.length === 0 && (
         <button className="btn sm ghost" style={{ marginTop: 8 }} onClick={onAskForNotes} title="Ask the analyst to write what you agreed as suggested notes">

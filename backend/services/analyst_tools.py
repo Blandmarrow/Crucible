@@ -73,10 +73,9 @@ TAGS_MAX = 100
 SOURCES_MAX = 50
 DIFF_EXAMPLES = 5
 
-# Plan drafting (`propose_plan` + `get_guide("plan")`) stays hidden from live chats
-# until M13 Phase 4 PR 3 adds the Plan Card UI so the model never promises a card
-# the user cannot see or approve.
-PLAN_DRAFTING_ENABLED = False
+# Plan drafting (`propose_plan` + `get_guide("plan")`) is enabled by default now that
+# M13 Phase 4 PR 3 ships the Plan Card UI; tests can still monkeypatch it False.
+PLAN_DRAFTING_ENABLED = True
 
 # Shared sort allowlist for `view_images` and `list_images` (Decision 25 Step 14):
 # reuses `image_filters._ALLOWED_SORT_FIELDS` verbatim plus `video_order`.

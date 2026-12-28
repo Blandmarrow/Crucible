@@ -352,6 +352,17 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
           qc.invalidateQueries({ queryKey: ["images", progress.dataset_id] });
           qc.invalidateQueries({ queryKey: ["image"] });
           qc.invalidateQueries({ queryKey: ["export-preview", progress.dataset_id] });
+          qc.invalidateQueries({ queryKey: ["plan"] });
+          qc.invalidateQueries({ queryKey: ["chat"] });
+          qc.invalidateQueries({ queryKey: ["chat-preview"] });
+        }
+        if (progress.job_type === "visual_audit") {
+          if (progress.dataset_id) {
+            qc.invalidateQueries({ queryKey: ["visual-audit", progress.dataset_id] });
+          }
+          qc.invalidateQueries({ queryKey: ["plan"] });
+          qc.invalidateQueries({ queryKey: ["chat"] });
+          qc.invalidateQueries({ queryKey: ["chat-preview"] });
         }
         if (progress.dataset_id && IMAGE_MODIFYING_JOB_TYPES.has(progress.job_type)) {
           // A live job's throttled refetch may still be waiting. The two keys
@@ -375,6 +386,8 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
           qc.invalidateQueries({ queryKey: ["dataset-health", progress.dataset_id] });
           if (progress.job_type === "quality_score") {
             qc.invalidateQueries({ queryKey: ["duplicates", progress.dataset_id] });
+            qc.invalidateQueries({ queryKey: ["plan"] });
+            qc.invalidateQueries({ queryKey: ["chat"] });
           }
         }
         // An analyst action's card reads its outcome from the chat's own row, and its
@@ -389,6 +402,7 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
         qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
         if (progress.job_type === "analyst_action") {
           qc.invalidateQueries({ queryKey: ["chat"] });
+          qc.invalidateQueries({ queryKey: ["plan"] });
           if (progress.dataset_id) {
             qc.invalidateQueries({ queryKey: ["versions", progress.dataset_id] });
             qc.invalidateQueries({ queryKey: ["branches", progress.dataset_id] });

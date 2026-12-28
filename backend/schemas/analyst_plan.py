@@ -55,6 +55,7 @@ class AnalystPlanStepOut(BaseModel):
     title: str
     status: PlanStepStatus
     params_json: dict[str, Any] = Field(default_factory=dict)
+    details: list[str] = Field(default_factory=list)
     result_json: dict[str, Any] | None = None
     job_id: str | None = None
     chat_action_id: int | None = None
@@ -91,6 +92,7 @@ class AnalystPlanOut(BaseModel):
     has_tier1_steps: bool = False
     tier1_setting_enabled: bool | None = None
     drift_warnings: list[str] = Field(default_factory=list)
+    wakeup_pending: bool = False
     created_at: UtcDatetime
     started_at: UtcDatetime | None = None
     finished_at: UtcDatetime | None = None
@@ -151,6 +153,8 @@ class VisualAuditRunOut(BaseModel):
     tokens_cached: int = 0
     pause_reason: str | None = None
     error_msg: str | None = None
+    overrides_locked: bool = False
+    overrides_locked_reason: str | None = None
     created_at: UtcDatetime
     finished_at: UtcDatetime | None = None
     updated_at: UtcDatetime

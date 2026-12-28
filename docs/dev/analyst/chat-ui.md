@@ -18,6 +18,9 @@ is `docs/analyst-chat.md`, and what it sends `docs/analyst-context.md`.
 | `frontend/src/components/chat/ChatMarkdown.tsx` | A reply's text as markdown, with finding references as chips |
 | `frontend/src/components/chat/ProposalList.tsx` | A reply's suggested notes: [proposals.md](proposals.md) § The page |
 | `frontend/src/components/chat/ActionList.tsx` | A reply's suggested actions: [action-card.md](action-card.md) § The card |
+| `frontend/src/components/chat/PlanCard.tsx` | A reply's Plan-and-Run card (approval, Tier 1 opt-in, live progress, calibration/audit review, pause/resume, emitted sets, Undo): [plan-and-run.md](plan-and-run.md) |
+| `frontend/src/components/chat/VisualAuditReviewModal.tsx` | Per-image visual audit verdict/reason review and click-to-override modal |
+| `frontend/src/api/plans.ts` | Plan-and-Run & visual audit types, REST client, and `plansKey`/`planKey`/`visualAuditKey` |
 | `frontend/src/components/chat/Composer.tsx` | The message box, Send or Stop, the context meter and the budget line |
 | `frontend/src/components/chat/ContextMeter.tsx` | The context meter: [chat-stream.md](chat-stream.md) § The context meter |
 | `frontend/src/components/chat/ContextDialog.tsx` | "What gets sent": the chat's privacy toggles and the preview |
@@ -42,6 +45,19 @@ Query keys, from `api/chats.ts`:
   [action-card.md](action-card.md) § The card. So do a Check logprobs verdict
   (`LogprobsCheck`) and a provider saved in Settings, since either can lift or add a check
   or look-for card's refusal, and neither is a job.
+- `planKey(chatId, planId)`, `["plan", chatId, planId]` (and `plansKey(chatId)` / `visualAuditKey(datasetId, auditRunId)` from `api/plans.ts`):
+  live enriched plan state (`tokens_used`, `tier1_setting_enabled`, `drift_warnings`,
+  `wakeup_pending`, and server-authored step `details`) polled every 1.5 s by `PlanCard`
+  while `running`/`waking`, `wakeup_pending`, or any step is still `running`, and
+  invalidated by `TopBar` on terminal `visual_audit`, `attribute_tag`, `quality_score`, and
+  `analyst_action` jobs. When `wakeup_pending` flips from `true` to `false`, `PlanCard`
+  invalidates `chatKey`, `chatsKey`, and `chatPreviewKey`, and `ChatPage` also polls
+  `chatKey(chatId)` every 2 s while any plan is `running`/`waking`/`wakeup_pending` (or a
+  non-streamed `partial` assistant message is settling, skipping `resumeReply` while a plan
+  wakeup is pending) so completed, paused, calibration, and error wakeup summaries appear
+  without reloading. `MessageList` filters out `ChatAction` rows whose `id` is owned
+  by a plan step (`step.chat_action_id`) so Tier 1 Undo lives inside `PlanCard` without
+  duplicating an `ActionCard`.
 
 The findings come from the Health page's own query (`useHealthReport`, [ui.md](ui.md)), so a
 chat beside a Health pane shares one report.
@@ -164,8 +180,8 @@ repeats across rounds. Its summary says in words what was looked up ("Read capti
 images" for `search_visual`, "Searched for near-duplicates (CLIP ≥ N)" for
 `find_near_duplicates`, "Built an image set (…)" / "Combined filters into an image set"
 for `make_set`, "Solved a balanced quota set (target N)" / "Solved a balanced quota set"
-for `solve_quota`, and "Read the dataset attributes & quotas guide" for
-`get_guide(topic="attributes")`, from the tool's name and arguments; an unknown tool shows its name). A
+for `solve_quota`, "Drafting a curation plan" for `propose_plan`, and "Read the dataset
+attributes & quotas guide" / "Read the plan-and-run guide" for `get_guide(topic="attributes" | "plan")`, from the tool's name and arguments; an unknown tool shows its name). A
 failed call says so. Opened, it shows the exact `result_text` sent to the model and the
 categories it carried, so the transparency of "What gets sent" reaches the tools. The
 model's arguments are shown as text, quoted and cut to 60 characters, never trusted.
@@ -206,6 +222,16 @@ page, opens nothing and carries the chat being read into split view and across a
 pane off and reuses it when asked again, and from the chat beside a page, which opens in
 that page's pane with the URL following. `frontend/e2e/chat-actions.spec.ts` does the same
 for a finished action's "Versions".
+
+`frontend/e2e/chat-plan.spec.ts` exercises M13 Phase 4 Plan-and-Run Auto Mode end to end
+against `fake_llm.py` (`[[fake:plan]]`, `[[fake:plan-audit]]`, `[[fake:plan-tier1]]`,
+`[[fake:plan-make-set]]`, `[[fake:plan-caption-edit]]`, `[[fake:plan-cal-cap]]`,
+`[[fake:plan-slow-pause]]`): Tier 0 curation + pre-backfill audit-review pause, stable-order
+override syncing Plan Card counts, backfill, post-backfill read-only lock, and Save as
+Label verification; `paused_budget` cap extension + resume; calibration + cap exhaustion +
+modal promote guard; `make_set` export; slow paused wakeup summaries arriving automatically;
+and Settings → Analyst Tier 1 draft step details, double opt-in, pre-plan snapshot, live
+caption refresh, and Undo `undo_summary`.
 
 `frontend/e2e/m12-review-small.spec.ts` holds the review's small journeys: the breadcrumb
 naming the page Analyst, a failed chat delete leaving the chat in place (the resumed reply is

@@ -59,6 +59,7 @@ export default function AnalystPanel() {
         }
       />
       <ToolLoopLimits />
+      <PlanAutoMode />
       <ActionSnapshots />
       <ClipTextOnCpu />
       <ProviderPrivacy />
@@ -492,6 +493,124 @@ function ToolLoopLimits() {
           </button>
         </div>
       </div>
+    </section>
+  );
+}
+
+const MIN_PLAN_BUDGET = 10_000;
+const clampPlanBudget = (n: number) => Math.min(MAX_BUDGET, Math.max(MIN_PLAN_BUDGET, Math.round(n)));
+
+/** Settings → Analyst: Plan-and-Run Auto Mode default per-plan token cap and double-opt-in
+ *  Tier 1 edit toggle (Decision 27, docs/dev/analyst/plan-and-run.md). */
+function PlanAutoMode() {
+  const qc = useQueryClient();
+  const uid = useId();
+  const { data: thresholds } = useQuery({
+    queryKey: ["settings", "thresholds"],
+    queryFn: settingsApi.getThresholds,
+    staleTime: 60_000,
+  });
+
+  const [budgetDraft, setBudgetDraft] = useState<number | null>(null);
+  const budget = budgetDraft ?? thresholds?.analyst_plan_budget_tokens ?? 500_000;
+  const budgetChanged = !!thresholds && budget !== thresholds.analyst_plan_budget_tokens;
+
+  const saveBudget = useMutation({
+    mutationFn: () => settingsApi.updateThresholds({ analyst_plan_budget_tokens: budget }),
+    onSuccess: (data) => {
+      qc.setQueryData(["settings", "thresholds"], data);
+      setBudgetDraft(null);
+      qc.invalidateQueries({ queryKey: ["chat-preview"] });
+      qc.invalidateQueries({ queryKey: ["plan"] });
+      toast.success("Plan budget saved");
+    },
+    onError: (err) => toast.error(apiErrorDetail(err, "Could not save the plan budget")),
+  });
+
+  const [tier1Pending, setTier1Pending] = useState<boolean | null>(null);
+  const saveTier1 = useMutation({
+    mutationFn: (on: boolean) => settingsApi.updateThresholds({ analyst_plan_allow_tier1: on }),
+    onSuccess: (data) => {
+      qc.setQueryData(["settings", "thresholds"], data);
+      return Promise.all([
+        qc.invalidateQueries({ queryKey: ["chat-preview"] }),
+        qc.invalidateQueries({ queryKey: ["plan"] }),
+      ]);
+    },
+    onError: (err) => toast.error(apiErrorDetail(err, "Could not save the Tier 1 plan setting")),
+    onSettled: () => setTier1Pending(null),
+  });
+
+  const tier1Checked = tier1Pending ?? thresholds?.analyst_plan_allow_tier1 ?? false;
+
+  return (
+    <section aria-labelledby={`${uid}-plan-title`} data-testid="analyst-plan-settings">
+      <h3 id={`${uid}-plan-title`} style={{ fontSize: 13, fontWeight: 600, margin: "0 0 4px" }}>
+        Plan-and-Run Auto Mode
+      </h3>
+      <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
+        Defaults for multi-step Analyst curation plans.
+        <HelpTip label="About Plan-and-Run Auto Mode" title="Plan-and-Run Auto Mode">
+          Read-only scans, attribute tagging, quota solving, and visual audits (Tier 0) run after
+          you approve a Plan Card. Reversible dataset edits (Tier 1) stay disabled unless you turn
+          them on here and also tick the per-plan confirmation box on each Plan Card. Destructive
+          actions (Tier 2) never auto-run in plans.
+        </HelpTip>
+      </p>
+
+      <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 12 }}>
+        <div>
+          <label className="label" htmlFor={`${uid}-plan-budget`}>Default per-plan budget (tokens)</label>
+          <NumberField
+            id={`${uid}-plan-budget`}
+            className="input"
+            min={MIN_PLAN_BUDGET}
+            max={MAX_BUDGET}
+            step={10_000}
+            value={budget}
+            clamp={clampPlanBudget}
+            onCommit={setBudgetDraft}
+            style={{ width: 180 }}
+          />
+        </div>
+        <button
+          className="btn primary"
+          disabled={!budgetChanged || saveBudget.isPending}
+          onClick={() => saveBudget.mutate()}
+        >
+          Save plan budget
+        </button>
+      </div>
+
+      <label
+        htmlFor={`${uid}-plan-tier1`}
+        style={{ display: "flex", gap: 6, alignItems: "flex-start", fontSize: 12.5, cursor: "pointer" }}
+      >
+        <input
+          id={`${uid}-plan-tier1`}
+          type="checkbox"
+          style={{ marginTop: 2 }}
+          aria-describedby={`${uid}-plan-tier1-help`}
+          checked={tier1Checked}
+          disabled={!thresholds || saveTier1.isPending}
+          onChange={(e) => {
+            const next = e.target.checked;
+            setTier1Pending(next);
+            saveTier1.mutate(next);
+          }}
+        />
+        <span>
+          Allow plans to auto-run reversible edits (labels, folders, caption edits, thresholds).
+        </span>
+      </label>
+      <p
+        id={`${uid}-plan-tier1-help`}
+        style={{ fontSize: 12, color: "var(--fg-mute)", margin: "4px 0 0 22px" }}
+      >
+        Each Plan Card still requires ticking a confirmation box before running, keeps per-step Undo,
+        and takes one pre-plan snapshot before the first image edit (excluding threshold-only plans)
+        when Versioning and &ldquo;Take a snapshot before each action&rdquo; are on.
+      </p>
     </section>
   );
 }

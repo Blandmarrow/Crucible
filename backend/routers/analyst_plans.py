@@ -128,7 +128,10 @@ async def get_visual_audit(
         )
     except visual_audit_service.VisualAuditError as exc:
         raise HTTPException(exc.status_code, str(exc)) from exc
+    locked, lock_reason = await analyst_plan_service.is_audit_overrides_locked(db, run)
     out = VisualAuditRunOut.model_validate(run)
+    out.overrides_locked = locked
+    out.overrides_locked_reason = lock_reason
     out.results = [VisualAuditResultOut.model_validate(r) for r in results]
     return out
 
@@ -156,6 +159,9 @@ async def override_visual_audit_verdict(
         results = await visual_audit_service.list_audit_results(db, dataset_id, audit_run_id)
     except visual_audit_service.VisualAuditError as exc:
         raise HTTPException(exc.status_code, str(exc)) from exc
+    locked, lock_reason = await analyst_plan_service.is_audit_overrides_locked(db, run)
     out = VisualAuditRunOut.model_validate(run)
+    out.overrides_locked = locked
+    out.overrides_locked_reason = lock_reason
     out.results = [VisualAuditResultOut.model_validate(r) for r in results]
     return out

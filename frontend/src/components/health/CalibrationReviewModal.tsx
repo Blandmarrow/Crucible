@@ -18,6 +18,11 @@ interface Props {
   datasetId: string;
   runId: string;
   onClose: () => void;
+  /** When opened from an Analyst Plan Card, promoting resumes the owning plan instead of
+   *  starting a detached tag run. */
+  onPromote?: () => void;
+  /** When set, disables Promote and displays the reason inline (e.g. plan token cap reached). */
+  promoteBlockedReason?: string | null;
 }
 
 function readValues(obj: Record<string, unknown> | null | undefined, axisKey: string): string[] {
@@ -29,7 +34,13 @@ function readValues(obj: Record<string, unknown> | null | undefined, axisKey: st
 }
 
 /** 30-image calibration review & click-to-correct disagreement matrix modal. */
-export default function CalibrationReviewModal({ datasetId, runId, onClose }: Props) {
+export default function CalibrationReviewModal({
+  datasetId,
+  runId,
+  onClose,
+  onPromote,
+  promoteBlockedReason,
+}: Props) {
   const qc = useQueryClient();
   const [showPromoteModal, setShowPromoteModal] = useState(false);
   const { data, isLoading, error } = useQuery({
@@ -103,7 +114,15 @@ export default function CalibrationReviewModal({ datasetId, runId, onClose }: Pr
             <button
               type="button"
               className="btn sm primary"
-              onClick={() => setShowPromoteModal(true)}
+              disabled={Boolean(promoteBlockedReason)}
+              title={promoteBlockedReason ?? undefined}
+              onClick={() => {
+                if (onPromote) {
+                  onPromote();
+                } else {
+                  setShowPromoteModal(true);
+                }
+              }}
               data-testid="calibration-promote-btn"
             >
               <Play size={12} /> Promote to full run
@@ -114,6 +133,21 @@ export default function CalibrationReviewModal({ datasetId, runId, onClose }: Pr
           </button>
         </div>
       </div>
+
+      {data?.status === "calibration_ready" && promoteBlockedReason && (
+        <div
+          style={{
+            padding: "8px 10px",
+            borderRadius: 6,
+            background: "var(--surface-2)",
+            color: "var(--warn)",
+            fontSize: 12,
+          }}
+          data-testid="calibration-promote-blocked"
+        >
+          {promoteBlockedReason}
+        </div>
+      )}
 
       {isLoading ? (
         <div style={{ fontSize: 13, color: "var(--fg-mute)" }}>Loading calibration sample…</div>

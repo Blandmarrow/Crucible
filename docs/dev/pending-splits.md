@@ -61,6 +61,13 @@ Executed splits, and what each one taught, are recorded newest first in
 [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md). Executing a split
 deletes its entry below and adds a paragraph to the top of that record.
 
+## docs/analyst-suggestions.md
+
+- **Moves:** § Available actions (~1,350 words, the per-action catalogue inside § Suggested actions)
+- **New file:** docs/analyst-actions.md (mirrors `docs/dev/analyst/action-kinds.md` + `docs/dev/analyst/action-image-jobs.md`)
+- **Why here:** `docs/analyst-suggestions.md` reached 2,506 / 2,500 words; moving the 15-action catalogue leaves notes, settings/dismissals, card anatomy, and confirm/snapshot/Undo rules around ~1,150 words (~46%) and the action reference around ~1,400 words (~56%), both under 60% of the 2,500-word user budget
+- **Watch for:** `docs/analyst-chat.md`, `docs/analyst-plan-and-run.md`, `docs/analyst.md`, `docs/captioning.md`, `docs/llm-providers.md`, `docs/look-for.md`, and `docs/versioning.md` link to `#suggested-actions` (which can stay as a brief pointer section in `analyst-suggestions.md` or repoint to `analyst-actions.md`); add the new doc to `README.md` and `docs/features.md`
+
 ## docs/analyst.md
 
 - **Moves:** § Checking captions against images (583 words) and § Dataset attributes and quota solver (332 words)

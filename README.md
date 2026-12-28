@@ -292,6 +292,7 @@ Start at the [feature index](docs/features.md), or jump straight to a topic:
 | What the Analyst Sees — what is sent, context limits, and budgets | [docs/analyst-context.md](docs/analyst-context.md) |
 | Analyst Tools — read-only lookups, privacy rules, and reply links | [docs/analyst-tools.md](docs/analyst-tools.md) |
 | Analyst Suggestions — notes and actions | [docs/analyst-suggestions.md](docs/analyst-suggestions.md) |
+| Plan-and-Run Auto Mode — multi-step curation plans and fixed image sets | [docs/analyst-plan-and-run.md](docs/analyst-plan-and-run.md) |
 | Dataset Versioning | [docs/versioning.md](docs/versioning.md) |
 | Source & License Provenance | [docs/provenance.md](docs/provenance.md) |
 | Licenses and Credits | [docs/licenses.md](docs/licenses.md) |

@@ -132,6 +132,12 @@ def is_wakeup_token_current(plan_id: str, wakeup_token: int | None) -> bool:
     return _plan_wakeup_tokens.get(plan_id) == wakeup_token
 
 
+def is_wakeup_pending(plan_id: str) -> bool:
+    """Return True while an async wakeup task is currently in flight for `plan_id`."""
+    tasks = _wakeup_by_plan.get(plan_id)
+    return bool(tasks and any(not t.done() for t in tasks))
+
+
 @dataclass(frozen=True)
 class _WakeupSpec:
     plan_id: str
@@ -494,6 +500,8 @@ class PlanValidationResult:
 
 def _step_required_privacy(kind: str, params: dict[str, Any]) -> set[str]:
     cats: set[str] = {"numbers"}
+    if kind in VISION_STEP_KINDS:
+        cats.add("images")
     if kind in ("create_axes", "tag_attributes", "solve_quota", "backfill_quota"):
         cats.add("identity")
     elif kind == "make_set":
@@ -1190,14 +1198,289 @@ async def create_draft_plan(
     return plan
 
 
+_ACTION_LABELS: dict[str, str] = {
+    "add_label": "Add label",
+    "remove_label": "Remove label",
+    "move_to_folder": "Move to folder",
+    "replace_text": "Replace caption text",
+    "add_trigger_word": "Add trigger word",
+    "remove_trigger_word": "Remove trigger word",
+    "merge_tags": "Merge tags",
+    "set_threshold": "Set threshold",
+}
+
+
+def _describe_scope(params: dict[str, Any], *, default_label: str = "entire dataset") -> str:
+    if params.get("from_step") is not None:
+        return f"output of Step {int(params['from_step']) + 1}"
+    if params.get("filter_number") is not None:
+        return f"filter #{int(params['filter_number'])}"
+    if params.get("scope") == "threshold":
+        return "app-wide quality threshold"
+    return default_label
+
+
+def describe_plan_step(plan: AnalystPlan, step: AnalystPlanStep) -> list[str]:
+    """Generate exact, server-authored description lines directly from `step.params_json`
+    (never the model's `step.title`) so the Plan Card shows exactly what will run."""
+    params = step.params_json if isinstance(step.params_json, dict) else {}
+    kind = step.kind
+
+    if kind == "apply_action":
+        act = str(params.get("action") or "")
+        label = _ACTION_LABELS.get(act, act)
+        arg = params.get("arg")
+        arg2 = params.get("arg2")
+        if act == "set_threshold":
+            return [
+                f"Action: {label} ({act}) — {arg} = {arg2}",
+                "Scope: app-wide quality threshold",
+            ]
+        if act in ("replace_text", "merge_tags"):
+            return [
+                f'Action: {label} ({act}) — "{arg}" -> "{arg2}"',
+                f"Scope: {_describe_scope(params)}",
+            ]
+        if act == "move_to_folder":
+            dest = arg if arg else "(dataset root)"
+            return [
+                f'Action: {label} ({act}) — "{dest}"',
+                f"Scope: {_describe_scope(params)}",
+            ]
+        if arg is not None and arg2 is not None:
+            act_line = f'Action: {label} ({act}) — "{arg}" -> "{arg2}"'
+        elif arg is not None:
+            act_line = f'Action: {label} ({act}) — "{arg}"'
+        else:
+            act_line = f"Action: {label} ({act})"
+        return [act_line, f"Scope: {_describe_scope(params)}"]
+
+    if kind == "visual_audit":
+        lines: list[str] = []
+        goal = str(params.get("audit_goal") or "").strip()
+        if goal:
+            lines.append(f"Goal: {goal}")
+        lines.append(f"Scope: {_describe_scope(params)}")
+        bm = params.get("batch_mode")
+        if bm and bm != "auto":
+            lines.append(f"Batch mode: {bm}")
+        return lines
+
+    if kind == "solve_quota":
+        lines = [f"Target: {params.get('target_total')} images"]
+        for c in params.get("constraints") or ():
+            if not isinstance(c, dict):
+                continue
+            bounds: list[str] = []
+            if c.get("min_count") is not None:
+                bounds.append(f">= {c['min_count']}")
+            if c.get("max_count") is not None:
+                bounds.append(f"<= {c['max_count']}")
+            if c.get("min_percent") is not None:
+                bounds.append(f">= {float(c['min_percent']):g}%")
+            if c.get("max_percent") is not None:
+                bounds.append(f"<= {float(c['max_percent']):g}%")
+            bound_txt = f" ({', '.join(bounds)})" if bounds else ""
+            lines.append(f"Constraint: {c.get('axis')}={c.get('value')}{bound_txt}")
+        balance = params.get("balance_axes")
+        if balance:
+            lines.append(f"Balance axes: {', '.join(str(a) for a in balance)}")
+        lines.append(f"Scope: {_describe_scope(params)}")
+        if params.get("no_dedupe"):
+            lines.append("Deduplication: off")
+        return lines
+
+    if kind == "tag_attributes":
+        axes = params.get("axes")
+        axes_txt = ", ".join(str(a) for a in axes) if axes else "all dataset axes"
+        lines = [f"Axes: {axes_txt}", f"Scope: {_describe_scope(params)}"]
+        if params.get("force_full"):
+            lines.append("Mode: force full run (skip calibration)")
+        bm = params.get("batch_mode")
+        if bm and bm != "auto":
+            lines.append(f"Batch mode: {bm}")
+        return lines
+
+    if kind == "create_axes":
+        lines = []
+        for ax in params.get("axes") or ():
+            if not isinstance(ax, dict):
+                continue
+            vals = ", ".join(
+                str(v.get("key") or "")
+                for v in (ax.get("allowed_values") or ())
+                if isinstance(v, dict) and v.get("key")
+            )
+            lines.append(f"Axis {ax.get('key')} ({ax.get('kind', 'single')}): {vals}")
+        return lines
+
+    if kind == "ensure_scores":
+        checks = ", ".join(str(c) for c in (params.get("checks") or ["technical", "aesthetic", "embeddings"]))
+        only = "unscored only" if params.get("only_unscored", True) else "rescore all"
+        return [f"Checks: {checks} ({only})", f"Scope: {_describe_scope(params)}"]
+
+    if kind == "find_near_duplicates":
+        sim = float(params.get("similarity_min", 0.96))
+        keep = str(params.get("keep_by") or "blur_score")
+        return [f"Similarity >= {sim:g}, keep best by {keep}", f"Scope: {_describe_scope(params)}"]
+
+    if kind == "backfill_quota":
+        parts: list[str] = []
+        if params.get("from_step") is not None:
+            parts.append(f"quota from Step {int(params['from_step']) + 1}")
+        if params.get("audit_step") is not None:
+            parts.append(f"drops from Step {int(params['audit_step']) + 1}")
+        if parts:
+            return [f"Replace dropped slots ({', '.join(parts)})"]
+        return ["Replace dropped quota slots from previous visual audit"]
+
+    if kind == "make_set":
+        src_parts: list[str] = []
+        if params.get("from_step") is not None:
+            src_parts.append(f"Step {int(params['from_step']) + 1}")
+        for fld, prefix in (("all_of", "all of"), ("any_of", "any of"), ("none_of", "excluding")):
+            vals = params.get(fld)
+            if vals:
+                src_parts.append(f"{prefix} " + ", ".join(f"filter #{int(n)}" for n in vals))
+        for fld, prefix in (
+            ("all_of_steps", "all of"),
+            ("any_of_steps", "any of"),
+            ("none_of_steps", "excluding"),
+        ):
+            vals = params.get(fld)
+            if vals:
+                src_parts.append(f"{prefix} " + ", ".join(f"Step {int(i) + 1}" for i in vals))
+        sel_parts: list[str] = []
+        if params.get("take") is not None:
+            sel_parts.append(f"take {int(params['take'])}")
+        elif params.get("take_percent") is not None:
+            sel_parts.append(f"take {float(params['take_percent']):g}%")
+        if params.get("per"):
+            sel_parts.append(f"per {params['per']}")
+        if params.get("rank_by"):
+            rank_txt = ", ".join(
+                f"{r.get('field')} {r.get('direction', 'desc')}"
+                for r in params["rank_by"]
+                if isinstance(r, dict)
+            )
+            if rank_txt:
+                sel_parts.append(f"rank by {rank_txt}")
+        elif params.get("random"):
+            sel_parts.append("random order")
+        lines = []
+        if sel_parts:
+            lines.append("Select: " + ", ".join(sel_parts))
+        lines.append(f"Scope: {', '.join(src_parts) if src_parts else 'entire dataset'}")
+        return lines
+
+    return []
+
+
+def enrich_plan_out(plan: AnalystPlan, out: Any) -> Any:
+    """Attach sync runtime fields (`wakeup_pending` and server-authored step `details`)
+    onto an `AnalystPlanOut` model."""
+    out.wakeup_pending = is_wakeup_pending(plan.id)
+    steps_by_id = {s.id: s for s in (plan.steps or [])}
+    for step_out in out.steps:
+        orm_step = steps_by_id.get(step_out.id)
+        if orm_step is not None:
+            step_out.details = describe_plan_step(plan, orm_step)
+    return out
+
+
+async def is_audit_overrides_locked(
+    db: AsyncSession, run: VisualAuditRun
+) -> tuple[bool, str | None]:
+    """Return `(True, reason)` when `run` belongs to a plan whose downstream
+    `backfill_quota` step for this audit has already completed or been skipped."""
+    if not run.plan_id:
+        return False, None
+    plan = await db.get(AnalystPlan, run.plan_id)
+    if plan is None:
+        return False, None
+    audit_step = next(
+        (
+            s for s in (plan.steps or [])
+            if s.kind == "visual_audit"
+            and isinstance(s.result_json, dict)
+            and s.result_json.get("audit_run_id") == run.id
+        ),
+        None,
+    )
+    if audit_step is None:
+        return False, None
+    for s in plan.steps or ():
+        if s.step_index <= audit_step.step_index or s.kind != "backfill_quota":
+            continue
+        target_audit_idx = (s.params_json or {}).get("audit_step")
+        if target_audit_idx is None:
+            has_later_audit = any(
+                audit_step.step_index < other.step_index < s.step_index
+                and other.kind == "visual_audit"
+                for other in (plan.steps or ())
+            )
+            if has_later_audit:
+                continue
+        elif int(target_audit_idx) != audit_step.step_index:
+            continue
+        if s.status == "running":
+            return (
+                True,
+                f"Overrides are locked while backfill (Step {s.step_index + 1}) is running.",
+            )
+        if s.status == "done":
+            return (
+                True,
+                f"Overrides are locked because backfill (Step {s.step_index + 1}) has already run.",
+            )
+        if s.status == "skipped":
+            return (
+                True,
+                f"Overrides are locked because backfill (Step {s.step_index + 1}) was already skipped.",
+            )
+    return False, None
+
+
+async def sync_audit_step_result(db: AsyncSession, audit_run_id: str) -> None:
+    """Refresh the owning `AnalystPlanStep.result_json` and plan summary counts after
+    a visual audit verdict override (in the same DB transaction)."""
+    run = await db.get(VisualAuditRun, audit_run_id)
+    if run is None or not run.plan_id:
+        return
+    plan = await db.get(AnalystPlan, run.plan_id)
+    if plan is None:
+        return
+    audit_step = next(
+        (
+            s for s in (plan.steps or [])
+            if s.kind == "visual_audit"
+            and isinstance(s.result_json, dict)
+            and s.result_json.get("audit_run_id") == audit_run_id
+        ),
+        None,
+    )
+    if audit_step is None:
+        return
+    summary = await visual_audit_service.audit_summary_dict(db, audit_run_id)
+    if summary:
+        audit_step.result_json = summary
+        _update_plan_summary(plan)
+
+
 async def compute_plan_drift(
-    db: AsyncSession, plan: AnalystPlan, chat: Chat | None
+    db: AsyncSession,
+    plan: AnalystPlan,
+    chat: Chat | None,
+    *,
+    exclude_step_ids: set[str] | None = None,
 ) -> list[str]:
     """Return human-readable drift warnings between pinned approval state and live DB state."""
     warnings: list[str] = []
+    excluded = exclude_step_ids or set()
     remaining = [
         s for s in (plan.steps or [])
-        if s.status in ("pending", "running", "awaiting_calibration", "failed", "cancelled")
+        if s.id not in excluded
+        and s.status in ("pending", "running", "awaiting_calibration", "failed", "cancelled")
     ]
     if not remaining:
         return warnings
@@ -1258,7 +1541,9 @@ async def serialize_plan(db: AsyncSession, plan: AnalystPlan) -> dict[str, Any]:
 
     thresholds = await get_thresholds(db)
     chat = await db.get(Chat, plan.chat_id)
-    tokens_used = await chat_runner.billed_used_for_plan(db, plan.id, include_free=True)
+    prov = await db.get(OpenAIProvider, plan.provider_id) if plan.provider_id else None
+    billed = prov is not None and provider_is_billed(prov)
+    tokens_used = await chat_runner.billed_used_for_plan(db, plan.id, include_free=not billed)
     drift = (
         await compute_plan_drift(db, plan, chat)
         if plan.status in ("paused", "paused_budget", "paused_error", "awaiting_calibration")
@@ -1269,6 +1554,7 @@ async def serialize_plan(db: AsyncSession, plan: AnalystPlan) -> dict[str, Any]:
     out.has_tier1_steps = any(s.tier == 1 for s in (plan.steps or []))
     out.tier1_setting_enabled = bool(thresholds.analyst_plan_allow_tier1)
     out.drift_warnings = drift
+    enrich_plan_out(plan, out)
     return out.model_dump()
 
 
@@ -1286,10 +1572,21 @@ async def _get_plan_for_chat(db: AsyncSession, chat_id: str, plan_id: str) -> tu
 
 
 async def _ensure_no_other_active_plan(db: AsyncSession, dataset_id: str, *, exclude_id: str) -> None:
+    has_running_step = (
+        select(AnalystPlanStep.id)
+        .where(
+            AnalystPlanStep.plan_id == AnalystPlan.id,
+            AnalystPlanStep.status == "running",
+        )
+        .exists()
+    )
     other = await db.scalar(
         select(AnalystPlan.id).where(
             AnalystPlan.dataset_id == dataset_id,
-            AnalystPlan.status.in_(PLAN_ACTIVE_STATUSES),
+            or_(
+                AnalystPlan.status.in_(PLAN_ACTIVE_STATUSES),
+                and_(AnalystPlan.status == "paused", has_running_step),
+            ),
             AnalystPlan.id != exclude_id,
         ).limit(1)
     )
@@ -1454,10 +1751,15 @@ async def pause_plan(db: AsyncSession, chat_id: str, plan_id: str) -> AnalystPla
         if plan.status not in ("running", "waking"):
             raise HTTPException(409, f"Plan cannot be paused from status {plan.status!r}.")
         _bump_wakeup_token(plan.id)
+        has_running_step = any(s.status == "running" for s in (plan.steps or []))
         plan.status = "paused"
-        plan.pause_reason = "Paused by user."
+        if has_running_step:
+            plan.pause_reason = "Pausing after the current step finishes."
+        else:
+            plan.pause_reason = "Paused by user."
         await db.commit()
-        release_plan_busy(plan.dataset_id, plan.id)
+        if not has_running_step:
+            release_plan_busy(plan.dataset_id, plan.id)
         await db.refresh(plan)
         return plan
 
@@ -1484,6 +1786,14 @@ async def cancel_plan(db: AsyncSession, chat_id: str, plan_id: str) -> AnalystPl
         plan.status = "cancelled"
         plan.finished_at = now
         plan.pause_reason = None
+        if isinstance(plan.summary_json, dict) and (
+            "audit_review_run_id" in plan.summary_json
+            or "audit_review_step_index" in plan.summary_json
+        ):
+            summary = dict(plan.summary_json)
+            summary.pop("audit_review_run_id", None)
+            summary.pop("audit_review_step_index", None)
+            plan.summary_json = summary
         await db.commit()
         ds_id = plan.dataset_id
         pid = plan.id
@@ -1514,7 +1824,6 @@ async def resume_plan(
     ds_id = _plan0.dataset_id
 
     should_advance = False
-    wakeup_req: _WakeupSpec | None = None
 
     async with _dataset_plan_lock(ds_id):
         async with _plan_lock(plan_id):
@@ -1525,7 +1834,7 @@ async def resume_plan(
                 raise HTTPException(409, f"Plan cannot be resumed from status {plan.status!r}.")
 
             await _ensure_no_other_active_plan(db, ds_id, exclude_id=plan.id)
-            ensure_not_busy(ds_id)
+            ensure_not_busy(ds_id, allow_plan_id=plan.id)
 
             prev_status = plan.status
 
@@ -1538,7 +1847,15 @@ async def resume_plan(
             if prev_status == "awaiting_calibration" and promote_calibration:
                 plan.axes_rubric_hashes = await _axes_rubric_snapshot(db, ds_id)
 
-            drift = await compute_plan_drift(db, plan, chat)
+            exclude_step_ids: set[str] | None = None
+            if prev_status == "paused_error" and skip_failed_step:
+                failed_st = next((s for s in plan.steps if s.status == "failed"), None)
+                if failed_st is not None:
+                    exclude_step_ids = {failed_st.id}
+
+            drift = await compute_plan_drift(
+                db, plan, chat, exclude_step_ids=exclude_step_ids
+            )
             if drift:
                 raise HTTPException(409, "Cannot resume plan due to drift: " + " ".join(drift))
 
@@ -1554,12 +1871,33 @@ async def resume_plan(
                         "Raise or clear max_tokens_budget to resume.",
                     )
 
+            # Finding 12: check daily billed budget upfront before re-queueing vision steps.
+            if billed:
+                excluded = exclude_step_ids or set()
+                has_remaining_vision = any(
+                    s.id not in excluded
+                    and s.status in ("pending", "running", "awaiting_calibration", "failed", "cancelled")
+                    and s.kind in VISION_STEP_KINDS
+                    for s in (plan.steps or [])
+                )
+                if has_remaining_vision:
+                    thresholds = await get_thresholds(db)
+                    daily_used = await chat_runner.billed_used(db)
+                    daily_cap = int(thresholds.analyst_daily_budget_tokens)
+                    if daily_used >= daily_cap:
+                        raise HTTPException(
+                            409,
+                            f"Daily billed token budget already reached ({daily_used:,} / "
+                            f"{daily_cap:,} tokens). Raise it in Settings -> Analyst before resuming.",
+                        )
+
             _bump_wakeup_token(plan.id)
 
             # Settle any `running` or `cancelled` step before advancing (Finding 5).
             running_step = next((s for s in plan.steps if s.status == "running"), None)
             reattach_in_flight = False
             settled_non_running = False
+            wakeup_req: _WakeupSpec | None = None
 
             if running_step is not None:
                 job = await db.get(BackgroundJob, running_step.job_id) if running_step.job_id else None
@@ -1569,7 +1907,7 @@ async def resume_plan(
                     reattach_in_flight = True
                 elif job is not None and job.status in ("completed", "failed", "cancelled"):
                     settlement = await _settle_finished_step_job(db, plan, running_step, job)
-                    if settlement.step_outcome in ("awaiting_calibration", "paused_error"):
+                    if settlement.step_outcome in ("awaiting_calibration", "paused_error", "audit_review"):
                         wakeup_req = settlement.wakeup_req
                         settled_non_running = True
                     elif settlement.step_outcome == "paused_budget":
@@ -1638,13 +1976,24 @@ async def resume_plan(
 
             if settled_non_running:
                 await db.commit()
+                release_plan_busy(ds_id, plan.id)
+                if wakeup_req is not None:
+                    _schedule_wakeup(wakeup_req)
             else:
                 await _ensure_no_other_active_plan(db, ds_id, exclude_id=plan.id)
                 plan.status = "running"
                 plan.pause_reason = None
                 plan.error_msg = None
+                if isinstance(plan.summary_json, dict) and (
+                    "audit_review_run_id" in plan.summary_json
+                    or "audit_review_step_index" in plan.summary_json
+                ):
+                    summary = dict(plan.summary_json)
+                    summary.pop("audit_review_run_id", None)
+                    summary.pop("audit_review_step_index", None)
+                    plan.summary_json = summary
                 try:
-                    ensure_not_busy(ds_id)
+                    ensure_not_busy(ds_id, allow_plan_id=plan.id)
                     acquire_plan_busy(ds_id, plan.id)
                 except Exception:
                     await db.rollback()
@@ -1656,9 +2005,7 @@ async def resume_plan(
                     raise
                 should_advance = not reattach_in_flight
 
-    if wakeup_req is not None:
-        _schedule_wakeup(wakeup_req)
-    elif should_advance:
+    if should_advance:
         await _advance_plan_steps(plan_id)
 
     db.expire_all()
@@ -1889,6 +2236,8 @@ def build_wakeup_prompt_lines(
             line for line in summary_lines
             if line.startswith("Chat privacy tightened before step ")
             or line == "Owning chat was deleted."
+            or line.startswith("Visual audit on step ")
+            or line.startswith("Review the audit verdicts on the Plan Card")
         ]
         return safe_paused or ["Plan paused; check the Plan Card for details."]
 
@@ -2735,7 +3084,6 @@ async def _advance_plan_steps(plan_id: str) -> None:
 
     release_target: tuple[str, str] | None = None
     release_by_id = False
-    wakeup_req: _WakeupSpec | None = None
     keep_busy = False
 
     try:
@@ -2768,9 +3116,7 @@ async def _advance_plan_steps(plan_id: str) -> None:
                             plan.status = "waking"
                             plan.finished_at = now
                             token = _bump_wakeup_token(plan.id)
-                            await db.commit()
-                            keep_busy = True
-                            wakeup_req = _WakeupSpec(
+                            wakeup_spec = _WakeupSpec(
                                 plan.id,
                                 plan.chat_id,
                                 plan.dataset_id,
@@ -2780,6 +3126,9 @@ async def _advance_plan_steps(plan_id: str) -> None:
                                 expect_waking=True,
                                 wakeup_token=token,
                             )
+                            await db.commit()
+                            keep_busy = True
+                            _schedule_wakeup(wakeup_spec)
                             break
 
                         # Re-check live chat/provider privacy between steps (Finding 7).
@@ -2789,18 +3138,20 @@ async def _advance_plan_steps(plan_id: str) -> None:
                             plan.pause_reason = privacy_err[:500]
                             _update_plan_summary(plan)
                             token = _bump_wakeup_token(plan.id)
-                            await db.commit()
-                            release_target = (plan.dataset_id, plan.id)
-                            wakeup_req = _WakeupSpec(
+                            ds_id = plan.dataset_id
+                            wakeup_spec = _WakeupSpec(
                                 plan.id,
                                 plan.chat_id,
-                                plan.dataset_id,
+                                ds_id,
                                 "paused",
                                 [privacy_err],
                                 "paused",
                                 expect_waking=False,
                                 wakeup_token=token,
                             )
+                            await db.commit()
+                            release_plan_busy(ds_id, plan.id)
+                            _schedule_wakeup(wakeup_spec)
                             break
 
                         # Keep plain scalar IDs before calling executor so rollback never
@@ -2856,9 +3207,7 @@ async def _advance_plan_steps(plan_id: str) -> None:
                                 plan.pause_reason = msg
                                 _update_plan_summary(plan)
                                 token = _bump_wakeup_token(plan_id)
-                                await db.commit()
-                                release_target = (dataset_id, plan_id)
-                                wakeup_req = _WakeupSpec(
+                                wakeup_spec = _WakeupSpec(
                                     plan_id,
                                     chat_id,
                                     dataset_id,
@@ -2868,6 +3217,9 @@ async def _advance_plan_steps(plan_id: str) -> None:
                                     expect_waking=False,
                                     wakeup_token=token,
                                 )
+                                await db.commit()
+                                release_plan_busy(dataset_id, plan_id)
+                                _schedule_wakeup(wakeup_spec)
                             else:
                                 release_by_id = True
                             break
@@ -2905,9 +3257,7 @@ async def _advance_plan_steps(plan_id: str) -> None:
                                 plan.status = "paused"
                                 plan.pause_reason = sf_line[:500]
                                 token = _bump_wakeup_token(plan_id)
-                                await db.commit()
-                                release_target = (dataset_id, plan_id)
-                                wakeup_req = _WakeupSpec(
+                                wakeup_spec = _WakeupSpec(
                                     plan_id,
                                     chat_id,
                                     dataset_id,
@@ -2917,6 +3267,9 @@ async def _advance_plan_steps(plan_id: str) -> None:
                                     expect_waking=False,
                                     wakeup_token=token,
                                 )
+                                await db.commit()
+                                release_plan_busy(dataset_id, plan_id)
+                                _schedule_wakeup(wakeup_spec)
                                 break
                             # Continue remaining steps after reporting shortfall if more steps exist.
                             has_more = any(
@@ -2926,9 +3279,7 @@ async def _advance_plan_steps(plan_id: str) -> None:
                             if has_more:
                                 plan.status = "waking"
                                 token = _bump_wakeup_token(plan_id)
-                                await db.commit()
-                                keep_busy = True
-                                wakeup_req = _WakeupSpec(
+                                wakeup_spec = _WakeupSpec(
                                     plan_id,
                                     chat_id,
                                     dataset_id,
@@ -2938,6 +3289,9 @@ async def _advance_plan_steps(plan_id: str) -> None:
                                     expect_waking=True,
                                     wakeup_token=token,
                                 )
+                                await db.commit()
+                                keep_busy = True
+                                _schedule_wakeup(wakeup_spec)
                                 break
 
                         await db.commit()
@@ -2950,9 +3304,6 @@ async def _advance_plan_steps(plan_id: str) -> None:
             release_plan_busy(*release_target)
         elif release_by_id or not keep_busy:
             release_plan_busy_by_id(plan_id)
-
-    if wakeup_req is not None:
-        _schedule_wakeup(wakeup_req)
 
 
 async def _child_run_status(
@@ -3099,27 +3450,80 @@ async def _settle_finished_step_job(
         else:
             step.status = "done"
             step.finished_at = job.finished_at or now
+            audit_review_pause = False
             if job.job_type == "visual_audit":
                 audit_id = (job.config or {}).get("audit_run_id")
                 if isinstance(audit_id, str) and audit_id:
                     summary = await visual_audit_service.audit_summary_dict(db, audit_id)
                     step.result_json = summary
-                    # If the next step is `backfill_quota` and 0 images were dropped, skip it
-                    # while carrying forward the parent quota set's references (Finding 6).
-                    next_st = next(
-                        (s for s in plan.steps if s.step_index == step.step_index + 1),
+                    # Find a following pending `backfill_quota` step referencing this audit.
+                    def _backfill_matches_audit(bf: AnalystPlanStep) -> bool:
+                        target_idx = (bf.params_json or {}).get("audit_step")
+                        if target_idx is not None:
+                            return int(target_idx) == step.step_index
+                        return not any(
+                            step.step_index < other.step_index < bf.step_index
+                            and other.kind == "visual_audit"
+                            for other in plan.steps
+                        )
+
+                    backfill_st = next(
+                        (
+                            s for s in plan.steps
+                            if s.step_index > step.step_index
+                            and s.kind == "backfill_quota"
+                            and s.status == "pending"
+                            and _backfill_matches_audit(s)
+                        ),
                         None,
                     )
-                    if (
-                        next_st is not None
-                        and next_st.kind == "backfill_quota"
-                        and next_st.status == "pending"
-                        and (next_st.params_json or {}).get("audit_step") in (None, step.step_index)
-                        and int(summary.get("drop_count") or 0) == 0
-                    ):
-                        next_st.status = "skipped"
-                        next_st.finished_at = now
-                        next_st.result_json = _zero_drop_backfill_result(plan, next_st)
+                    drop_n = int(summary.get("drop_count") or 0)
+                    flag_n = int(summary.get("flag_retag_count") or 0)
+                    if backfill_st is not None:
+                        if drop_n == 0 and flag_n == 0:
+                            if backfill_st.step_index == step.step_index + 1:
+                                backfill_st.status = "skipped"
+                                backfill_st.finished_at = now
+                                backfill_st.result_json = _zero_drop_backfill_result(plan, backfill_st)
+                        else:
+                            # Decision C / Finding 4: pause before backfill so the user can
+                            # review and override audit verdicts before backfill runs.
+                            audit_review_pause = True
+                            plan.current_step_index = max(plan.current_step_index, step.step_index + 1)
+                            plan.status = "paused"
+                            parts: list[str] = []
+                            if drop_n:
+                                parts.append(f"{drop_n} drop{'s' if drop_n != 1 else ''}")
+                            if flag_n:
+                                parts.append(f"{flag_n} flagged image{'s' if flag_n != 1 else ''}")
+                            plan.pause_reason = (
+                                f"Visual audit found {' and '.join(parts)}. "
+                                "Review verdicts before running backfill."
+                            )[:500]
+                            sjson = dict(plan.summary_json or {})
+                            sjson["audit_review_run_id"] = audit_id
+                            sjson["audit_review_step_index"] = step.step_index
+                            plan.summary_json = sjson
+                            token = _bump_wakeup_token(plan.id)
+                            settlement.release_busy = True
+                            settlement.should_continue = False
+                            settlement.step_outcome = "audit_review"
+                            settlement.wakeup_req = _WakeupSpec(
+                                plan.id,
+                                plan.chat_id,
+                                plan.dataset_id,
+                                "paused",
+                                [
+                                    f"Visual audit on step {step.step_index + 1} finished: "
+                                    f"keep={int(summary.get('keep_count') or 0)}, "
+                                    f"drop={drop_n}, flag_retag={flag_n}.",
+                                    "Review the audit verdicts on the Plan Card, override any images if needed, "
+                                    "then continue to run backfill.",
+                                ],
+                                "paused",
+                                expect_waking=False,
+                                wakeup_token=token,
+                            )
             elif job.job_type == "attribute_tag":
                 tag_id = (job.config or {}).get("tag_run_id")
                 if isinstance(tag_id, str) and tag_id:
@@ -3134,9 +3538,10 @@ async def _settle_finished_step_job(
                         })
                         step.result_json = res_d
 
-            plan.current_step_index = max(plan.current_step_index, step.step_index + 1)
-            settlement.should_continue = True
-            settlement.step_outcome = "done"
+            if not audit_review_pause:
+                plan.current_step_index = max(plan.current_step_index, step.step_index + 1)
+                settlement.should_continue = True
+                settlement.step_outcome = "done"
 
     _update_plan_summary(plan)
     return settlement
@@ -3147,51 +3552,66 @@ async def advance_plan(plan_id: str, finished_job_id: str) -> None:
 
     Called from `job_queue._after_terminal` (after leaf run tables like
     `AttributeTagRun` or `VisualAuditRun` have already settled) and from
-    `routers/jobs.py::cancel_job` for queued cancellations.
+    `routers/jobs.py::cancel_job` for queued cancellations. Also settles a
+    finishing step on a `paused` plan (Decision D) and releases its busy hold.
     """
     from backend.database import AsyncSessionLocal
 
-    release_target: tuple[str, str] | None = None
-    release_by_id = False
     should_continue = False
-    wakeup_req: _WakeupSpec | None = None
 
     async with _plan_lock(plan_id):
         async with AsyncSessionLocal() as db:
             plan = await db.get(AnalystPlan, plan_id)
             if plan is None:
-                release_by_id = True
-            elif plan.status == "running":
-                job = await db.get(BackgroundJob, finished_job_id)
-                if job is None:
-                    return
-                step = next(
-                    (
-                        s
-                        for s in plan.steps
-                        if s.status == "running" and s.job_id == finished_job_id
-                    ),
-                    None,
-                )
-                if step is None:
-                    return
+                release_plan_busy_by_id(plan_id)
+                return
+            if plan.status not in ("running", "paused"):
+                return
+            was_paused = plan.status == "paused"
+            job = await db.get(BackgroundJob, finished_job_id)
+            if job is None:
+                return
+            step = next(
+                (
+                    s
+                    for s in plan.steps
+                    if s.status == "running" and s.job_id == finished_job_id
+                ),
+                None,
+            )
+            if step is None:
+                return
 
-                settlement = await _settle_finished_step_job(db, plan, step, job)
-                if settlement.release_busy:
-                    release_target = (plan.dataset_id, plan.id)
+            settlement = await _settle_finished_step_job(db, plan, step, job)
+            release_busy = settlement.release_busy
+            wakeup_req = settlement.wakeup_req
+
+            if was_paused:
+                if settlement.step_outcome == "done":
+                    plan.status = "paused"
+                    plan.pause_reason = (
+                        f"Paused by user after step {step.step_index + 1} finished."
+                    )
+                    should_continue = False
+                    release_busy = True
+                else:
+                    should_continue = False
+                    release_busy = True
+            else:
                 should_continue = settlement.should_continue
-                wakeup_req = settlement.wakeup_req
-                await db.commit()
 
-    # Release busy locks strictly AFTER db.commit() so no external mutation can race commit.
-    if release_by_id:
-        release_plan_busy_by_id(plan_id)
-    elif release_target is not None:
-        release_plan_busy(*release_target)
+            ds_id = plan.dataset_id
+            pid = plan.id
+            await db.commit()
 
-    if wakeup_req is not None:
-        _schedule_wakeup(wakeup_req)
-    elif should_continue:
+            # Release busy locks and schedule async wakeups strictly AFTER db.commit()
+            # and BEFORE exiting AsyncSessionLocal() to avoid a poll race (Finding 3).
+            if release_busy:
+                release_plan_busy(ds_id, pid)
+            if wakeup_req is not None:
+                _schedule_wakeup(wakeup_req)
+
+    if should_continue:
         await _advance_plan_steps(plan_id)
 
 
@@ -3271,6 +3691,8 @@ async def reconcile_interrupted_plans(db: AsyncSession) -> int:
         orig_pause_reason = plan.pause_reason
         to_release.append((plan.dataset_id, plan.id))
         settled_special_status: str | None = None
+        settled_done_step_index: int | None = None
+        reset_running_step = False
 
         for step in plan.steps:
             if step.status != "running":
@@ -3278,7 +3700,12 @@ async def reconcile_interrupted_plans(db: AsyncSession) -> int:
             child = await db.get(BackgroundJob, step.job_id) if step.job_id else None
             if child is not None and child.status == "completed":
                 settlement = await _settle_finished_step_job(db, plan, step, child)
-                if settlement.step_outcome in ("awaiting_calibration", "paused_budget", "paused_error"):
+                if settlement.step_outcome in (
+                    "awaiting_calibration",
+                    "paused_budget",
+                    "paused_error",
+                    "audit_review",
+                ):
                     settled_special_status = plan.status
                 elif settlement.step_outcome == "cancelled":
                     step.status = "pending"
@@ -3286,19 +3713,32 @@ async def reconcile_interrupted_plans(db: AsyncSession) -> int:
                     step.started_at = None
                     step.finished_at = None
                     step.error_msg = None
+                    reset_running_step = True
+                elif settlement.step_outcome == "done":
+                    settled_done_step_index = step.step_index
                 continue
             step.status = "pending"
             step.job_id = None
             step.started_at = None
             step.finished_at = None
             step.error_msg = None
+            reset_running_step = True
 
         if settled_special_status is not None:
             # `_settle_finished_step_job` already set `plan.status` & `plan.pause_reason`.
             pass
         elif was_paused:
             plan.status = "paused"
-            if not orig_pause_reason:
+            if (orig_pause_reason or "") == "Pausing after the current step finishes.":
+                if settled_done_step_index is not None:
+                    plan.pause_reason = (
+                        f"Paused by user after step {settled_done_step_index + 1} finished."
+                    )
+                elif reset_running_step:
+                    plan.pause_reason = "Paused by user (interrupted step reset to pending)."
+                else:
+                    plan.pause_reason = "Paused by user."
+            elif not orig_pause_reason:
                 plan.pause_reason = "Interrupted by server shutdown or restart. Resume to continue."
             else:
                 plan.pause_reason = orig_pause_reason

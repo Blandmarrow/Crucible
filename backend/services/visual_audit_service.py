@@ -1468,7 +1468,7 @@ async def list_audit_results(
             await db.execute(
                 select(VisualAuditResult)
                 .where(VisualAuditResult.audit_run_id == audit_run_id)
-                .order_by(VisualAuditResult.updated_at.asc(), VisualAuditResult.image_id.asc())
+                .order_by(VisualAuditResult.image_id.asc())
             )
         ).scalars().all()
     )
@@ -1502,20 +1502,36 @@ async def override_audit_verdict(
         raise VisualAuditError(
             f"verdict must be one of {VISUAL_AUDIT_VERDICTS} or null.", 400
         )
-    run = await get_audit_run(db, dataset_id, audit_run_id)
-    row = await db.get(VisualAuditResult, (audit_run_id, image_id))
-    if row is None:
-        raise VisualAuditError("Audit result for this image was not found.", 404)
-    if row.status != "ok":
-        raise VisualAuditError(
-            "Cannot override a failed audit result; resume the audit to retry it first.", 409
-        )
-    row.human_override = verdict
-    row.updated_at = datetime.utcnow()
-    await _refresh_run_counts(db, run)
-    await db.commit()
-    await db.refresh(run)
-    return run
+    run0 = await get_audit_run(db, dataset_id, audit_run_id)
+    plan_id = run0.plan_id
+    from backend.services import analyst_plan_service
+
+    async def _apply(run: VisualAuditRun) -> VisualAuditRun:
+        locked, lock_reason = await analyst_plan_service.is_audit_overrides_locked(db, run)
+        if locked:
+            raise VisualAuditError(lock_reason or "Visual audit overrides are locked.", 409)
+        row = await db.get(VisualAuditResult, (audit_run_id, image_id))
+        if row is None:
+            raise VisualAuditError("Audit result for this image was not found.", 404)
+        if row.status != "ok":
+            raise VisualAuditError(
+                "Cannot override a failed audit result; resume the audit to retry it first.", 409
+            )
+        row.human_override = verdict
+        row.updated_at = datetime.utcnow()
+        await _refresh_run_counts(db, run)
+        await analyst_plan_service.sync_audit_step_result(db, audit_run_id)
+        await db.commit()
+        await db.refresh(run)
+        return run
+
+    if plan_id:
+        async with analyst_plan_service._plan_lock(plan_id):
+            # Close the pre-lock read transaction so the locked check opens a fresh WAL snapshot.
+            await db.rollback()
+            run = await get_audit_run(db, dataset_id, audit_run_id)
+            return await _apply(run)
+    return await _apply(run0)
 
 
 async def dropped_image_ids(db: AsyncSession, audit_run_id: str) -> list[str]:

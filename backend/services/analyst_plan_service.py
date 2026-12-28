@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 import logging
@@ -1377,10 +1378,14 @@ def describe_plan_step(plan: AnalystPlan, step: AnalystPlanStep) -> list[str]:
     return []
 
 
-def enrich_plan_out(plan: AnalystPlan, out: Any) -> Any:
-    """Attach sync runtime fields (`wakeup_pending` and server-authored step `details`)
-    onto an `AnalystPlanOut` model."""
+def enrich_plan_out(
+    plan: AnalystPlan, out: Any, *, tokens_used: int | None = None
+) -> Any:
+    """Attach sync runtime fields (`wakeup_pending`, optional `tokens_used`, and
+    server-authored step `details`) onto an `AnalystPlanOut` model."""
     out.wakeup_pending = is_wakeup_pending(plan.id)
+    if tokens_used is not None:
+        out.tokens_used = tokens_used
     steps_by_id = {s.id: s for s in (plan.steps or [])}
     for step_out in out.steps:
         orm_step = steps_by_id.get(step_out.id)
@@ -1536,6 +1541,60 @@ async def compute_plan_drift(
     return warnings
 
 
+async def plan_tokens_used(
+    db: AsyncSession,
+    plans: Sequence[AnalystPlan],
+    *,
+    providers_by_id: dict[str, OpenAIProvider] | None = None,
+) -> dict[str, int]:
+    """Batch-compute live `tokens_used` per plan id without N+1 queries.
+
+    Returns `{}` with 0 queries when `plans` is empty. Otherwise runs at most two
+    batched `IN`-clause queries (`OpenAIProvider` and `LlmUsage`), returning billed
+    totals for billed providers and all-row totals for free/local or deleted providers.
+    """
+    if not plans:
+        return {}
+
+    if providers_by_id is None:
+        prov_ids = {p.provider_id for p in plans if p.provider_id}
+        providers_by_id = {}
+        if prov_ids:
+            rows = (
+                await db.execute(select(OpenAIProvider).where(OpenAIProvider.id.in_(prov_ids)))
+            ).scalars().all()
+            providers_by_id = {pr.id: pr for pr in rows}
+
+    plan_ids = [p.id for p in plans]
+    usage_rows = (
+        await db.execute(
+            select(
+                LlmUsage.plan_id,
+                LlmUsage.billed,
+                func.coalesce(func.sum(LlmUsage.tokens_in + LlmUsage.tokens_out), 0),
+            )
+            .where(LlmUsage.plan_id.in_(plan_ids))
+            .group_by(LlmUsage.plan_id, LlmUsage.billed)
+        )
+    ).all()
+    billed_totals: dict[str, int] = {}
+    all_totals: dict[str, int] = {}
+    for pid, is_billed, total in usage_rows:
+        if pid is None:
+            continue
+        t = int(total or 0)
+        all_totals[pid] = all_totals.get(pid, 0) + t
+        if is_billed:
+            billed_totals[pid] = billed_totals.get(pid, 0) + t
+
+    totals: dict[str, int] = {}
+    for plan in plans:
+        prov = providers_by_id.get(plan.provider_id) if plan.provider_id else None
+        billed = prov is not None and provider_is_billed(prov)
+        totals[plan.id] = billed_totals.get(plan.id, 0) if billed else all_totals.get(plan.id, 0)
+    return totals
+
+
 async def serialize_plans(db: AsyncSession, plans: list[AnalystPlan]) -> list[dict[str, Any]]:
     """Batch-serialize multiple `AnalystPlan` rows without N+1 lookups."""
     if not plans:
@@ -1563,49 +1622,26 @@ async def serialize_plans(db: AsyncSession, plans: list[AnalystPlan]) -> list[di
         rows = (await db.execute(select(Dataset).where(Dataset.id.in_(ds_ids)))).scalars().all()
         ds_by_id = {d.id: d for d in rows}
 
-    plan_ids = [p.id for p in plans]
-    usage_rows = (
-        await db.execute(
-            select(
-                LlmUsage.plan_id,
-                LlmUsage.billed,
-                func.coalesce(func.sum(LlmUsage.tokens_in + LlmUsage.tokens_out), 0),
-            )
-            .where(LlmUsage.plan_id.in_(plan_ids))
-            .group_by(LlmUsage.plan_id, LlmUsage.billed)
-        )
-    ).all()
-    billed_totals: dict[str, int] = {}
-    all_totals: dict[str, int] = {}
-    for pid, is_billed, total in usage_rows:
-        if pid is None:
-            continue
-        t = int(total or 0)
-        all_totals[pid] = all_totals.get(pid, 0) + t
-        if is_billed:
-            billed_totals[pid] = billed_totals.get(pid, 0) + t
+    tokens_by_id = await plan_tokens_used(db, plans, providers_by_id=provs_by_id)
 
     serialized: list[dict[str, Any]] = []
     for plan in plans:
         chat = chats_by_id.get(plan.chat_id)
         prov = provs_by_id.get(plan.provider_id) if plan.provider_id else None
         dataset = ds_by_id.get(plan.dataset_id)
-        billed = prov is not None and provider_is_billed(prov)
-        tokens_used = billed_totals.get(plan.id, 0) if billed else all_totals.get(plan.id, 0)
         drift = (
             await compute_plan_drift(db, plan, chat)
             if plan.status in ("paused", "paused_budget", "paused_error", "awaiting_calibration")
             else []
         )
         out = AnalystPlanOut.model_validate(plan)
-        out.tokens_used = tokens_used
         out.has_tier1_steps = any(s.tier == 1 for s in (plan.steps or []))
         out.tier1_setting_enabled = allow_tier1_setting
         out.drift_warnings = drift
         out.chat_title = chat.title if chat is not None else None
         out.provider_name = prov.name if prov is not None else None
         out.dataset_name = dataset.name if dataset is not None else None
-        enrich_plan_out(plan, out)
+        enrich_plan_out(plan, out, tokens_used=tokens_by_id.get(plan.id, 0))
         serialized.append(out.model_dump())
     return serialized
 

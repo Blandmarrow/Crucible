@@ -1147,6 +1147,7 @@ export default function ImageDetailPage() {
     if (upscaleJobProgress.status === "completed") {
       qc.invalidateQueries({ queryKey: ["images", datasetId] });
       qc.invalidateQueries({ queryKey: ["image", imageId] });
+      qc.invalidateQueries({ queryKey: ["attributes", datasetId] });
       const finishedId = upscaleJobId;
       const newImageId = upscaleJobProgress.image_id;
       const run = upscaleRunRef.current;
@@ -1194,6 +1195,7 @@ export default function ImageDetailPage() {
     if (lutJobProgress.status === "completed") {
       qc.invalidateQueries({ queryKey: ["images", datasetId] });
       qc.invalidateQueries({ queryKey: ["image", imageId] });
+      qc.invalidateQueries({ queryKey: ["attributes", datasetId] });
       const finishedId = lutJobId;
       const newImageId = lutJobProgress.image_id;
       const run = lutRunRef.current;
@@ -1240,6 +1242,7 @@ export default function ImageDetailPage() {
     if (!cropUpscaleJobId || !cropUpscaleJobProgress) return;
     if (cropUpscaleJobProgress.status === "completed") {
       qc.invalidateQueries({ queryKey: ["images", datasetId] });
+      qc.invalidateQueries({ queryKey: ["attributes", datasetId] });
       setCropUpscaleJobId(null);
       setCropMode(false);
       if (cropReplace) {
@@ -1478,7 +1481,11 @@ export default function ImageDetailPage() {
         // Crop+upscale — async job
         setCropUpscaleJobId(data.job_id);
         toast(cropUpscaleModel ? "Upscaling crop…" : "Applying crop…");
-      } else if (cropReplace) {
+        return;
+      }
+      qc.invalidateQueries({ queryKey: ["attributes", datasetId] });
+      qc.invalidateQueries({ queryKey: ["dataset-health", datasetId] });
+      if (cropReplace) {
         // Replace mode: stay on the same image
         qc.invalidateQueries({ queryKey: ["image", imageId] });
         setCropMode(false);

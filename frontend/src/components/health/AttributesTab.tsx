@@ -29,6 +29,7 @@ import { encodeFilterLink } from "../../utils/filterLink";
 import { apiErrorDetail } from "../../utils/apiError";
 import { formatTimeAgo } from "../../utils/duration";
 import ConfirmDialog from "../common/ConfirmDialog";
+import NumberField from "../common/NumberField";
 import AxisEditorModal from "./AxisEditorModal";
 import BatchTaggerModal from "./BatchTaggerModal";
 import CalibrationReviewModal from "./CalibrationReviewModal";
@@ -99,7 +100,7 @@ export default function AttributesTab({ datasetId }: Props) {
     queryFn: () => attributesApi.listAxes(datasetId),
   });
 
-  const axes = axesData?.axes ?? [];
+  const axes = useMemo(() => axesData?.axes ?? [], [axesData]);
   const totalImages = axesData?.total_images ?? 0;
 
   const effectiveAxisA = axisA && axes.some((a) => a.key === axisA) ? axisA : (axes[0]?.key ?? "");
@@ -174,7 +175,7 @@ export default function AttributesTab({ datasetId }: Props) {
 
   const openStaleTaggerForAxis = (ax: AttributeAxis) => {
     setTaggerConfig({
-      scopeSpec: { attr_stale: true },
+      scopeSpec: { attr_stale: true, attr_filter: JSON.stringify([{ axis: ax.key, op: "present" }]) },
       scopeLabel: `Stale attributes on ${ax.display_name}`,
       initialAxisIds: [ax.id],
     });
@@ -785,15 +786,12 @@ export default function AttributesTab({ datasetId }: Props) {
                     {(shadingOn || shortfallsOnly) && (
                       <label className="row-flex" style={{ gap: 5, color: "var(--fg-mute)" }}>
                         <span>Target/cell:</span>
-                        <input
-                          type="number"
+                        <NumberField
                           className="input mono"
                           min={1}
                           value={effectiveTarget}
-                          onChange={(e) => {
-                            const n = Number(e.target.value);
-                            setTargetOverride(Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1);
-                          }}
+                          clamp={(n) => Math.max(1, Math.floor(n))}
+                          onCommit={(n) => setTargetOverride(n)}
                           style={{ width: 64, height: 26, padding: "0 6px" }}
                           aria-label="Per-cell quota target"
                           data-testid="crosstab-target-input"

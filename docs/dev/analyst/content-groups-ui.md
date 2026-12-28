@@ -168,7 +168,7 @@ and captions into the throwaway DB via `e2eDbPath`):
 - **Auto**: no vectors → plant 24 + 12 → group on Health → expand row → Show in gallery
   (populates the default-pinned Content group filter on the row, sorted **Most typical
   first** by default, reverses under **Least typical first**, switches to **Gallery sort**
-  via the main Sort select, and narrows 25% quarters, 3 of 12) → Regroup on Health → return
+  via the main Sort select, and narrows 25% quarters, 3 of 12) → Recompute on Health → return
   to Gallery via sidebar (bounds check clears the replaced group with a toast and restores
   all 36 tiles).
 - **Custom**: open **Edit groups…** from the default-pinned filter row → select images in

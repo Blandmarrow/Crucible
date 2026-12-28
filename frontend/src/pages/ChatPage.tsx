@@ -450,6 +450,8 @@ function ChatView({ chat, datasetId, providers, threadsOpen, onToggleThreads, on
       <MessageList
         chatId={chat.id}
         datasetId={datasetId}
+        chatProvider={provider}
+        providers={providers}
         liveNotes={liveNotes}
         onAskForNotes={!blockedReason && !stream ? () => void sendMessage(qc, datasetId, chat.id, ASK_FOR_NOTES) : undefined}
         messages={detail?.messages ?? []}

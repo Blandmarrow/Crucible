@@ -79,8 +79,9 @@ against `contentGroupsApi.summary` clears it and shows a toast.
 **Export this Set**, **Save as Label**, **Back to my filters** (when `previousFilters` is
 set), and **Exit Set**. On datasets with axes (`axes.length > 0`), each active `attrClauses`
 entry also renders a removable `FilterChip` (`data-testid="attr-filter-chip-${axis}"`), and
-when `datasetAxesData.stale_image_count > 0` the row adds a conditional amber `Stale (N)`
-toggle chip (`data-testid="gallery-attr-stale-chip"`). Gallery's `? PageGuide`
+when `datasetAxesData.stale_image_count > 0 || attrStale === true` the row adds a conditional
+amber `Stale (N)` toggle chip (`data-testid="gallery-attr-stale-chip"`, staying visible at
+`Stale (0)` while active so it can be toggled off directly). Gallery's `? PageGuide`
 (`constants/pageGuides.ts` + `components/common/PageGuide.tsx`) includes a 5-primitive
 **How organization works** legend (`data-testid="page-guide-legend"`).
 
@@ -153,10 +154,13 @@ compares `activeLinkSpec`'s keys against the current controls and `linkFilter` c
   link arrives, active filters replace `previousFilters` with the newer snapshot; if no filter
   is active, any older `previousFilters` save is kept so nothing is lost.
 
-When `previousFilters` is set, the filter row renders **Back to my filters** beside the
-`linkFilter` chip (and in the same slot for control-only links that render no chip), alongside
-a small **×** dismiss button. Narrowing a link's results keeps the saved filters intact; they
-clear only when restored, dismissed, or cleared by **Reset sort and filters**. Subfolder
+When `previousFilters` is set on a live fixed image set (`linkFilter` targeting an
+`image_set`), **Back to my filters** renders inside `SetScopePill`'s **Set Scope Popover**
+(with no separate **×** dismiss button there); on all other links, the filter row renders
+**Back to my filters** beside the `linkFilter` chip (and in the same slot for control-only
+links that render no chip), alongside a small **×** dismiss button. Narrowing a link's results
+keeps the saved filters intact; they clear only when restored, dismissed, or cleared by
+**Reset sort and filters**. Subfolder
 renames (`repathSubfolderMutation`, which also rewrites `activeLinkSpec.subfolder`), deletes
 (`deleteSubfolderMutation`), and cross-dataset moves (`moveSubfolderToDatasetMutation`, matching
 exact level `prev.activeSubfolder === moved` to match `batchMoveDataset`'s one-level contract)

@@ -22,14 +22,14 @@ The order images travel through the app:
 | 3 | Compare images against style reference images, read as a percentile | [Style Similarity](style-similarity.md) |
 | 3 | Review and resolve duplicate groups found during scoring | [Duplicate Resolution](duplicates.md) |
 | 3 | Run automated dataset Health checks, keep Notes, and ask the AI analyst | [Dataset Analyst](analyst.md) |
-| 3 | Define dataset attributes, run calibrated vision batch tagging, and solve balanced quota sets | [Dataset Attributes & Quota Solver](analyst.md#dataset-attributes-and-quota-solver) |
+| 3 | Define dataset attributes, run calibrated vision batch tagging, and solve balanced quota sets | [Dataset Attributes & Quota Solver](attributes.md) |
 | 3 | Draft and run validated multi-step curation plans with calibration, visual audits, and fixed image sets | [Plan-and-Run Auto Mode](analyst-plan-and-run.md) |
 | 3 | Ask a vision model to find images matching a description | [Look for](look-for.md) |
 | 3 | Group images by visual content to inspect dataset balance | [Content groups](content-groups.md) |
 | 3 | Compare images side by side with linked zoom and export contact sheets | [Compare](compare.md) |
 | 4 | Batch-caption images with local models or an API in **Write captions** | [AI Captioning](captioning.md) |
 | 4 | Choose a captioning model and handle uncaptioned results | [Caption Models](caption-models.md) |
-| 4 | Verify captions against images with a vision model in **Check captions** | [Checking captions](analyst.md#checking-captions-against-images) |
+| 4 | Verify captions against images with a vision model in **Check captions** | [Checking captions](caption-check.md) |
 | 4 | Inspect one image, edit captions with Danbooru and synonym helpers, and apply quick tools | [Image Detail](image-detail.md) |
 | 5 | Detect and segment objects, crop to subject, and locate watermarks | [Object Detection](detection.md) |
 | 5 | Batch-edit captions, crop, resize, upscale, LUT grade, remove watermarks, and rebuild thumbnails | [Batch Editing & Image Processing](editing.md) |
@@ -45,10 +45,10 @@ The order images travel through the app:
 | Datasets | [datasets.md](datasets.md) |
 | Gallery, Image Detail, Compare | [gallery.md](gallery.md) · [image-detail.md](image-detail.md) · [subfolders.md](subfolders.md) · [compare.md](compare.md) |
 | Videos strip, video detail | [video.md](video.md) · [video-extraction.md](video-extraction.md) · [video-reextract.md](video-reextract.md) |
-| Captioning | [captioning.md](captioning.md) · [caption-models.md](caption-models.md) · [analyst.md](analyst.md#checking-captions-against-images) |
+| Captioning | [captioning.md](captioning.md) · [caption-models.md](caption-models.md) · [caption-check.md](caption-check.md) |
 | Score images | [scoring.md](scoring.md) · [reading-scores.md](reading-scores.md) · [style-similarity.md](style-similarity.md) · [duplicates.md](duplicates.md) |
 | Stats | [statistics.md](statistics.md) |
-| Health | [analyst.md](analyst.md) |
+| Health | [analyst.md](analyst.md) · [attributes.md](attributes.md) · [content-groups.md](content-groups.md) |
 | Analyst | [analyst-chat.md](analyst-chat.md) · [analyst-context.md](analyst-context.md) · [analyst-tools.md](analyst-tools.md) · [analyst-suggestions.md](analyst-suggestions.md) · [analyst-plan-and-run.md](analyst-plan-and-run.md) |
 | Bulk Edit | [editing.md](editing.md) · [detection.md](detection.md) |
 | Consolidate Tags | [tag-consolidation.md](tag-consolidation.md) |

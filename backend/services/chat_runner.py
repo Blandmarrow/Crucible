@@ -490,6 +490,7 @@ async def start(
             409,
             f"{provider.name} is temporarily unloaded while {gpu_busy} is using the GPU. "
             "Wait for it to finish, or switch this chat to another provider.",
+            headers={"X-Crucible-Error-Code": "gpu_busy"},
         )
     if chat.id in _deleting_chats or chat.dataset_id in _deleting_datasets:
         raise HTTPException(409, DELETING_MSG)

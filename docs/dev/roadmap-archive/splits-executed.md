@@ -13,6 +13,12 @@ Splits executed before 2026-11-14 are in
 
 ## December 2026
 
+One user split ran 2026-12-28 on `feat/m13-ui-placement-pass-b`: `docs/analyst.md` (2,584)
+→ `docs/caption-check.md` (647, 26%, § Checking captions) and `docs/attributes.md` (514,
+21%, § Dataset attributes), leaving 1,699 words (68%). Seam held; Watch-for missed
+`README.md`, `analyst-suggestions.md`, `analyst-plan-and-run.md`, `llm-providers.md`,
+`look-for.md`, `docs/dev/analyst.md`.
+
 One user doc split ran on 2026-12-28 on `feat/m13-phase4-plan-ui` ahead of expanding
 Plan-and-Run Auto Mode user documentation after the PR 3 review.
 `docs/analyst-chat.md` (2,819 words) → `docs/analyst-plan-and-run.md` (1,834 words, 73%

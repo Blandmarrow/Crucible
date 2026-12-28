@@ -11,6 +11,7 @@ Related subsystem docs: snapshot mirroring and diff rules live in
 `docs/dev/versioning/restore.md`, gallery filter parameters in `docs/dev/image-filters.md`,
 export filtering in `docs/dev/export.md`, in-place pixel rewrites in
 `docs/dev/quality/scores-stale.md`, and cross-dataset move/copy in `docs/dev/image-files.md`.
+How a user works with attributes and the quota solver is `docs/attributes.md`.
 
 ## Tables and schema
 
@@ -347,20 +348,25 @@ using pure Python + NumPy (zero `scipy`; measured on CPU at ~78 ms for 200 picks
   **Content Groups**, persisted per dataset in `sessionStorage` `health-tab-${datasetId}`,
   migrating legacy `"health"` → `"findings"`). `AttributesTab.tsx` organizes into 3
   collapsible bounded panels: **Structured Axes** (`Ask Analyst`, search,
-  `All | Single | Multi | Has stale`, `Cards | Compact table` toggle, clickable stale counts,
-  `AxisEditorModal` with `keyTouched` and `prune_removed` 409 panel), **2D Cross-Axis
-  Coverage Matrix** (sticky row/col headers, **Swap**, **Quota target shading**, **Shortfalls
-  only**, Gallery click-through), and **Batch Tag & Calibration History** (pinning active and
-  attention runs above **Show all**, `BatchTaggerModal` with pre-scoped stale re-tag support,
+  `All axes | Single-value | Multi-value | Has stale`, `Cards | Compact table` toggle,
+  clickable stale counts opening `BatchTaggerModal` pre-scoped to stale images on that axis
+  with **Clear scope**, `AxisEditorModal` with `keyTouched` and `prune_removed` 409 panel),
+  **2D Cross-Axis Coverage Matrix** (sticky row/col headers, **Swap**, **Quota target
+  shading**, **Shortfalls only**, Gallery click-through), and **Batch Tag & Calibration
+  History** (pinning active and attention runs and always showing the 5 newest completed runs
+  above **Show all**, `BatchTaggerModal` with pre-scoped stale re-tag support,
   `CalibrationReviewModal`, `ResumeTagRunModal`, `QuotaSolverModal`). `GalleryPage` adds
-  `AttributesFilterPopover`, removable `attr-filter-chip-*`, amber `gallery-attr-stale-chip`,
-  `SetScopePill` (with `Keep / Runner-ups` switcher, **Save as Label**, **Export this Set**),
-  and `ImageCard` `.attr-tag` + `card-attr-stale-dot` (all 0-axis hidden); `ImageDetailPage`
-  renders `AttributesPanel` with coverage/provenance header, `stale_reason` callout + **Mark
-  verified** / per-axis **Verify**, and 1-click override; `SelectionToolbar` adds
-  `AttributesBulkModal` + `attribute_conflicts` warnings; `ExportPage` supports `attr_filter`,
-  `attr_stale`, and `usePaneExportSet`; `VisionCheck` shows `vision_regime` and
-  `recommended_batch_mode`.
+  `AttributesFilterPopover`, removable `attr-filter-chip-*`, amber `gallery-attr-stale-chip`
+  (staying visible at `Stale (0)` while `attrStale === true`), `SetScopePill` (with
+  `Keep / Runner-ups` switcher, **Save as Label**, **Export this Set**), and `ImageCard`
+  `.attr-tag` + `card-attr-stale-dot` (all 0-axis hidden); `ImageDetailPage` renders
+  `AttributesPanel` with coverage/provenance header, `stale_reason` callout + **Mark
+  verified** / per-axis **Verify**, and value buttons (single-choice sets `Manual` and clears
+  stale, or clears the active value; multi-choice adds/removes only that value as `Manual`
+  while other values keep `AI` provenance and stale state until verified); `SelectionToolbar`
+  adds `AttributesBulkModal` + `attribute_conflicts` warnings; `ExportPage` supports
+  `attr_filter`, `attr_stale`, and `usePaneExportSet`; `VisionCheck` shows `vision_regime`
+  and `recommended_batch_mode`.
 - **Tests:** `backend/tests/test_quota_solver.py`, `backend/tests/test_pass_b_endpoints.py`,
   `backend/tests/test_analyst_tools.py` (256-combination privacy matrix; see
   `docs/dev/analyst/tool-registry.md`), `backend/tests/test_analyst_guides.py`,

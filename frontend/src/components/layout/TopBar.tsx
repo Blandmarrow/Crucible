@@ -24,7 +24,7 @@ import { TERMINAL_JOB_STATUSES } from "../../constants/jobs";
 import { invalidateDetectionQueries } from "../../utils/detectionQueries";
 import { showImportSummaryToast } from "../../utils/importToast";
 import { formatReflagSuccessMessage } from "../../utils/reflagToast";
-import { invalidateDatasetContentScope } from "../../constants/queryKeys";
+import { invalidateAttributeScope, invalidateDatasetContentScope } from "../../constants/queryKeys";
 import { createThrottledInvalidator } from "../../utils/throttledInvalidate";
 import { ChevronDown, Columns2, Keyboard, RefreshCw } from "lucide-react";
 import { usePopover } from "../../hooks/usePopover";
@@ -797,10 +797,7 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
           qc.invalidateQueries({ queryKey: ["look-for", progress.dataset_id] });
         }
         if (progress.job_type === "attribute_tag" && progress.dataset_id) {
-          qc.invalidateQueries({ queryKey: ["attributes", progress.dataset_id] });
-          qc.invalidateQueries({ queryKey: ["images", progress.dataset_id] });
-          qc.invalidateQueries({ queryKey: ["image"] });
-          qc.invalidateQueries({ queryKey: ["export-preview", progress.dataset_id] });
+          invalidateAttributeScope(qc, progress.dataset_id);
           qc.invalidateQueries({ queryKey: ["plan"] });
           qc.invalidateQueries({ queryKey: ["plans"] });
           qc.invalidateQueries({ queryKey: ["chat"] });
@@ -838,6 +835,7 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
           // The health report counts these rows. The card badge follows when the
           // report is next built (HealthPage refreshes the list itself then).
           qc.invalidateQueries({ queryKey: ["dataset-health", progress.dataset_id] });
+          qc.invalidateQueries({ queryKey: ["attributes", progress.dataset_id] });
           if (progress.job_type === "quality_score") {
             qc.invalidateQueries({ queryKey: ["duplicates", progress.dataset_id] });
             qc.invalidateQueries({ queryKey: ["plan"] });

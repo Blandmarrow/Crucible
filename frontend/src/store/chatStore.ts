@@ -71,7 +71,7 @@ interface ChatStore {
   dropHover: string | null;
   setDropHover: (pane: string | null) => void;
   /** Latest 409 GPU-busy send refusal per chat id, surfaced inline in ChatStatusStrip. */
-  gpuBusyNotice: Record<string, string>;
+  gpuBusyNotice: Record<string, { message: string; at: number }>;
   clearGpuBusyNotice: (chatId: string) => void;
 }
 
@@ -245,9 +245,9 @@ function run(qc: QueryClient, stream: ChatStream, url: string, method: "POST" | 
       if (ac.signal.aborted) {
         // Our own abort (the chat is being deleted): nothing to report.
       } else if (err instanceof SendRefused) {
-        if (method === "POST" && err.status === 409) {
+        if (method === "POST" && err.status === 409 && err.code === "gpu_busy") {
           useChatStore.setState((s) => ({
-            gpuBusyNotice: { ...s.gpuBusyNotice, [stream.chatId]: err.message },
+            gpuBusyNotice: { ...s.gpuBusyNotice, [stream.chatId]: { message: err.message, at: Date.now() } },
           }));
           void qc.invalidateQueries({ queryKey: PROVIDER_RUNTIME_KEY });
         }

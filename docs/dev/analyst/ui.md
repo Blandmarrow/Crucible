@@ -107,7 +107,7 @@ above the findings (so a threshold change from 0 flagged images to N still surfa
 badge and a per-check **Re-flag…** button opening `ReflagModal`. For the `stale_attributes`
 finding, `HealthPage` passes `onRetagStale`, adding a **Re-tag stale…** action that opens
 `BatchTaggerModal` pre-scoped to `scopeSpec={{ attr_stale: true }}` (alongside **Review in
-Gallery** / **Open in gallery**). `SettingsPage` invalidates `["dataset-health"]` when
+Gallery**). `SettingsPage` invalidates `["dataset-health"]` when
 thresholds are saved so an open Health pane updates immediately. The
 page keeps only the cards the user toggled; every other card follows that default. The chat's
 `compact` card does not fold and keeps both links on its row. Specs open a card with the e2e

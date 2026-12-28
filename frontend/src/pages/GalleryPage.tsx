@@ -43,7 +43,7 @@ import MoveSubfolderModal from "../components/gallery/MoveSubfolderModal";
 import ContextMenu, { type ContextMenuAction } from "../components/common/ContextMenu";
 import SelectionToolbar from "../components/gallery/SelectionToolbar";
 import AttributesFilterPopover from "../components/gallery/AttributesFilterPopover";
-import SetScopePill from "../components/gallery/SetScopePill";
+import SetScopePill, { type SetPart } from "../components/gallery/SetScopePill";
 import { attributeKeys, attributesApi, type AttrFilterClause } from "../api/attributes";
 import VideoStrip from "../components/gallery/VideoStrip";
 import PageGuide from "../components/common/PageGuide";
@@ -1225,9 +1225,10 @@ export default function GalleryPage() {
   }, [filterParams]);
   const hasActiveFilterForAnalyst = Object.keys(activeGalleryFilterSpec).length > 0;
 
+  const linkFilterSpec = linkFilter?.spec ?? null;
   const imagesQueryKey = useMemo(
-    () => ["images", datasetId, page, pageSize, effectiveSort, effectiveOrder, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, attrClauses, attrStale, linkFilter],
-    [datasetId, page, pageSize, effectiveSort, effectiveOrder, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, attrClauses, attrStale, linkFilter]
+    () => ["images", datasetId, page, pageSize, effectiveSort, effectiveOrder, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, attrClauses, attrStale, linkFilterSpec],
+    [datasetId, page, pageSize, effectiveSort, effectiveOrder, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, attrClauses, attrStale, linkFilterSpec]
   );
 
   const { data: datasetAxesData, isSuccess: datasetAxesLoaded } = useQuery({
@@ -1326,7 +1327,27 @@ export default function GalleryPage() {
     queryKey: imageSetKey(datasetId ?? "", activeImageSetId ?? "", activeImageSetPart),
     queryFn: () => chatsApi.getImageSet(datasetId!, activeImageSetId!, activeImageSetPart),
     enabled: !!datasetId && !!activeImageSetId,
+    placeholderData: (prev) => (prev?.id === activeImageSetId ? prev : undefined),
   });
+
+  const hasExtraNonSetKeys = !!activeImageSetId && !!linkFilter && Object.keys(linkFilter.spec).some(
+    (k) => k !== "image_set" && k !== "image_set_part",
+  );
+  const resolvedImageSetLabel =
+    !!activeImageSetId &&
+    !hasExtraNonSetKeys &&
+    imageSetInfo?.exists &&
+    imageSetInfo.id === activeImageSetId &&
+    (imageSetInfo.part ?? undefined) === activeImageSetPart &&
+    imageSetInfo.label
+      ? imageSetInfo.label
+      : undefined;
+
+  // Keep a pure image-set link's stored label in sync with the active part's live label
+  // (e.g. after switching Keep -> Runner-ups) so persisting and "Ask the analyst" use it.
+  if (linkFilter && resolvedImageSetLabel && linkFilter.label !== resolvedImageSetLabel) {
+    setLinkFilter({ ...linkFilter, label: resolvedImageSetLabel });
+  }
 
   imagesRef.current = images;
 
@@ -2013,6 +2034,14 @@ export default function GalleryPage() {
   const flaggedCount = dataset ? (dataset.image_count - dataset.captioned_count) : 0; // placeholder
 
   const resetPage = () => { setPage(1); dropScrollRestore(); };
+
+  const handleSwitchSetPart = (nextPart: SetPart) => {
+    if (!linkFilter) return;
+    const nextSpec = { ...linkFilter.spec, image_set_part: nextPart };
+    setLinkFilter({ ...linkFilter, spec: nextSpec });
+    setActiveLinkSpec((prev) => (prev ? { ...prev, image_set_part: nextPart } : nextSpec));
+    resetPage();
+  };
 
   // The blob is written at once with the cleared state, never removed. It used to be
   // `removeItem`d, leaving the debounced save to write it back 350 ms later: a reload in
@@ -2910,8 +2939,8 @@ export default function GalleryPage() {
             );
           })}
 
-          {/* Conditional amber Stale (N) toggle chip (hidden when 0 axes or 0 stale images). */}
-          {datasetAxes.length > 0 && (datasetAxesData?.stale_image_count ?? 0) > 0 && (
+          {/* Conditional amber Stale (N) toggle chip (hidden when 0 axes, or when 0 stale images and the stale filter is off). */}
+          {datasetAxes.length > 0 && ((datasetAxesData?.stale_image_count ?? 0) > 0 || attrStale === true) && (
             <button
               type="button"
               className="chip"
@@ -2969,14 +2998,9 @@ export default function GalleryPage() {
           {linkFilter && (() => {
             const isImageSet = !!linkFilter.spec.image_set;
             const setGone = isImageSet && imageSetInfo?.exists === false;
-            const hasExtraNonSetKeys = isImageSet && Object.keys(linkFilter.spec).some(
-              (k) => k !== "image_set" && k !== "image_set_part",
-            );
             const chipLabel = setGone
               ? "Fixed set · gone (matches nothing)"
-              : isImageSet && imageSetInfo?.exists && !hasExtraNonSetKeys
-                ? imageSetInfo.label
-                : linkFilter.label;
+              : resolvedImageSetLabel ?? linkFilter.label;
             const chipTitle = setGone
               ? "This fixed image set was deleted (for example, when its chat was deleted) and matches nothing. Remove it to see the rest."
               : isImageSet
@@ -2995,12 +3019,7 @@ export default function GalleryPage() {
                   hasPreviousFilters={previousFilters !== null}
                   previousFiltersTooltip={previousFiltersTooltip}
                   saveLabelPending={saveImageSetAsLabelMutation.isPending}
-                  onSwitchPart={(nextPart) => {
-                    const nextSpec = { ...linkFilter.spec, image_set_part: nextPart };
-                    setLinkFilter({ ...linkFilter, spec: nextSpec });
-                    setActiveLinkSpec((prev) => (prev ? { ...prev, image_set_part: nextPart } : nextSpec));
-                    resetPage();
-                  }}
+                  onSwitchPart={handleSwitchSetPart}
                   onExportSet={() => {
                     const qs = new URLSearchParams({
                       image_set: activeImageSetId,
@@ -3105,7 +3124,7 @@ export default function GalleryPage() {
                       : (activeContentGroup?.kind === "other" ? "Borderline 25%" : "Least typical 25%"),
                   );
                 }
-                if (linkFilter) bits.push(linkFilter.label);
+                if (linkFilter) bits.push(resolvedImageSetLabel ?? linkFilter.label);
                 const label = bits.join(" · ") || "Gallery filter";
                 attachFilterToChat(datasetId, activeGalleryFilterSpec, label);
                 openChatBeside(datasetId);

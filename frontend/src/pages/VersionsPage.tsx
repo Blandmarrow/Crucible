@@ -389,6 +389,7 @@ export default function VersionsPage() {
             qc.invalidateQueries({ queryKey: ["dataset-stats", datasetId] });
             qc.invalidateQueries({ queryKey: ["tag-stats", datasetId] });
             qc.invalidateQueries({ queryKey: ["dataset-health", datasetId] });
+            qc.invalidateQueries({ queryKey: ["attributes", datasetId] });
             qc.invalidateQueries({ queryKey: ["score-values", datasetId] });
             qc.invalidateQueries({ queryKey: ["tag-cooccurrence", datasetId] });
           }}

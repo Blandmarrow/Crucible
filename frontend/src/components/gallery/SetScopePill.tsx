@@ -114,7 +114,12 @@ export default function SetScopePill({
   })();
 
   const showPartSwitcher = activePart != null && availableParts.length > 1;
-  const activePartCount = activePart ? partCounts?.[activePart] : undefined;
+  const activePartCount = activePart
+    ? (partCounts !== undefined ? (partCounts[activePart] ?? 0) : undefined)
+    : undefined;
+  const activeScopeCount = activePart
+    ? (activePartCount ?? imageSetInfo?.member_count)
+    : imageSetInfo?.member_count;
   const activePartSummary = activePart
     ? activePartCount !== undefined
       ? `${partDisplayName(activePart)} (${activePartCount.toLocaleString()})`
@@ -205,9 +210,9 @@ export default function SetScopePill({
             <div style={{ fontSize: 12, fontWeight: 600, color: "var(--fg)", lineHeight: 1.35, wordBreak: "break-word" }}>
               {label}
             </div>
-            {imageSetInfo?.exists && (
+            {imageSetInfo?.exists && activeScopeCount != null && (
               <div style={{ fontSize: 11, color: "var(--fg-mute)" }}>
-                {imageSetInfo.member_count.toLocaleString()} image{imageSetInfo.member_count === 1 ? "" : "s"} in active scope
+                {activeScopeCount.toLocaleString()} image{activeScopeCount === 1 ? "" : "s"} in active scope
               </div>
             )}
           </div>
@@ -217,7 +222,7 @@ export default function SetScopePill({
               <span style={{ fontSize: 11, color: "var(--fg-mute)", fontWeight: 500 }}>Set part</span>
               <div className="seg" role="group" aria-label="Image set part" style={{ width: "100%" }}>
                 {availableParts.map((p) => {
-                  const count = partCounts?.[p];
+                  const count = partCounts !== undefined ? (partCounts[p] ?? 0) : undefined;
                   const selected = activePart === p;
                   return (
                     <button

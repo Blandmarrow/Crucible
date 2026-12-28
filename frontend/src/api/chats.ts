@@ -489,9 +489,11 @@ export type ReplyEvent =
  *  budget): the server's own reason, read as `apiErrorDetail` reads an axios error. */
 export class SendRefused extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  readonly code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -519,7 +521,8 @@ export async function openReplyStream(
     try { data = await res.json(); } catch { /* not JSON: fall back to the status */ }
     // The same parsing as an axios error, so a 422's field list reads the same way.
     const message = apiErrorDetail({ response: { data } }, `The request failed (${res.status})`);
-    throw new SendRefused(res.status, message);
+    const code = res.headers.get("x-crucible-error-code") ?? undefined;
+    throw new SendRefused(res.status, message, code);
   }
 
   onOpen?.();

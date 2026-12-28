@@ -1,8 +1,8 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 
-import type { AnalystPlan, PlanStatus } from "../../api/plans";
+import { planKey, plansApi, type AnalystPlan, type PlanStatus } from "../../api/plans";
 import { PROVIDER_RUNTIME_KEY, providersApi, type ProviderOut } from "../../api/providers";
 import { useChatStore } from "../../store/chatStore";
 
@@ -78,14 +78,49 @@ export default function ChatStatusStrip({
   const clearGpuBusyNotice = useChatStore((s) => s.clearGpuBusyNotice);
 
   const isLocalProvider = provider != null && !provider.is_remote;
-  const planIsActive =
+  const shouldTrackPlan =
     activePlan != null &&
-    (activePlan.status === "running" ||
-      activePlan.status === "waking" ||
-      Boolean(activePlan.wakeup_pending));
+    (PLAN_METER_STATUSES.has(activePlan.status) || Boolean(activePlan.wakeup_pending));
+  const trackedPlanId = shouldTrackPlan ? activePlan.id : "";
+
+  const { data: livePlan } = useQuery({
+    queryKey: planKey(chatId, trackedPlanId),
+    queryFn: () => plansApi.get(chatId, trackedPlanId),
+    enabled: shouldTrackPlan,
+    initialData: shouldTrackPlan ? activePlan : undefined,
+    initialDataUpdatedAt: 0,
+    refetchInterval: (q) => {
+      const d = q.state.data;
+      const st = d?.status;
+      if (
+        st === "running" ||
+        st === "waking" ||
+        Boolean(d?.wakeup_pending) ||
+        Boolean(d?.steps.some((s) => s.status === "running"))
+      ) {
+        return 1500;
+      }
+      return false;
+    },
+  });
+
+  const displayPlan = shouldTrackPlan ? (livePlan ?? activePlan) : null;
+  const showPlanMeter =
+    displayPlan != null &&
+    (PLAN_METER_STATUSES.has(displayPlan.status) || Boolean(displayPlan.wakeup_pending));
+  const planIsActive =
+    displayPlan != null &&
+    (displayPlan.status === "running" ||
+      displayPlan.status === "waking" ||
+      Boolean(displayPlan.wakeup_pending));
   const fastPoll = planIsActive || Boolean(waitingReason) || Boolean(gpuBusyNotice);
 
-  const { data: runtimeStatus } = useQuery({
+  const {
+    data: runtimeStatus,
+    isFetching: runtimeFetching,
+    dataUpdatedAt: runtimeUpdatedAt,
+    refetch: refetchRuntime,
+  } = useQuery({
     queryKey: PROVIDER_RUNTIME_KEY,
     queryFn: providersApi.runtimeStatus,
     enabled: isLocalProvider,
@@ -99,6 +134,34 @@ export default function ChatStatusStrip({
     },
   });
 
+  const gpuBusyAt = gpuBusyNotice?.at;
+  useEffect(() => {
+    if (isLocalProvider && gpuBusyAt != null) {
+      void refetchRuntime();
+    }
+  }, [isLocalProvider, gpuBusyAt, refetchRuntime]);
+
+  useEffect(() => {
+    if (!gpuBusyNotice || !isLocalProvider) return;
+    if (runtimeFetching || !runtimeStatus || runtimeUpdatedAt <= gpuBusyNotice.at) return;
+    const noHoldRemains =
+      !runtimeStatus.handoff_enabled ||
+      (runtimeStatus.exclusive_holds.length === 0 &&
+        runtimeStatus.urgent_status?.kind !== "gpu_busy" &&
+        !runtimeStatus.servers.some((s) => s.mode === "unloading"));
+    if (noHoldRemains) {
+      clearGpuBusyNotice(chatId);
+    }
+  }, [
+    gpuBusyNotice,
+    isLocalProvider,
+    runtimeFetching,
+    runtimeStatus,
+    runtimeUpdatedAt,
+    clearGpuBusyNotice,
+    chatId,
+  ]);
+
   let localGpuPill: ReactNode = null;
   if (isLocalProvider) {
     if (gpuBusyNotice) {
@@ -106,11 +169,11 @@ export default function ChatStatusStrip({
         <span
           className="badge dot warn"
           data-testid="chat-status-gpu"
-          title={gpuBusyNotice}
+          title={gpuBusyNotice.message}
           style={{ maxWidth: "100%" }}
         >
           <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {formatGpuBusyNotice(gpuBusyNotice)}
+            {formatGpuBusyNotice(gpuBusyNotice.message)}
           </span>
           <button
             type="button"
@@ -168,13 +231,10 @@ export default function ChatStatusStrip({
   }
 
   let planMeter: ReactNode = null;
-  if (
-    activePlan != null &&
-    (PLAN_METER_STATUSES.has(activePlan.status) || Boolean(activePlan.wakeup_pending))
-  ) {
-    const meta = planStatusMeta(activePlan);
-    const used = activePlan.tokens_used ?? 0;
-    const cap = activePlan.max_tokens_budget;
+  if (showPlanMeter && displayPlan != null) {
+    const meta = planStatusMeta(displayPlan);
+    const used = displayPlan.tokens_used ?? 0;
+    const cap = displayPlan.max_tokens_budget;
     const hasCap = cap != null && cap > 0;
     const pct = hasCap ? Math.min(100, Math.max(0, (used / cap) * 100)) : 0;
     const fillColor = pct >= 100 ? "var(--bad)" : pct >= 80 ? "var(--warn)" : "var(--accent)";

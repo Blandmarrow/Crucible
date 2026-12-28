@@ -42,6 +42,7 @@ import {
   type PlanStepStatus,
 } from "../../api/plans";
 import { settingsApi } from "../../api/settings";
+import type { ProviderOut } from "../../api/providers";
 import { TERMINAL_JOB_STATUSES } from "../../constants/jobs";
 import {
   invalidateAttributeScope,
@@ -173,11 +174,15 @@ export default function PlanCard({
   datasetId,
   plan: initialPlan,
   actionsById,
+  chatProvider,
+  providers,
 }: {
   chatId: string;
   datasetId: string;
   plan: AnalystPlan;
   actionsById?: Map<number, Action>;
+  chatProvider?: ProviderOut | null;
+  providers?: ProviderOut[];
 }) {
   const qc = useQueryClient();
   const uid = useId();
@@ -208,11 +213,23 @@ export default function PlanCard({
     },
   });
 
+  const candidateHandoffStepId = useMemo(() => {
+    let seenEnsureScores = false;
+    for (const s of plan.steps) {
+      if (s.kind === "ensure_scores") {
+        seenEnsureScores = true;
+      } else if (seenEnsureScores && (s.kind === "tag_attributes" || s.kind === "visual_audit")) {
+        return s.id;
+      }
+    }
+    return null;
+  }, [plan.steps]);
+
   const { data: thresholds } = useQuery({
     queryKey: ["settings", "thresholds"],
     queryFn: settingsApi.getThresholds,
     staleTime: 60_000,
-    enabled: plan.status === "draft",
+    enabled: plan.status === "draft" || candidateHandoffStepId !== null,
   });
 
   // Track active step job via SSE store so progress bar is live and terminal job
@@ -458,17 +475,16 @@ export default function PlanCard({
     return Array.from(byId.values());
   }, [plan.steps]);
 
-  const gpuHandoffStepId = useMemo(() => {
-    let seenEnsureScores = false;
-    for (const s of plan.steps) {
-      if (s.kind === "ensure_scores") {
-        seenEnsureScores = true;
-      } else if (seenEnsureScores && (s.kind === "tag_attributes" || s.kind === "visual_audit")) {
-        return s.id;
-      }
-    }
-    return null;
-  }, [plan.steps]);
+  const effectiveProvider = plan.provider_id
+    ? (providers?.find((p) => p.id === plan.provider_id) ?? null)
+    : (chatProvider ?? null);
+  const isLocalPlanProvider = effectiveProvider != null && !effectiveProvider.is_remote;
+  const gpuHandoffStepId =
+    candidateHandoffStepId !== null &&
+    isLocalPlanProvider &&
+    Boolean(thresholds?.llm_gpu_handoff)
+      ? candidateHandoffStepId
+      : null;
 
   const statusMeta = STATUS_META[plan.status] ?? { label: plan.status, cls: "" };
   const muted = plan.status === "rejected" || plan.status === "cancelled";

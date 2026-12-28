@@ -12,11 +12,16 @@ from __future__ import annotations
 from sqlalchemy import update
 
 from backend.models import (
+    AnalystPlan,
     AttributeAxis,
+    Chat,
     ChatImageSet,
     ChatImageSetMember,
+    ChatMessage,
     Image,
     ImageAttribute,
+    LlmUsage,
+    OpenAIProvider,
 )
 from backend.services import dataset_busy
 from backend.tests.conftest import API, api_env, run, upload_image
@@ -63,6 +68,7 @@ def test_image_set_part_counts_live(tmp_path):
             body = r.json()
             assert body["exists"] is True
             assert body["kind"] == "quota_set"
+            assert body["member_count"] == 3
             assert body["part_counts"] == {"keep": 2, "runner_up": 1}
 
             # Deleting one member updates live part_counts immediately.
@@ -70,12 +76,16 @@ def test_image_set_part_counts_live(tmp_path):
             assert dr.status_code in (200, 204), dr.text
             r2 = await env.client.get(f"{API}/datasets/{ds['id']}/image-sets/{q_id}?part=keep")
             assert r2.status_code == 200
-            assert r2.json()["part_counts"] == {"keep": 1, "runner_up": 1}
+            body2 = r2.json()
+            assert body2["member_count"] == 3
+            assert body2["part_counts"] == {"keep": 1, "runner_up": 1}
 
             # Partless set returns empty part_counts.
             rp = await env.client.get(f"{API}/datasets/{ds['id']}/image-sets/{p_id}")
             assert rp.status_code == 200
-            assert rp.json()["part_counts"] == {}
+            body_p = rp.json()
+            assert body_p["member_count"] == 1
+            assert body_p["part_counts"] == {}
 
     run(scenario())
 
@@ -267,5 +277,114 @@ def test_stale_attributes_reasons_verify_and_health_finding(tmp_path):
             assert all(f["id"] != "stale_attributes" for f in h3["findings"])
             ax_list_after = (await env.client.get(f"{API}/datasets/{ds['id']}/attributes/axes")).json()
             assert ax_list_after["stale_image_count"] == 0
+
+    run(scenario())
+
+
+def test_chat_detail_embedded_plans_include_live_tokens_used(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("plan-tokens")
+            async with env.Session() as db:
+                local_prov = OpenAIProvider(
+                    name="Local",
+                    base_url="http://localhost:9/v1",
+                    default_model="local-vlm",
+                    billed=False,
+                )
+                billed_prov = OpenAIProvider(
+                    name="Billed",
+                    base_url="https://api.example.com/v1",
+                    default_model="paid-vlm",
+                    billed=True,
+                )
+                db.add_all([local_prov, billed_prov])
+                await db.flush()
+
+                chat = Chat(dataset_id=ds["id"], title="Plan token test", provider_id=local_prov.id)
+                db.add(chat)
+                await db.flush()
+
+                msg_plain = ChatMessage(chat_id=chat.id, seq=0, role="user", content="Run plan")
+                msg_with_plans = ChatMessage(chat_id=chat.id, seq=1, role="assistant", content="Proposed plans")
+                db.add_all([msg_plain, msg_with_plans])
+                await db.flush()
+
+                local_plan = AnalystPlan(
+                    chat_id=chat.id,
+                    message_id=msg_with_plans.id,
+                    dataset_id=ds["id"],
+                    provider_id=local_prov.id,
+                    title="Local Plan",
+                    status="paused",
+                    max_tokens_budget=50_000,
+                )
+                billed_plan = AnalystPlan(
+                    chat_id=chat.id,
+                    message_id=msg_with_plans.id,
+                    dataset_id=ds["id"],
+                    provider_id=billed_prov.id,
+                    title="Billed Plan",
+                    status="paused",
+                    max_tokens_budget=50_000,
+                )
+                db.add_all([local_plan, billed_plan])
+                await db.flush()
+
+                db.add_all([
+                    LlmUsage(
+                        day="2026-12-28",
+                        chat_id=chat.id,
+                        provider_id=local_prov.id,
+                        tokens_in=30_000,
+                        tokens_out=2_000,
+                        billed=False,
+                        plan_id=local_plan.id,
+                        source="plan_job",
+                    ),
+                    LlmUsage(
+                        day="2026-12-28",
+                        chat_id=chat.id,
+                        provider_id=billed_prov.id,
+                        tokens_in=12_000,
+                        tokens_out=3_000,
+                        billed=True,
+                        plan_id=billed_plan.id,
+                        source="plan_job",
+                    ),
+                    # Unbilled usage on a billed-provider plan must not be counted, matching direct route.
+                    LlmUsage(
+                        day="2026-12-28",
+                        chat_id=chat.id,
+                        provider_id=billed_prov.id,
+                        tokens_in=999,
+                        tokens_out=1,
+                        billed=False,
+                        plan_id=billed_plan.id,
+                        source="plan_job",
+                    ),
+                ])
+                await db.commit()
+                cid = chat.id
+                mid = msg_with_plans.id
+                local_pid, billed_pid = local_plan.id, billed_plan.id
+
+            detail_res = await env.client.get(f"{API}/chats/{cid}")
+            assert detail_res.status_code == 200, detail_res.text
+            detail = detail_res.json()
+            embedded_by_id = {p["id"]: p for m in detail["messages"] for p in m["plans"]}
+
+            direct_local = (await env.client.get(f"{API}/chats/{cid}/plans/{local_pid}")).json()
+            direct_billed = (await env.client.get(f"{API}/chats/{cid}/plans/{billed_pid}")).json()
+
+            assert embedded_by_id[local_pid]["tokens_used"] == direct_local["tokens_used"] == 32_000
+            assert embedded_by_id[billed_pid]["tokens_used"] == direct_billed["tokens_used"] == 15_000
+
+            # Cancel (no-op on completed message) also returns enriched tokens_used.
+            cancel_res = await env.client.post(f"{API}/chats/{cid}/messages/{mid}/cancel")
+            assert cancel_res.status_code == 200, cancel_res.text
+            cancel_by_id = {p["id"]: p for p in cancel_res.json()["plans"]}
+            assert cancel_by_id[local_pid]["tokens_used"] == 32_000
+            assert cancel_by_id[billed_pid]["tokens_used"] == 15_000
 
     run(scenario())

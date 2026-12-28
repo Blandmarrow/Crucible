@@ -51,7 +51,9 @@ reconciliation are [../backend-infrastructure.md](../backend-infrastructure.md).
   `TopBar`, enriching `chat_title`, `provider_name`, and `dataset_name`), and
   `/api/v1/datasets/{dataset_id}/visual-audits` (populating `overrides_locked` /
   `overrides_locked_reason`), plus `_serialize_message` in `routers/chats.py` calling
-  `enrich_plan_out` so embedded plans carry `wakeup_pending` and server-authored `details`.
+  `enrich_plan_out` so embedded plans carry `wakeup_pending`, `tokens_used` (via
+  `_plan_tokens_for_messages` / `analyst_plan_service.plan_tokens_used`), and
+  server-authored `details`.
 - `frontend/src/pages/RunsPage.tsx` and `frontend/src/components/runs/AnalystPlansTab.tsx`:
   two underline `.tabs` (**ComfyUI Runs** | **Analyst Plans**, with `?tab=plans` deep-link
   on routed/first pane) listing all dataset plans across chats with status badges, step
@@ -61,7 +63,8 @@ reconciliation are [../backend-infrastructure.md](../backend-infrastructure.md).
   `frontend/src/components/chat/VisualAuditReviewModal.tsx`: Plan Card UI (draft review
   with `Tier 0 · Auto` / `Tier 1 · Reversible` badges, server-authored step `details`,
   non-numbered `.plan-phase-divider` automatic GPU handoff divider between `ensure_scores`
-  and vision steps, optional per-plan cap override, double-opt-in Tier 1 checkbox listing
+  and vision steps (rendered only on local providers when `thresholds.llm_gpu_handoff` is
+  enabled), optional per-plan cap override, double-opt-in Tier 1 checkbox listing
   exact Tier 1 step details + direct `/settings?tab=analyst` links, live step progress via
   `useJobStore`, calibration review via `CalibrationReviewModal`'s `onPromote` +
   `promoteBlockedReason`, semantic `--warn-bg`/`--bad-bg` pause cards, audit-review pause

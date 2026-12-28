@@ -9,7 +9,7 @@ You can also **import** captions instead of generating them: from `.txt` sidecar
 The page has two modes, chosen with the switch at the top right (next to the **`? Guide`** button for a quick page overview):
 
 - **Write captions** runs a caption job over many images.
-- **Check captions** asks a vision model whether each caption matches its image. See [Checking captions against images](analyst.md#checking-captions-against-images).
+- **Check captions** asks a vision model whether each caption matches its image. See [Checking captions against images](caption-check.md).
 
 The page reopens in the mode you used last.
 

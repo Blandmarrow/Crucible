@@ -69,28 +69,39 @@ def _render_content_groups(tools: bool) -> list[str]:
 
 
 _ATTRIBUTES_GUIDE_TEXT = """\
-Dataset attributes are dataset-scoped enum axes (`single` or `multi`) with allowed value keys and optional rubrics.
+Dataset-scoped enum axes (`single` or `multi`) with allowed values and optional rubrics.
 
 Inspect & filter:
-- `breakdown(by="attributes")`: axis counts, untagged, stale (optional `filter_number`).
-- `get_image`: an image's attribute values and stale flags.
+- `breakdown(by="attributes")`: axis counts, untagged, stale (opt `filter_number`).
+- `get_image`: an image's values and stale flags.
 - `count_images(filter={"attributes": [{"axis": "k", "op": "in", "values": ["v"]}], "attr_stale": true})` (`op`: `in`, `all`, `not_in`, `missing`, `present`).
 
 Tagging (Health -> Attributes):
-- Give every `single` axis an `unclear`/`other` fallback.
-- Run a 30-image Calibration first, fix mistakes in its disagreement matrix, adjust the rubric if needed, then run Full.
-- Pixel edits or rubric edits mark model tags stale; re-running tags only missing/stale axes.
+- Give `single` axes an `unclear`/`other` fallback.
+- Run 30-image Calibration first, fix mistakes in its disagreement matrix, adjust rubric if needed, then run Full.
+- Pixel or rubric edits mark model tags stale; re-runs tag only missing/stale axes.
 
 Balanced sets (`solve_quota`, once axes exist):
-- Pass `target_total`, `constraints` (`axis`, `value`, min/max count or percent), optional `balance_axes`, `filter_number`, `dedupe_similarity` (0.96).
-- Returns `[[filter:N]]` for selected (`keep`) and `runner_up` backups plus shortfalls. Gallery offers Save as Label and Export this Set."""
+- Pass `target_total`, `constraints` (`axis`, `value`, min/max count or percent), opt `balance_axes`, `filter_number`, `dedupe_similarity` (0.96).
+- Returns `[[filter:N]]` for `keep` and `runner_up` plus shortfalls. Gallery has Save as Label and Export this Set."""
+
+
+_ATTRIBUTES_PLAN_NOTE = (
+    'Create/tag via plan: call `get_guide("plan")`, then `propose_plan` with '
+    '`create_axes` (additive) and `tag_attributes` (>60 imgs calibrates 30).'
+)
 
 
 def _render_attributes(tools: bool) -> list[str]:
+    from backend.services import analyst_tools
+
+    text = _ATTRIBUTES_GUIDE_TEXT
+    if analyst_tools.PLAN_DRAFTING_ENABLED:
+        text = f"{text}\n\n{_ATTRIBUTES_PLAN_NOTE}"
     return _split_sections(
         "attributes",
         "Dataset attributes, batch tagging & quota solver",
-        _ATTRIBUTES_GUIDE_TEXT,
+        text,
     )
 
 
@@ -149,7 +160,7 @@ GUIDES: dict[str, Guide] = {g.topic: g for g in (
     Guide(
         topic="plan",
         title="Plan-and-Run Auto Mode (propose_plan)",
-        summary="drafting validated multi-step curation plans with `propose_plan`",
+        summary="drafting validated 1-12 step plans with `propose_plan` (creating/tagging attribute axes, quotas, visual audits, Tier 1 edits)",
         needs=frozenset({"numbers"}),
         action=None,
         render=_render_plan,

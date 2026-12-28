@@ -343,7 +343,10 @@ using pure Python + NumPy (zero `scipy`; measured on CPU at ~78 ms for 200 picks
   `solve_quota` gated on `has_attributes=True` (checked once per turn in
   `analyst_context.build_context` and passed through `chat_runner`), and workflow guide
   `get_guide("attributes")` (`action=None`, `needs={"numbers", "identity"}`, `<= 1,500`
-  chars) after fixing `analyst_guides.py`'s non-action `privacy` propagation seam.
+  chars, cross-referencing `get_guide("plan")` / `propose_plan` `create_axes` &
+  `tag_attributes` when `PLAN_DRAFTING_ENABLED` is true) after fixing `analyst_guides.py`'s
+  non-action `privacy` propagation seam; `VisionCheck` and provider saves also invalidate
+  `["attributes"]` so `BatchTaggerModal`'s `tag-options` stay fresh.
 - **Frontend:** `HealthPage` uses 3 underline `.tabs` (**Findings** | **Attributes** |
   **Content Groups**, persisted per dataset in `sessionStorage` `health-tab-${datasetId}`,
   migrating legacy `"health"` → `"findings"`). `AttributesTab.tsx` organizes into 3

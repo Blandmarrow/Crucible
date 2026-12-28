@@ -30,9 +30,10 @@ import ConfirmDialog from "../components/common/ConfirmDialog";
 import DirPickerModal from "../components/common/DirPickerModal";
 import ModelPicker from "../components/providers/ModelPicker";
 import LogprobsCheck from "../components/providers/LogprobsCheck";
+import ToolCheck from "../components/providers/ToolCheck";
 import VisionCheck from "../components/providers/VisionCheck";
 import OtherModelsChecked from "../components/providers/OtherModelsChecked";
-import { LOGPROBS_VERDICT, VISION_VERDICT } from "../components/providers/probeVerdicts";
+import { LOGPROBS_VERDICT, TOOL_VERDICT, VISION_VERDICT } from "../components/providers/probeVerdicts";
 import LabelsPanel from "../components/settings/LabelsPanel";
 import HelpTip from "../components/common/HelpTip";
 import PageGuide from "../components/common/PageGuide";
@@ -386,7 +387,7 @@ export default function SettingsPage() {
 
   // Providers state
 
-  const { data: providers = [], refetch: refetchProviders } = useQuery({
+  const { data: providers = [] } = useQuery({
     queryKey: ["providers"],
     queryFn: providersApi.list,
     staleTime: 30_000,
@@ -426,27 +427,52 @@ export default function SettingsPage() {
 
   const createProviderMutation = useMutation({
     mutationFn: (body: ProviderCreate) => providersApi.create(body),
-    onSuccess: () => { toast.success("Provider added"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); qc.invalidateQueries({ queryKey: ["caption-check-options"] }); qc.invalidateQueries({ queryKey: PROVIDER_RUNTIME_KEY }); setShowProviderForm(false); setEditingProviderId(null); },
+    onSuccess: (created) => {
+      toast.success("Provider added");
+      qc.setQueryData<ProviderOut[]>(["providers"], (old) => (old ? [...old, created] : [created]));
+      void qc.invalidateQueries({ queryKey: ["providers"] });
+      void qc.invalidateQueries({ queryKey: ["captioning-models"] });
+      void qc.invalidateQueries({ queryKey: ["caption-check-options"] });
+      void qc.invalidateQueries({ queryKey: ["attributes"] });
+      void qc.invalidateQueries({ queryKey: PROVIDER_RUNTIME_KEY });
+      setShowProviderForm(false); setEditingProviderId(null);
+    },
     onError: (e: unknown) => toast.error(apiErrorDetail(e, "Failed to save provider")),
   });
   const updateProviderMutation = useMutation({
     mutationFn: ({ id, body }: { id: string; body: Parameters<typeof providersApi.update>[1] }) =>
       providersApi.update(id, body),
-    onSuccess: () => {
-      toast.success("Provider updated"); refetchProviders();
-      qc.invalidateQueries({ queryKey: ["captioning-models"] }); qc.invalidateQueries({ queryKey: ["caption-check-options"] });
-      qc.invalidateQueries({ queryKey: PROVIDER_RUNTIME_KEY });
+    onSuccess: (updated) => {
+      toast.success("Provider updated");
+      qc.setQueryData<ProviderOut[]>(["providers"], (old) =>
+        old ? old.map((p) => (p.id === updated.id ? updated : p)) : [updated],
+      );
+      void qc.invalidateQueries({ queryKey: ["providers"] });
+      void qc.invalidateQueries({ queryKey: ["captioning-models"] });
+      void qc.invalidateQueries({ queryKey: ["caption-check-options"] });
+      void qc.invalidateQueries({ queryKey: ["attributes"] });
+      void qc.invalidateQueries({ queryKey: PROVIDER_RUNTIME_KEY });
       // A new address or typed size changes the chat's context meter.
-      qc.invalidateQueries({ queryKey: ["provider-context-window"] }); qc.invalidateQueries({ queryKey: ["chat-preview"] });
+      void qc.invalidateQueries({ queryKey: ["provider-context-window"] });
+      void qc.invalidateQueries({ queryKey: ["chat-preview"] });
       // Send images changes which models a chat's check and look-for cards may offer.
-      qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
+      void qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
       setShowProviderForm(false); setEditingProviderId(null);
     },
     onError: () => toast.error("Failed to update provider"),
   });
   const deleteProviderMutation = useMutation({
     mutationFn: (id: string) => providersApi.delete(id),
-    onSuccess: () => { toast.success("Provider deleted"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); qc.invalidateQueries({ queryKey: ["caption-check-options"] }); qc.invalidateQueries({ queryKey: PROVIDER_RUNTIME_KEY }); setDeletingProvider(null); },
+    onSuccess: (_data, deletedId) => {
+      toast.success("Provider deleted");
+      qc.setQueryData<ProviderOut[]>(["providers"], (old) => old?.filter((p) => p.id !== deletedId));
+      void qc.invalidateQueries({ queryKey: ["providers"] });
+      void qc.invalidateQueries({ queryKey: ["captioning-models"] });
+      void qc.invalidateQueries({ queryKey: ["caption-check-options"] });
+      void qc.invalidateQueries({ queryKey: ["attributes"] });
+      void qc.invalidateQueries({ queryKey: PROVIDER_RUNTIME_KEY });
+      setDeletingProvider(null);
+    },
     onError: () => toast.error("Failed to delete provider"),
   });
 
@@ -1380,6 +1406,12 @@ export default function SettingsPage() {
                   )}
                   {/* Each check is for the default model; a chat or the Captioning page may
                       have checked others, which the line under it lists. */}
+                  {p.default_model && (
+                    <div style={{ marginTop: 6 }} data-testid={`provider-tools-${p.id}`}>
+                      <ToolCheck providerId={p.id} model={p.default_model} verdict={p.tools_probe?.[p.default_model]} />
+                    </div>
+                  )}
+                  <OtherModelsChecked probes={p.tools_probe} exclude={p.default_model} {...TOOL_VERDICT} testId={`provider-tools-others-${p.id}`} />
                   {p.sends_images && p.default_model && (
                     <div style={{ marginTop: 6 }} data-testid={`provider-logprobs-${p.id}`}>
                       <LogprobsCheck providerId={p.id} model={p.default_model} verdict={p.logprobs_probe[p.default_model]} />

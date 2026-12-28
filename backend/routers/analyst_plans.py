@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import get_db
 from backend.models import AnalystPlan, Chat, Dataset
+from backend.models.analyst_plan import PLAN_STATUSES
 from backend.schemas.analyst_plan import (
     AnalystPlanOut,
     PlanApproveRequest,
@@ -18,6 +19,66 @@ from backend.schemas.analyst_plan import (
 from backend.services import analyst_plan_service, visual_audit_service
 
 router = APIRouter(tags=["analyst-plans"])
+
+
+def _parse_status_filter(status: str | None) -> list[str] | None:
+    if status is None or not status.strip():
+        return None
+    parts = [s.strip() for s in status.split(",") if s.strip()]
+    if not parts:
+        raise HTTPException(400, "Unknown plan status: empty status list")
+    invalid = [s for s in parts if s not in PLAN_STATUSES]
+    if invalid:
+        raise HTTPException(400, f"Unknown plan status: {', '.join(invalid)}")
+    return parts
+
+
+@router.get("/plans", response_model=list[AnalystPlanOut])
+async def list_plans(
+    dataset_id: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+):
+    """List Analyst plans across datasets (or for one dataset), newest first.
+
+    Used by TopBar's global paused/running plan pills (mirroring `GET /runs/`).
+    `status` accepts a single status or a comma-separated list of statuses.
+    """
+    statuses = _parse_status_filter(status)
+    stmt = select(AnalystPlan)
+    if dataset_id is not None:
+        stmt = stmt.where(AnalystPlan.dataset_id == dataset_id)
+    if statuses is not None:
+        stmt = stmt.where(AnalystPlan.status.in_(statuses))
+    plans = list(
+        (await db.execute(stmt.order_by(AnalystPlan.created_at.desc()).limit(limit)))
+        .scalars()
+        .all()
+    )
+    return await analyst_plan_service.serialize_plans(db, plans)
+
+
+@router.get("/datasets/{dataset_id}/plans", response_model=list[AnalystPlanOut])
+async def list_dataset_plans(
+    dataset_id: str,
+    status: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+):
+    """Dataset-wide list of Analyst plans across all chat threads, newest first."""
+    if await db.get(Dataset, dataset_id) is None:
+        raise HTTPException(404, "Dataset not found")
+    statuses = _parse_status_filter(status)
+    stmt = select(AnalystPlan).where(AnalystPlan.dataset_id == dataset_id)
+    if statuses is not None:
+        stmt = stmt.where(AnalystPlan.status.in_(statuses))
+    plans = list(
+        (await db.execute(stmt.order_by(AnalystPlan.created_at.desc()).limit(limit)))
+        .scalars()
+        .all()
+    )
+    return await analyst_plan_service.serialize_plans(db, plans)
 
 
 @router.get("/chats/{chat_id}/plans", response_model=list[AnalystPlanOut])
@@ -35,7 +96,7 @@ async def list_chat_plans(chat_id: str, db: AsyncSession = Depends(get_db)):
         .scalars()
         .all()
     )
-    return [await analyst_plan_service.serialize_plan(db, p) for p in plans]
+    return await analyst_plan_service.serialize_plans(db, plans)
 
 
 @router.get("/chats/{chat_id}/plans/{plan_id}", response_model=AnalystPlanOut)

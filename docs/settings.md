@@ -15,6 +15,7 @@ Browser-local preferences that take effect immediately:
 - **Subfolder rename on move** (*Rename to subfolder name* by default, or *Keep original filenames*) — when disabled, moving images to a subfolder updates metadata only without renaming files.
 - **License badge on cards** (off by default) — shows each image's effective license on its thumbnail, including a muted **No license** badge when none is set. Updates all open galleries immediately and is unaffected by **Reset sort and filters** → [details](provenance.md).
 - **Style match meter on cards** (on by default) — shows a thin percentile bar under each thumbnail comparing its style-similarity score against the rest of the dataset → [details](style-similarity.md#reading-the-score). Images without a style score show no bar, and turning this off stops the gallery from fetching the distribution. Updates open galleries immediately and is unaffected by **Reset sort and filters**.
+- **Attribute summary on cards** (on by default) — shows a compact 1-line attribute summary on gallery cards when the dataset defines structured attribute axes (no effect on datasets with zero axes). Updates open galleries immediately.
 - **Gallery defaults** — default sort order, caption filter (*All* / *Captioned only* / *Uncaptioned only*), and quality flag filter. Applied on your first visit to a dataset; after that, your last-used filters are remembered per dataset across browser restarts until you click **Reset sort and filters** in the gallery's **Filters** panel.
 
 ## Captioning
@@ -36,6 +37,7 @@ Preferences that take effect immediately (browser-local unless noted):
 
 - **Appearance** — *Dark* (default), *Light* (low-glare gray with dark chips on image overlays and the viewer), or *Match system* (tracks your OS theme automatically). Saved per browser.
 - **Delete confirmation default button** — *Cancel (safe default)* or *Confirm delete*.
+- **Show Booru Browser in sidebar** (on by default) — controls whether **Booru** appears in the sidebar's bottom Utility Dock (4 slots) or collapses it to 3 slots (**Files**, **Logs**, **Settings**). Updates immediately.
 - **Auto-rescan dataset on open** (off by default; **server-side**, shared across browsers) — scans a dataset's folder on disk for new images and `.txt` captions added outside Crucible whenever you open its gallery.
 - **Synonym suggestions** (off by default) — selecting a word in the **Image Detail** page caption editor shows related words grouped by meaning. Turning it on downloads an English dictionary once (Open English WordNet 2025, ~10 MB download stored as a 24 MB file in `data/dictionary/`), then works offline. The toggle is browser-local while the dictionary is shared across the install; click **Remove** to delete it. Dictionary license and credits are in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 

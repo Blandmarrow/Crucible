@@ -159,7 +159,7 @@ function AppShell() {
       <RouteSyncer />
       <FirstPaneUrl />
       <FileDropGuard />
-      <div style={{ "--sidebar-w": "240px", display: "grid", gridTemplateColumns: "var(--sidebar-w) 1fr", height: "100vh", overflow: "hidden" } as any}>
+      <div style={{ "--sidebar-w": "240px", display: "grid", gridTemplateColumns: "var(--sidebar-w) 1fr", gridTemplateRows: "minmax(0, 1fr)", height: "100vh", overflow: "hidden" } as any}>
         <Sidebar />
         <div style={{ display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, overflow: "hidden" }}>
           <TopBar onOpenShortcuts={() => setShortcutsOpen(true)} />

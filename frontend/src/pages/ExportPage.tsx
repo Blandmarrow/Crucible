@@ -1,11 +1,12 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useLabels } from "../hooks/useLabels";
 import { usePaneDatasetId, usePaneExportSet } from "../hooks/usePaneDatasetId";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { apiErrorDetail } from "../utils/apiError";
-import { exportApi } from "../api/export";
+import { datasetExportsKey, exportApi } from "../api/export";
 import type { ExportPreviewFilters } from "../api/export";
+import RecentExportsCard from "../components/export/RecentExportsCard";
 import { chatsApi, imageSetKey } from "../api/chats";
 import { attributeKeys, attributesApi, type AttrFilterClause } from "../api/attributes";
 import AttributesFilterPopover from "../components/gallery/AttributesFilterPopover";
@@ -105,6 +106,7 @@ function SubfolderTickRow({ node, selected, onToggle }: {
 
 export default function ExportPage() {
   const datasetId = usePaneDatasetId();
+  const qc = useQueryClient();
   const { setId: incomingSetId, setPart: incomingSetPart, consume: consumeExportSet } = usePaneExportSet();
 
   const [exportSetId, setExportSetId] = useState<string | null>(() => incomingSetId ?? null);
@@ -514,6 +516,12 @@ export default function ExportPage() {
   const isRunning = exportMutation.isPending || jobProgress?.status === "running";
   const isDone = jobProgress?.status === "completed";
 
+  useEffect(() => {
+    if (isDone && datasetId) {
+      qc.invalidateQueries({ queryKey: datasetExportsKey(datasetId) });
+    }
+  }, [isDone, datasetId, qc]);
+
   // The SSE progress event carries no result_data, so read the finished job row
   // for the manifest filenames it actually wrote and any post-finalization warnings.
   const { data: finishedJob } = useQuery({
@@ -539,7 +547,7 @@ export default function ExportPage() {
 
   return (
     <div style={{ padding: "24px 28px", overflowY: "auto", flex: 1 }}>
-      <div className="page-h" style={{ marginBottom: 20 }}>
+      <div className="page-h" style={{ marginBottom: exportSetId ? 14 : 20 }}>
         <div>
           <h1>Export</h1>
           <p>Package dataset into a training-ready format.</p>
@@ -548,6 +556,49 @@ export default function ExportPage() {
           <PageGuide page="export" />
         </div>
       </div>
+
+      {/* Aligned active Image Set scope header (matches Gallery's emerald set pill) */}
+      {exportSetId && (
+        <div
+          className="export-set-banner"
+          style={{ marginBottom: 16 }}
+          data-testid="export-image-set-banner"
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
+            <span
+              style={{
+                width: 7, height: 7, borderRadius: "50%",
+                background: "var(--accent)", flexShrink: 0,
+              }}
+            />
+            <span style={{ fontWeight: 600, color: "var(--accent-text)" }}>
+              {exportSetInfo?.exists ? exportSetInfo.label : `Image Set ${exportSetId.slice(0, 8)}`}
+            </span>
+            {exportSetPart && (
+              <span className="badge good">
+                {exportSetPart === "keep"
+                  ? "Keep"
+                  : exportSetPart === "runner_up"
+                    ? "Runner-ups"
+                    : "Extra copies"}
+              </span>
+            )}
+            {exportSetInfo?.exists && (
+              <span className="mono" style={{ fontSize: 11.5, color: "var(--fg-mute)" }}>
+                ({exportSetInfo.member_count.toLocaleString()} image{exportSetInfo.member_count === 1 ? "" : "s"})
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="btn sm ghost"
+            onClick={() => { setExportSetId(null); setExportSetPart(null); }}
+            data-testid="export-clear-image-set"
+          >
+            Switch to full dataset
+          </button>
+        </div>
+      )}
 
       <div style={{ display: "grid", gridTemplateColumns: "1.3fr 1fr", gap: 16, alignItems: "start" }}>
         {/* Left: Configuration */}
@@ -818,28 +869,6 @@ export default function ExportPage() {
                         )}
                       </div>
                     )}
-                  </div>
-                )}
-
-                {/* Fixed image set pre-selection (from Gallery "Export this Set" or Quota Solver) */}
-                {exportSetId && (
-                  <div
-                    className="card"
-                    style={{ padding: "8px 10px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, borderColor: "var(--accent)" }}
-                    data-testid="export-image-set-banner"
-                  >
-                    <span style={{ fontSize: 12 }}>
-                      <strong>Fixed set:</strong>{" "}
-                      {exportSetInfo?.exists ? exportSetInfo.label : exportSetId}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn sm ghost"
-                      onClick={() => { setExportSetId(null); setExportSetPart(null); }}
-                      data-testid="export-clear-image-set"
-                    >
-                      Clear set
-                    </button>
                   </div>
                 )}
 
@@ -1297,6 +1326,9 @@ export default function ExportPage() {
             </svg>
             {isRunning ? "Exporting…" : "Build export"}
           </button>
+
+          {/* Recent Exports provenance card */}
+          {datasetId && <RecentExportsCard datasetId={datasetId} />}
         </div>
       </div>
     </div>

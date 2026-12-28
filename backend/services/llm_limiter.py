@@ -514,3 +514,43 @@ def waiting(provider_id: str, *, base_url: str | None = None) -> int:
     if current is None or current[0] is not loop:
         return 0
     return len(current[1].interactive_waiters) + len(current[1].background_waiters)
+
+
+def get_local_slot_snapshot() -> dict:
+    """Aggregate live slot usage across local servers (`shared_local=True`) only.
+
+    Remote APIs are deliberately excluded so TopBar's urgent GPU / slot-wait pill stays
+    silent when only remote providers are active.
+    """
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return {
+            "waiting_interactive": 0,
+            "waiting_background": 0,
+            "held": 0,
+            "draining": False,
+            "in_grace": False,
+        }
+    waiting_interactive = 0
+    waiting_background = 0
+    held = 0
+    draining = False
+    in_grace = False
+    for lim_loop, lim in list(_limits.values()):
+        if lim_loop is not loop or not lim.shared_local:
+            continue
+        waiting_interactive += len(lim.interactive_waiters)
+        waiting_background += len(lim.background_waiters)
+        held += lim.held
+        if lim._draining > 0:
+            draining = True
+        if lim._in_grace():
+            in_grace = True
+    return {
+        "waiting_interactive": waiting_interactive,
+        "waiting_background": waiting_background,
+        "held": held,
+        "draining": draining,
+        "in_grace": in_grace,
+    }

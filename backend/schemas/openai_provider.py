@@ -364,3 +364,36 @@ class OpenAIProviderOut(BaseModel):
             context_tokens=getattr(row, "context_tokens", None),
             created_at=row.created_at,
         )
+
+
+class LocalServerRuntimeOut(BaseModel):
+    label: str
+    base_url: str
+    mode: Literal["full", "shrunk", "unloading", "unloaded"] = "full"
+    reserve_mib: int | None = None
+    unloading_reason: str = ""
+
+
+class LocalSlotWaitOut(BaseModel):
+    waiting_interactive: int = 0
+    waiting_background: int = 0
+    held: int = 0
+    draining: bool = False
+    in_grace: bool = False
+
+
+class UrgentGpuStatusOut(BaseModel):
+    kind: Literal["gpu_busy", "slot_wait"]
+    label: str
+
+
+class ProviderRuntimeStatusOut(BaseModel):
+    """Live provider-agnostic local GPU handoff and slot-wait status (M13 UI Pass A)."""
+
+    handoff_enabled: bool = False
+    has_local_providers: bool = False
+    exclusive_holds: list[str] = Field(default_factory=list)
+    gpu_claims: list[str] = Field(default_factory=list)
+    servers: list[LocalServerRuntimeOut] = Field(default_factory=list)
+    local_slot_wait: LocalSlotWaitOut = Field(default_factory=LocalSlotWaitOut)
+    urgent_status: UrgentGpuStatusOut | None = None

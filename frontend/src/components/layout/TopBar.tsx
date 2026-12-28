@@ -1,12 +1,21 @@
 import { useState, useEffect, useMemo, useRef } from "react";
-import { Link, useMatch } from "react-router";
+import { Link, useMatch, useNavigate } from "react-router";
 import { useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { datasetsApi } from "../../api/datasets";
 import { jobsApi } from "../../api/jobs";
 import { runsApi, PAUSED_RUNS_KEY } from "../../api/runs";
+import {
+  ACTIVE_PLANS_KEY,
+  ACTIVE_PLAN_STATUS_QUERY,
+  plansApi,
+  type AnalystPlan,
+} from "../../api/plans";
+import { PROVIDER_RUNTIME_KEY, providersApi } from "../../api/providers";
+import { datasetExportsKey } from "../../api/export";
 import { useJobStore } from "../../store/jobStore";
 import { useUploadStore } from "../../store/uploadStore";
+import { useChatStore } from "../../store/chatStore";
 import { useAllJobsSSE } from "../../hooks/useSSE";
 import ConfirmDialog from "../common/ConfirmDialog";
 import CrucibleMark from "../common/CrucibleMark";
@@ -57,9 +66,34 @@ const PAGE_LABELS: Record<string, string> = {
   health: "Health",
   export: "Export",
   image: "Image detail",
+  video: "Video",
   comfy: "ComfyUI",
   chat: "Analyst",
+  "bulk-edit": "Bulk Edit",
+  consolidate: "Consolidate Tags",
+  versions: "Versions",
+  runs: "Runs",
 };
+
+const PAUSED_PLAN_STATUSES = new Set([
+  "paused",
+  "awaiting_calibration",
+  "paused_budget",
+  "paused_error",
+]);
+
+function planPauseReasonShort(plan: AnalystPlan): string {
+  if (plan.status === "awaiting_calibration") return "calibration";
+  if (plan.status === "paused_budget") return "budget";
+  if (plan.status === "paused_error") return "error";
+  const reason = (plan.pause_reason ?? "").toLowerCase();
+  if (reason.includes("audit")) return "audit";
+  if (reason.includes("calibration")) return "calibration";
+  if (reason.includes("budget")) return "budget";
+  const curStep = plan.steps[plan.current_step_index];
+  if (curStep?.kind === "visual_audit") return "audit";
+  return "paused";
+}
 
 function Breadcrumbs() {
   const dsMatch = useMatch("/datasets/:datasetId/*");
@@ -69,6 +103,10 @@ function Breadcrumbs() {
   const pageLabel = PAGE_LABELS[segment] ?? segment;
   const isBooruMatch = useMatch("/booru");
   const isDatasetsMatch = useMatch("/datasets");
+  const isFileBrowserMatch = useMatch("/file-browser");
+  const isSettingsMatch = useMatch("/settings");
+  const isLogsMatch = useMatch("/logs");
+  const isCompareMatch = useMatch("/compare");
 
   const { data: dataset } = useQuery({
     queryKey: ["dataset", datasetId],
@@ -85,6 +123,18 @@ function Breadcrumbs() {
         <span className="here">Booru Browser</span>
       </div>
     );
+  }
+  if (isFileBrowserMatch) {
+    return <div className="crumbs"><span className="here">File Browser</span></div>;
+  }
+  if (isSettingsMatch) {
+    return <div className="crumbs"><span className="here">Settings</span></div>;
+  }
+  if (isLogsMatch) {
+    return <div className="crumbs"><span className="here">Logs</span></div>;
+  }
+  if (isCompareMatch) {
+    return <div className="crumbs"><span className="here">Compare</span></div>;
   }
   if (isDatasetsMatch) {
     return <div className="crumbs"><span className="here">Datasets</span></div>;
@@ -112,10 +162,14 @@ function Breadcrumbs() {
 export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => void }) {
   useAllJobsSSE();
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const jobs = useJobStore((s) => s.activeJobs);
   const runningJob = [...jobs.values()].find((j) => j.status === "running");
   const pendingJobs = [...jobs.values()].filter((j) => j.status === "pending");
   const uploadProgress = useUploadStore((s) => s.progress);
+  const activeStreamCount = useChatStore((s) =>
+    Object.values(s.streams).filter((st) => st.phase !== "ended").length,
+  );
 
   // A paused automated run holds no job, so nothing else on screen shows it, and a
   // server restart pauses every running run. Slow poll, plus a refetch whenever a job
@@ -126,14 +180,66 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
     queryFn: () => runsApi.list(undefined, "paused"),
     refetchInterval: 30_000,
   });
+
+  // Active & paused Analyst plans across datasets (mirrors PAUSED_RUNS_KEY).
+  const { data: activePlans = [] } = useQuery({
+    queryKey: ACTIVE_PLANS_KEY,
+    queryFn: () => plansApi.listAll(ACTIVE_PLAN_STATUS_QUERY),
+    refetchInterval: (q) =>
+      (q.state.data ?? []).some((p) => p.status === "running" || p.status === "waking")
+        ? 5_000
+        : 30_000,
+  });
+
+  const pausedPlans = useMemo(
+    () => activePlans.filter((p) => PAUSED_PLAN_STATUSES.has(p.status)),
+    [activePlans],
+  );
+  const runningPlans = useMemo(
+    () => activePlans.filter((p) => p.status === "running" || p.status === "waking"),
+    [activePlans],
+  );
+
+  // Provider-agnostic local GPU contention / slot-wait status (hidden when idle or remote).
+  // Skip idle polling completely when no local providers and handoff is off; provider or
+  // threshold mutations invalidate PROVIDER_RUNTIME_KEY to wake it up immediately.
+  const hasLiveWork = !!runningJob || pendingJobs.length > 0 || runningPlans.length > 0 || activeStreamCount > 0;
+  const { data: runtimeStatus } = useQuery({
+    queryKey: PROVIDER_RUNTIME_KEY,
+    queryFn: providersApi.runtimeStatus,
+    refetchInterval: (q) => {
+      const d = q.state.data;
+      if (d && !d.has_local_providers && !d.handoff_enabled && !d.urgent_status) return false;
+      return hasLiveWork ? 3_000 : 15_000;
+    },
+    staleTime: 2_000,
+    retry: false,
+  });
+  const urgentGpu = runtimeStatus?.urgent_status ?? null;
+
   const jobStatusKey = useJobStore((s) => {
     let key = "";
     for (const j of s.activeJobs.values()) key += `${j.job_id}:${j.status};`;
     return key;
   });
   useEffect(() => {
-    if (jobStatusKey) qc.invalidateQueries({ queryKey: PAUSED_RUNS_KEY });
+    if (jobStatusKey) {
+      qc.invalidateQueries({ queryKey: PAUSED_RUNS_KEY });
+      qc.invalidateQueries({ queryKey: ACTIVE_PLANS_KEY });
+      qc.invalidateQueries({ queryKey: PROVIDER_RUNTIME_KEY });
+    }
   }, [jobStatusKey, qc]);
+
+  function openPlanInChat(plan: AnalystPlan) {
+    useChatStore.getState().setOpenChat(plan.dataset_id, plan.chat_id);
+    const paneStore = usePaneStore.getState();
+    if (paneStore.enabled) {
+      // Sync Pane 1 directly so switching chat threads works even when Pane 1 is already
+      // on `/datasets/${dataset_id}/chat` (where pathname does not change).
+      paneStore.syncFromRoute({ page: "chat", datasetId: plan.dataset_id, chatId: plan.chat_id });
+    }
+    navigate(`/datasets/${plan.dataset_id}/chat`);
+  }
 
   const [showConfirm, setShowConfirm] = useState(false);
   const [shuttingDown, setShuttingDown] = useState(false);
@@ -353,6 +459,7 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
           qc.invalidateQueries({ queryKey: ["image"] });
           qc.invalidateQueries({ queryKey: ["export-preview", progress.dataset_id] });
           qc.invalidateQueries({ queryKey: ["plan"] });
+          qc.invalidateQueries({ queryKey: ["plans"] });
           qc.invalidateQueries({ queryKey: ["chat"] });
           qc.invalidateQueries({ queryKey: ["chat-preview"] });
         }
@@ -361,8 +468,12 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
             qc.invalidateQueries({ queryKey: ["visual-audit", progress.dataset_id] });
           }
           qc.invalidateQueries({ queryKey: ["plan"] });
+          qc.invalidateQueries({ queryKey: ["plans"] });
           qc.invalidateQueries({ queryKey: ["chat"] });
           qc.invalidateQueries({ queryKey: ["chat-preview"] });
+        }
+        if (progress.job_type === "export" && progress.dataset_id) {
+          qc.invalidateQueries({ queryKey: datasetExportsKey(progress.dataset_id) });
         }
         if (progress.dataset_id && IMAGE_MODIFYING_JOB_TYPES.has(progress.job_type)) {
           // A live job's throttled refetch may still be waiting. The two keys
@@ -387,6 +498,7 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
           if (progress.job_type === "quality_score") {
             qc.invalidateQueries({ queryKey: ["duplicates", progress.dataset_id] });
             qc.invalidateQueries({ queryKey: ["plan"] });
+            qc.invalidateQueries({ queryKey: ["plans"] });
             qc.invalidateQueries({ queryKey: ["chat"] });
           }
         }
@@ -403,6 +515,7 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
         if (progress.job_type === "analyst_action") {
           qc.invalidateQueries({ queryKey: ["chat"] });
           qc.invalidateQueries({ queryKey: ["plan"] });
+          qc.invalidateQueries({ queryKey: ["plans"] });
           if (progress.dataset_id) {
             qc.invalidateQueries({ queryKey: ["versions", progress.dataset_id] });
             qc.invalidateQueries({ queryKey: ["branches", progress.dataset_id] });
@@ -767,6 +880,60 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
             </button>
           </div>
         )}
+        {urgentGpu && (
+          <span
+            className={`badge dot ${urgentGpu.kind === "gpu_busy" ? "warn" : "info"}`}
+            data-testid="topbar-gpu-status"
+            title={
+              urgentGpu.kind === "gpu_busy"
+                ? "Local LLM server is temporarily unloaded while GPU work runs"
+                : "Local LLM request is waiting for an available concurrency slot"
+            }
+          >
+            {urgentGpu.label}
+          </span>
+        )}
+        {runningPlans.length > 0 && (
+          <button
+            type="button"
+            className="badge dot info"
+            data-testid="topbar-running-plan"
+            onClick={() => openPlanInChat(runningPlans[0])}
+            style={{ cursor: "pointer" }}
+            title={`Running plan: ${runningPlans[0].title || "Analyst plan"}. Click to open in Analyst chat.`}
+          >
+            {(() => {
+              const p = runningPlans[0];
+              const total = p.steps.length;
+              const stepNum = total > 0 ? Math.min(total, (p.current_step_index ?? 0) + 1) : 0;
+              return total > 0 ? `Plan running · Step ${stepNum}/${total}` : "Plan running";
+            })()}
+          </button>
+        )}
+        {pausedPlans.length > 0 && (
+          pausedPlans.length === 1 ? (
+            <button
+              type="button"
+              className="badge dot warn"
+              data-testid="topbar-paused-plans"
+              onClick={() => openPlanInChat(pausedPlans[0])}
+              style={{ cursor: "pointer" }}
+              title={`Paused plan: ${pausedPlans[0].title || "Analyst plan"}. Click to review or resume in Analyst chat.`}
+            >
+              Plan paused · {planPauseReasonShort(pausedPlans[0])}
+            </button>
+          ) : (
+            <Link
+              to={`/datasets/${pausedPlans[0].dataset_id}/runs?tab=plans`}
+              className="badge dot warn"
+              data-testid="topbar-paused-plans"
+              style={{ textDecoration: "none" }}
+              title={`Paused plans: ${pausedPlans.map((p) => p.title || "Analyst plan").join(", ")}. Open Runs → Analyst Plans.`}
+            >
+              {pausedPlans.length} plans paused
+            </Link>
+          )
+        )}
         {pausedRuns.length > 0 && (
           <Link
             to={`/datasets/${pausedRuns[0].dataset_id}/runs`}
@@ -778,7 +945,7 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
             {pausedRuns.length === 1 ? "Run paused" : `${pausedRuns.length} runs paused`}
           </Link>
         )}
-        {!runningJob && !uploadProgress && pendingJobs.length === 0 && (
+        {!runningJob && !uploadProgress && pendingJobs.length === 0 && !urgentGpu && runningPlans.length === 0 && (
           <span style={{ fontSize: 12, color: "var(--fg-dim)" }}>
             {shuttingDown ? "Shutting down…" : restarting ? "Restarting…" : "Ready"}
           </span>

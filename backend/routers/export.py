@@ -6,7 +6,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import get_db
-from backend.models import BackgroundJob
+from backend.models import BackgroundJob, Dataset
+from backend.schemas.export import DatasetExportOut
 from backend.utils import (
     ALLOWED_FLAG_KEYS,
     InsufficientDiskSpaceError,
@@ -23,11 +24,13 @@ from backend.services.export_service import (
     export_aitoolkit,
     export_kohya,
     export_plain,
+    list_dataset_exports,
     preview_export,
 )
 from backend.workers.job_queue import job_queue, run_job_config, run_job_label
 
 router = APIRouter(prefix="/export", tags=["export"])
+dataset_exports_router = APIRouter(tags=["export"])
 
 
 class KohyaExportRequest(BaseModel):
@@ -456,3 +459,18 @@ async def preview(
         image_set=norm_image_set,
         image_set_part=image_set_part,
     )
+
+
+@dataset_exports_router.get(
+    "/datasets/{dataset_id}/exports",
+    response_model=list[DatasetExportOut],
+)
+async def get_dataset_exports(
+    dataset_id: str,
+    limit: int = Query(default=20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+):
+    """Recent durable `DatasetExport` provenance rows for `dataset_id`, newest first."""
+    if await db.get(Dataset, dataset_id) is None:
+        raise HTTPException(404, "Dataset not found")
+    return await list_dataset_exports(db, dataset_id, limit=limit)

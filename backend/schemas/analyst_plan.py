@@ -93,6 +93,9 @@ class AnalystPlanOut(BaseModel):
     tier1_setting_enabled: bool | None = None
     drift_warnings: list[str] = Field(default_factory=list)
     wakeup_pending: bool = False
+    chat_title: str | None = None
+    provider_name: str | None = None
+    dataset_name: str | None = None
     created_at: UtcDatetime
     started_at: UtcDatetime | None = None
     finished_at: UtcDatetime | None = None

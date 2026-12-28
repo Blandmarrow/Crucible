@@ -44,6 +44,7 @@ from backend.models import (
     ChatMessage,
     Dataset,
     Image,
+    LlmUsage,
     OpenAIProvider,
     VisualAuditRun,
 )
@@ -1535,27 +1536,83 @@ async def compute_plan_drift(
     return warnings
 
 
-async def serialize_plan(db: AsyncSession, plan: AnalystPlan) -> dict[str, Any]:
-    """Build an `AnalystPlanOut`-compatible dict with live tokens_used and drift warnings."""
+async def serialize_plans(db: AsyncSession, plans: list[AnalystPlan]) -> list[dict[str, Any]]:
+    """Batch-serialize multiple `AnalystPlan` rows without N+1 lookups."""
+    if not plans:
+        return []
     from backend.schemas.analyst_plan import AnalystPlanOut
 
     thresholds = await get_thresholds(db)
-    chat = await db.get(Chat, plan.chat_id)
-    prov = await db.get(OpenAIProvider, plan.provider_id) if plan.provider_id else None
-    billed = prov is not None and provider_is_billed(prov)
-    tokens_used = await chat_runner.billed_used_for_plan(db, plan.id, include_free=not billed)
-    drift = (
-        await compute_plan_drift(db, plan, chat)
-        if plan.status in ("paused", "paused_budget", "paused_error", "awaiting_calibration")
-        else []
-    )
-    out = AnalystPlanOut.model_validate(plan)
-    out.tokens_used = tokens_used
-    out.has_tier1_steps = any(s.tier == 1 for s in (plan.steps or []))
-    out.tier1_setting_enabled = bool(thresholds.analyst_plan_allow_tier1)
-    out.drift_warnings = drift
-    enrich_plan_out(plan, out)
-    return out.model_dump()
+    allow_tier1_setting = bool(thresholds.analyst_plan_allow_tier1)
+
+    chat_ids = {p.chat_id for p in plans if p.chat_id}
+    chats_by_id: dict[str, Chat] = {}
+    if chat_ids:
+        rows = (await db.execute(select(Chat).where(Chat.id.in_(chat_ids)))).scalars().all()
+        chats_by_id = {c.id: c for c in rows}
+
+    prov_ids = {p.provider_id for p in plans if p.provider_id}
+    provs_by_id: dict[str, OpenAIProvider] = {}
+    if prov_ids:
+        rows = (await db.execute(select(OpenAIProvider).where(OpenAIProvider.id.in_(prov_ids)))).scalars().all()
+        provs_by_id = {pr.id: pr for pr in rows}
+
+    ds_ids = {p.dataset_id for p in plans if p.dataset_id}
+    ds_by_id: dict[str, Dataset] = {}
+    if ds_ids:
+        rows = (await db.execute(select(Dataset).where(Dataset.id.in_(ds_ids)))).scalars().all()
+        ds_by_id = {d.id: d for d in rows}
+
+    plan_ids = [p.id for p in plans]
+    usage_rows = (
+        await db.execute(
+            select(
+                LlmUsage.plan_id,
+                LlmUsage.billed,
+                func.coalesce(func.sum(LlmUsage.tokens_in + LlmUsage.tokens_out), 0),
+            )
+            .where(LlmUsage.plan_id.in_(plan_ids))
+            .group_by(LlmUsage.plan_id, LlmUsage.billed)
+        )
+    ).all()
+    billed_totals: dict[str, int] = {}
+    all_totals: dict[str, int] = {}
+    for pid, is_billed, total in usage_rows:
+        if pid is None:
+            continue
+        t = int(total or 0)
+        all_totals[pid] = all_totals.get(pid, 0) + t
+        if is_billed:
+            billed_totals[pid] = billed_totals.get(pid, 0) + t
+
+    serialized: list[dict[str, Any]] = []
+    for plan in plans:
+        chat = chats_by_id.get(plan.chat_id)
+        prov = provs_by_id.get(plan.provider_id) if plan.provider_id else None
+        dataset = ds_by_id.get(plan.dataset_id)
+        billed = prov is not None and provider_is_billed(prov)
+        tokens_used = billed_totals.get(plan.id, 0) if billed else all_totals.get(plan.id, 0)
+        drift = (
+            await compute_plan_drift(db, plan, chat)
+            if plan.status in ("paused", "paused_budget", "paused_error", "awaiting_calibration")
+            else []
+        )
+        out = AnalystPlanOut.model_validate(plan)
+        out.tokens_used = tokens_used
+        out.has_tier1_steps = any(s.tier == 1 for s in (plan.steps or []))
+        out.tier1_setting_enabled = allow_tier1_setting
+        out.drift_warnings = drift
+        out.chat_title = chat.title if chat is not None else None
+        out.provider_name = prov.name if prov is not None else None
+        out.dataset_name = dataset.name if dataset is not None else None
+        enrich_plan_out(plan, out)
+        serialized.append(out.model_dump())
+    return serialized
+
+
+async def serialize_plan(db: AsyncSession, plan: AnalystPlan) -> dict[str, Any]:
+    """Build an `AnalystPlanOut`-compatible dict with live tokens_used and drift warnings."""
+    return (await serialize_plans(db, [plan]))[0]
 
 
 # ── Lifecycle transitions ──────────────────────────────────────────────────────

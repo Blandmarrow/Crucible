@@ -78,6 +78,9 @@ export interface AnalystPlan {
   tier1_setting_enabled: boolean | null;
   drift_warnings: string[];
   wakeup_pending?: boolean;
+  chat_title?: string | null;
+  provider_name?: string | null;
+  dataset_name?: string | null;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -146,10 +149,32 @@ export interface VisualAuditRun {
 
 export const plansKey = (chatId: string) => ["plan", chatId] as const;
 export const planKey = (chatId: string, planId: string) => ["plan", chatId, planId] as const;
+export const datasetPlansKey = (datasetId: string) => ["plans", "dataset", datasetId] as const;
+export const ACTIVE_PLANS_KEY = ["plans", "active"] as const;
+export const ACTIVE_PLAN_STATUS_QUERY = "running,waking,paused,awaiting_calibration,paused_budget,paused_error";
 export const visualAuditKey = (datasetId: string, auditRunId: string) =>
   ["visual-audit", datasetId, auditRunId] as const;
 
 export const plansApi = {
+  listAll: (status?: string, datasetId?: string, limit?: number) =>
+    client
+      .get<AnalystPlan[]>("/plans", {
+        params: {
+          ...(status ? { status } : {}),
+          ...(datasetId ? { dataset_id: datasetId } : {}),
+          ...(limit != null ? { limit } : {}),
+        },
+      })
+      .then((r) => r.data),
+  listForDataset: (datasetId: string, status?: string, limit?: number) =>
+    client
+      .get<AnalystPlan[]>(`/datasets/${datasetId}/plans`, {
+        params: {
+          ...(status ? { status } : {}),
+          ...(limit != null ? { limit } : {}),
+        },
+      })
+      .then((r) => r.data),
   list: (chatId: string) =>
     client.get<AnalystPlan[]>(`/chats/${chatId}/plans`).then((r) => r.data),
   get: (chatId: string, planId: string) =>

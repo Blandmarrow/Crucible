@@ -98,6 +98,39 @@ export interface ProviderUpdate {
   context_tokens?: number;
 }
 
+export interface LocalServerRuntime {
+  label: string;
+  base_url: string;
+  mode: "full" | "shrunk" | "unloading" | "unloaded";
+  reserve_mib: number | null;
+  unloading_reason: string;
+}
+
+export interface LocalSlotWait {
+  waiting_interactive: number;
+  waiting_background: number;
+  held: number;
+  draining: boolean;
+  in_grace: boolean;
+}
+
+export interface UrgentGpuStatus {
+  kind: "gpu_busy" | "slot_wait";
+  label: string;
+}
+
+export interface ProviderRuntimeStatus {
+  handoff_enabled: boolean;
+  has_local_providers: boolean;
+  exclusive_holds: string[];
+  gpu_claims: string[];
+  servers: LocalServerRuntime[];
+  local_slot_wait: LocalSlotWait;
+  urgent_status: UrgentGpuStatus | null;
+}
+
+export const PROVIDER_RUNTIME_KEY = ["providers", "runtime-status"] as const;
+
 export const providersApi = {
   list: () => client.get<ProviderOut[]>("/providers/").then((r) => r.data),
   create: (body: ProviderCreate) =>
@@ -125,4 +158,6 @@ export const providersApi = {
       .then((r) => r.data),
   fetchModels: (id: string) =>
     client.get<{ models: string[] }>(`/providers/${id}/models`).then((r) => r.data.models),
+  runtimeStatus: () =>
+    client.get<ProviderRuntimeStatus>("/providers/runtime-status").then((r) => r.data),
 };

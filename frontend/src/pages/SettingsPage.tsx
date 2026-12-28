@@ -4,7 +4,7 @@ import toast from "react-hot-toast";
 import { apiErrorDetail } from "../utils/apiError";
 import { settingsApi, type Thresholds, type SecretKey, type SecretsUpdate } from "../api/settings";
 import { comfyApi } from "../api/comfy";
-import { providersApi, type ProviderOut, type ProviderCreate } from "../api/providers";
+import { providersApi, PROVIDER_RUNTIME_KEY, type ProviderOut, type ProviderCreate } from "../api/providers";
 import { captioningApi } from "../api/captioning";
 import { captionModelOptions } from "../constants/captionModels";
 import {
@@ -192,6 +192,10 @@ export default function SettingsPage() {
   const setGalleryLicenseBadge = useUiPrefsStore((s) => s.setGalleryLicenseBadge);
   const galleryStyleMeter = useUiPrefsStore((s) => s.galleryStyleMeter);
   const setGalleryStyleMeter = useUiPrefsStore((s) => s.setGalleryStyleMeter);
+  const galleryCardAttributes = useUiPrefsStore((s) => s.galleryCardAttributes);
+  const setGalleryCardAttributes = useUiPrefsStore((s) => s.setGalleryCardAttributes);
+  const showBooruInSidebar = useUiPrefsStore((s) => s.showBooruInSidebar);
+  const setShowBooruInSidebar = useUiPrefsStore((s) => s.setShowBooruInSidebar);
 
   // Captioning defaults
   const [captionDefaultModel, setCaptionDefaultModel] = useState(
@@ -247,6 +251,7 @@ export default function SettingsPage() {
       qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
       qc.invalidateQueries({ queryKey: ["chat-preview"] });
       qc.invalidateQueries({ queryKey: ["quality", "reflag-preview"] });
+      qc.invalidateQueries({ queryKey: PROVIDER_RUNTIME_KEY });
       if (sent.llm_gpu_handoff === true && sent.clip_text_on_cpu === true) {
         toast.success("Local GPU Handoff saved (CPU CLIP text queries also enabled; editable in Settings → Analyst).");
       } else {
@@ -372,6 +377,14 @@ export default function SettingsPage() {
     queryFn: providersApi.list,
     staleTime: 30_000,
   });
+  const { data: providerRuntime, isError: providerRuntimeError } = useQuery({
+    queryKey: PROVIDER_RUNTIME_KEY,
+    queryFn: providersApi.runtimeStatus,
+    enabled: activeTab === "providers" && form.llm_gpu_handoff,
+    refetchInterval: activeTab === "providers" && form.llm_gpu_handoff ? 5_000 : false,
+    staleTime: 2_000,
+    retry: false,
+  });
   const modelOpts = captionModelOptions(captioningModels, providers);
 
   // Blank the <select> when the saved default is not among the offered models —
@@ -399,7 +412,7 @@ export default function SettingsPage() {
 
   const createProviderMutation = useMutation({
     mutationFn: (body: ProviderCreate) => providersApi.create(body),
-    onSuccess: () => { toast.success("Provider added"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); qc.invalidateQueries({ queryKey: ["caption-check-options"] }); setShowProviderForm(false); setEditingProviderId(null); },
+    onSuccess: () => { toast.success("Provider added"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); qc.invalidateQueries({ queryKey: ["caption-check-options"] }); qc.invalidateQueries({ queryKey: PROVIDER_RUNTIME_KEY }); setShowProviderForm(false); setEditingProviderId(null); },
     onError: (e: unknown) => toast.error(apiErrorDetail(e, "Failed to save provider")),
   });
   const updateProviderMutation = useMutation({
@@ -408,6 +421,7 @@ export default function SettingsPage() {
     onSuccess: () => {
       toast.success("Provider updated"); refetchProviders();
       qc.invalidateQueries({ queryKey: ["captioning-models"] }); qc.invalidateQueries({ queryKey: ["caption-check-options"] });
+      qc.invalidateQueries({ queryKey: PROVIDER_RUNTIME_KEY });
       // A new address or typed size changes the chat's context meter.
       qc.invalidateQueries({ queryKey: ["provider-context-window"] }); qc.invalidateQueries({ queryKey: ["chat-preview"] });
       // Send images changes which models a chat's check and look-for cards may offer.
@@ -418,7 +432,7 @@ export default function SettingsPage() {
   });
   const deleteProviderMutation = useMutation({
     mutationFn: (id: string) => providersApi.delete(id),
-    onSuccess: () => { toast.success("Provider deleted"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); qc.invalidateQueries({ queryKey: ["caption-check-options"] }); setDeletingProvider(null); },
+    onSuccess: () => { toast.success("Provider deleted"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); qc.invalidateQueries({ queryKey: ["caption-check-options"] }); qc.invalidateQueries({ queryKey: PROVIDER_RUNTIME_KEY }); setDeletingProvider(null); },
     onError: () => toast.error("Failed to delete provider"),
   });
 
@@ -802,6 +816,25 @@ export default function SettingsPage() {
             </div>
 
             <div>
+              <div style={{ fontWeight: 500, fontSize: 13, marginBottom: 6 }}>Attribute summary on cards</div>
+              <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
+                Shows a compact 1-line attribute summary on gallery cards when a dataset has structured attribute axes. Has no effect on datasets without axes.
+              </p>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5 }} data-testid="toggle-gallery-card-attributes">
+                <input
+                  type="checkbox"
+                  className="checkbox"
+                  checked={galleryCardAttributes}
+                  onChange={(e) => {
+                    setGalleryCardAttributes(e.target.checked);
+                    toast.success("Preference saved");
+                  }}
+                />
+                Show compact attribute summary on cards
+              </label>
+            </div>
+
+            <div>
               <div style={{ fontWeight: 500, fontSize: 13, marginBottom: 4 }}>Gallery defaults</div>
               <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 12px" }}>
                 Applied the first time you open a dataset's gallery, before anything has been remembered for it.
@@ -1061,6 +1094,28 @@ export default function SettingsPage() {
                   toast.success("Preference saved");
                 }}
               />
+            </div>
+
+            <div>
+              <div style={{ fontWeight: 500, fontSize: 13, marginBottom: 10 }}>Sidebar</div>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: 10, cursor: "pointer" }} data-testid="toggle-sidebar-booru">
+                <input
+                  type="checkbox"
+                  className="checkbox"
+                  style={{ marginTop: 2 }}
+                  checked={showBooruInSidebar}
+                  onChange={(e) => {
+                    setShowBooruInSidebar(e.target.checked);
+                    toast.success("Preference saved");
+                  }}
+                />
+                <div>
+                  <div style={{ fontSize: 13 }}>Show Booru Browser in sidebar</div>
+                  <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "2px 0 0" }}>
+                    Shows Booru in the sidebar's bottom Utility Dock (4 slots). Turn off to keep a 3-slot dock (Files, Logs, Settings).
+                  </p>
+                </div>
+              </label>
             </div>
 
             <div>
@@ -1574,6 +1629,40 @@ export default function SettingsPage() {
         <div className="panel" style={{ marginTop: 16 }}>
           <div className="panel-h">
             <h3>Local GPU Handoff</h3>
+            <div style={{ flex: 1 }} />
+            <span
+              data-testid="gpu-handoff-runtime-status"
+              className={`badge dot ${
+                !form.llm_gpu_handoff
+                  ? ""
+                  : providerRuntime?.urgent_status?.kind === "gpu_busy"
+                    ? "warn"
+                    : providerRuntime?.urgent_status?.kind === "slot_wait"
+                      ? "info"
+                      : providerRuntime?.servers.some((s) => s.mode !== "full")
+                        ? "info"
+                        : providerRuntime?.has_local_providers
+                          ? "good"
+                          : ""
+              }`}
+            >
+              {!form.llm_gpu_handoff
+                ? "Off"
+                : providerRuntimeError
+                  ? "Unavailable"
+                  : !providerRuntime
+                    ? "Checking…"
+                    : providerRuntime.urgent_status
+                      ? providerRuntime.urgent_status.label
+                      : !providerRuntime.has_local_providers && providerRuntime.servers.length === 0
+                        ? "No local providers"
+                        : providerRuntime.servers.some((s) => s.mode !== "full")
+                          ? providerRuntime.servers
+                              .filter((s) => s.mode !== "full")
+                              .map((s) => `${s.label}: ${s.mode.toUpperCase()}`)
+                              .join(" · ")
+                          : "Idle · Ready"}
+            </span>
           </div>
           <div className="panel-b" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div>

@@ -107,6 +107,28 @@ export interface ExportPreview {
   images_without_detections?: number;
 }
 
+export type SidecarStatus = "ok" | "stale" | "missing";
+
+export interface DatasetExportRecord {
+  id: string;
+  dataset_id: string;
+  version_id: string | null;
+  version_name: string | null;
+  version_dirty: boolean | null;
+  image_set_id: string | null;
+  image_set_label: string | null;
+  image_set_part: "keep" | "extra" | "runner_up" | null;
+  job_id: string | null;
+  export_kind: "kohya" | "aitoolkit" | "plain" | string;
+  output_dir: string;
+  image_count: number;
+  created_at: string;
+  sidecar_status: SidecarStatus;
+  provenance_warning: string | null;
+}
+
+export const datasetExportsKey = (datasetId: string) => ["dataset-exports", datasetId] as const;
+
 export const exportApi = {
   kohya: (params: {
     dataset_id: string;
@@ -168,5 +190,10 @@ export const exportApi = {
           ...(filters?.image_set && filters?.image_set_part && { image_set_part: filters.image_set_part }),
         },
       })
+      .then((r) => r.data),
+
+  listExports: (datasetId: string, limit = 20) =>
+    client
+      .get<DatasetExportRecord[]>(`/datasets/${datasetId}/exports`, { params: { limit } })
       .then((r) => r.data),
 };

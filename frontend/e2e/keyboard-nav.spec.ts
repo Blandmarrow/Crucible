@@ -73,17 +73,16 @@ test('Sidebar and DatasetsPage support arrow-key navigation', async ({ page, req
   await page.keyboard.press('ArrowLeft')
   await expect(cards.nth(0)).toBeFocused()
 
-  // Sidebar arrow keys step through nav links, ArrowRight enters page content,
-  // and Enter navigates.
+  // Sidebar arrow keys step through nav links (Datasets -> Recent Datasets -> Utility Dock),
+  // ArrowRight enters page content, and Enter navigates.
   const nav = page.getByRole('navigation', { name: 'Primary navigation' })
-  const datasetsLink = nav.getByRole('link', { name: 'Datasets' })
+  const datasetsLink = nav.getByTestId('sidebar-datasets-link')
   await datasetsLink.focus()
   await page.keyboard.press('ArrowRight')
   await expect(cards.nth(0)).toBeFocused()
 
-  await datasetsLink.focus()
-  await page.keyboard.press('ArrowDown')
-  await expect(nav.getByRole('link', { name: 'Booru Browser' })).toBeFocused()
+  const booruLink = nav.getByRole('link', { name: 'Booru Browser' })
+  await booruLink.focus()
   await page.keyboard.press('ArrowDown')
   await expect(nav.getByRole('link', { name: 'File Browser' })).toBeFocused()
   await page.keyboard.press('Enter')

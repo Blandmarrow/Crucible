@@ -14,6 +14,7 @@ usage every LLM call records.
 See docs/dev/analyst/chat.md.
 """
 from datetime import datetime
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from sqlalchemy import (
@@ -31,6 +32,9 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.database import Base
+
+if TYPE_CHECKING:
+    from backend.models.analyst_plan import AnalystPlan
 
 CHAT_ROLES = ("user", "assistant")
 MESSAGE_STATUSES = ("complete", "partial", "cancelled", "error")
@@ -131,6 +135,11 @@ class ChatMessage(Base):
     # The actions the reply proposed (phase 4), loaded with it for the same reason.
     actions: Mapped[list["ChatAction"]] = relationship(
         "ChatAction", order_by="ChatAction.seq", lazy="selectin",
+        cascade="all, delete-orphan", passive_deletes=True,
+    )
+    # The curation plans the reply drafted (M13 phase 4), loaded with it for the same reason.
+    plans: Mapped[list["AnalystPlan"]] = relationship(
+        "AnalystPlan", order_by="AnalystPlan.created_at", lazy="selectin",
         cascade="all, delete-orphan", passive_deletes=True,
     )
 

@@ -157,10 +157,16 @@ async def update_chat(chat_id: str, body: ChatUpdate, db: AsyncSession = Depends
 async def delete_chat(chat_id: str, db: AsyncSession = Depends(get_db)):
     chat = await _get_chat(db, chat_id)
     # A reply still streaming would otherwise write to rows the delete just removed, and
-    # so would a send that began while this route was stopping it.
+    # so would a send that began while this route was stopping it. Also collect any
+    # active analyst plans owned by this chat so their busy holds and running child jobs
+    # are cleaned up once the chat is removed.
+    from backend.services import analyst_plan_service
+
     async with chat_runner.deleting(chat_id=chat_id):
+        cleanup = await analyst_plan_service.collect_chat_plan_cleanup(db, chat_id)
         await db.delete(chat)
         await db.commit()
+        analyst_plan_service.finish_plan_cleanup(cleanup)
 
 
 @router.post("/chats/{chat_id}/preview-context", response_model=PreviewOut)

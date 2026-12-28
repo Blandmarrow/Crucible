@@ -301,3 +301,16 @@ guarded by GPU claims and exclusive-GPU `409`/`gpu_busy` chat blocks; and upgrad
 `backend/services/llm_limiter.py` to two-tier priority (`INTERACTIVE` ahead of `BACKGROUND`),
 local `server_root` keying, and a 2 s KV-cache grace window between tool rounds. Full record:
 [decisions/26-provider-aware-gpu-handoff-and-chat-priority.md](decisions/26-provider-aware-gpu-handoff-and-chat-priority.md).
+
+## 27. Plan-and-Run Auto Mode safety tiers and double opt-in
+
+**Decided** (2026-12-28, by the user): Plan-and-Run Auto Mode (M13 Phase 4) is tools-only
+behind one Plan Card approval, auto-runs Tier 0 read-only/derived steps (pausing after
+30-image calibration on `> 60`-image scopes), gates Tier 1 reversible inline edits behind a
+double opt-in (Settings → Analyst `analyst_plan_allow_tier1` OFF by default plus an unchecked
+Plan Card checkbox) backed by linked `ChatAction`/`ChatActionChange` Undo and a pre-plan
+snapshot, permanently keeps Tier 2 destructive/generative actions manual, bills plan work
+under `LlmUsage(source="plan_job", plan_id=...)`, and holds a plan-scoped `dataset_busy` lock
+while active. Amends [decision 21](#21-the-llm-chat-is-a-dataset-analyst-built-on-crucibles-own-findings).
+Full record:
+[decisions/27-analyst-plan-and-run.md](decisions/27-analyst-plan-and-run.md).

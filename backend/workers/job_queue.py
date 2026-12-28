@@ -316,7 +316,11 @@ class JobQueue:
                     "percent": 0.0,
                     "message": f"Starting {job.label or job.job_type}...",
                 })
-                await fn(job_id=job.id, **kwargs)
+                from backend.services.dataset_busy import plan_busy_scope
+
+                plan_id = (job.config or {}).get("analyst_plan_id")
+                with plan_busy_scope(plan_id if isinstance(plan_id, str) and plan_id else None):
+                    await fn(job_id=job.id, **kwargs)
             except asyncio.CancelledError:
                 # A cooperative cancel (`raise_if_cancelled`) leaves the task's
                 # cancel count at zero; `stop()`'s forced `task.cancel()` does not.
@@ -411,50 +415,71 @@ class JobQueue:
         await broadcaster.emit(job.id, event)
         await self._after_terminal(job)
 
+    async def _settle_leaf(self, job: BackgroundJob, *, status_override: str | None = None) -> None:
+        """Stage 1: settle leaf job-owned run tables before notifying parent orchestrators."""
+        if job.job_type not in ("analyst_action", "attribute_tag", "visual_audit"):
+            return
+        try:
+            if status_override is not None:
+                status, error = status_override, None
+            else:
+                async with AsyncSessionLocal() as db:
+                    row = await db.get(BackgroundJob, job.id)
+                    status, error = (row.status, row.error_msg) if row is not None else ("failed", None)
+            if job.job_type == "analyst_action":
+                from backend.services import analyst_actions
+
+                await analyst_actions.settle_after_job(job.id, status, error)
+            elif job.job_type == "attribute_tag":
+                from backend.services import attribute_tagger
+
+                await attribute_tagger.settle_after_job(job.id, status, error)
+            elif job.job_type == "visual_audit":
+                from backend.services import visual_audit_service
+
+                await visual_audit_service.settle_after_job(job.id, status, error)
+        except Exception:
+            logger.exception("Could not settle %s of job %s", job.job_type, job.id)
+
+    async def _advance_orchestrator(self, job: BackgroundJob) -> None:
+        """Stage 2: notify the parent orchestrator (`run_id` or `analyst_plan_id`), if any."""
+        cfg = job.config or {}
+        run_id = cfg.get("run_id")
+        if run_id:
+            try:
+                from backend.services import run_service
+
+                await run_service.advance_run(run_id, job.id)
+            except Exception:
+                logger.exception("Could not step run %s after job %s ended", run_id, job.id)
+        plan_id = cfg.get("analyst_plan_id")
+        if plan_id:
+            try:
+                from backend.services import analyst_plan_service
+
+                await analyst_plan_service.advance_plan(plan_id, job.id)
+            except Exception:
+                logger.exception("Could not advance plan %s after job %s ended", plan_id, job.id)
+
+    async def settle_pending_cancel(self, job: BackgroundJob) -> None:
+        """Run the same two-stage settlement when `DELETE /jobs/{id}` cancels a queued job
+        before the worker ever dequeues it, so run/plan rows do not wait behind earlier jobs."""
+        await self._settle_leaf(job, status_override="cancelled")
+        await self._advance_orchestrator(job)
+
     async def _after_terminal(self, job: BackgroundJob) -> None:
-        """Step the automated run that started this job, if one did (M6 §4).
+        """Settle leaf run tables and step any parent orchestrator (M6 §4, M13 Phase 4).
 
         Runs after the job's terminal status is committed and emitted, so nothing it
         does can change the job's outcome or delay its event: an exception is logged
         and swallowed (PM-013's rule for work after a commit). `CancelledError` is
         not caught, so a forced stop still propagates. Skipped while the queue is
-        stopping — the run is left `running`, and the next startup's
-        `reconcile_interrupted_runs` sets it `paused`. `job.config` is the one the
-        start function built, which is where `run_id` was written.
-
-        An analyst action whose job ended without recording an outcome (cancelled
-        while queued, or failed before writing one) is settled here too, so its row
-        does not read `running` until the next startup's sweep.
+        stopping — active runs and plans are reconciled at the next startup.
         """
-        if job.job_type == "analyst_action" and not self._stopping:
-            try:
-                from backend.services import analyst_actions
-
-                async with AsyncSessionLocal() as db:
-                    row = await db.get(BackgroundJob, job.id)
-                    status, error = (row.status, row.error_msg) if row is not None else ("failed", None)
-                await analyst_actions.settle_after_job(job.id, status, error)
-            except Exception:
-                logger.exception("Could not settle the analyst action of job %s", job.id)
-        if job.job_type == "attribute_tag" and not self._stopping:
-            try:
-                from backend.services import attribute_tagger
-
-                async with AsyncSessionLocal() as db:
-                    row = await db.get(BackgroundJob, job.id)
-                    status, error = (row.status, row.error_msg) if row is not None else ("failed", None)
-                await attribute_tagger.settle_after_job(job.id, status, error)
-            except Exception:
-                logger.exception("Could not settle the attribute tag run of job %s", job.id)
-        run_id = (job.config or {}).get("run_id")
-        if not run_id or self._stopping:
+        if self._stopping:
             return
-        try:
-            from backend.services import run_service
-
-            await run_service.advance_run(run_id, job.id)
-        except Exception:
-            logger.exception("Could not step run %s after job %s ended", run_id, job.id)
+        await self._settle_leaf(job)
+        await self._advance_orchestrator(job)
 
 
 job_queue = JobQueue()

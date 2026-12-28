@@ -80,6 +80,8 @@ async def lifespan(app: FastAPI):
     # (docs/dev/comfyui/automation.md).
     await _reconcile_interrupted_runs()
     await _reconcile_interrupted_tag_runs()
+    await _reconcile_interrupted_visual_audits()
+    await _reconcile_interrupted_plans()
     # An analyst reply the last process was streaming left a `partial` row.
     await _sweep_interrupted_chats()
     await _sweep_old_jobs()
@@ -199,6 +201,30 @@ async def _reconcile_interrupted_tag_runs() -> None:
             await reconcile_interrupted_tag_runs(session)
     except Exception:
         logging.getLogger(__name__).exception("Attribute tag run reconciliation failed")
+
+
+async def _reconcile_interrupted_visual_audits() -> None:
+    """Pause any visual audit run a shutdown left `running`. Never fatal to startup."""
+    from backend.database import AsyncSessionLocal
+    from backend.services.visual_audit_service import reconcile_interrupted_visual_audits
+
+    try:
+        async with AsyncSessionLocal() as session:
+            await reconcile_interrupted_visual_audits(session)
+    except Exception:
+        logging.getLogger(__name__).exception("Visual audit run reconciliation failed")
+
+
+async def _reconcile_interrupted_plans() -> None:
+    """Pause any analyst plan a shutdown left `running` or `waking`. Never fatal to startup."""
+    from backend.database import AsyncSessionLocal
+    from backend.services.analyst_plan_service import reconcile_interrupted_plans
+
+    try:
+        async with AsyncSessionLocal() as session:
+            await reconcile_interrupted_plans(session)
+    except Exception:
+        logging.getLogger(__name__).exception("Analyst plan reconciliation failed")
 
 
 async def _sweep_interrupted_chats() -> None:

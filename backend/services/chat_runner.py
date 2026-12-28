@@ -266,6 +266,21 @@ async def billed_used(db: AsyncSession, *, chat_id: str | None = None) -> int:
     return int(await db.scalar(select(total).where(*clauses)) or 0)
 
 
+async def billed_used_for_plan(
+    db: AsyncSession, plan_id: str, *, include_free: bool = False
+) -> int:
+    """Tokens recorded against one `AnalystPlan` (`LlmUsage.plan_id == plan_id`).
+
+    By default sums billed rows only; pass `include_free=True` when enforcing an
+    explicit per-plan token cap on a local/free provider.
+    """
+    total = func.coalesce(func.sum(LlmUsage.tokens_in + LlmUsage.tokens_out), 0)
+    clauses = [LlmUsage.plan_id == plan_id]
+    if not include_free:
+        clauses.append(LlmUsage.billed.is_(True))
+    return int(await db.scalar(select(total).where(*clauses)) or 0)
+
+
 async def record_llm_usage(
     *,
     provider_id: str | None,

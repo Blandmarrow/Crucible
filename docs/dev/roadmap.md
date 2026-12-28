@@ -16,12 +16,13 @@ rationale in [decisions.md](decisions.md).
 
 Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **Landed**.
 
-## Next session (updated 2026-12-27, M13 Phase 3b implemented)
+## Next session (updated 2026-12-28, M13 Phase 4 PR 1 implemented)
 
-1. **M13 Phase 4 — Plan-and-Run Auto Mode:** `propose_plan` tool + Plan Card,
-   `analyst_plans` tables (covered by `dataset_busy`), Tier 0 auto-run default + opt-in
-   Tier 1 reversible edits (with formal Decision + Undo/snapshot), unified `LlmUsage` caps,
-   and resumable `visual_audit` + immutable child-set backfill.
+1. **M13 Phase 4 PRs 2–3 — Plan-and-Run executor, tools & UI:** build the plan state
+   machine, deterministic step executors, Tier 1 Undo wrapper (wrapping `ChatAction` /
+   `ChatActionChange`), selective async wakeups, `propose_plan` + `get_guide("plan")`,
+   and the Plan Card / visual-audit review UI on top of PR 1's core tables, layered busy
+   guard, and `visual_audit_service.py` ([decision 27](decisions/27-analyst-plan-and-run.md)).
 2. **UI placement pass (after Phase 4 shapes settle):** confirm the proposed +1-sidebar-item
    layout before M14 lands.
 
@@ -33,7 +34,7 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-27.md](roadmap-archive/handof
 
 | Milestone | Goal | Design / Plan | Status |
 |---|---|---|---|
-| **M13 — Autonomous Analyst & Dataset Attributes** | Start-to-finish curation across 1,000–10,000+ images across all LLM providers: GPU handoff, first-class Attributes, batch multi-axis tagger, quota solver, Plan-and-Run Auto Mode | [analyst-next-plan/README.md](analyst-next-plan/README.md), [phase3-plan.md](analyst-next-plan/phase3-plan.md) | **In progress (Phases 1–3b done; Phase 4 next)** |
+| **M13 — Autonomous Analyst & Dataset Attributes** | Start-to-finish curation across 1,000–10,000+ images across all LLM providers: GPU handoff, first-class Attributes, batch multi-axis tagger, quota solver, Plan-and-Run Auto Mode | [analyst-next-plan/README.md](analyst-next-plan/README.md), [phase3-plan.md](analyst-next-plan/phase3-plan.md) | **In progress (Phases 1–3b + Phase 4 PR 1 done; Phase 4 PRs 2–3 next)** |
 | **M14 — LoRA Training Iteration Loop** | Track external LoRA runs (AI-Toolkit and other trainers — configs, linked Snapshots/Exports, checkpoint samples, notes) so the Analyst can guide `v1 → v2` dataset iteration | [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14) | Queued after M13 |
 
 ### M13 — Autonomous Analyst & Dataset Attributes
@@ -80,10 +81,17 @@ LLM providers (Strata, LM Studio, llama.cpp, Ollama, and billed remote APIs).
   zero host paths) in `backend/services/export_service.py` (`export_id` returned in
   `result_data`, non-fatal `provenance_warning` on save failure) so M13 exports survive
   30-day job pruning and auto-link when M14 ships.
-- [ ] **Phase 4 — Plan-and-Run Auto Mode:** `propose_plan` tool + Plan Card, dedicated
-  `analyst_plans` tables (covered by `dataset_busy`), Tier 0 auto-run default + opt-in
-  Tier 1 reversible edits (with Undo/snapshot + formal Decision), unified `LlmUsage` caps,
-  and resumable `visual_audit` + backfill.
+- [ ] **Phase 4 — Plan-and-Run Auto Mode** ([decision 27](decisions/27-analyst-plan-and-run.md)):
+  - [x] **PR 1 (`feat/m13-phase4-plan-core`, 2026-12-28):** `analyst_plans` /
+    `analyst_plan_steps` / `visual_audit_runs` / `visual_audit_results` migration
+    (`d4e9a1b7c3f2`) + `analyst_plan_allow_tier1` / `analyst_plan_budget_tokens` settings,
+    Decision 27 safety tiers, layered `dataset_busy` + plan-scoped holds + versioning write
+    guards (with `apiErrorDetail` 409 toasts), two-stage job-queue settlement & cancel
+    hooks, startup plan/audit reconcilers, and resumable `visual_audit_service.py` with
+    `LlmUsage` (`source="plan_job"`, `plan_id`) isolation.
+  - [ ] **PRs 2–3:** plan state machine & deterministic step executors, Tier 1 Undo wrapper
+    (`ChatAction`/`ChatActionChange` + pre-plan snapshot), selective wakeups, `propose_plan`
+    + `get_guide("plan")`, and Plan Card / visual-audit UI + E2E.
 - [ ] **UI placement pass (deferred):** confirm the proposed +1-sidebar-item layout
   (Gallery + Health tab + Runs tab + `Training` item) once data shapes settle.
 

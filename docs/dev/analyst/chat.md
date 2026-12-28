@@ -32,9 +32,10 @@ In `backend/models/chat.py`, migration `d4b8e2a6c1f9`:
   `tokens_cached`, here and on the reply's row, is the part of the input the server read
   from its prompt cache, NULL when it did not say ([request-cost.md](request-cost.md)).
   Migration `f3b8c2d9a4e1` also added `source` (default `"chat"`, written as `"batch_job"`
-  by the attribute tagger, caption check, and Look for), `job_id` (`SET NULL` on
-  `background_jobs.id`, populated by those batch jobs), and `plan_id` (schema groundwork
-  for Phase 4 plans).
+  by the attribute tagger, caption check, and Look for, and as `"plan_job"` by plan-owned
+  jobs such as `visual_audit_service.py`), `job_id` (`SET NULL` on `background_jobs.id`,
+  populated by those batch/plan jobs), and `plan_id` (linking to `analyst_plans.id` from
+  migration `d4e9a1b7c3f2`, with no FK so deleting a plan never refunds daily budget).
 
 Two budgets live on `ThresholdSettings`, `analyst_chat_budget_tokens` (default 200,000) and
 `analyst_daily_budget_tokens` (1,000,000), with a floor of 1,000 so a typo cannot block every

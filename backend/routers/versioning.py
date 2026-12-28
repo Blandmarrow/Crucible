@@ -15,7 +15,7 @@ from backend.schemas.versioning import (
     RestoreRequest, SnapshotCreate, VersionOut, VersionUpdate,
 )
 from backend.services import version_service
-from backend.services.dataset_busy import busy
+from backend.services.dataset_busy import busy, ensure_not_busy
 from backend.workers.job_queue import job_queue, run_job_config, run_job_label
 
 logger = logging.getLogger(__name__)
@@ -102,6 +102,7 @@ async def create_branch(
     dataset = await db.get(Dataset, dataset_id)
     if dataset is None:
         raise HTTPException(404, "Dataset not found")
+    ensure_not_busy(dataset_id)
     # Before the job row, so a foreign or bogus id is a 404 rather than a failed
     # job; the service checks again (GPT-024).
     if body.from_version_id is not None:
@@ -156,6 +157,7 @@ async def delete_branch(
     branch = await db.get(DatasetBranch, branch_id)
     if branch is None or branch.dataset_id != dataset_id:
         raise HTTPException(404, "Branch not found")
+    ensure_not_busy(dataset_id)
     await _require_versioning_enabled(db)
 
     count_result = await db.execute(
@@ -181,6 +183,7 @@ async def checkout_branch(
     dataset = await db.get(Dataset, dataset_id)
     if dataset is None:
         raise HTTPException(404, "Dataset not found")
+    ensure_not_busy(dataset_id)
 
     branch = await db.get(DatasetBranch, branch_id)
     if branch is None or branch.dataset_id != dataset_id:
@@ -253,6 +256,7 @@ async def start_snapshot_job(
     db: AsyncSession, dataset_id: str, *, name: str | None, description: str,
     branch_id: str | None = None, image_count: int | None = None,
     run_id: str | None = None, run_stage: str | None = None, label_prefix: str = "",
+    extra_config: dict | None = None,
 ) -> str:
     """Queue a snapshot job and return its id. Always a job, never inline, so an
     automated run (M6 §6) has a child to step on; the route takes this path for manual
@@ -266,12 +270,13 @@ async def start_snapshot_job(
         image_count = (await db.execute(
             select(func.count(Image.id)).where(Image.dataset_id == dataset_id)
         )).scalar() or 0
+    job_cfg = run_job_config(dict(extra_config or {}), run_id, run_stage)
     job = BackgroundJob(
         job_type="create_snapshot",
         label=run_job_label(label_prefix, f"Snapshot: {name or 'auto'}"),
         dataset_id=dataset_id,
         total_items=image_count,
-        config=run_job_config({}, run_id, run_stage),
+        config=job_cfg,
     )
     db.add(job)
     await db.commit()
@@ -304,6 +309,7 @@ async def create_snapshot(
     dataset = await db.get(Dataset, dataset_id)
     if dataset is None:
         raise HTTPException(404, "Dataset not found")
+    ensure_not_busy(dataset_id)
     # A foreign branch would take this dataset's version and move *its* head
     # (GPT-024). Checked before the job row, matching the checkout route; the
     # service refuses it too.
@@ -377,6 +383,7 @@ async def update_version(
     ver = await db.get(DatasetVersion, version_id)
     if ver is None or ver.dataset_id != dataset_id:
         raise HTTPException(404, "Version not found")
+    ensure_not_busy(dataset_id)
     await _require_versioning_enabled(db)
     if body.is_pinned is not None:
         ver.is_pinned = body.is_pinned
@@ -392,6 +399,7 @@ async def delete_version(
     ver = await db.get(DatasetVersion, version_id)
     if ver is None or ver.dataset_id != dataset_id:
         raise HTTPException(404, "Version not found")
+    ensure_not_busy(dataset_id)
     await _require_versioning_enabled(db)
 
     # Prevent deleting the only version on a branch; otherwise move the branch head to
@@ -435,6 +443,7 @@ async def restore_version(
     dataset = await db.get(Dataset, dataset_id)
     if dataset is None:
         raise HTTPException(404, "Dataset not found")
+    ensure_not_busy(dataset_id)
 
     ver = await db.get(DatasetVersion, version_id)
     if ver is None or ver.dataset_id != dataset_id:
@@ -476,6 +485,7 @@ async def prune_versions(dataset_id: str, db: AsyncSession = Depends(get_db)):
     dataset = await db.get(Dataset, dataset_id)
     if dataset is None:
         raise HTTPException(404, "Dataset not found")
+    ensure_not_busy(dataset_id)
 
     await _require_versioning_enabled(db)
 

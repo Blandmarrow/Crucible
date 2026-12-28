@@ -18,9 +18,9 @@ from backend.models import BackgroundJob, Dataset
 # Interrupted is stored as `failed` with `job_queue.INTERRUPTED_MSG`, so `failed` covers it.
 RETRYABLE_STATUSES = ("failed", "cancelled")
 
-# Keys a retry must not carry forward: the run tags (a run-owned job is refused anyway) and
+# Keys a retry must not carry forward: run/plan tags (those jobs are refused anyway) and
 # the previous retry's back-link, which the new job replaces with its own.
-_DROPPED_KEYS = ("run_id", "run_stage", "retry_of")
+_DROPPED_KEYS = ("run_id", "run_stage", "analyst_plan_id", "analyst_plan_step_id", "retry_of")
 
 
 def _carried(job: BackgroundJob) -> dict:
@@ -145,11 +145,38 @@ async def _retry_attribute_tag(db: AsyncSession, job: BackgroundJob) -> dict:
     )
 
 
+async def _retry_visual_audit(db: AsyncSession, job: BackgroundJob) -> dict:
+    from backend.models import VisualAuditRun
+    from backend.services.visual_audit_service import VisualAuditError, resume_run
+
+    config = job.config or {}
+    audit_run_id = config.get("audit_run_id")
+    if not isinstance(audit_run_id, str) or not audit_run_id:
+        raise RetryRefused(409, "This job's settings can no longer be replayed.")
+    run = await db.get(VisualAuditRun, audit_run_id)
+    if run is None:
+        raise RetryRefused(404, "This job's visual audit run no longer exists.")
+    if await db.get(Dataset, run.dataset_id) is None:
+        raise RetryRefused(404, "This job's dataset no longer exists.")
+    custom_label = config.get("custom_label")
+    try:
+        return await resume_run(
+            db,
+            run,
+            label=custom_label if isinstance(custom_label, str) and custom_label.strip() else None,
+            label_prefix="Retry: ",
+            extra_config=_carried(job),
+        )
+    except VisualAuditError as exc:
+        raise RetryRefused(exc.status_code, str(exc)) from exc
+
+
 _HANDLERS: dict[str, Callable[[AsyncSession, BackgroundJob], Awaitable[dict]]] = {
     "quality_score": _retry_quality_score,
     "caption_check": _retry_caption_check,
     "look_for": _retry_look_for,
     "attribute_tag": _retry_attribute_tag,
+    "visual_audit": _retry_visual_audit,
 }
 
 
@@ -160,9 +187,12 @@ def _refusal(job: BackgroundJob) -> RetryRefused | None:
         )
     if job.job_type not in _HANDLERS:
         return RetryRefused(409, f"Retry is not available for {job.job_type} jobs.")
-    if (job.config or {}).get("run_id"):
+    cfg = job.config or {}
+    if cfg.get("run_id"):
         # The run's own Resume is the way back, so a retry never steps a run twice.
         return RetryRefused(409, "This job belongs to an automated run; resume the run instead.")
+    if cfg.get("analyst_plan_id"):
+        return RetryRefused(409, "This job belongs to an analyst plan; resume the plan instead.")
     if job.dataset_id is None:
         # Every type in `_HANDLERS` is dataset-scoped, and the FK is `SET NULL`, so a
         # NULL here means the dataset was deleted: hide the button rather than offer a

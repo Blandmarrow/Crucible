@@ -51,6 +51,8 @@ DEFAULTS = dict(
     analyst_billed_max_calls_per_round=5,
     analyst_billed_max_images_per_reply=8,
     analyst_snapshot_before_action=True,
+    analyst_plan_allow_tier1=False,
+    analyst_plan_budget_tokens=500_000,
     clip_text_on_cpu=False,
     comfy_metadata_swept=0,
     # Secrets: "" means "no DB override, inherit the .env/OS-env value". These belong in

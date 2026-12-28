@@ -14,6 +14,7 @@ usage every LLM call records.
 See docs/dev/analyst/chat.md.
 """
 from datetime import datetime
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from sqlalchemy import (
@@ -31,6 +32,9 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.database import Base
+
+if TYPE_CHECKING:
+    from backend.models.analyst_plan import AnalystPlan
 
 CHAT_ROLES = ("user", "assistant")
 MESSAGE_STATUSES = ("complete", "partial", "cancelled", "error")
@@ -131,6 +135,11 @@ class ChatMessage(Base):
     # The actions the reply proposed (phase 4), loaded with it for the same reason.
     actions: Mapped[list["ChatAction"]] = relationship(
         "ChatAction", order_by="ChatAction.seq", lazy="selectin",
+        cascade="all, delete-orphan", passive_deletes=True,
+    )
+    # The curation plans the reply drafted (M13 phase 4), loaded with it for the same reason.
+    plans: Mapped[list["AnalystPlan"]] = relationship(
+        "AnalystPlan", order_by="AnalystPlan.created_at", lazy="selectin",
         cascade="all, delete-orphan", passive_deletes=True,
     )
 
@@ -332,16 +341,18 @@ class LlmUsage(Base):
     estimated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     # Whether the provider counted as billed at call time; only billed calls meet a budget.
     billed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
-    # Origin of the call (`chat`, `plan_job`, `batch_job` — M13 Phase 3 schema groundwork
-    # for PR 2's batch tagger, where `chat_runner.billed_used` will scope interactive chat
-    # budgets to `source == "chat"` while daily budgets sum all billed calls).
+    # Origin of the call (`chat`, `plan_job`, `batch_job`): `chat_runner.billed_used`
+    # scopes interactive chat budgets to `source == "chat"` while daily budgets sum all
+    # billed calls and `billed_used_for_plan` sums `plan_id`.
     source: Mapped[str] = mapped_column(
         String(24), nullable=False, default="chat", server_default="chat", index=True
     )
     job_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("background_jobs.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    # Placeholder for M13 Phase 4 `analyst_plans.id` (no FK yet until that table lands).
+    # Links to `analyst_plans.id` (migration `d4e9a1b7c3f2`); intentionally no FK so
+    # deleting a plan never refunds daily-budget usage. Written with `source="plan_job"`
+    # by `visual_audit_service.py` and Phase 4 plan jobs/wakeups.
     plan_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 

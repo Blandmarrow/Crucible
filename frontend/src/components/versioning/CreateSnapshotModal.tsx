@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
+import { apiErrorDetail } from "../../utils/apiError";
 import { versioningApi, type SnapshotCreateRequest } from "../../api/versioning";
 import { useJobSSE } from "../../hooks/useSSE";
 import { useModalBehavior } from "../../hooks/useModalBehavior";
@@ -54,8 +55,8 @@ export default function CreateSnapshotModal({ datasetId, activeBranchId, onClose
         toast.success("Snapshot created");
         onClose();
       }
-    } catch {
-      toast.error("Failed to create snapshot");
+    } catch (err) {
+      toast.error(apiErrorDetail(err, "Failed to create snapshot"));
       setLoading(false);
     }
   }

@@ -31,8 +31,10 @@ belongs to a specific dataset, so cross-dataset moves and copies must merge axes
 Migration `f3b8c2d9a4e1` also adds `images.pixel_tag` (`String(16)`, nullable),
 `version_image_states.pixel_tag` and `version_image_states.attributes` (both nullable, no
 server default), and `llm_usage.{source, job_id, plan_id}` (`source="batch_job"` and
-`job_id` are written by the attribute batch tagger, caption check, and Look for; `plan_id`
-remains schema groundwork for Phase 4 plans; `job_id` uses `ON DELETE SET NULL`).
+`job_id` are written by the attribute batch tagger, caption check, and Look for;
+`source="plan_job"` and `plan_id` — linking to `analyst_plans.id` from migration
+`d4e9a1b7c3f2` with no FK — are written by `visual_audit_service.py` and Phase 4 plan
+jobs/wakeups; `job_id` uses `ON DELETE SET NULL`).
 
 Limits enforced by `attribute_service.py`: at most `MAX_AXES_PER_DATASET` (50) axes per
 dataset, `MAX_VALUES_PER_AXIS` (64) allowed values per axis, normalized slug keys matching

@@ -107,33 +107,11 @@ async def cancel_job(job_id: str, db: AsyncSession = Depends(get_db)):
     if job.status == "pending":
         # Only a queued job is terminal the moment it is cancelled: the worker's
         # dequeue check reads this status to skip it, and nothing is running to
-        # report a different outcome.
+        # report a different outcome. Settle leaf runs and parent orchestrators now
+        # so they do not stay `running` behind earlier queued jobs.
         job.status = "cancelled"
         await db.commit()
-        if job.job_type == "analyst_action":
-            # Its action reads `running` from confirm on; the worker will skip the job
-            # and never run the code that would end it.
-            from backend.services import analyst_actions
-
-            await analyst_actions.settle_after_job(job_id, "cancelled")
-        elif job.job_type == "attribute_tag":
-            # Keep `AttributeTagRun.status` in sync when its queued job is cancelled
-            # before the worker ever dequeues it.
-            from backend.services import attribute_tagger
-
-            await attribute_tagger.settle_after_job(job_id, "cancelled")
-        run_id = (job.config or {}).get("run_id")
-        if run_id:
-            # An automated run's child, cancelled before it started: step the run now.
-            # The worker would only do it on reaching the job, so until the job ahead
-            # finished the run read `running` with nothing in flight (found 2026-11-07).
-            # Its later call finds the stage already ended and does nothing.
-            from backend.services import run_service
-
-            try:
-                await run_service.advance_run(run_id, job_id)
-            except Exception:
-                logger.exception("Could not step run %s after its queued job was cancelled", run_id)
+        await job_queue.settle_pending_cancel(job)
     # A running job stops cooperatively — loops poll the flag between items, so
     # the job keeps working until its next check (for comfy_prompts that is a
     # whole LLM call, up to 120 s). Writing "cancelled" here would put a terminal

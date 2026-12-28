@@ -71,6 +71,8 @@ class ThresholdsOut(BaseModel):
     analyst_billed_max_calls_per_round: int = BILLED_MAX_CALLS_PER_ROUND
     analyst_billed_max_images_per_reply: int = BILLED_MAX_IMAGES_PER_REPLY
     analyst_snapshot_before_action: bool = True
+    analyst_plan_allow_tier1: bool = False
+    analyst_plan_budget_tokens: int = 500_000
     clip_text_on_cpu: bool = False
 
     model_config = {"from_attributes": True}
@@ -119,6 +121,9 @@ class ThresholdsUpdate(BaseModel):
         default=None, ge=TOOL_LOOP_LIMIT_MIN, le=TOOL_LOOP_LIMIT_MAX)
     # Whether an analyst action takes a snapshot first (analyst_actions._snapshot_plan).
     analyst_snapshot_before_action: bool | None = Field(default=None)
+    # Plan-and-Run Auto Mode (M13 Phase 4, Decision 27).
+    analyst_plan_allow_tier1: bool | None = Field(default=None)
+    analyst_plan_budget_tokens: int | None = Field(default=None, ge=10_000, le=2**31 - 1)
     # Opt-in CPU CLIP text encoding (Decision 24, backend/ml/clip_text.py).
     clip_text_on_cpu: bool | None = Field(default=None)
 

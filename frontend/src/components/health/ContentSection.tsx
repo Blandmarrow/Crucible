@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
-import { ChevronDown, ChevronRight, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, ChevronRight, Search, SlidersHorizontal } from "lucide-react";
 import {
   STRICTNESS_LABELS,
   contentGroupKeys,
@@ -29,10 +29,13 @@ const chipLabel = (g: ContentGroup) => {
 const pct = (share: number) => `${(share * 100).toFixed(1)}%`;
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
+type GroupSortMode = "default" | "largest" | "smallest" | "name";
+
 /**
- * The Health page's Content section (M12 batch H, Decision 22): lightweight dataset-level
- * balance overview (share bars, 6-thumbnail strips, coverage, Show in gallery), sharing one
- * Auto/Custom editor modal with the Gallery's Content group filter.
+ * The Health page's Content Groups tab (M12 batch H, Decision 22; scaled in M13 Pass B):
+ * lightweight CLIP-estimated visual clusters (share bars, 6-thumbnail strips, coverage,
+ * Show in gallery), sharing one Auto/Custom editor modal with the Gallery's Content group
+ * filter.
  *
  * Shown for a person to judge with thumbnails and never raised as a finding (ruling 16);
  * analyst chat access is gated and framed as CLIP-estimated (Decisions 23–24). See
@@ -46,8 +49,8 @@ export default function ContentSection({ datasetId }: { datasetId: string }) {
   const { data, error, isLoading } = useQuery({ queryKey: key, queryFn: () => contentGroupsApi.summary(datasetId) });
 
   const regroup = useMutation({
-    mutationFn: () =>
-      data?.grouping?.mode === "custom"
+    mutationFn: (mode: ContentGroupingMode) =>
+      mode === "custom"
         ? contentGroupsApi.regroupCustom({ dataset_id: datasetId })
         : contentGroupsApi.regroup(datasetId),
     onSuccess: (summary) => {
@@ -70,36 +73,33 @@ export default function ContentSection({ datasetId }: { datasetId: string }) {
   };
 
   const grouped = !!data?.grouping;
+  const activeMode: ContentGroupingMode = data?.grouping?.mode ?? "auto";
+  const canRunAuto = (data?.with_vector ?? 0) >= (data?.min_vectors ?? 30);
+
+  const handleSelectMode = (target: ContentGroupingMode) => {
+    if (!data || regroup.isPending || target === activeMode) return;
+    if (target === "auto") {
+      if (!canRunAuto) return;
+      regroup.mutate("auto");
+    } else if (data.has_custom_config) {
+      regroup.mutate("custom");
+    } else {
+      setModalMode("custom");
+    }
+  };
+
   return (
-    <section aria-labelledby="content-h" data-testid="content-section" style={{ display: "flex", flexDirection: "column", gap: 10, paddingTop: 16, borderTop: "1px solid var(--line)" }}>
+    <section aria-labelledby="content-h" data-testid="content-section" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <div style={{ display: "flex", alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
         <div style={{ flex: "1 1 420px" }}>
-          <h2 id="content-h" style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Content</h2>
-          <p style={{ margin: "3px 0 0", fontSize: 12.5, color: "var(--fg-mute)" }}>
-            Groups images visually using stored CLIP embeddings (runs locally, read-only). Review thumbnails to judge each group.
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <h2 id="content-h" style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Content Groups</h2>
+            <span className="badge clip-est-dashed">Fast Unsupervised Estimate</span>
+          </div>
+          <p style={{ margin: "4px 0 0", fontSize: 12.5, color: "var(--fg-mute)" }}>
+            CLIP est. — fast visual clusters from stored CLIP embeddings (runs locally, read-only). Review thumbnails to judge each cluster; use Structured Attributes for exact enum tags and quotas.
           </p>
         </div>
-        {grouped && (
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            <button
-              type="button"
-              className="btn sm"
-              data-testid="health-edit-groups"
-              onClick={() => setModalMode(data.grouping?.mode ?? "auto")}
-            >
-              <SlidersHorizontal size={13} /> Edit groups…
-            </button>
-            <button
-              type="button"
-              className="btn sm"
-              disabled={regroup.isPending}
-              onClick={() => regroup.mutate()}
-              title="Run the current grouping again, replacing these groups"
-            >
-              {regroup.isPending ? "Grouping…" : "Regroup"}
-            </button>
-          </div>
-        )}
       </div>
 
       {error ? (
@@ -107,12 +107,22 @@ export default function ContentSection({ datasetId }: { datasetId: string }) {
       ) : isLoading || !data ? (
         <div style={{ color: "var(--fg-mute)", fontSize: 13 }}>Loading the content groups…</div>
       ) : grouped ? (
-        <Grouped data={data} onOpenGroup={openGroup} onOpenQuality={openQuality} />
+        <Grouped
+          data={data}
+          activeMode={activeMode}
+          canRunAuto={canRunAuto}
+          pending={regroup.isPending}
+          onSelectMode={handleSelectMode}
+          onEditGroups={() => setModalMode(activeMode)}
+          onRecompute={() => regroup.mutate(activeMode)}
+          onOpenGroup={openGroup}
+          onOpenQuality={openQuality}
+        />
       ) : (
         <NotGrouped
           data={data}
           pending={regroup.isPending}
-          onGroupAuto={() => regroup.mutate()}
+          onGroupAuto={() => regroup.mutate("auto")}
           onOpenCustom={() => setModalMode("custom")}
           onOpenQuality={openQuality}
         />
@@ -140,9 +150,9 @@ function NotGrouped({ data, pending, onGroupAuto, onOpenCustom, onOpenQuality }:
   const tooFewAuto = data.with_vector < data.min_vectors;
   return (
     <div
-      className="card"
+      className="card clip-est-dashed"
       data-testid={tooFewAuto ? "content-too-few" : "content-not-grouped"}
-      style={{ padding: 16, display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap", borderStyle: "dashed" }}
+      style={{ padding: 16, display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap" }}
     >
       <div style={{ flex: "1 1 420px", display: "flex", flexDirection: "column", gap: 4 }}>
         <strong style={{ fontSize: 14 }}>
@@ -181,13 +191,32 @@ function NotGrouped({ data, pending, onGroupAuto, onOpenCustom, onOpenQuality }:
   );
 }
 
-function Grouped({ data, onOpenGroup, onOpenQuality }: {
+function Grouped({
+  data,
+  activeMode,
+  canRunAuto,
+  pending,
+  onSelectMode,
+  onEditGroups,
+  onRecompute,
+  onOpenGroup,
+  onOpenQuality,
+}: {
   data: ContentSummary;
+  activeMode: ContentGroupingMode;
+  canRunAuto: boolean;
+  pending: boolean;
+  onSelectMode: (mode: ContentGroupingMode) => void;
+  onEditGroups: () => void;
+  onRecompute: () => void;
   onOpenGroup: (g: ContentGroup, typical?: ContentTypical) => void;
   onOpenQuality: () => void;
 }) {
   const [open, setOpen] = useState<string | null>(null);
   const [view, setView] = useState<ContentTypical>("most");
+  const [search, setSearch] = useState("");
+  const [sortMode, setSortMode] = useState<GroupSortMode>("default");
+
   const grouping = data.grouping!;
   const isCustom = grouping.mode === "custom";
   const isIndependent = isCustom && Boolean(grouping.independent);
@@ -209,6 +238,30 @@ function Grouped({ data, onOpenGroup, onOpenQuality }: {
       : `Custom${grouping.strictness ? ` · Other: ${STRICTNESS_LABELS[grouping.strictness]}` : ""}`
     : "Auto";
 
+  const visibleGroups = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const filtered = !q
+      ? data.groups
+      : data.groups.filter((g) => {
+          if (contentGroupName(g).toLowerCase().includes(q)) return true;
+          if (g.terms.some((t) => t.term.toLowerCase().includes(q))) return true;
+          if (g.phrases.some((p) => p.toLowerCase().includes(q))) return true;
+          if (g.exclude_phrases.some((p) => p.toLowerCase().includes(q))) return true;
+          return false;
+        });
+
+    if (sortMode === "default") return filtered;
+
+    const regular = filtered.filter((g) => g.kind !== "other");
+    const other = filtered.filter((g) => g.kind === "other");
+    const sorted = [...regular].sort((a, b) => {
+      if (sortMode === "largest") return b.live_size - a.live_size || a.index - b.index;
+      if (sortMode === "smallest") return a.live_size - b.live_size || a.index - b.index;
+      return contentGroupName(a).localeCompare(contentGroupName(b));
+    });
+    return [...sorted, ...other];
+  }, [data.groups, search, sortMode]);
+
   return (
     <>
       <div className="card" data-testid="content-coverage" style={{ padding: "8px 12px", display: "flex", gap: "6px 16px", flexWrap: "wrap", fontSize: 12, color: "var(--fg-mute)" }}>
@@ -224,7 +277,7 @@ function Grouped({ data, onOpenGroup, onOpenQuality }: {
           Grouped {formatTimeAgo(grouping.created_at)}
           {changedTotal > 0 && (
             <span style={{ color: "var(--warn)" }} data-testid="content-changed">
-              {" "}· {plural(changedTotal, "image", "images")} changed since ({changedParts}). Regroup to include them.
+              {" "}· {plural(changedTotal, "image", "images")} changed since ({changedParts}). Recompute to include them.
             </span>
           )}
         </span>
@@ -238,20 +291,105 @@ function Grouped({ data, onOpenGroup, onOpenQuality }: {
         </span>
       </div>
 
-      <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
-        {data.groups.map((g) => (
-          <GroupRow
-            key={g.id}
-            g={g}
-            independent={isIndependent}
-            open={open === g.id}
-            view={view}
-            onToggle={() => setOpen(open === g.id ? null : g.id)}
-            onView={setView}
-            onOpen={(typical) => onOpenGroup(g, typical)}
+      {/* Controls bar: search, sort, Auto|Custom mode switcher, Edit groups…, Recompute */}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+        <div className="search-wrap" style={{ flex: "1 1 200px", maxWidth: 320 }}>
+          <Search className="search-ico" aria-hidden />
+          <input
+            type="text"
+            className="input"
+            placeholder="Search groups, terms, or phrases…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            data-testid="content-groups-search"
           />
-        ))}
-      </ul>
+        </div>
+
+        <select
+          className="select"
+          aria-label="Sort content groups"
+          value={sortMode}
+          onChange={(e) => setSortMode(e.target.value as GroupSortMode)}
+          style={{ width: "auto" }}
+          data-testid="content-groups-sort"
+        >
+          <option value="default">Default order</option>
+          <option value="largest">Largest first</option>
+          <option value="smallest">Smallest first</option>
+          <option value="name">Name A–Z</option>
+        </select>
+
+        <div className="seg" role="group" aria-label="Content grouping mode">
+          <button
+            type="button"
+            aria-pressed={activeMode === "auto"}
+            disabled={pending || (!canRunAuto && activeMode !== "auto")}
+            onClick={() => onSelectMode("auto")}
+            style={{ padding: "4px 10px", fontSize: 12 }}
+            title={!canRunAuto && activeMode !== "auto" ? `Auto grouping needs at least ${data.min_vectors} CLIP vectors` : "Switch to automatic CLIP clusters"}
+            data-testid="content-mode-auto"
+          >
+            Auto
+          </button>
+          <button
+            type="button"
+            aria-pressed={activeMode === "custom"}
+            disabled={pending}
+            onClick={() => onSelectMode("custom")}
+            style={{ padding: "4px 10px", fontSize: 12 }}
+            title={data.has_custom_config ? "Switch to saved Custom groups" : "Set up Custom groups"}
+            data-testid="content-mode-custom"
+          >
+            Custom
+          </button>
+        </div>
+
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginLeft: "auto" }}>
+          <button
+            type="button"
+            className="btn sm"
+            data-testid="health-edit-groups"
+            onClick={onEditGroups}
+          >
+            <SlidersHorizontal size={13} /> Edit groups…
+          </button>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={pending}
+            onClick={onRecompute}
+            title="Run the current grouping again, replacing these groups"
+          >
+            {pending ? "Grouping…" : "Recompute"}
+          </button>
+        </div>
+      </div>
+
+      {visibleGroups.length === 0 ? (
+        <div className="card clip-est-dashed" style={{ padding: 16, fontSize: 12.5, color: "var(--fg-mute)", display: "flex", alignItems: "center", gap: 10 }}>
+          <span>No content groups match “{search.trim()}”.</span>
+          <button type="button" className="btn sm ghost" onClick={() => setSearch("")}>
+            Clear search
+          </button>
+        </div>
+      ) : (
+        <div className="health-panel-scroll" style={{ paddingRight: 2 }}>
+          <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
+            {visibleGroups.map((g) => (
+              <GroupRow
+                key={g.id}
+                g={g}
+                independent={isIndependent}
+                open={open === g.id}
+                view={view}
+                onToggle={() => setOpen(open === g.id ? null : g.id)}
+                onView={setView}
+                onOpen={(typical) => onOpenGroup(g, typical)}
+              />
+            ))}
+          </ul>
+        </div>
+      )}
     </>
   );
 }
@@ -288,7 +426,7 @@ function GroupRow({ g, independent, open, view, onToggle, onView, onOpen }: {
 
   return (
     <li
-      className="card"
+      className="card clip-est-dashed"
       data-testid="content-group"
       data-kind={g.kind}
       style={{
@@ -296,7 +434,6 @@ function GroupRow({ g, independent, open, view, onToggle, onView, onOpen }: {
         display: "flex",
         flexDirection: "column",
         gap: 10,
-        ...(isOther ? { borderStyle: "dashed" } : {}),
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>

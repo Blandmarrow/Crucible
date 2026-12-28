@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { useSearchParams } from "react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { apiErrorDetail } from "../utils/apiError";
@@ -305,7 +306,20 @@ export default function SettingsPage() {
       form.auto_rescan_on_open !== thresholds.auto_rescan_on_open ||
       form.auto_unload_after_scoring !== thresholds.auto_unload_after_scoring);
 
-  const [activeTab, setActiveTab] = useState<"gallery" | "captioning" | "labels" | "ui" | "quality" | "versioning" | "providers" | "analyst" | "comfyui" | "secrets">("gallery");
+  type SettingsTab = "gallery" | "captioning" | "labels" | "ui" | "quality" | "versioning" | "providers" | "analyst" | "comfyui" | "secrets";
+  const VALID_TABS: readonly SettingsTab[] = ["gallery", "captioning", "labels", "ui", "quality", "versioning", "providers", "analyst", "comfyui", "secrets"];
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tabParam = searchParams.get("tab") as SettingsTab | null;
+  const [localTab, setLocalTab] = useState<SettingsTab>("gallery");
+  const activeTab: SettingsTab = tabParam && VALID_TABS.includes(tabParam) ? tabParam : localTab;
+  function setActiveTab(next: SettingsTab) {
+    setLocalTab(next);
+    if (searchParams.get("tab")) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.set("tab", next);
+      setSearchParams(nextParams, { replace: true });
+    }
+  }
 
   // Gallery checkbox size lives in uiPrefsStore (not local state) so dragging the
   // slider re-renders gallery cards live, including a GalleryPage in another pane.
@@ -818,7 +832,7 @@ export default function SettingsPage() {
             <div>
               <div style={{ fontWeight: 500, fontSize: 13, marginBottom: 6 }}>Attribute summary on cards</div>
               <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
-                Planned for an upcoming update: will show a compact 1-line attribute summary on gallery cards when a dataset has structured attribute axes. Your preference is saved now, but has no effect on gallery cards yet.
+                Shows a compact 1-line attribute summary on gallery cards when a dataset has structured attribute axes. Has no effect on datasets without axes.
               </p>
               <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5 }} data-testid="toggle-gallery-card-attributes">
                 <input

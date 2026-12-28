@@ -458,6 +458,18 @@ export default function PlanCard({
     return Array.from(byId.values());
   }, [plan.steps]);
 
+  const gpuHandoffStepId = useMemo(() => {
+    let seenEnsureScores = false;
+    for (const s of plan.steps) {
+      if (s.kind === "ensure_scores") {
+        seenEnsureScores = true;
+      } else if (seenEnsureScores && (s.kind === "tag_attributes" || s.kind === "visual_audit")) {
+        return s.id;
+      }
+    }
+    return null;
+  }, [plan.steps]);
+
   const statusMeta = STATUS_META[plan.status] ?? { label: plan.status, cls: "" };
   const muted = plan.status === "rejected" || plan.status === "cancelled";
 
@@ -516,7 +528,7 @@ export default function PlanCard({
         placeholder={String(suggestedBump)}
         value={extendCapInput}
         onChange={(e) => setExtendCapInput(e.target.value)}
-        style={{ width: 150, height: 28, fontSize: 12 }}
+        style={{ flex: "1 1 140px", minWidth: 120, maxWidth: 210, height: 28, fontSize: 12 }}
         data-testid="plan-extend-budget-input"
       />
     </div>
@@ -545,7 +557,7 @@ export default function PlanCard({
       >
         {/* Header */}
         <div style={{ display: "flex", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
-          <Sparkles size={15} style={{ marginTop: 2, color: "var(--accent)", flexShrink: 0 }} />
+          <Sparkles size={15} style={{ marginTop: 2, color: "var(--accent-text)", flexShrink: 0 }} />
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <strong id={`${uid}-title`} style={{ fontSize: 13.5, overflowWrap: "anywhere" }}>
@@ -638,6 +650,7 @@ export default function PlanCard({
               onUndoAction={(aid) => undoAction.mutate(aid)}
               undoBusy={undoAction.isPending}
               onReviewAudit={(id) => setAuditRunId(id)}
+              showPhaseDivider={step.id === gpuHandoffStepId}
             />
           ))}
         </ol>
@@ -674,7 +687,7 @@ export default function PlanCard({
                 }
                 value={draftCapInput}
                 onChange={(e) => setDraftCapInput(e.target.value)}
-                style={{ width: 210, height: 28, fontSize: 12 }}
+                style={{ flex: "1 1 140px", minWidth: 120, maxWidth: 210, height: 28, fontSize: 12 }}
                 data-testid="plan-draft-budget-input"
               />
             </div>
@@ -738,7 +751,7 @@ export default function PlanCard({
                       type="button"
                       className="btn sm ghost"
                       style={{ padding: "0 4px", height: "auto", fontSize: 11.5, textDecoration: "underline" }}
-                      onClick={() => navigate("/settings")}
+                      onClick={() => navigate("/settings?tab=analyst")}
                     >
                       Settings → Analyst
                     </button>
@@ -756,7 +769,8 @@ export default function PlanCard({
             style={{
               padding: "8px 10px",
               borderRadius: 6,
-              background: "var(--surface-2)",
+              background: "var(--warn-bg)",
+              borderLeft: "3px solid var(--warn)",
               display: "flex",
               flexDirection: "column",
               gap: 6,
@@ -851,7 +865,8 @@ export default function PlanCard({
             style={{
               padding: "8px 10px",
               borderRadius: 6,
-              background: "var(--surface-2)",
+              background: "var(--warn-bg)",
+              borderLeft: "3px solid var(--warn)",
               display: "flex",
               flexDirection: "column",
               gap: 6,
@@ -950,7 +965,14 @@ export default function PlanCard({
             style={{
               padding: "8px 10px",
               borderRadius: 6,
-              background: "var(--surface-2)",
+              background:
+                plan.status === "paused_error" || plan.status === "failed"
+                  ? "var(--bad-bg)"
+                  : "var(--warn-bg)",
+              borderLeft:
+                plan.status === "paused_error" || plan.status === "failed"
+                  ? "3px solid var(--bad)"
+                  : "3px solid var(--warn)",
               display: "flex",
               flexDirection: "column",
               gap: 6,
@@ -988,7 +1010,7 @@ export default function PlanCard({
                   type="button"
                   className="btn sm ghost"
                   style={{ padding: "0 4px", height: "auto", fontSize: 12, textDecoration: "underline" }}
-                  onClick={() => navigate("/settings")}
+                  onClick={() => navigate("/settings?tab=analyst")}
                 >
                   Settings → Analyst
                 </button>{" "}
@@ -1154,14 +1176,14 @@ export default function PlanCard({
                     </button>
                   </div>
                   {isSaving && (
-                    <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 2 }}>
+                    <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginTop: 2 }}>
                       <input
                         type="text"
                         className="input"
                         placeholder="Label name"
                         value={labelName}
                         onChange={(e) => setLabelName(e.target.value)}
-                        style={{ width: 180, height: 26, fontSize: 12 }}
+                        style={{ flex: "1 1 140px", minWidth: 120, maxWidth: 210, height: 26, fontSize: 12 }}
                         data-testid="plan-save-label-input"
                       />
                       <button
@@ -1434,6 +1456,7 @@ function PlanStepRow({
   onUndoAction,
   undoBusy,
   onReviewAudit,
+  showPhaseDivider,
 }: {
   step: AnalystPlanStep;
   datasetId: string;
@@ -1443,6 +1466,7 @@ function PlanStepRow({
   onUndoAction: (actionId: number) => void;
   undoBusy: boolean;
   onReviewAudit: (auditRunId: string) => void;
+  showPhaseDivider: boolean;
 }) {
   const res = asRecord(step.result_json);
   const est = asRecord(res?.estimate);
@@ -1457,7 +1481,7 @@ function PlanStepRow({
     ) : step.status === "failed" ? (
       <XCircle size={14} style={{ color: "var(--bad)", flexShrink: 0 }} />
     ) : step.status === "running" || step.status === "awaiting_calibration" ? (
-      <Clock size={14} style={{ color: "var(--accent)", flexShrink: 0 }} />
+      <Clock size={14} style={{ color: "var(--accent-text)", flexShrink: 0 }} />
     ) : (
       <span
         style={{
@@ -1490,15 +1514,28 @@ function PlanStepRow({
       data-testid={`plan-step-${step.step_index}`}
       data-kind={step.kind}
       data-status={step.status}
-      style={{
-        padding: "6px 8px",
-        borderRadius: 6,
-        background: "var(--surface-2)",
-        display: "flex",
-        flexDirection: "column",
-        gap: 4,
-      }}
+      style={{ display: "flex", flexDirection: "column" }}
     >
+      {showPhaseDivider && (
+        <div className="plan-phase-divider" role="separator" data-testid="plan-phase-divider">
+          <span
+            className="plan-phase-divider-label"
+            style={{ whiteSpace: "normal", textAlign: "center" }}
+          >
+            Automatic GPU handoff · Release ML models before Vision LLM
+          </span>
+        </div>
+      )}
+      <div
+        style={{
+          padding: "6px 8px",
+          borderRadius: 6,
+          background: "var(--surface-2)",
+          display: "flex",
+          flexDirection: "column",
+          gap: 4,
+        }}
+      >
       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
         {icon}
         <span style={{ fontWeight: 500, overflowWrap: "anywhere" }}>{step.title}</span>
@@ -1514,7 +1551,7 @@ function PlanStepRow({
               : "Tier 0: read-only scan or derived artifact"
           }
         >
-          Tier {step.tier}
+          {step.tier === 0 ? "Tier 0 · Auto" : step.tier === 1 ? "Tier 1 · Reversible" : `Tier ${step.tier}`}
         </span>
         <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--fg-dim)" }}>
           {STEP_STATUS_LABELS[step.status] ?? step.status}
@@ -1611,6 +1648,7 @@ function PlanStepRow({
           )}
         </div>
       )}
+      </div>
     </li>
   );
 }

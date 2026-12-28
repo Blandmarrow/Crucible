@@ -1,13 +1,17 @@
-import { memo, useState } from "react";
-import { Cpu } from "lucide-react";
+import { memo, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
+import { CheckSquare, Columns2, Cpu, ExternalLink, Square } from "lucide-react";
 import toast from "react-hot-toast";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ImageListItem } from "../../types";
+import { attributeKeys, attributesApi } from "../../api/attributes";
 import { imagesApi } from "../../api/images";
 import { captionsApi } from "../../api/captions";
 import { useSelectionStore } from "../../store/selectionStore";
+import ContextMenu, { type ContextMenuAction } from "../common/ContextMenu";
 import LicenseBadge from "../common/LicenseBadge";
 import { useLabels } from "../../hooks/useLabels";
+import { useOpenBeside } from "../../hooks/useOpenBeside";
 import { useUiPrefsStore } from "../../store/uiPrefsStore";
 import GalleryCheckbox from "./GalleryCheckbox";
 import { usePaneDatasetId } from "../../hooks/usePaneDatasetId";
@@ -55,10 +59,13 @@ function ImageCardInner({
   const datasetId = usePaneDatasetId();
   const qc = useQueryClient();
   const { go } = usePaneNavigate();
+  const openBeside = useOpenBeside();
   const selected = useSelectionStore((s) => s.selectedIds.has(image.id));
   const toggle = useSelectionStore((s) => s.toggle);
   const cbSize = useUiPrefsStore((s) => s.galleryCheckboxSize);
+  const showCardAttrs = useUiPrefsStore((s) => s.galleryCardAttributes);
   const [captionDragOver, setCaptionDragOver] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
 
   // Drag a .txt file onto a card to apply it as that image's caption.
   // Only intervenes when the drag carries a text file — image drops still bubble
@@ -131,7 +138,84 @@ function ImageCardInner({
   const styleDist = useStyleDistribution(datasetId, showStyleMeter);
   const stylePct = showStyleMeter ? percentileOf(image.style_similarity_score, styleDist?.quantiles) : null;
 
+  // Compact 1-line attribute summary (hidden on 0-axis datasets or when toggled off in Settings).
+  // Shares `attributeKeys.axes(datasetId)` with `GalleryPage` so TanStack dedupes it to 0 extra requests.
+  const hasAttrSummary = showCardAttrs && !!image.attr_summary && Object.keys(image.attr_summary).length > 0;
+  const { data: axesData } = useQuery({
+    queryKey: attributeKeys.axes(datasetId),
+    queryFn: () => attributesApi.listAxes(datasetId!),
+    enabled: !!datasetId && hasAttrSummary,
+    staleTime: 30_000,
+  });
+
+  const attrTags = useMemo(() => {
+    if (!hasAttrSummary || !image.attr_summary) return null;
+    const summary = image.attr_summary;
+    const orderedAxes = axesData?.axes ?? [];
+    const seenAxes = new Set<string>();
+    const flatTags: { key: string; label: string }[] = [];
+    const titleParts: string[] = [];
+
+    for (const axis of orderedAxes) {
+      const vals = summary[axis.key];
+      if (!vals || vals.length === 0) continue;
+      seenAxes.add(axis.key);
+      const labels = vals.map((vk) => axis.allowed_values.find((v) => v.key === vk)?.label || vk);
+      titleParts.push(`${axis.display_name}: ${labels.join(", ")}`);
+      for (let i = 0; i < vals.length; i++) {
+        flatTags.push({ key: `${axis.key}:${vals[i]}`, label: labels[i] });
+      }
+    }
+    for (const [axisKey, vals] of Object.entries(summary)) {
+      if (seenAxes.has(axisKey) || !vals || vals.length === 0) continue;
+      titleParts.push(`${axisKey}: ${vals.join(", ")}`);
+      for (const vk of vals) {
+        flatTags.push({ key: `${axisKey}:${vk}`, label: vk });
+      }
+    }
+    if (flatTags.length === 0) return null;
+    return {
+      visible: flatTags.slice(0, 3),
+      overflow: Math.max(0, flatTags.length - 3),
+      title: titleParts.join(" · "),
+    };
+  }, [hasAttrSummary, image.attr_summary, axesData]);
+
+  const cardMenuActions: ContextMenuAction[] = menuPos
+    ? [
+        {
+          label: "Open",
+          icon: <ExternalLink size={13} />,
+          onClick: () =>
+            go(`/datasets/${datasetId}/image/${image.id}`, {
+              page: "image-detail",
+              datasetId,
+              imageId: image.id,
+            }),
+        },
+        {
+          label: "Open beside",
+          icon: <Columns2 size={13} />,
+          onClick: () =>
+            openBeside(
+              `/datasets/${datasetId}/image/${image.id}`,
+              { page: "image-detail", datasetId, imageId: image.id },
+              { split: true },
+            ),
+        },
+        {
+          label: selected ? "Deselect" : "Select",
+          icon: selected ? <Square size={13} /> : <CheckSquare size={13} />,
+          onClick: () => {
+            if (onSelect) onSelect(image.id, false, true);
+            else toggle(image.id, datasetId ?? "");
+          },
+        },
+      ]
+    : [];
+
   return (
+    <>
     <div
       ref={registerTileRef ? (el) => registerTileRef(image.id, el) : undefined}
       data-testid="gallery-tile"
@@ -158,8 +242,20 @@ function ImageCardInner({
       onDragOver={handleCaptionDragOver}
       onDragLeave={handleCaptionDragLeave}
       onDrop={handleCaptionDrop}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenuPos({ x: e.clientX, y: e.clientY });
+      }}
       onClick={(e) => {
         if (e.shiftKey && onSelect) { onSelect(image.id, true, false); }
+        else if (e.altKey) {
+          openBeside(
+            `/datasets/${datasetId}/image/${image.id}`,
+            { page: "image-detail", datasetId, imageId: image.id },
+            { split: true },
+          );
+        }
         else { go(`/datasets/${datasetId}/image/${image.id}`, { page: "image-detail", datasetId, imageId: image.id }); }
       }}
       onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}
@@ -246,6 +342,28 @@ function ImageCardInner({
                 <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6"><circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.2 1.6"/></svg>
               </span>
             )}
+          </div>
+        )}
+
+        {/* Stale-attributes indicator (bottom-left, clears the 4px style meter). */}
+        {image.attr_stale && (
+          <div
+            className="on-media"
+            data-testid="card-attr-stale-dot"
+            title="Stale attributes — pixels or rubric changed"
+            style={{ position: "absolute", bottom: 8, left: 8, zIndex: 3 }}
+          >
+            <span style={{
+              display: "inline-flex", alignItems: "center", gap: 4,
+              padding: "2px 6px", borderRadius: 4,
+              fontSize: 10, fontWeight: 600, lineHeight: 1.2,
+              background: "rgba(7,9,11,.75)", backdropFilter: "blur(4px)",
+              border: "1px solid rgba(210,154,58,.45)",
+              color: "var(--warn)",
+            }}>
+              <span aria-hidden="true" style={{ width: 5, height: 5, borderRadius: "50%", background: "var(--warn)", flexShrink: 0 }} />
+              Stale
+            </span>
           </div>
         )}
 
@@ -345,6 +463,16 @@ function ImageCardInner({
         {image.width && image.height && (
           <div style={{ fontSize: 10.5, color: "var(--fg-dim)", fontFamily: "Geist Mono, monospace" }}>{image.width}×{image.height}</div>
         )}
+        {attrTags && (
+          <div className="attr-tag-row" data-testid="card-attr-tags" title={attrTags.title}>
+            {attrTags.visible.map((t) => (
+              <span key={t.key} className="attr-tag">{t.label}</span>
+            ))}
+            {attrTags.overflow > 0 && (
+              <span className="attr-tag-more">+{attrTags.overflow}</span>
+            )}
+          </div>
+        )}
         {image.caption_text ? (
           <div style={{ fontSize: 11, color: "var(--fg-mute)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", paddingTop: 4, borderTop: "1px dashed var(--line)", marginTop: 4 }}>
             {image.caption_text}
@@ -354,6 +482,16 @@ function ImageCardInner({
         )}
       </div>
     </div>
+    {menuPos && createPortal(
+      <ContextMenu
+        x={menuPos.x}
+        y={menuPos.y}
+        actions={cardMenuActions}
+        onClose={() => setMenuPos(null)}
+      />,
+      document.body,
+    )}
+    </>
   );
 }
 

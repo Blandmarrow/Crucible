@@ -53,6 +53,7 @@ class AttributeAxisOut(BaseModel):
 class AttributeAxesListOut(BaseModel):
     dataset_id: str
     total_images: int
+    stale_image_count: int = 0
     axes: list[AttributeAxisOut]
 
 
@@ -72,8 +73,19 @@ class AttributeCrosstabOut(BaseModel):
 class AttributeSummaryOut(BaseModel):
     dataset_id: str
     total_images: int
+    stale_image_count: int = 0
     axes: list[AttributeAxisOut]
     crosstab: AttributeCrosstabOut | None = None
+
+
+class AttributeVerifyRequest(BaseModel):
+    image_ids: list[str] = Field(..., min_length=1)
+    axis_id: str | None = Field(default=None, max_length=64)
+
+
+class AttributeVerifyOut(BaseModel):
+    verified_images: int
+    verified_rows: int
 
 
 class AttributeAssignRequest(BaseModel):

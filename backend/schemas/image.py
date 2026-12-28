@@ -12,6 +12,7 @@ class ImageAttributeEntryOut(BaseModel):
     confidence: float | None = None
     model: str | None = None
     stale: bool = False
+    stale_reason: Literal["pixel_edited", "rubric_changed", "both"] | None = None
     updated_at: UtcDatetime
 
 
@@ -167,6 +168,7 @@ class ImageListItem(BaseModel):
     # Compact `{axis_key: [value_keys]}` map when the dataset has attribute axes
     # (M13 Phase 3); empty dict after one lightweight axis-existence check on datasets without axes.
     attr_summary: dict[str, list[str]] = {}
+    attr_stale: bool = False
 
     model_config = {"from_attributes": True}
 

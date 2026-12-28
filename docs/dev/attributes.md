@@ -50,23 +50,29 @@ and write an immutable `ChatImageSet`):
 
 | Route | Purpose |
 |---|---|
-| `GET /axes` | List axes ordered by `(sort_order, created_at, id)` with per-value counts, `tagged_count`, `untagged_count`, and `stale_count` |
+| `GET /axes` | List axes ordered by `(sort_order, created_at, id)` with per-value counts, `tagged_count`, `untagged_count`, `stale_count`, and dataset-level distinct `stale_image_count` (`stale_attribute_breakdown`) |
 | `POST /axes` | Create an axis (201; 409 on duplicate key, 400 on invalid key/values/limit) |
 | `PATCH /axes/{axis_id}` | Update `display_name`, `allowed_values`, `rubric`, or `sort_order`. Removing an in-use value returns 409 unless `prune_removed=true` (deletes those `ImageAttribute` rows and reports `pruned_assignments`) |
 | `DELETE /axes/{axis_id}` | Delete an axis and its `ImageAttribute` rows (204; explicit child delete alongside the FK cascade for connections with `foreign_keys` off) |
-| `GET /summary` | Dataset axes with stats, plus an optional 2-axis cross-tab matrix when both `axis_a` and `axis_b` are supplied (400 if only one is supplied; 404 if either axis is unknown) |
+| `GET /summary` | Dataset axes with stats, `stale_image_count`, plus an optional 2-axis cross-tab matrix when both `axis_a` and `axis_b` are supplied (400 if only one is supplied; 404 if either axis is unknown) |
 | `POST /assign` | Manually assign attributes across up to `SELECT_ALL_ID_CAP` (20,000) `image_ids` for one `axis_id` via `set_values`, `add`, `remove`, or `clear` (`source="manual"`, `pixel_tag` copied from each image's current `Image.pixel_tag`) |
+| `POST /verify` | Atomically mark existing attribute rows on up to `SELECT_ALL_ID_CAP` `image_ids` (all axes or one `axis_id`) verified (`source="manual"`, stamps current `pixel_tag`, clears `rubric_hash`/`confidence`/`model`/`tag_run_id`, guarded by `ensure_not_busy`) |
 
-Image list responses (`ImageListItem.attr_summary`) include compact `{axis_key: [value_keys]}`
-maps fetched in one chunked query (`image_attributes_summary_bulk`), short-circuiting after
-one lightweight `SELECT id ... LIMIT 1` existence check on datasets with zero axes.
-Single-image detail responses (`GET /images/{id}` and `GET /images/{id}/meta`) include
-`attributes` with per-value `source`, `confidence`, `model`, `stale`, and `updated_at`.
+Image list responses (`ImageListItem.attr_summary` + `attr_stale`) fetch compact
+`{axis_key: [value_keys]}` maps ordered by `(AttributeAxis.sort_order, key, value_key)` and
+per-image staleness in one chunked query (`image_attributes_summary_and_stale_bulk`),
+short-circuiting after one `SELECT id ... LIMIT 1` axis check on 0-axis datasets. Single-image
+responses (`GET /images/{id}` and `GET /images/{id}/meta`) include per-value `source`,
+`confidence`, `model`, `stale`, `stale_reason` (`"pixel_edited" | "rubric_changed" | "both" |
+null`), and `updated_at`.
 
 ## Staleness rules
 
-Staleness is a pure SQL comparison (`is_stale_attr_expr` / `is_row_stale`) with zero SQL
-inside `utils.record_in_place` (preserving PM-013):
+Staleness is a pure SQL comparison (`is_stale_attr_expr` / `is_row_stale` /
+`row_stale_reason`) with zero SQL inside `utils.record_in_place` (preserving PM-013);
+`stale_attribute_breakdown` counts distinct stale, pixel-edited, and rubric-changed images
+starting `FROM image_attributes` (zero extra `FROM images` scans), and `attribute_validator`
+invalidates cached Health reports:
 
 1. **Pixel staleness (manual and model rows):** `Image.pixel_tag` is an opaque 16-hex token
    rotated in memory by `utils.record_in_place` whenever an image's pixels are rewritten in
@@ -337,28 +343,25 @@ using pure Python + NumPy (zero `scipy`; measured on CPU at ~78 ms for 200 picks
   `analyst_context.build_context` and passed through `chat_runner`), and workflow guide
   `get_guide("attributes")` (`action=None`, `needs={"numbers", "identity"}`, `<= 1,500`
   chars) after fixing `analyst_guides.py`'s non-action `privacy` propagation seam.
-- **Frontend:** `HealthPage` adds a **Health** | **Attributes** tab persisted per dataset in
-  `sessionStorage` (`health-tab-${datasetId}`, keeping `ContentSection` on Health) with
-  `AttributesTab.tsx` (including delete-run confirmation), `AxisEditorModal` (per-row
-  `keyTouched` slug tracking and `prune_removed`-gated 409 panel), 2-axis cross-tab
-  click-through, `BatchTaggerModal` (showing `billed`/`remote`/`local` labels,
-  `provider.warning`, and gating Start on a current estimate), `CalibrationReviewModal`
-  (accepting optional `onPromote` and `promoteBlockedReason` props so Plan-and-Run's
-  `PlanCard` promotes through the owning plan and disables Promote with an inline notice
-  when the plan's token cap is reached), `ResumeTagRunModal` (confirmation with
-  `resume-estimate` preview and per-run cap
-  raise/clear for both Resume and Promote to full), and `QuotaSolverModal` (clearing stale
-  results on input changes and surfacing stale-tag and cap-blocked notices). `GalleryPage`
-  adds `AttributesFilterPopover` (hidden at 0 axes; `attrClauses`/`attrStale` persisted in
-  `gallery-state-*` and integrated into **Back to my filters**), one-click **Save as Label**
-  / **Export this Set** on active `image_set` chips, and `invalidateAttributeScope` on
-  subfolder move/copy; `ImageDetailPage` adds `AttributesPanel` beside `LabelsPanel` (hidden
-  at 0 axes); `SelectionToolbar` adds `AttributesBulkModal` (disabled when 0 axes or
-  cross-dataset selection) and surfaces `attribute_conflicts` warnings on cross-dataset
-  move/copy; `ExportPage` supports `attr_filter` (JSON array on POST, string on GET preview),
-  `attr_stale`, and one-shot `image_set` pre-selection (`usePaneExportSet`); `VisionCheck`
-  shows the two-point `vision_regime` and `recommended_batch_mode` badge.
-- **PR 3 tests:** `backend/tests/test_quota_solver.py`, `backend/tests/test_analyst_tools.py`
-  (256-combination privacy sentinel matrix with 17 sentinels including `axissent` and 67 tool
-  calls; see `docs/dev/analyst/tool-registry.md`), `backend/tests/test_analyst_guides.py`,
-  and `frontend/e2e/attributes.spec.ts`.
+- **Frontend:** `HealthPage` uses 3 underline `.tabs` (**Findings** | **Attributes** |
+  **Content Groups**, persisted per dataset in `sessionStorage` `health-tab-${datasetId}`,
+  migrating legacy `"health"` → `"findings"`). `AttributesTab.tsx` organizes into 3
+  collapsible bounded panels: **Structured Axes** (`Ask Analyst`, search,
+  `All | Single | Multi | Has stale`, `Cards | Compact table` toggle, clickable stale counts,
+  `AxisEditorModal` with `keyTouched` and `prune_removed` 409 panel), **2D Cross-Axis
+  Coverage Matrix** (sticky row/col headers, **Swap**, **Quota target shading**, **Shortfalls
+  only**, Gallery click-through), and **Batch Tag & Calibration History** (pinning active and
+  attention runs above **Show all**, `BatchTaggerModal` with pre-scoped stale re-tag support,
+  `CalibrationReviewModal`, `ResumeTagRunModal`, `QuotaSolverModal`). `GalleryPage` adds
+  `AttributesFilterPopover`, removable `attr-filter-chip-*`, amber `gallery-attr-stale-chip`,
+  `SetScopePill` (with `Keep / Runner-ups` switcher, **Save as Label**, **Export this Set**),
+  and `ImageCard` `.attr-tag` + `card-attr-stale-dot` (all 0-axis hidden); `ImageDetailPage`
+  renders `AttributesPanel` with coverage/provenance header, `stale_reason` callout + **Mark
+  verified** / per-axis **Verify**, and 1-click override; `SelectionToolbar` adds
+  `AttributesBulkModal` + `attribute_conflicts` warnings; `ExportPage` supports `attr_filter`,
+  `attr_stale`, and `usePaneExportSet`; `VisionCheck` shows `vision_regime` and
+  `recommended_batch_mode`.
+- **Tests:** `backend/tests/test_quota_solver.py`, `backend/tests/test_pass_b_endpoints.py`,
+  `backend/tests/test_analyst_tools.py` (256-combination privacy matrix; see
+  `docs/dev/analyst/tool-registry.md`), `backend/tests/test_analyst_guides.py`,
+  `frontend/e2e/attributes.spec.ts`, and `frontend/e2e/ui-placement-pass-b.spec.ts`.

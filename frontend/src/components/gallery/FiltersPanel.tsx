@@ -7,6 +7,8 @@ import type { FilterKey } from "../../constants/galleryOptions";
 export interface FilterSection {
   key: FilterKey;
   title: string;
+  /** Optional compact badge beside the section title (e.g. `CLIP est.` for Content group). */
+  badge?: string;
   pinned: boolean;
   /** The real control. Ignored while `pinned`: the control is on the row then, and a
    *  second copy here would hold a second draft of the same filter. */
@@ -90,8 +92,16 @@ export default function FiltersPanel({
           }}>
             {sections.map((s) => (
               <section key={s.key} aria-label={s.title} style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                   <strong style={{ fontSize: 12.5, fontWeight: 600 }}>{s.title}</strong>
+                  {s.badge && (
+                    <span
+                      className="badge clip-est-dashed"
+                      style={{ fontSize: 10, padding: "1px 6px", lineHeight: 1.3 }}
+                    >
+                      {s.badge}
+                    </span>
+                  )}
                   {/* A toggle keeps one name and reports its state through `aria-pressed`.
                       The name starts with the visible words, so voice control can say them,
                       and then names the filter, since every section has the same button. */}

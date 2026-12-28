@@ -84,18 +84,21 @@ without `content_group` it degrades cleanly to `created_at`.
   removable example thumbnails, paginated dataset example picker, and delete button including
   the last group), a **Linked / Independent** matching toggle, `Off` / `Loose` / `Balanced` /
   `Strict` cutoff/strictness, and **Clear active groups**.
-- **Health overview (`frontend/src/components/health/ContentSection.tsx`)**: stays a
-  lightweight balance overview (mode badge including `Custom (Independent)` when active,
-  unique coverage via `live_grouped`, share bars, 6-thumbnail strips, one-click **Regroup**
-  in the active mode, **Edit groups…**, and **Show in gallery**).
+- **Health overview (`frontend/src/components/health/ContentSection.tsx`)**: hosted on
+  Health's dedicated Tab 3 (**Content Groups**) with dashed `.clip-est-dashed` framing and a
+  **Fast Unsupervised Estimate** badge: search input, sort selector, inline **Auto | Custom**
+  mode switcher, **Recompute**, **Edit groups…**, `.health-panel-scroll` bounded scroll,
+  mode badge including `Custom (Independent)` when active, unique coverage via `live_grouped`,
+  share bars, 6-thumbnail strips, and **Show in gallery**.
   Custom rows show their match phrases, exclude phrases, and example thumbnails when opened;
   `Other / Unmatched` sits last with Clearest Other / Borderline ends; 0-match custom groups
   stay visible and non-expandable.
 - **Gallery filter (`FILTER_KEYS` key `content`, `FilterControls.tsx::ContentGroupControl`)**:
   pinned to the filter row by default (`DEFAULT_PINS = ["content"]`, hydrated once for
   existing blobs via `defaultPinsSeen` until unpinned) and always available in **Filters**
-  (`contentGroupId`, `contentTypical`, and `contentSort` persisted in `gallery-state-*`,
-  `CONTROL_KEYS` in `filterLink.ts`). While a group is selected, the main **Sort** dropdown
+  (section badged `CLIP est.`, selects and unpinned `FilterChip` styled with
+  `.clip-est-dashed` and `CLIP est.` prefix; `contentGroupId`, `contentTypical`, and
+  `contentSort` persisted in `gallery-state-*`, `CONTROL_KEYS` in `filterLink.ts`). While a group is selected, the main **Sort** dropdown
   dynamically adds **Most typical first** (`__content_most__`) and **Least typical first**
   (`__content_least__`; **Clearest first** / **Borderline first** for `Other`) without
   changing `SORT_OPTIONS` indexes. Picking a group defaults `contentSort` to `"most"`,

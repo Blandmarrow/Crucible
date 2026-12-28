@@ -26,7 +26,7 @@ const UNIT_LABEL: Record<Finding["unit"], [string, string]> = {
  *  for the chat, where the reply already explains it. With `onToggle` the card is the
  *  Health page's: grouped under its severity, so no badge, and folded, with the evidence
  *  and "Open in gallery" shown only when expanded. */
-export default function FindingCard({ finding: f, onShow, onOpenGallery, onFix, onDismiss, outdated, onReflag, compact = false, testId, expanded = false, onToggle }: {
+export default function FindingCard({ finding: f, onShow, onOpenGallery, onFix, onDismiss, outdated, onReflag, onRetagStale, compact = false, testId, expanded = false, onToggle }: {
   finding: Finding;
   onShow: () => void;
   onOpenGallery: () => void;
@@ -36,6 +36,8 @@ export default function FindingCard({ finding: f, onShow, onOpenGallery, onFix, 
   /** Present when stored flags for this finding were made with an earlier threshold. */
   outdated?: OutdatedFlag;
   onReflag?: () => void;
+  /** Present when the page can launch a scoped batch re-tag for stale attributes. */
+  onRetagStale?: () => void;
   compact?: boolean;
   testId?: string;
   expanded?: boolean;
@@ -48,12 +50,14 @@ export default function FindingCard({ finding: f, onShow, onOpenGallery, onFix, 
       <FoldingCard
         f={f} bodyId={bodyId} expanded={expanded} onToggle={onToggle}
         onShow={onShow} onOpenGallery={onOpenGallery} onFix={onFix} onDismiss={onDismiss}
-        outdated={outdated} onReflag={onReflag} testId={testId}
+        outdated={outdated} onReflag={onReflag} onRetagStale={onRetagStale} testId={testId}
       />
     );
   }
   const [one, many] = UNIT_LABEL[f.unit];
   const delta = f.was === null ? null : f.count - f.was;
+  const isStaleAttr = f.id === "stale_attributes";
+  const galleryLabel = isStaleAttr ? "Review in Gallery" : "Open in gallery";
   return (
     <li
       className="card"
@@ -77,10 +81,15 @@ export default function FindingCard({ finding: f, onShow, onOpenGallery, onFix, 
           <span style={{ fontSize: 11.5, color: "var(--fg-dim)" }}>dismissed</span>
         )}
         <span style={{ marginLeft: "auto", display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {isStaleAttr && onRetagStale && (
+            <button className="btn sm primary" onClick={onRetagStale} data-testid="finding-retag-stale">
+              Re-tag stale…
+            </button>
+          )}
           {f.filter_spec && (
             <>
               <button className="btn sm" onClick={onShow} aria-label={`Show images: ${f.title}`}>Show images</button>
-              <button className="btn sm ghost" onClick={onOpenGallery} aria-label={`Open in gallery: ${f.title}`}>Open in gallery</button>
+              <button className="btn sm ghost" onClick={onOpenGallery} aria-label={`${galleryLabel}: ${f.title}`}>{galleryLabel}</button>
             </>
           )}
           {f.fix && <button className="btn sm" onClick={onFix}>{f.fix.label}</button>}
@@ -101,7 +110,7 @@ export default function FindingCard({ finding: f, onShow, onOpenGallery, onFix, 
 
 /** The Health page's card. The fix leads, since it is what the finding asks for; the
  *  caret button carries the title, so a screen reader hears what it opens. */
-function FoldingCard({ f, bodyId, expanded, onToggle, onShow, onOpenGallery, onFix, onDismiss, outdated, onReflag, testId }: {
+function FoldingCard({ f, bodyId, expanded, onToggle, onShow, onOpenGallery, onFix, onDismiss, outdated, onReflag, onRetagStale, testId }: {
   f: Finding;
   bodyId: string;
   expanded: boolean;
@@ -112,11 +121,14 @@ function FoldingCard({ f, bodyId, expanded, onToggle, onShow, onOpenGallery, onF
   onDismiss?: () => void;
   outdated?: OutdatedFlag;
   onReflag?: () => void;
+  onRetagStale?: () => void;
   testId?: string;
 }) {
   const [one, many] = UNIT_LABEL[f.unit];
   const delta = f.was === null ? null : f.count - f.was;
   const Caret = expanded ? ChevronDown : ChevronRight;
+  const isStaleAttr = f.id === "stale_attributes";
+  const galleryLabel = isStaleAttr ? "Review in Gallery" : "Open in gallery";
   return (
     <li
       className="card"
@@ -155,6 +167,11 @@ function FoldingCard({ f, bodyId, expanded, onToggle, onShow, onOpenGallery, onF
               Re-flag…
             </button>
           )}
+          {isStaleAttr && onRetagStale && (
+            <button className="btn sm primary" onClick={onRetagStale} data-testid="finding-retag-stale">
+              Re-tag stale…
+            </button>
+          )}
           {f.fix && <button className={outdated && onReflag ? "btn sm" : "btn sm primary"} onClick={onFix}>{f.fix.label}</button>}
           {f.filter_spec && (
             <button className="btn sm" onClick={onShow} aria-label={`Show images: ${f.title}`}>Show images</button>
@@ -179,7 +196,7 @@ function FoldingCard({ f, bodyId, expanded, onToggle, onShow, onOpenGallery, onF
           <Numbers numbers={f.numbers} />
           {f.filter_spec && (
             <span>
-              <button className="btn sm ghost" onClick={onOpenGallery} aria-label={`Open in gallery: ${f.title}`}>Open in gallery</button>
+              <button className="btn sm ghost" onClick={onOpenGallery} aria-label={`${galleryLabel}: ${f.title}`}>{galleryLabel}</button>
             </span>
           )}
           {!f.filter_spec && !(f.resurfaced && f.dismissal) && numberEntries(f.numbers).length === 0 && !hintOf(f.numbers) && (
@@ -208,6 +225,8 @@ const HUMAN_KEYS: Record<string, string> = {
   flagged_at_threshold: "flagged at threshold",
   outdated_images: "outdated images",
   would_be_count: "after re-flag",
+  pixel_edited: "pixel-edited",
+  rubric_changed: "rubric-changed",
 };
 
 function formatValue(v: unknown): string {

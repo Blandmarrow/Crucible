@@ -21,7 +21,12 @@ Tailwind CSS v3 with two themes, dark (the default) and light (§ Two themes bel
 | `.stat-card` | Metric card with large value, label, and optional delta |
 | `.hist` / `.hist-axis` | CSS grid bar chart; set `--cols` and `gridTemplateRows: "1fr"` inline; bars use percentage `height` |
 | `.flag-card` | 3-col grid (icon, label/desc, count) for quality flags |
-| `.badge`, `.badge.dot`, `.badge.good/warn/bad/info/solid` | Semantic badge variants |
+| `.badge`, `.badge.dot`, `.badge.good/warn/bad/info/solid/accent-fill` | Semantic badge variants (`.badge.solid` stays neutral elevated grey; `.badge.accent-fill` uses `--accent` / `--on-accent` for emerald fills) |
+| `.attr-tag-row`, `.attr-tag`, `.attr-tag-more` | Compact 1-line attribute tags on `ImageCard` (never repurpose pressable `.chip` pills for card tags) |
+| `.gallery-set-pill`, `.gallery-set-popover` | Inline emerald Toolbar Set Pill + anchored Set Scope Popover (`SetScopePill.tsx`) with zero vertical grid shift |
+| `.clip-est-dashed` | Dashed border styling distinguishing probabilistic CLIP-estimated filters and Health Content Groups from structured attributes |
+| `.health-panel-scroll`, `.matrix-wrap`, `.matrix-table`, `.matrix-cell-good/warn/bad` | Bounded scroll panels and sticky-header 2D cross-axis coverage matrix on Health's Attributes and Content Groups tabs |
+| `.chat-status-strip`, `.chat-threads-toggle`, `.plan-phase-divider` | Conditional Analyst status strip, `@container (max-width: 560px)` narrow split-pane thread drawer, and non-numbered GPU handoff divider on `PlanCard` |
 | `.icon-btn` | 30×30 ghost icon button |
 | `.sel-bar` | Sticky bottom pill bar for selection actions |
 | `.crumbs` | Breadcrumb navigation |

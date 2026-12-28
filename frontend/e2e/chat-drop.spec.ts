@@ -46,6 +46,11 @@ async function openGalleryWithChat(page: Page, datasetId: string, chatTitle: str
   const panes = page.getByTestId('pane-leaf')
   await expect(panes).toHaveCount(2)
   const chat = panes.nth(1)
+  await expect(chat.getByLabel('Chat title')).toBeVisible()
+  const toggle = chat.getByTestId('chat-threads-toggle')
+  if (await toggle.isVisible()) {
+    await toggle.click()
+  }
   await chat.getByRole('button', { name: new RegExp(`^${chatTitle}`) }).click()
   await expect(chat.getByLabel('Chat title')).toHaveValue(chatTitle)
   return { gallery: panes.nth(0), chat }
@@ -123,6 +128,11 @@ test("a card dropped on another dataset's chat is refused", async ({ page, reque
     const chat = panes.nth(1)
     // The chat pane keeps its own dataset: point it at the other one.
     await chat.getByRole('combobox').nth(1).selectOption(other.id)
+    await expect(chat.getByLabel('Chat title')).toBeVisible()
+    const toggle = chat.getByTestId('chat-threads-toggle')
+    if (await toggle.isVisible()) {
+      await toggle.click()
+    }
     await chat.getByRole('button', { name: /^Other chat/ }).click()
     await expect(chat.getByLabel('Chat title')).toHaveValue('Other chat')
     await expect(gallery.getByTestId('gallery-tile')).toHaveCount(1)

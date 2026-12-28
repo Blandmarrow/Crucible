@@ -12,7 +12,8 @@ import { formatTimeAgo } from "../utils/duration";
 import FilteredImagesModal from "../components/common/FilteredImagesModal";
 import ContentSection from "../components/health/ContentSection";
 import AttributesTab from "../components/health/AttributesTab";
-import { attributeKeys } from "../api/attributes";
+import BatchTaggerModal from "../components/health/BatchTaggerModal";
+import { attributeKeys, attributesApi } from "../api/attributes";
 import { contentGroupKeys } from "../api/contentGroups";
 import DismissDialog from "../components/health/DismissDialog";
 import FindingCard from "../components/health/FindingCard";
@@ -35,11 +36,17 @@ export default function HealthPage() {
   return <HealthBody key={datasetId} datasetId={datasetId} />;
 }
 
-function readSavedHealthTab(datasetId: string): "health" | "attributes" {
+type HealthTab = "findings" | "attributes" | "content";
+
+function readSavedHealthTab(datasetId: string): HealthTab {
   try {
-    return sessionStorage.getItem(`health-tab-${datasetId}`) === "attributes" ? "attributes" : "health";
+    const saved = sessionStorage.getItem(`health-tab-${datasetId}`);
+    if (saved === "attributes") return "attributes";
+    if (saved === "content") return "content";
+    if (saved === "findings" || saved === "health") return "findings";
+    return "findings";
   } catch {
-    return "health";
+    return "findings";
   }
 }
 
@@ -50,8 +57,9 @@ function HealthBody({ datasetId }: { datasetId: string }) {
   const [showing, setShowing] = useState<Finding | null>(null);
   const [dismissing, setDismissing] = useState<Finding | null>(null);
   const [reflagChecks, setReflagChecks] = useState<ReflagCheckKey[] | null>(null);
-  const [activeTab, setActiveTabState] = useState<"health" | "attributes">(() => readSavedHealthTab(datasetId));
-  const setActiveTab = (tab: "health" | "attributes") => {
+  const [retaggingStale, setRetaggingStale] = useState(false);
+  const [activeTab, setActiveTabState] = useState<HealthTab>(() => readSavedHealthTab(datasetId));
+  const setActiveTab = (tab: HealthTab) => {
     setActiveTabState(tab);
     try {
       sessionStorage.setItem(`health-tab-${datasetId}`, tab);
@@ -65,6 +73,13 @@ function HealthBody({ datasetId }: { datasetId: string }) {
 
   const { data: dataset } = useQuery({ queryKey: ["dataset", datasetId], queryFn: () => datasetsApi.get(datasetId) });
   const { data: report, isLoading, isFetching, error } = useHealthReport(datasetId);
+  const { data: axesData } = useQuery({
+    queryKey: attributeKeys.axes(datasetId),
+    queryFn: () => attributesApi.listAxes(datasetId),
+  });
+  const axes = axesData?.axes ?? [];
+  const staleAxisIds = axes.filter((a) => a.stale_count > 0).map((a) => a.id);
+  const retagAxisIds = staleAxisIds.length > 0 ? staleAxisIds : axes.map((a) => a.id);
 
   const outdatedByFinding = Object.fromEntries(
     (report?.outdated_flags ?? []).map((o) => [o.finding_id, o]),
@@ -111,36 +126,54 @@ function HealthBody({ datasetId }: { datasetId: string }) {
           </div>
         </div>
 
-        {/* Health | Attributes tab bar (keeps ContentSection on Health tab until UI placement pass). */}
         <div
+          className="tabs"
           role="tablist"
           aria-label="Health sections"
-          style={{ display: "flex", gap: 6, borderBottom: "1px solid var(--line)", paddingBottom: 8 }}
+          style={{ marginBottom: 0 }}
         >
           <button
             type="button"
             role="tab"
-            aria-selected={activeTab === "health"}
-            className={activeTab === "health" ? "btn sm primary" : "btn sm ghost"}
-            onClick={() => setActiveTab("health")}
+            aria-selected={activeTab === "findings"}
+            className={`tab${activeTab === "findings" ? " active" : ""}`}
+            onClick={() => setActiveTab("findings")}
             data-testid="health-tab-btn"
+            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
           >
-            Health
+            <span>Findings</span>
+            {report && report.findings.length > 0 && (
+              <span className="badge" style={{ fontSize: 10, padding: "0 5px" }}>
+                {report.findings.length}
+              </span>
+            )}
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "attributes"}
-            className={activeTab === "attributes" ? "btn sm primary" : "btn sm ghost"}
+            className={`tab${activeTab === "attributes" ? " active" : ""}`}
             onClick={() => setActiveTab("attributes")}
             data-testid="attributes-tab-btn"
           >
             Attributes
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "content"}
+            className={`tab${activeTab === "content" ? " active" : ""}`}
+            onClick={() => setActiveTab("content")}
+            data-testid="content-groups-tab-btn"
+          >
+            Content Groups
+          </button>
         </div>
 
         {activeTab === "attributes" ? (
           <AttributesTab datasetId={datasetId} />
+        ) : activeTab === "content" ? (
+          <ContentSection datasetId={datasetId} />
         ) : (
           <>
         {report && <SummaryTiles report={report} value={severity} onChange={setSeverity} />}
@@ -175,6 +208,9 @@ function HealthBody({ datasetId }: { datasetId: string }) {
                     onFix={openFix}
                     onDismiss={setDismissing}
                     onReflag={(check) => setReflagChecks([check])}
+                    onRetagStale={() => {
+                      if (axes.length > 0) setRetaggingStale(true);
+                    }}
                   />
                 )}
 
@@ -188,9 +224,6 @@ function HealthBody({ datasetId }: { datasetId: string }) {
                 <DismissedList report={report} datasetId={datasetId} onChange={afterChange} />
               </>
             )}
-
-            {/* Its own query, outside the report and its cache: no finding comes of it. */}
-            <ContentSection datasetId={datasetId} />
           </div>
 
           <NotesRail datasetId={datasetId} />
@@ -198,6 +231,17 @@ function HealthBody({ datasetId }: { datasetId: string }) {
           </>
         )}
       </div>
+
+      {retaggingStale && axes.length > 0 && (
+        <BatchTaggerModal
+          datasetId={datasetId}
+          axes={axes}
+          scopeSpec={{ attr_stale: true }}
+          scopeLabel="Stale attributes only"
+          initialAxisIds={retagAxisIds}
+          onClose={() => setRetaggingStale(false)}
+        />
+      )}
 
       {showing?.filter_spec && (
         <FilteredImagesModal
@@ -286,7 +330,7 @@ function OutdatedFlagsBanner({ items, onReflag }: { items: OutdatedFlag[]; onRef
 
 /** The findings in one section per severity, worst first. Under All, a severity with
  *  no findings is left out; picked on its own, it says so. */
-function FindingGroups({ report, severity, outdatedByFinding, isOpen, onToggle, onShow, onOpenGallery, onFix, onDismiss, onReflag }: {
+function FindingGroups({ report, severity, outdatedByFinding, isOpen, onToggle, onShow, onOpenGallery, onFix, onDismiss, onReflag, onRetagStale }: {
   report: HealthReport;
   severity: SeverityFilter;
   outdatedByFinding: Record<string, OutdatedFlag>;
@@ -297,6 +341,7 @@ function FindingGroups({ report, severity, outdatedByFinding, isOpen, onToggle, 
   onFix: (f: Finding) => void;
   onDismiss: (f: Finding) => void;
   onReflag: (check: ReflagCheckKey) => void;
+  onRetagStale: () => void;
 }) {
   const shown = SEVERITIES.filter((s) => severity === "all" || severity === s);
   return (
@@ -322,6 +367,7 @@ function FindingGroups({ report, severity, outdatedByFinding, isOpen, onToggle, 
                       finding={f}
                       outdated={od}
                       onReflag={od ? () => onReflag(od.check) : undefined}
+                      onRetagStale={f.id === "stale_attributes" ? onRetagStale : undefined}
                       expanded={isOpen(f)}
                       onToggle={() => onToggle(f)}
                       onShow={() => onShow(f)}

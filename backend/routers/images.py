@@ -74,7 +74,7 @@ from backend.services.attribute_service import (
     copy_attributes_cross_dataset,
     copy_attributes_to_derivatives,
     image_attributes_detail,
-    image_attributes_summary_bulk,
+    image_attributes_summary_and_stale_bulk,
     merge_and_remap_attributes_for_move,
 )
 from backend.services.label_service import copy_labels, labels_by_image
@@ -208,13 +208,16 @@ async def _stamped_items(
     }
     # Label ids for every row in one query, bucketed into a dict.
     labels_by_id = await labels_by_image(db, [img.id for img in images])
-    # Compact attribute summaries per dataset (fast-paths on datasets with 0 axes).
+    # Compact attribute summaries + stale flag per dataset (fast-paths on datasets with 0 axes).
     attrs_by_id: dict[str, dict[str, list[str]]] = {}
+    stale_attr_ids: set[str] = set()
     ids_by_ds: dict[str, list[str]] = {}
     for img in images:
         ids_by_ds.setdefault(img.dataset_id, []).append(img.id)
     for ds_id, ds_img_ids in ids_by_ds.items():
-        attrs_by_id.update(await image_attributes_summary_bulk(db, ds_id, ds_img_ids))
+        ds_attrs, ds_stale = await image_attributes_summary_and_stale_bulk(db, ds_id, ds_img_ids)
+        attrs_by_id.update(ds_attrs)
+        stale_attr_ids.update(ds_stale)
     out = []
     for img in images:
         item = item_cls.model_validate(img)
@@ -222,6 +225,7 @@ async def _stamped_items(
         item.license = img.license or ds_license
         item.label_ids = labels_by_id.get(img.id, [])
         item.attr_summary = attrs_by_id.get(img.id, {})
+        item.attr_stale = img.id in stale_attr_ids
         item.has_generation_metadata = has_meta.get(img.id, False)
         if isinstance(item, CompareImage):
             item.dataset_name = name

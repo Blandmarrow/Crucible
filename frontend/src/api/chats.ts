@@ -349,6 +349,7 @@ export interface ImageSetInfo {
   label: string;
   part: string | null;
   member_count: number;
+  part_counts?: Record<string, number>;
 }
 
 export interface ChatRefs {

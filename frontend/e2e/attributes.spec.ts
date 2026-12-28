@@ -146,10 +146,12 @@ test('dataset attributes: axis CRUD, bulk & detail edit, faceted filter, cross-t
     await expect(page.getByTestId('quota-open-keep-btn')).toContainText('Open Keep Set (4)')
     await page.getByTestId('quota-open-keep-btn').click()
 
-    // In Gallery: fixed set chip with 4 tiles + Save as Label + Export this Set.
+    // In Gallery: inline emerald Set Pill with 4 tiles + Set Scope Popover actions.
     await expect(page.getByTestId('link-filter')).toHaveAttribute('data-set', 'true')
     await expect(page.getByTestId('gallery-tile')).toHaveCount(4)
 
+    await page.getByTestId('link-filter').locator('.gallery-set-pill-trigger').click()
+    await expect(page.getByTestId('image-set-popover')).toBeVisible()
     await page.getByTestId('image-set-save-as-label-btn').click()
     await page.getByTestId('image-set-label-name-input').fill(labelName)
     await page.getByTestId('image-set-label-save-confirm').click()
@@ -167,6 +169,9 @@ test('dataset attributes: axis CRUD, bulk & detail edit, faceted filter, cross-t
     expect(labeledCount.count).toBe(4)
 
     // Export this Set pre-selects the fixed image set on ExportPage.
+    if (await page.getByTestId('image-set-popover').count() === 0) {
+      await page.getByTestId('link-filter').locator('.gallery-set-pill-trigger').click()
+    }
     await page.getByTestId('image-set-export-btn').click()
     await expect(page.getByTestId('export-image-set-banner')).toBeVisible()
     await expect(page.getByTestId('export-attributes-filter')).toBeVisible()
@@ -247,6 +252,7 @@ test('Clear set works in split view on Export page', async ({ page, request }) =
   await page.getByRole('button', { name: 'Enter split view' }).click()
   await page.getByRole('button', { name: 'Split horizontal (side by side)' }).click()
   const left = page.getByTestId('pane-leaf').nth(0)
+  await left.getByTestId('link-filter').locator('.gallery-set-pill-trigger').click()
   await left.getByTestId('image-set-export-btn').click()
   await expect(left.getByTestId('export-image-set-banner')).toBeVisible()
   await left.getByTestId('export-clear-image-set').click()

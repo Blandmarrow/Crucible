@@ -211,14 +211,23 @@ export function LabelsControl({
 
 /** A removable chip naming one engaged filter on the row. The `×`'s name is the link
  *  chip's pattern, "Remove filter: <what>". */
-export function FilterChip({ label, onRemove, title }: {
+export function FilterChip({ label, prefix, onRemove, title, dashed, testId }: {
   label: string;
+  prefix?: string;
   onRemove: () => void;
   /** Kept only by the score chips, whose `title="Remove filter"` the e2e suite counts. */
   title?: string;
+  /** Dashed border for probabilistic CLIP-estimated filters (e.g. Content group). */
+  dashed?: boolean;
+  testId?: string;
 }) {
   return (
-    <span className="chip on" style={{ padding: "2px 6px 2px 10px", whiteSpace: "nowrap", cursor: "default" }}>
+    <span
+      className={dashed ? "chip on clip-est-dashed" : "chip on"}
+      data-testid={testId}
+      style={{ padding: "2px 6px 2px 10px", whiteSpace: "nowrap", cursor: "default" }}
+    >
+      {prefix && <span className="chip-sub">{prefix}</span>}
       {label}
       <button
         type="button"
@@ -329,7 +338,7 @@ export function ContentGroupControl({
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", ...(fill ? { width: "100%" } : {}) }}>
       <select
-        className="select"
+        className="select clip-est-dashed"
         data-testid={variant === "row" ? "content-group-select" : "content-group-select-panel"}
         aria-label="Filter by content group"
         disabled={!hasGroups}
@@ -346,7 +355,7 @@ export function ContentGroupControl({
       </select>
       {groupId && (
         <select
-          className="select"
+          className="select clip-est-dashed"
           data-testid={variant === "row" ? "content-typical" : "content-typical-panel"}
           aria-label="Typical"
           value={typical || "all"}

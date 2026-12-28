@@ -10,10 +10,11 @@ To use Analyst Chat, add a local LLM server (such as LM Studio) or a hosted API 
 
 To keep the chat open alongside your workspace, click the panel button beside **Analyst** in the sidebar or click **Ask the analyst** on the Health page. The chat opens in [split view](workspace.md#split-view); navigating in the sidebar updates the other pane and keeps the chat visible. Clicking **Ask the analyst** again reuses the open chat. Each pane remembers its active chat across reloads.
 
-- Click **Start a chat** on the Analyst page (or **New chat** beside the dataset's chat list) to begin.
+- Click **Start a chat** on the Analyst page (or **New chat** beside the dataset's chat list) to begin. In narrow split panes (under 560 px wide), the chat list collapses behind a **Chats** button in the header so messages keep full width.
 - Pick a provider and model at the top of the chat. Leaving the model blank uses the provider's default model.
 - Your first message names the chat; click the title anytime to rename it.
 - To delete a chat, open it and click the **trash icon** at the right of the header. Messages are deleted permanently, while any notes accepted from the chat stay.
+- **Live status strip**: When a local provider is handing off VRAM (`SHRUNK`, `UNLOADING`, `UNLOADED`), waiting for an LLM request slot, or busy with an exclusive GPU job (`HTTP 409`), or while a [Plan-and-Run](analyst-plan-and-run.md) plan is active or paused in the thread, a compact status strip appears beneath the header showing the local GPU state and/or plan token budget meter. It stays completely hidden when idle or on remote APIs.
 
 Type in the bottom box and press **Enter** to send (**Shift+Enter** adds a new line). Replies stream as they generate. Click **Stop** to halt early and keep what has arrived. Leaving the page or reloading does not cancel an in-flight reply—it finishes in the background and appears when you return.
 

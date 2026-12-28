@@ -39,7 +39,7 @@ from backend.schemas.health import (
     OutdatedFlagOut,
     ResolvedFinding,
 )
-from backend.services import notes_service
+from backend.services import attribute_service, notes_service
 from backend.services.gate_flags import under_rejects
 from backend.services.reflag_service import (
     FLAG_RULES,
@@ -334,6 +334,7 @@ def _build_findings(
     target_short_side: int,
     style_fence: float | None,
     outdated_by_finding: dict[str, OutdatedFlagOut] | None = None,
+    stale_attrs: tuple[int, int, int] = (0, 0, 0),
 ) -> list[Finding]:
     total = int(stats.get("image_count") or 0)
     out: list[Finding] = []
@@ -509,6 +510,20 @@ def _build_findings(
             numbers={"tag_style": tag_like, "prose": captions["prose"]},
             fix=_fix("captioning", "Re-caption in one style"))
 
+    stale_attr_total, stale_attr_pixel, stale_attr_rubric = stale_attrs
+    if stale_attr_total:
+        add(
+            id="stale_attributes",
+            severity="warn",
+            title="Stale attributes",
+            count=stale_attr_total,
+            numbers={
+                "pixel_edited": stale_attr_pixel,
+                "rubric_changed": stale_attr_rubric,
+            },
+            filter_spec=FilterSpec(attr_stale=True),
+        )
+
     out.sort(key=lambda f: (_SEVERITY_ORDER[f.severity], f.id))
     return out
 
@@ -551,9 +566,11 @@ async def compute_findings_and_outdated(
     captions = await _caption_stats(db, ds.id, image_validator)
     outdated_flags = _outdated_flags_from_counts(counts, thresholds) if stats.get("image_count") else []
     outdated_by_finding = {o.finding_id: o for o in outdated_flags}
+    stale_attrs = await attribute_service.stale_attribute_breakdown(db, ds.id) if stats.get("image_count") else (0, 0, 0)
     findings = _build_findings(
         ds, stats, counts, captions, thresholds, target, style_fence,
         outdated_by_finding=outdated_by_finding,
+        stale_attrs=stale_attrs,
     )
     return findings, outdated_flags
 
@@ -578,6 +595,7 @@ async def _validator(db: AsyncSession, ds: Dataset, head_id: str | None) -> tupl
             "duplicate_threshold", "watermark_threshold", "nsfw_threshold",
         )),
         *await notes_service.dismissal_validator(db, ds.id),
+        *await attribute_service.attribute_validator(db, ds.id),
         style_updated,
         head_id,
     )

@@ -13,7 +13,8 @@ is `docs/analyst-chat.md`, and what it sends `docs/analyst-context.md`.
 
 | File | What |
 |---|---|
-| `frontend/src/pages/ChatPage.tsx` | The page: the chat list, a chat's header (title, provider, model, "What gets sent", delete), the empty state, and the `ContentGroupsModal` mounted for `ActionList`'s `onEditContentGroups` |
+| `frontend/src/pages/ChatPage.tsx` | The page: collapsible chat list (`@container (max-width: 560px)` behind the header **Chats** toggle `chat-threads-toggle`), a chat's header (title, provider, model, "What gets sent", delete), `ChatStatusStrip`, the empty state, and the `ContentGroupsModal` mounted for `ActionList`'s `onEditContentGroups` |
+| `frontend/src/components/chat/ChatStatusStrip.tsx` | Zero-noise status bar below `.chat-header` (returns `null` when idle or on remote APIs): polls `PROVIDER_RUNTIME_KEY` on local providers for degraded handoff states (`SHRUNK`/`UNLOADING`/`UNLOADED`), `urgent_status`, stream `waitingReason`, or immediate `409` `chatStore.gpuBusyNotice`, alongside a compact token budget meter for an active/paused plan |
 | `frontend/src/components/chat/MessageList.tsx` | The stored messages with the live reply laid over them, a reply's ending and cost, the related-findings strip |
 | `frontend/src/components/chat/ChatMarkdown.tsx` | A reply's text as markdown, with finding references as chips |
 | `frontend/src/components/chat/ProposalList.tsx` | A reply's suggested notes: [proposals.md](proposals.md) § The page |
@@ -24,7 +25,7 @@ is `docs/analyst-chat.md`, and what it sends `docs/analyst-context.md`.
 | `frontend/src/components/chat/Composer.tsx` | The message box, Send or Stop, the context meter and the budget line |
 | `frontend/src/components/chat/ContextMeter.tsx` | The context meter: [chat-stream.md](chat-stream.md) § The context meter |
 | `frontend/src/components/chat/ContextDialog.tsx` | "What gets sent": the chat's privacy toggles and the preview |
-| `frontend/src/store/chatStore.ts` | The streams, outside React, and which chat each dataset last showed: [chat-stream.md](chat-stream.md) § The stream lives outside React |
+| `frontend/src/store/chatStore.ts` | The streams, outside React, per-chat `gpuBusyNotice` (populated on `POST` `409` send refusals and cleared on next send or dismiss), and which chat each dataset last showed: [chat-stream.md](chat-stream.md) § The stream lives outside React |
 | `frontend/src/api/chats.ts` | The types, the routes, the privacy labels and `openReplyStream` ([chat-stream.md](chat-stream.md)) |
 | `frontend/src/components/settings/AnalystPanel.tsx` | Settings → Analyst: the budgets, the notes limits and their context bars, and each provider's privacy: [chat-settings.md](chat-settings.md) § Settings → Analyst |
 
@@ -232,6 +233,12 @@ Label verification; `paused_budget` cap extension + resume; calibration + cap ex
 modal promote guard; `make_set` export; slow paused wakeup summaries arriving automatically;
 and Settings → Analyst Tier 1 draft step details, double opt-in, pre-plan snapshot, live
 caption refresh, and Undo `undo_summary`.
+
+`frontend/e2e/ui-placement-pass-b.spec.ts` covers M13 Pass B across Gallery (`SetScopePill`,
+removable attribute chips, stale chip, `.attr-tag` cards, `PageGuide` legend), Image Detail
+(`AttributesPanel` staleness callout + `Verify` / `Mark verified`), Health 3-tab scaling,
+and Analyst (`ChatStatusStrip` on local vs. remote providers, narrow split-pane **Chats**
+toggle, and `PlanCard` phase divider / `/settings?tab=analyst` links).
 
 `frontend/e2e/m12-review-small.spec.ts` holds the review's small journeys: the breadcrumb
 naming the page Analyst, a failed chat delete leaving the chat in place (the resumed reply is

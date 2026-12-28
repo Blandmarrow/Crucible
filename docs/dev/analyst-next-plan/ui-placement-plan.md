@@ -1,14 +1,11 @@
 # M13 UI Placement Pass & M14 Training UI Blueprint
 
-**Status: transient (Design locked 2026-12-28).**
+**Status: transient (Passes A & B landed 2026-12-28; Section 4 M14 blueprint active).**
 Companion design document to [README.md](README.md) and tracked in
-[roadmap.md](../roadmap.md#now). Covers the locked two-pass M13 UI placement
-refactor (**Pass A** and **Pass B**) and the M14 **Training** UI blueprint that
-follows once Passes A and B land. When each pass ships, move durable architecture
-details into the relevant `docs/dev/` topic files (`docs/dev/panes-routing.md`,
-`docs/dev/styling.md`, `docs/dev/gallery.md`, `docs/dev/analyst.md`,
-`docs/dev/attributes.md`, `docs/dev/export.md`) and update the corresponding
-end-user docs (`docs/*.md` and `README.md`) in the same change.
+[roadmap.md](../roadmap.md#now). Covers the completed two-pass M13 UI placement
+refactor (**Pass A** — PR #321 — and **Pass B** — landed 2026-12-28, durable architecture
+moved into `docs/dev/` and `docs/*.md`) and the active **Section 4 M14 `Training` UI
+blueprint** queued next.
 
 ## 1. Non-Negotiable 1:1 Visual & Architectural Invariants
 
@@ -355,7 +352,7 @@ When M14 lands `TrainingPage`, wire all 7 pane/routing sites from
 Split the M13 placement pass into two focused, independently shippable sessions
 ahead of M14:
 
-### Pass A — Shell, TopBar, Settings, Runs & Export
+### Pass A — Shell, TopBar, Settings, Runs & Export (Complete — PR #321, 2026-12-28)
 
 1. **Sidebar refactor:** Exact `240px` shell, stacked brand header, flat native
    `Datasets` row at the same Y across Global and Dataset views, `RECENT DATASETS`
@@ -385,7 +382,7 @@ ahead of M14:
    TopBar/Runs/Export, and same-change user docs updates (`docs/*.md`, `README.md`)
    + `scripts/check_docs.py`.
 
-### Pass B — Curation Surfaces (Gallery, ImageDetail, Health 3-Tab Scaling & Analyst)
+### Pass B — Curation Surfaces (Gallery, ImageDetail, Health 3-Tab Scaling & Analyst) (Complete — 2026-12-28)
 
 1. **Gallery upgrades:** Zero-vertical-push inline emerald Toolbar Set Pill
    (`● Quota Set #N · Keep (M) ▾ | ×`) + anchored Set Scope Popover (`Keep /

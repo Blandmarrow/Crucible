@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef, useMemo, type CSSProperties, type ReactNode } from "react";
-import { ArrowRightFromLine, Copy, Download, Edit2, Folder, FolderInput, MessageSquarePlus, Plus, Tag, Trash2, Undo2 } from "lucide-react";
+import { ArrowRightFromLine, Copy, Edit2, Folder, FolderInput, MessageSquarePlus, Plus, Trash2, Undo2 } from "lucide-react";
 import { usePaneDatasetId, usePaneGalleryFilter, usePaneGallerySourceVideo, usePaneGallerySubfolder } from "../hooks/usePaneDatasetId";
 import { usePaneContext } from "../contexts/PaneContext";
 import { usePaneStore } from "../store/paneStore";
@@ -43,6 +43,7 @@ import MoveSubfolderModal from "../components/gallery/MoveSubfolderModal";
 import ContextMenu, { type ContextMenuAction } from "../components/common/ContextMenu";
 import SelectionToolbar from "../components/gallery/SelectionToolbar";
 import AttributesFilterPopover from "../components/gallery/AttributesFilterPopover";
+import SetScopePill from "../components/gallery/SetScopePill";
 import { attributeKeys, attributesApi, type AttrFilterClause } from "../api/attributes";
 import VideoStrip from "../components/gallery/VideoStrip";
 import PageGuide from "../components/common/PageGuide";
@@ -632,9 +633,6 @@ export default function GalleryPage() {
   // Dataset attributes faceted filter (M13 Phase 3): hidden when dataset has 0 axes.
   const [attrClauses, setAttrClauses] = useState<AttrFilterClause[]>(() => sanitizeAttrClauses(saved?.attrClauses));
   const [attrStale, setAttrStale] = useState<boolean | null>(() => sanitizeAttrStale(saved?.attrStale));
-  // Inline "Save as Label" prompt on an active fixed image_set chip.
-  const [saveSetLabelOpen, setSaveSetLabelOpen] = useState(false);
-  const [saveSetLabelName, setSaveSetLabelName] = useState("");
 
   // The `?filter=` deep link (M12; `utils/filterLink.ts`): "the images this filter
   // selects", from a Health finding today and the analyst's buttons later. Keys the
@@ -1290,8 +1288,6 @@ export default function GalleryPage() {
     onSuccess: (res) => {
       invalidateLabelScope(qc);
       toast.success(`Saved ${res.total_in_set} image${res.total_in_set !== 1 ? "s" : ""} to label "${res.label_name}"`);
-      setSaveSetLabelOpen(false);
-      setSaveSetLabelName("");
     },
     onError: (err) => toast.error(apiErrorDetail(err, "Could not save set as label")),
   });
@@ -2448,7 +2444,13 @@ export default function GalleryPage() {
   };
   const filterSections: FilterSection[] = FILTER_KEYS
     .filter((k) => filterDefs[k].available)
-    .map((k) => ({ key: k, title: FILTER_TITLES[k], pinned: pins.includes(k), control: renderFilterControl(k, "panel") }));
+    .map((k) => ({
+      key: k,
+      title: FILTER_TITLES[k],
+      badge: k === "content" ? "CLIP est." : undefined,
+      pinned: pins.includes(k),
+      control: renderFilterControl(k, "panel"),
+    }));
 
   // Always offer a (root) drop target. list_subfolders only returns a "" row while at
   // least one image still lives there, so dragging the last one out would otherwise
@@ -2868,15 +2870,86 @@ export default function GalleryPage() {
           {/* Every engaged filter that is not on the row, one removable chip each. */}
           {FILTER_KEYS.filter((k) => filterDefs[k].active && !isOnRow(k)).flatMap((k) =>
             filterDefs[k].chips.map((c, i) => (
-              <FilterChip key={`${k}-${i}`} label={c.label} title={c.title} onRemove={() => clearChip(k, i)} />
+              <FilterChip
+                key={`${k}-${i}`}
+                label={c.label}
+                prefix={k === "content" ? "CLIP est." : undefined}
+                dashed={k === "content"}
+                title={c.title}
+                onRemove={() => clearChip(k, i)}
+              />
             )),
+          )}
+
+          {/* Removable active attribute filter chips (hidden on 0-axis datasets). */}
+          {datasetAxes.length > 0 && attrClauses.map((clause, i) => {
+            const axis = datasetAxes.find((a) => a.key === clause.axis);
+            const axisName = axis?.display_name ?? clause.axis;
+            let clauseLabel: string;
+            if (clause.op === "missing") {
+              clauseLabel = `${axisName}: untagged`;
+            } else if (clause.op === "present") {
+              clauseLabel = `${axisName}: tagged`;
+            } else {
+              const valLabels = (clause.values ?? []).map(
+                (vk) => axis?.allowed_values.find((v) => v.key === vk)?.label || vk,
+              );
+              const prefix = clause.op === "not_in" ? "not " : clause.op === "all" && valLabels.length > 1 ? "all " : "";
+              clauseLabel = `${axisName}: ${prefix}${valLabels.join(", ")}`;
+            }
+            return (
+              <FilterChip
+                key={`attr-${clause.axis}-${i}`}
+                testId={`attr-filter-chip-${clause.axis}`}
+                label={clauseLabel}
+                onRemove={() => {
+                  setAttrClauses((prev) => prev.filter((_, idx) => idx !== i));
+                  resetPage();
+                }}
+              />
+            );
+          })}
+
+          {/* Conditional amber Stale (N) toggle chip (hidden when 0 axes or 0 stale images). */}
+          {datasetAxes.length > 0 && (datasetAxesData?.stale_image_count ?? 0) > 0 && (
+            <button
+              type="button"
+              className="chip"
+              data-testid="gallery-attr-stale-chip"
+              aria-pressed={attrStale === true}
+              title={
+                attrStale === true
+                  ? "Showing only images with stale attributes — click to show all"
+                  : "Show only images whose attributes are stale (pixels or rubric changed)"
+              }
+              onClick={() => {
+                setAttrStale((prev) => (prev === true ? null : true));
+                resetPage();
+              }}
+              style={
+                attrStale === true
+                  ? {
+                      borderColor: "var(--warn)",
+                      background: "var(--warn-bg)",
+                      color: "var(--warn)",
+                      padding: "2px 10px",
+                    }
+                  : { padding: "2px 10px" }
+              }
+            >
+              <span
+                aria-hidden="true"
+                style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--warn)", flexShrink: 0 }}
+              />
+              Stale ({(datasetAxesData?.stale_image_count ?? 0).toLocaleString()})
+            </button>
           )}
 
           {/* Inline Typical selector when Content group is active as an unpinned chip, so
               one-click quarter narrowing works without pinning the full control to the row. */}
           {contentGroupId && !isOnRow("content") && (
             <select
-              className="select"
+              className="select clip-est-dashed"
               data-testid="content-typical"
               aria-label="Typical"
               value={contentTypical || "all"}
@@ -2911,99 +2984,69 @@ export default function GalleryPage() {
                   ? "Live filter over a fixed image set (the set stays fixed; extra conditions update live). Normal gallery filters narrow it further; remove it to see the rest."
                   : "Fixed image set (does not update when images change). Normal gallery filters narrow it further; remove it to see the rest."
                 : "Opened from a link; remove it to see the rest";
-            return (
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                <span
-                  className={setGone ? "badge warn" : "badge info"}
-                  data-testid="link-filter"
-                  data-set={isImageSet ? "true" : undefined}
-                  data-set-gone={setGone ? "true" : undefined}
+            if (isImageSet && activeImageSetId) {
+              return (
+                <SetScopePill
+                  label={chipLabel}
                   title={chipTitle}
-                >
-                  {chipLabel}
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-label={`Remove filter: ${chipLabel}`}
-                    onClick={() => { setLinkFilter(null); setSaveSetLabelOpen(false); resetPage(); }}
-                    style={{ marginLeft: 4, width: 16, height: 16, fontSize: 13 }}
-                  >×</button>
-                </span>
-
-                {isImageSet && !setGone && activeImageSetId && (
-                  <>
-                    <button
-                      type="button"
-                      className="btn sm"
-                      data-testid="image-set-save-as-label-btn"
-                      onClick={() => setSaveSetLabelOpen((o) => !o)}
-                      style={{ whiteSpace: "nowrap" }}
-                    >
-                      <Tag size={12} /> Save as Label
-                    </button>
-                    <button
-                      type="button"
-                      className="btn sm"
-                      data-testid="image-set-export-btn"
-                      onClick={() => {
-                        const qs = new URLSearchParams({
-                          image_set: activeImageSetId,
-                          ...(activeImageSetPart ? { image_set_part: activeImageSetPart } : {}),
-                        }).toString();
-                        paneGo(`/datasets/${datasetId}/export?${qs}`, {
-                          page: "export",
-                          datasetId: datasetId!,
-                          exportSetId: activeImageSetId,
-                          ...(activeImageSetPart ? { exportSetPart: activeImageSetPart } : {}),
-                        });
-                      }}
-                      style={{ whiteSpace: "nowrap" }}
-                    >
-                      <Download size={12} /> Export this Set
-                    </button>
-                    {saveSetLabelOpen && (
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                        <input
-                          className="input"
-                          placeholder="Label name…"
-                          value={saveSetLabelName}
-                          onChange={(e) => setSaveSetLabelName(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" && saveSetLabelName.trim()) {
-                              saveImageSetAsLabelMutation.mutate({
-                                setId: activeImageSetId,
-                                part: activeImageSetPart,
-                                name: saveSetLabelName.trim(),
-                              });
-                            }
-                          }}
-                          style={{ width: 150, height: 26, fontSize: 12 }}
-                          data-testid="image-set-label-name-input"
-                        />
-                        <button
-                          type="button"
-                          className="btn sm primary"
-                          disabled={!saveSetLabelName.trim() || saveImageSetAsLabelMutation.isPending}
-                          onClick={() =>
-                            saveImageSetAsLabelMutation.mutate({
-                              setId: activeImageSetId,
-                              part: activeImageSetPart,
-                              name: saveSetLabelName.trim(),
-                            })
-                          }
-                          data-testid="image-set-label-save-confirm"
-                        >
-                          Save
-                        </button>
-                      </span>
-                    )}
-                  </>
-                )}
+                  gone={setGone}
+                  imageSetInfo={imageSetInfo}
+                  activePart={activeImageSetPart}
+                  hasPreviousFilters={previousFilters !== null}
+                  previousFiltersTooltip={previousFiltersTooltip}
+                  saveLabelPending={saveImageSetAsLabelMutation.isPending}
+                  onSwitchPart={(nextPart) => {
+                    const nextSpec = { ...linkFilter.spec, image_set_part: nextPart };
+                    setLinkFilter({ ...linkFilter, spec: nextSpec });
+                    setActiveLinkSpec((prev) => (prev ? { ...prev, image_set_part: nextPart } : nextSpec));
+                    resetPage();
+                  }}
+                  onExportSet={() => {
+                    const qs = new URLSearchParams({
+                      image_set: activeImageSetId,
+                      ...(activeImageSetPart ? { image_set_part: activeImageSetPart } : {}),
+                    }).toString();
+                    paneGo(`/datasets/${datasetId}/export?${qs}`, {
+                      page: "export",
+                      datasetId: datasetId!,
+                      exportSetId: activeImageSetId,
+                      ...(activeImageSetPart ? { exportSetPart: activeImageSetPart } : {}),
+                    });
+                  }}
+                  onSaveAsLabel={async (name) => {
+                    await saveImageSetAsLabelMutation.mutateAsync({
+                      setId: activeImageSetId,
+                      part: activeImageSetPart,
+                      name,
+                    });
+                  }}
+                  onRestorePreviousFilters={handleRestorePreviousFilters}
+                  onExitSet={() => {
+                    setLinkFilter(null);
+                    resetPage();
+                  }}
+                />
+              );
+            }
+            return (
+              <span
+                className="badge info"
+                data-testid="link-filter"
+                title={chipTitle}
+              >
+                {chipLabel}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={`Remove filter: ${chipLabel}`}
+                  onClick={() => { setLinkFilter(null); resetPage(); }}
+                  style={{ marginLeft: 4, width: 16, height: 16, fontSize: 13 }}
+                >×</button>
               </span>
             );
           })()}
 
-          {previousFilters && (
+          {previousFilters && (!activeImageSetId || imageSetInfo?.exists === false) && (
             <span style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
               <button
                 type="button"

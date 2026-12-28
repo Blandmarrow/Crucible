@@ -14,10 +14,10 @@ import hashlib
 import json
 import logging
 import re
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
-from sqlalchemy import and_, delete, func, insert, or_, select, update
+from sqlalchemy import and_, case, delete, func, insert, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models.attributes import (
@@ -99,6 +99,25 @@ def compute_rubric_hash(kind: str, allowed_values: Sequence[dict[str, Any]], rub
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def row_stale_reason(
+    row_pixel_tag: str | None,
+    img_pixel_tag: str | None,
+    source: str,
+    row_rubric_hash: str | None,
+    axis_rubric_hash: str,
+) -> Literal["pixel_edited", "rubric_changed", "both"] | None:
+    """Explain why an `ImageAttribute` row is stale, or return None if fresh."""
+    pixel_stale = (row_pixel_tag or "") != (img_pixel_tag or "")
+    rubric_stale = source == "model" and (row_rubric_hash or "") != (axis_rubric_hash or "")
+    if pixel_stale and rubric_stale:
+        return "both"
+    if pixel_stale:
+        return "pixel_edited"
+    if rubric_stale:
+        return "rubric_changed"
+    return None
+
+
 def is_row_stale(
     row_pixel_tag: str | None,
     img_pixel_tag: str | None,
@@ -107,23 +126,75 @@ def is_row_stale(
     axis_rubric_hash: str,
 ) -> bool:
     """Python counterpart of `is_stale_attr_expr()`."""
-    if (row_pixel_tag or "") != (img_pixel_tag or ""):
-        return True
-    if source == "model" and (row_rubric_hash or "") != (axis_rubric_hash or ""):
-        return True
-    return False
+    return row_stale_reason(
+        row_pixel_tag, img_pixel_tag, source, row_rubric_hash, axis_rubric_hash
+    ) is not None
+
+
+def _pixel_stale_expr():
+    return func.coalesce(ImageAttribute.pixel_tag, "") != func.coalesce(Image.pixel_tag, "")
+
+
+def _rubric_stale_expr():
+    return and_(
+        ImageAttribute.source == "model",
+        func.coalesce(ImageAttribute.rubric_hash, "") != AttributeAxis.rubric_hash,
+    )
 
 
 def is_stale_attr_expr():
     """SQL predicate for a stale `ImageAttribute` row (requires `Image`, `ImageAttribute`,
     and `AttributeAxis` in the statement)."""
-    return or_(
-        func.coalesce(ImageAttribute.pixel_tag, "") != func.coalesce(Image.pixel_tag, ""),
-        and_(
-            ImageAttribute.source == "model",
-            func.coalesce(ImageAttribute.rubric_hash, "") != AttributeAxis.rubric_hash,
-        ),
+    return or_(_pixel_stale_expr(), _rubric_stale_expr())
+
+
+async def stale_attribute_breakdown(db: AsyncSession, dataset_id: str) -> tuple[int, int, int]:
+    """Return `(total_stale_images, pixel_edited_images, rubric_changed_images)`.
+
+    Fast-paths to `(0, 0, 0)` on datasets without axes and starts `FROM image_attributes`
+    so the Health report adds zero `FROM images` scans (`test_stats_plan.py`).
+    """
+    has_axis = await db.scalar(
+        select(AttributeAxis.id).where(AttributeAxis.dataset_id == dataset_id).limit(1)
     )
+    if has_axis is None:
+        return 0, 0, 0
+    pixel_expr = _pixel_stale_expr()
+    rubric_expr = _rubric_stale_expr()
+    row = (await db.execute(
+        select(
+            func.count(func.distinct(case((or_(pixel_expr, rubric_expr), ImageAttribute.image_id)))),
+            func.count(func.distinct(case((pixel_expr, ImageAttribute.image_id)))),
+            func.count(func.distinct(case((rubric_expr, ImageAttribute.image_id)))),
+        )
+        .select_from(ImageAttribute)
+        .join(AttributeAxis, AttributeAxis.id == ImageAttribute.axis_id)
+        .join(Image, Image.id == ImageAttribute.image_id)
+        .where(
+            AttributeAxis.dataset_id == dataset_id,
+            Image.dataset_id == dataset_id,
+            or_(pixel_expr, rubric_expr),
+        )
+    )).one()
+    return int(row[0] or 0), int(row[1] or 0), int(row[2] or 0)
+
+
+async def attribute_validator(db: AsyncSession, dataset_id: str) -> tuple:
+    """Cheap validator tuple for caching reports that depend on axes or assignments."""
+    axis_row = (await db.execute(
+        select(func.count(AttributeAxis.id), func.max(AttributeAxis.updated_at))
+        .where(AttributeAxis.dataset_id == dataset_id)
+    )).one()
+    axis_count = int(axis_row[0] or 0)
+    if axis_count == 0:
+        return (0, None, 0, None)
+    attr_row = (await db.execute(
+        select(func.count(ImageAttribute.id), func.max(ImageAttribute.updated_at))
+        .select_from(ImageAttribute)
+        .join(AttributeAxis, AttributeAxis.id == ImageAttribute.axis_id)
+        .where(AttributeAxis.dataset_id == dataset_id)
+    )).one()
+    return (axis_count, axis_row[1], int(attr_row[0] or 0), attr_row[1])
 
 
 # ── Gallery / Export SQL filter clauses ───────────────────────────────────────
@@ -579,16 +650,68 @@ async def image_attributes_detail(
     )).all()
     out: dict[str, list[dict]] = {}
     for r in rows:
-        stale = is_row_stale(r.pixel_tag, image_pixel_tag, r.source, r.row_rubric_hash, r.rubric_hash)
+        reason = row_stale_reason(r.pixel_tag, image_pixel_tag, r.source, r.row_rubric_hash, r.rubric_hash)
         out.setdefault(r.key, []).append({
             "value_key": r.value_key,
             "source": r.source,
             "confidence": r.confidence,
             "model": r.model,
-            "stale": stale,
+            "stale": reason is not None,
+            "stale_reason": reason,
             "updated_at": r.updated_at,
         })
     return out
+
+
+async def image_attributes_summary_and_stale_bulk(
+    db: AsyncSession,
+    dataset_id: str,
+    image_ids: Sequence[str],
+) -> tuple[dict[str, dict[str, list[str]]], set[str]]:
+    """Return `({image_id: {axis_key: [value_keys]}}, stale_image_ids)` in one chunked query.
+
+    Orders axes by `(AttributeAxis.sort_order, AttributeAxis.key, ImageAttribute.value_key)`
+    so gallery cards surface the user's first axes. Short-circuits immediately after one
+    `LIMIT 1` axis check on datasets without attributes.
+    """
+    ids = list(dict.fromkeys(image_ids))
+    if not ids:
+        return {}, set()
+    has_axis = await db.scalar(
+        select(AttributeAxis.id).where(AttributeAxis.dataset_id == dataset_id).limit(1)
+    )
+    if has_axis is None:
+        return {}, set()
+    out: dict[str, dict[str, list[str]]] = {}
+    stale_ids: set[str] = set()
+    for chunk in chunked(ids):
+        rows = (await db.execute(
+            select(
+                ImageAttribute.image_id,
+                AttributeAxis.key,
+                ImageAttribute.value_key,
+                ImageAttribute.source,
+                ImageAttribute.pixel_tag,
+                ImageAttribute.rubric_hash,
+                AttributeAxis.rubric_hash.label("axis_rubric_hash"),
+                Image.pixel_tag.label("img_pixel_tag"),
+            )
+            .join(AttributeAxis, AttributeAxis.id == ImageAttribute.axis_id)
+            .join(Image, Image.id == ImageAttribute.image_id)
+            .where(
+                AttributeAxis.dataset_id == dataset_id,
+                Image.dataset_id == dataset_id,
+                ImageAttribute.image_id.in_(chunk),
+            )
+            .order_by(AttributeAxis.sort_order, AttributeAxis.key, ImageAttribute.value_key)
+        )).all()
+        for r in rows:
+            out.setdefault(r.image_id, {}).setdefault(r.key, []).append(r.value_key)
+            if is_row_stale(
+                r.pixel_tag, r.img_pixel_tag, r.source, r.rubric_hash, r.axis_rubric_hash
+            ):
+                stale_ids.add(r.image_id)
+    return out, stale_ids
 
 
 async def image_attributes_summary_bulk(
@@ -596,34 +719,59 @@ async def image_attributes_summary_bulk(
     dataset_id: str,
     image_ids: Sequence[str],
 ) -> dict[str, dict[str, list[str]]]:
-    """Return `{image_id: {axis_key: [sorted value_keys]}}` in one chunked query.
+    """Return `{image_id: {axis_key: [sorted value_keys]}}` in one chunked query."""
+    attrs_by_id, _ = await image_attributes_summary_and_stale_bulk(db, dataset_id, image_ids)
+    return attrs_by_id
 
-    Short-circuits to `{}` after one lightweight existence check (`SELECT id ... LIMIT 1`)
-    when the dataset has 0 axes so datasets without attributes skip the join query on
-    gallery paging.
-    """
-    ids = list(dict.fromkeys(image_ids))
-    if not ids:
-        return {}
-    has_axis = await db.scalar(
-        select(AttributeAxis.id).where(AttributeAxis.dataset_id == dataset_id).limit(1)
-    )
-    if has_axis is None:
-        return {}
-    out: dict[str, dict[str, list[str]]] = {}
-    for chunk in chunked(ids):
-        rows = (await db.execute(
-            select(ImageAttribute.image_id, AttributeAxis.key, ImageAttribute.value_key)
+
+async def verify_image_attributes(
+    db: AsyncSession,
+    dataset_id: str,
+    image_ids: Sequence[str],
+    *,
+    axis_id: str | None = None,
+) -> dict[str, int]:
+    """Mark existing attribute rows on `image_ids` as human-verified (`source='manual'`),
+    stamping each image's current `pixel_tag` and clearing model rubric/confidence fields."""
+    if axis_id is not None:
+        axis = await db.get(AttributeAxis, axis_id)
+        if axis is None or axis.dataset_id != dataset_id:
+            raise KeyError("Attribute axis not found in this dataset")
+
+    unique_ids = list(dict.fromkeys(i for i in image_ids if i))
+    if not unique_ids:
+        return {"verified_images": 0, "verified_rows": 0}
+
+    now = datetime.utcnow()
+    verified_image_ids: set[str] = set()
+    verified_rows = 0
+
+    for chunk in chunked(unique_ids):
+        stmt = (
+            select(ImageAttribute, Image.pixel_tag)
             .join(AttributeAxis, AttributeAxis.id == ImageAttribute.axis_id)
+            .join(Image, Image.id == ImageAttribute.image_id)
             .where(
                 AttributeAxis.dataset_id == dataset_id,
+                Image.dataset_id == dataset_id,
                 ImageAttribute.image_id.in_(chunk),
             )
-            .order_by(AttributeAxis.key, ImageAttribute.value_key)
-        )).all()
-        for iid, akey, vkey in rows:
-            out.setdefault(iid, {}).setdefault(akey, []).append(vkey)
-    return out
+        )
+        if axis_id is not None:
+            stmt = stmt.where(ImageAttribute.axis_id == axis_id)
+        rows = (await db.execute(stmt)).all()
+        for row, img_pixel_tag in rows:
+            row.source = "manual"
+            row.pixel_tag = img_pixel_tag
+            row.rubric_hash = None
+            row.confidence = None
+            row.model = None
+            row.tag_run_id = None
+            row.updated_at = now
+            verified_image_ids.add(row.image_id)
+            verified_rows += 1
+
+    return {"verified_images": len(verified_image_ids), "verified_rows": verified_rows}
 
 
 async def assign_attributes(

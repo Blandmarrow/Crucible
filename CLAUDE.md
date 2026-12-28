@@ -9,10 +9,10 @@ Documentation Map near the end; load only the ones a task needs.
 **Milestone (2026-12-28):** M1–M3, M5, M6 (ComfyUI automation, PR #110), M7's style port,
 M9 (scale and data safety, decisions 13 and 15), M10 (job throughput, decision 14), M11
 (but for #48), M12 (the dataset analyst, PR #271), Decision 25 (analyst sets and loop
-reliability), and M13 (Autonomous Analyst & Dataset Attributes, Phases 1–4) are done. Next
-up is the deferred UI placement pass followed by **M14** (LoRA Training Iteration Loop),
-tracked in `docs/dev/roadmap.md` and `docs/dev/analyst-next-plan/README.md`. Older parked
-work (M4 on `feat/m4-rating-port`, M7 Stage 3, M9/M10 deferred items) lives under
+reliability), and M13 (Autonomous Analyst & Dataset Attributes, Phases 1–4 + UI Placement
+Passes A & B) are done. Next up is **M14** (LoRA Training Iteration Loop), tracked in
+`docs/dev/roadmap.md` and `docs/dev/analyst-next-plan/README.md`. Older parked work (M4 on
+`feat/m4-rating-port`, M7 Stage 3, M9/M10 deferred items) lives under
 `docs/dev/roadmap.md` § Later.
 
 ## Commands
@@ -218,7 +218,7 @@ substantial edit.
 | `docs/dev/panes-routing.md` | Working on panes, adding a routed page, or lazy page loading — sidebar layout, `usePaneNavigate`, the saved layout and `openBeside` | ~3150 |
 | `docs/dev/persistence.md` | Persisting page configuration — the helpers and the page-state pattern (a storage key's row is in the frontend hub) | ~1500 |
 | `docs/dev/app-stored-data.md` | Working on the `/app-data` routes or a form whose saved state lives on the server — `ServerStateGate`, `writeToServer`, NULL meaning never saved | ~850 |
-| `docs/dev/styling.md` | Working on Tailwind/CSS, a colour token, light mode, the brand mark or a modal dialog — the two themes and `data-theme`, `--accent-text`/`--on-accent`, `--focus-ring`, `useModalBehavior` and `ModalShell` | ~2750 |
+| `docs/dev/styling.md` | Working on Tailwind/CSS, a colour token, light mode, the brand mark or a modal dialog — the two themes and `data-theme`, `--accent-text`/`--on-accent`, `--focus-ring`, `useModalBehavior` and `ModalShell` | ~2900 |
 | `docs/dev/keyboard.md` | Keyboard shortcuts, focus rings, active-pane focus, roving tabindex, `utils/keyboard.ts`, `useGlobalShortcuts`, `?` modal | ~850 |
 | `docs/dev/menus-popovers.md` | Working on the right-click menu or an anchored popover/dropdown — `ContextMenu`, `usePopover`, `MenuButton`, `LabelPicker`, `HelpTip`, `PageGuide`, the disabled-item focus rule, why `placement` is not a style choice | ~1900 |
 | `docs/dev/backend-infrastructure.md` | Working on `main.py`'s lifespan, the job queue, SSE, job cancellation, retrying a stopped job or a CI workflow — `JobQueue.stop()`'s bounded grace-then-cancel shutdown, the broadcaster's never-dropped terminal events, the Windows CI job, the run hook `_after_terminal`, `job_retry.py`'s handler registry | ~3300 |
@@ -230,7 +230,7 @@ substantial edit.
 | `docs/dev/server-start.md` | Working on the bind address or `--lan`, or the startup splash at launch — `bind_host.py`/`CRUCIBLE_HOST` precedence, `splash_server.py`'s handover to uvicorn | ~1300 |
 | `docs/dev/comfyui.md` | **Start here for anything ComfyUI** — the `comfy` router, `comfy_service.py` and ComfyClient, plans, pins and prompt rows, the `comfy_generate` run and the fake ComfyUI, `ComfyPage`, the prompt library panel, Copy to plan and drag and drop, LLM prompt generation (`prompt_generator.py`), blueprints (`comfy_leaves`, `blueprint_expand.py`/`blueprint_service.py`, Apply, Top up, the `comfy_outline` draft job, the `comfy_rewrite` prose pass and `prompt_origin`), workflow sync and the bridge extension, automated runs (`Run`, `run_service.py`, `advance_run`, the Runs page) and their goal loop (`next_pass`, the gate and `rejects/`, budgets, the paid-call cap, carrying on past a cap), the snapshot stage, the dry run and shared start check (`plan_run`), run recipes (`run_recipes`, export/import) and the remembered start form; its § Where things live table routes from a code path to the file in `docs/dev/comfyui/` that owns it | ~1850 (+ details) |
 | `docs/dev/postmortems.md` | Doing a code review or investigating a bug — the postmortem index: past incidents as one-line rows with LIVE/MITIGATED/STRUCTURAL status, linking `docs/dev/postmortems/` | ~2750 |
-| `docs/dev/roadmap.md` | Deciding what to work on next, landing a task, or picking up a branch mid-way — order and dependencies of open work and the dated "Next session" handoff; tick it in the same session | ~1000 |
+| `docs/dev/roadmap.md` | Deciding what to work on next, landing a task, or picking up a branch mid-way — order and dependencies of open work and the dated "Next session" handoff; tick it in the same session | ~1100 |
 | `docs/dev/decisions.md` | Asking *why* the project does X, or proposing to change direction — the decision log: what was decided, by whom, and what was rejected | ~2700 |
 | `docs/dev/multiple-installs.md` | Running a second install, on this machine or another — ports per install, the never-share-a-datasets-folder rule, datasets on a network share, moving a database between machines, running as a systemd service | ~650 |
 

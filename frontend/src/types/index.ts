@@ -192,16 +192,17 @@ export interface ImageListItem {
   label_ids: string[];
   /** Compact dataset attribute summary `{axis_key: [value_keys]}` (M13 Phase 3). */
   attr_summary?: Record<string, string[]>;
+  /** True when at least one attribute row on this image is stale (pixel or rubric changed). */
+  attr_stale?: boolean;
 }
 
 export interface ImageAttributeEntry {
-  axis_id: string;
-  axis_key: string;
   value_key: string;
   source: "manual" | "model";
   confidence: number | null;
   model: string | null;
   stale: boolean;
+  stale_reason?: "pixel_edited" | "rubric_changed" | "both" | null;
   updated_at: string;
 }
 

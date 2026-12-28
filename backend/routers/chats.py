@@ -379,6 +379,17 @@ async def get_image_set_info(
         )
     spec = {"image_set": set_id, **({"image_set_part": part} if part else {})}
     label = await analyst_refs.describe_filter_for_db(db, dataset_id, spec)
+    part_rows = (await db.execute(
+        select(ChatImageSetMember.part, func.count(ChatImageSetMember.image_id))
+        .join(Image, Image.id == ChatImageSetMember.image_id)
+        .where(
+            ChatImageSetMember.set_id == img_set.id,
+            Image.dataset_id == dataset_id,
+            ChatImageSetMember.part.is_not(None),
+        )
+        .group_by(ChatImageSetMember.part)
+    )).all()
+    part_counts = {str(p): int(cnt) for p, cnt in part_rows if p}
     return ImageSetInfoOut(
         id=img_set.id,
         exists=True,
@@ -386,6 +397,7 @@ async def get_image_set_info(
         label=label,
         part=part,
         member_count=img_set.member_count,
+        part_counts=part_counts,
     )
 
 

@@ -27,6 +27,7 @@ export interface AttributeAxis {
 export interface AttributeAxesListOut {
   dataset_id: string;
   total_images: number;
+  stale_image_count?: number;
   axes: AttributeAxis[];
 }
 
@@ -46,8 +47,14 @@ export interface AttributeCrosstab {
 export interface AttributeSummaryOut {
   dataset_id: string;
   total_images: number;
+  stale_image_count?: number;
   axes: AttributeAxis[];
   crosstab: AttributeCrosstab | null;
+}
+
+export interface AttributeVerifyOut {
+  verified_images: number;
+  verified_rows: number;
 }
 
 export interface AttrFilterClause {
@@ -345,6 +352,12 @@ export const attributesApi = {
     },
   ) =>
     client.post<{ updated: number }>(`/datasets/${datasetId}/attributes/assign`, body).then((r) => r.data),
+
+  verify: (
+    datasetId: string,
+    body: { image_ids: string[]; axis_id?: string | null },
+  ) =>
+    client.post<AttributeVerifyOut>(`/datasets/${datasetId}/attributes/verify`, body).then((r) => r.data),
 
   tagOptions: (datasetId: string) =>
     client.get<TagOptionsOut>(`/datasets/${datasetId}/attributes/tag-options`).then((r) => r.data),

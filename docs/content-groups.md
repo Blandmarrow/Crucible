@@ -2,7 +2,7 @@
 
 Inspect what a dataset contains—either automatically or using your own custom groups—from each image's stored **CLIP embedding** (a visual fingerprint created by the CLIP model). No image is modified and no data leaves your machine.
 
-Access content groups from the **Gallery** (the **Content group** filter starts pinned to the filter row and can be unpinned under **Filters**, alongside **Group examples** on the selection bar) or from the **Content** section at the bottom of **Health**. Both share the same **Auto / Custom** editor.
+Access content groups from the **Gallery** (the dashed `CLIP est.` **Content group** filter starts pinned to the filter row and can be unpinned under **Filters**, alongside **Group examples** on the selection bar) or from the **Content Groups** tab on **Health**. Both share the same **Auto / Custom** editor.
 
 ## Groups are a guide, not a verdict
 
@@ -38,10 +38,10 @@ Switch to **Custom** in the **Content groups** window (open via **Edit groups…
 
 ## In the gallery
 
-- The **Content group** filter starts pinned to the filter row (unpin anytime under **Filters → Pin to row**). Choose any group with live counts, narrow to **All of the group**, **Most typical 25%** (strongest matches, or clearest unmatched images for **Other / Unmatched**), or **Least typical 25%** (borderline cases), and open **Edit groups…** without leaving the grid.
+- The **Content group** filter starts pinned to the filter row (unpin anytime under **Filters → Pin to row**) with dashed `CLIP est.` styling to separate fast visual estimates from structured attributes. Choose any group with live counts, narrow to **All of the group**, **Most typical 25%** (strongest matches, or clearest unmatched images for **Other / Unmatched**), or **Least typical 25%** (borderline cases), and open **Edit groups…** without leaving the grid.
 - **Ranked order by default**: Selecting a group adds **Most typical first** and **Least typical first** (**Clearest first** / **Borderline first** for **Other / Unmatched**) to the main **Sort** menu and activates **Most typical first** automatically. Switch to any regular sort whenever you like; clearing the group removes those options and restores your previous sort.
 - Select images in the grid and click **Group examples** on the selection bar (visible by default; hide or move it under **More → Customize bar…**) to add them to an existing custom group or create a new one, then click **Save** or **Save & Regroup**.
 
 ## On the Health page
 
-The **Content** section at the bottom of **Health** gives a dataset-wide balance overview with share bars, six-thumbnail strips, coverage and changed-since counts, **Edit groups…**, one-click **Regroup**, and **Show in gallery**. Expand any row to compare its 12 most typical and 12 least typical thumbnails, inspect its caption terms (Auto) or match phrases, exclude phrases, and examples (Custom), and open either 25% slice in the Gallery.
+The **Content Groups** tab on **Health** (framed with a dashed `CLIP est.` border and a **Fast Unsupervised Estimate** badge) gives a dataset-wide balance overview inside a bounded scroll panel: search groups by name, sort by size or name, switch **Auto | Custom** inline, click **Recompute** or **Edit groups…**, inspect share bars, six-thumbnail strips, and coverage/changed-since counts, and click **Show in gallery**. Expand any row to compare its 12 most typical and 12 least typical thumbnails, inspect its caption terms (Auto) or match phrases, exclude phrases, and examples (Custom), and open either 25% slice in the Gallery.

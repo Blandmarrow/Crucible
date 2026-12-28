@@ -59,14 +59,19 @@ reconciliation are [../backend-infrastructure.md](../backend-infrastructure.md).
   **Resume / Review** actions.
 - `frontend/src/api/plans.ts`, `frontend/src/components/chat/PlanCard.tsx`, and
   `frontend/src/components/chat/VisualAuditReviewModal.tsx`: Plan Card UI (draft review
-  with server-authored step `details`, optional per-plan cap override, double-opt-in Tier 1
-  checkbox listing exact Tier 1 step details, live step progress via `useJobStore`,
-  calibration review via `CalibrationReviewModal`'s `onPromote` + `promoteBlockedReason`,
-  audit-review pause panel before backfill, pause-after-step status, token cap controls in
-  all resumable states plus plain Resume for daily-cap pauses, per-step cache invalidation,
-  emitted set actions, and per-step Tier 1 Undo with `undo_summary`), plus visual audit
-  verdict review (`failed` row badge/filter with no buttons, read-only banner when
-  `overrides_locked`, and click-to-override syncing the Plan Card).
+  with `Tier 0 · Auto` / `Tier 1 · Reversible` badges, server-authored step `details`,
+  non-numbered `.plan-phase-divider` automatic GPU handoff divider between `ensure_scores`
+  and vision steps, optional per-plan cap override, double-opt-in Tier 1 checkbox listing
+  exact Tier 1 step details + direct `/settings?tab=analyst` links, live step progress via
+  `useJobStore`, calibration review via `CalibrationReviewModal`'s `onPromote` +
+  `promoteBlockedReason`, semantic `--warn-bg`/`--bad-bg` pause cards, audit-review pause
+  panel before backfill, pause-after-step status, token cap controls in all resumable states
+  plus plain Resume for daily-cap pauses, light-mode `--accent-text` icon contrast, per-step
+  cache invalidation, emitted set actions, and per-step Tier 1 Undo with `undo_summary`),
+  plus visual audit verdict review (`1×1 frames` / `4×1 frames` `audit-batch-mode-badge`,
+  `audit-fallback-note` when `fallback_cells > 0`, `.chip` filter pills, `failed` row
+  badge/filter with no buttons, read-only banner when `overrides_locked`, and
+  click-to-override syncing the Plan Card).
 - `frontend/src/components/settings/AnalystPanel.tsx` (`PlanAutoMode`): Settings → Analyst
   controls for `analyst_plan_budget_tokens` and `analyst_plan_allow_tier1`.
 - `frontend/src/components/layout/TopBar.tsx` and `frontend/src/pages/ChatPage.tsx`:

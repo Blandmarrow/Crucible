@@ -53,7 +53,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.config import settings
 from backend.ml import openai_compat_captioner, yes_no_logprobs
 from backend.ml.chat_stream import cached_tokens, usage_tokens
-from backend.models import BackgroundJob, Dataset, Image, OpenAIProvider
+from backend.models import AnalystPlan, BackgroundJob, Dataset, Image, OpenAIProvider
 from backend.models.attributes import (
     AttributeAxis,
     AttributeTagResult,
@@ -953,12 +953,14 @@ class _BatchCaller:
     - Unified `LlmUsage` recording (`source="batch_job"`, `job_id=job_id`)
     """
 
-    def __init__(self, cfg, model: str, *, client, stop, job_id: str):
+    def __init__(self, cfg, model: str, *, client, stop, job_id: str, plan_id: str | None = None):
         self.cfg = cfg
         self.model = model
         self.client = client
         self.stop = stop
         self.job_id = job_id
+        self.plan_id = plan_id
+        self.source = "plan_job" if plan_id else "batch_job"
         self.body_off = False
         self.schema_rejected = False
         self.adaptive_concurrency = llm_limiter.clamp(cfg.max_concurrent)
@@ -1086,8 +1088,9 @@ class _BatchCaller:
                                 tokens_cached=tcached,
                                 estimated=estimated,
                                 billed=self.cfg.billed,
-                                source="batch_job",
+                                source=self.source,
                                 job_id=self.job_id,
+                                plan_id=self.plan_id,
                             )
                         )
                     except Exception:  # noqa: BLE001 — never mask the call outcome
@@ -1445,6 +1448,7 @@ async def start_run(
     scope_spec: dict[str, Any] | None = None,
     label: str | None = None,
     extra_config: dict[str, Any] | None = None,
+    plan_id: str | None = None,
 ) -> dict[str, Any]:
     """Create an `AttributeTagRun` and queue its first background job (calibration or full)."""
     await _require_dataset(db, dataset_id)
@@ -1534,6 +1538,7 @@ async def start_run(
             **(extra_config or {}),
             **({"sampling_strategy": sampling_strategy} if sampling_strategy else {}),
         },
+        plan_id=plan_id,
     )
 
 
@@ -1784,6 +1789,7 @@ async def resume_run(
     label_prefix: str = "",
     allow_promote: bool = True,
     extra_config: dict[str, Any] | None = None,
+    plan_id: str | None = None,
 ) -> dict[str, Any]:
     """Resume a paused/cancelled/failed run, or promote `calibration_ready` to full tagging."""
     if clear_tokens_budget and max_tokens_budget is not None:
@@ -1914,6 +1920,11 @@ async def resume_run(
         run.total_images = len(done_ids) + len(target_rows)
         await db.flush()
 
+        eff_plan_id = plan_id
+        if eff_plan_id is None and isinstance(extra_config, dict):
+            raw_pid = extra_config.get("analyst_plan_id")
+            if isinstance(raw_pid, str) and raw_pid:
+                eff_plan_id = raw_pid
         return await _enqueue_run_job(
             db,
             run,
@@ -1923,6 +1934,7 @@ async def resume_run(
             label=effective_label,
             label_prefix=label_prefix,
             extra_config=extra_config,
+            plan_id=eff_plan_id,
         )
     finally:
         _resuming_runs.discard(run.id)
@@ -1938,12 +1950,18 @@ async def _enqueue_run_job(
     label: str | None = None,
     label_prefix: str = "",
     extra_config: dict[str, Any] | None = None,
+    plan_id: str | None = None,
 ) -> dict[str, Any]:
     n = len(target_rows)
     phase = run.mode
     kind_word = "Calibrate attributes" if phase == "calibration" else "Tag attributes"
     auto = f"{kind_word}: {run.model} — {n} image{'s' if n != 1 else ''}"
     clean_label = (label or "").strip() or None
+    eff_plan_id = plan_id
+    if eff_plan_id is None and isinstance(extra_config, dict):
+        raw_pid = extra_config.get("analyst_plan_id")
+        if isinstance(raw_pid, str) and raw_pid:
+            eff_plan_id = raw_pid
     # Config key MUST be `tag_run_id` (NEVER `run_id`, which ComfyUI runs own).
     job_config: dict[str, Any] = {
         "tag_run_id": run.id,
@@ -1978,7 +1996,9 @@ async def _enqueue_run_job(
     ]
 
     async def _run(job_id: str) -> None:
-        await _run_tag_job(job_id, run_id, items_payload, include_uncertain=include_uncertain)
+        await _run_tag_job(
+            job_id, run_id, items_payload, include_uncertain=include_uncertain, plan_id=eff_plan_id
+        )
 
     await job_queue.enqueue(job, _run)
     return {"run_id": run.id, "job_id": job.id, "total": n}
@@ -2004,6 +2024,7 @@ async def _run_tag_job(
     items_payload: list[dict[str, Any]],
     *,
     include_uncertain: bool = False,
+    plan_id: str | None = None,
 ) -> None:
     from backend.database import AsyncSessionLocal
     from backend.workers.progress import broadcaster
@@ -2051,7 +2072,11 @@ async def _run_tag_job(
         sheet_px = min(vision_batching.DEFAULT_SHEET_PX, prov_max_px)
         tok_cell = _provider_image_tokens_at(prov, model, cell_px)
         tok_sheet = _provider_image_tokens_at(prov, model, sheet_px)
-        has_budget_cap = run.max_tokens_budget is not None or cfg.billed
+        plan_has_cap = False
+        if plan_id:
+            plan_row = await s.get(AnalystPlan, plan_id)
+            plan_has_cap = plan_row is not None and plan_row.max_tokens_budget is not None
+        has_budget_cap = run.max_tokens_budget is not None or plan_has_cap or cfg.billed
 
     try:
         await llm_server.prepare_gpu_for_local_llm(cfg.base_url)
@@ -2073,7 +2098,7 @@ async def _run_tag_job(
     halt_reason: str | None = None
     paused_reason: str | None = None  # "budget" | "error"
     stop = lambda: job_queue.cancel_requested(job_id) or halt_reason is not None or paused_reason is not None  # noqa: E731
-    caller = _BatchCaller(cfg, model, client=client, stop=stop, job_id=job_id)
+    caller = _BatchCaller(cfg, model, client=client, stop=stop, job_id=job_id, plan_id=plan_id)
 
     total = len(items_payload)
     done_count = 0
@@ -2108,6 +2133,18 @@ async def _run_tag_job(
                     f"Reached run token budget ({used_run_tokens:,} / {active_budget:,} tokens). "
                     "Raise the budget and resume to continue."
                 )
+            if plan_id:
+                plan_now = await s.get(AnalystPlan, plan_id)
+                if plan_now is not None and plan_now.max_tokens_budget is not None:
+                    plan_used = await chat_runner.billed_used_for_plan(
+                        s, plan_id, include_free=not cfg.billed
+                    )
+                    if plan_used >= plan_now.max_tokens_budget:
+                        return None, (
+                            f"Reached plan token budget ({plan_used:,} / "
+                            f"{plan_now.max_tokens_budget:,} tokens). "
+                            "Raise or clear the plan budget and resume to continue."
+                        )
             if cfg.billed:
                 thresholds = await get_thresholds(s)
                 day_used = await chat_runner.billed_used(s)

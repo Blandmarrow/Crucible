@@ -314,6 +314,16 @@ def _calls(
         ("get_guide", {"topic": "recaption"}),
         ("get_guide", {"topic": "content_groups"}),
         ("get_guide", {"topic": "attributes"}),
+        ("get_guide", {"topic": "plan"}),
+        # M13 Phase 4: Plan-and-Run drafting tool.
+        ("propose_plan", {
+            "title": "Score and group",
+            "goal": "Ensure scores and find near-duplicates",
+            "steps": [
+                {"kind": "ensure_scores", "title": "Ensure CLIP", "params": {"checks": ["embeddings"]}},
+                {"kind": "find_near_duplicates", "title": "Find dupes", "params": {}},
+            ],
+        }),
         # M13 Phase 3: dataset attributes & quota solver.
         ("breakdown", {"by": "attributes"}),
         ("count_images", {"filter": {"attributes": [{"axis": "axissent_axis", "op": "in", "values": ["axissent_val"]}]}}),
@@ -409,7 +419,7 @@ def test_each_schema_names_its_models_fields():
 def test_a_tool_is_offered_only_with_its_categories():
     assert [t.name for t in offered(_privacy({"numbers"}))] == [
         "list_snapshots", "get_finding", "count_images", "get_image", "list_images", "compare_snapshot",
-        "breakdown", "source_stats", "search_visual", "find_near_duplicates", "make_set", "get_guide"]
+        "breakdown", "source_stats", "search_visual", "find_near_duplicates", "make_set", "propose_plan", "get_guide"]
     assert [t.name for t in offered(_privacy({"captions"}))] == ["sample_captions"]
     assert [t.name for t in offered(_privacy({"tags"}))] == ["tag_stats"]
     assert offered(_privacy(set())) == []

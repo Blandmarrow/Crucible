@@ -111,6 +111,7 @@ def _sort_privacy_refusal(sort_by: str | None, privacy: dict) -> str | None:
 class Outcome:
     items: list[ContextItem]
     error: str | None = None
+    staged_plan: dict | None = None
 
 
 def _fail(message: str) -> Outcome:
@@ -3280,6 +3281,79 @@ async def _solve_quota(db: AsyncSession, ds: Dataset, args: SolveQuotaArgs, ctx:
     return Outcome(items)
 
 
+# --- propose_plan ------------------------------------------------------------------
+
+
+class PlanStepArg(_Args):
+    kind: Literal[
+        "ensure_scores",
+        "create_axes",
+        "tag_attributes",
+        "find_near_duplicates",
+        "solve_quota",
+        "visual_audit",
+        "backfill_quota",
+        "make_set",
+        "apply_action",
+    ]
+    title: str = Field(min_length=1, max_length=120)
+    params: dict = Field(default_factory=dict)
+
+
+class ProposePlanArgs(_Args):
+    title: str = Field(min_length=1, max_length=120)
+    goal: str = Field(min_length=1, max_length=500)
+    steps: list[PlanStepArg] = Field(min_length=1, max_length=12)
+
+
+async def _propose_plan(db: AsyncSession, ds: Dataset, args: ProposePlanArgs, ctx: ToolCtx) -> Outcome:
+    from backend.models import Chat
+    from backend.services import analyst_plan_service
+
+    chat = await db.get(Chat, ctx.chat_id)
+    raw = {
+        "title": args.title,
+        "goal": args.goal,
+        "steps": [s.model_dump() for s in args.steps],
+    }
+    res = await analyst_plan_service.validate_and_dry_run_plan(
+        db, ds, chat, raw, ctx.privacy
+    )
+    if res.error:
+        return _fail(res.error)
+
+    items: list[ContextItem] = [
+        ContextItem(
+            "numbers",
+            f"Plan staged: {len(res.draft['steps'])} step{'s' if len(res.draft['steps']) != 1 else ''} "
+            f"(~{res.draft['estimated_tokens']:,} est. tokens).",
+            own=True,
+        ),
+        ContextItem("identity", res.draft["title"], prefix="Plan: "),
+    ]
+    for st in res.draft["steps"]:
+        tier_tag = "Tier 1 (opt-in)" if st["tier"] == 1 else "Tier 0"
+        est_note = ""
+        est = st.get("estimate") or {}
+        if est.get("images"):
+            est_note = f", ~{int(est['images']):,} imgs"
+        if est.get("tokens"):
+            est_note += f", ~{int(est['tokens']):,} tok"
+        items.append(ContextItem(
+            "numbers",
+            f"Step {st['step_index'] + 1} [{st['kind']}, {tier_tag}{est_note}].",
+            own=True,
+        ))
+    for w in res.warnings:
+        items.append(ContextItem("numbers", f"Note: {w}", own=True))
+    items.append(ContextItem(
+        "numbers",
+        "The Plan Card will attach to this reply once you finish answering; nothing runs until the user approves it.",
+        own=True,
+    ))
+    return Outcome(items, staged_plan=res.draft)
+
+
 # --- get_guide ---------------------------------------------------------------------
 
 
@@ -3710,6 +3784,34 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
         args=SolveQuotaArgs, needs=frozenset({"numbers", "identity"}), handler=_solve_quota,
         requires_attributes=True,
     ),
+    Tool(
+        name="propose_plan",
+        description="Draft and validate a 1-12 step curation plan (call get_guide(topic='plan') first in Round 1). "
+                    "Stages a Plan Card attached to your reply; nothing runs until the user approves it.",
+        parameters=_object({
+            "title": {"type": "string", "minLength": 1, "maxLength": 120, "description": "Short plan title."},
+            "goal": {"type": "string", "minLength": 1, "maxLength": 500, "description": "Curation goal."},
+            "steps": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 12,
+                "items": _object({
+                    "kind": {
+                        "type": "string",
+                        "enum": [
+                            "ensure_scores", "create_axes", "tag_attributes",
+                            "find_near_duplicates", "solve_quota", "visual_audit",
+                            "backfill_quota", "make_set", "apply_action",
+                        ],
+                    },
+                    "title": {"type": "string", "minLength": 1, "maxLength": 120},
+                    "params": {"type": "object", "description": "Step params per get_guide('plan')."},
+                }, ("kind", "title")),
+                "description": "Ordered steps (VRAM rule: ensure_scores before vision steps).",
+            },
+        }, ("title", "goal", "steps")),
+        args=ProposePlanArgs, needs=frozenset({"numbers"}), handler=_propose_plan,
+    ),
     # Kept last so `list_snapshots` stays tool #0 for e2e `[[fake:tool]]`.
     Tool(
         name="get_guide",
@@ -3890,4 +3992,4 @@ async def run_tool(
         logger.error("Analyst tool %s failed for dataset %s", name, ds.id, exc_info=True)
         return render_tool_result(title, [], privacy, error="The tool failed inside Crucible; see the log.")
     return render_tool_result(title, outcome.items, privacy, error=outcome.error, max_chars=max_chars,
-                              images_ok=vision)
+                              images_ok=vision, staged_plan=outcome.staged_plan)

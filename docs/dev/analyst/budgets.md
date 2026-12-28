@@ -10,12 +10,13 @@ settings are [chat.md](chat.md), mid-turn budget stops between tool rounds are
 
 ## Where things live
 
-- `backend/services/chat_runner.py`: `budget_status`, `_hold` / `held`, and
-  `live_provider_id`.
+- `backend/services/chat_runner.py`: `budget_status`, `billed_used`, `billed_used_for_plan`,
+  `_hold` / `held`, `record_llm_usage`, and `live_provider_id`.
 - `backend/services/llm_limiter.py`: the 2-tier priority limit (`slot`, `interactive_turn`,
   `drain`, `resize`, `sync_provider`, `forget_provider`, `in_use`, `waiting`, `SlotSkipped`)
-  shared across analyst chat, UI probes, captioning, caption check, Look For, attribute
-  batch tagging (`attribute_tag`), and ComfyUI prompt generation.
+  shared across analyst chat, plan wakeups (`plan_job`), UI probes, captioning, caption check,
+  Look For, attribute batch tagging (`attribute_tag`), visual audits (`visual_audit`), and
+  ComfyUI prompt generation.
 
 ## Budgets
 
@@ -42,6 +43,15 @@ limit:** a caption check, look-for, or attribute batch tagger job on the same bi
 provider is not held. It records each call as it ends, so only its calls in flight are
 unseen (unlike caption check and Look For, the attribute batch tagger pauses itself when
 today's billed total reaches `analyst_daily_budget_tokens`).
+
+**Plan-and-Run isolation (`source="plan_job"`).** Plan-owned `attribute_tag` and
+`visual_audit` jobs plus plan wakeups (`chat_runner.run_plan_wakeup`) write
+`LlmUsage(source="plan_job", plan_id=plan.id)`. Because `billed_used(db, chat_id=...)`
+filters `source == "chat"`, a large plan never exhausts interactive `analyst_chat_budget_tokens`,
+while `billed_used(db)` (no `chat_id`) still enforces `analyst_daily_budget_tokens` across
+all billed sources and `billed_used_for_plan(db, plan_id, include_free=...)` enforces
+`AnalystPlan.max_tokens_budget` (defaulting to `ThresholdSettings.analyst_plan_budget_tokens`
+on billed providers).
 
 **A usage row outlives its provider** (`live_provider_id`). `llm_usage.provider_id` is an
 enforced foreign key, so a provider deleted while its call ran failed the insert: the call

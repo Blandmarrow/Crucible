@@ -94,6 +94,32 @@ def _render_attributes(tools: bool) -> list[str]:
     )
 
 
+_PLAN_GUIDE_TEXT = """\
+Call `propose_plan` for a 1-12 step plan approved once on a Plan Card. Call `get_guide("plan")` in Round 1.
+
+VRAM: `ensure_scores` BEFORE vision (`tag_attributes`, `visual_audit`). Chain sets via `from_step` (0-based).
+
+Tier 0:
+- `ensure_scores`: `checks` (technical|aesthetic|watermark|embeddings|dino|nsfw), `aesthetic_model`, `only_unscored`.
+- `create_axes`: `axes` ([{key, display_name, kind: single|multi, allowed_values: [{key, label, desc}], rubric}]). Additive.
+- `tag_attributes`: `axes`, opt `from_step`/`filter_number` (>60 calibrates 30 first).
+- `find_near_duplicates`: opt `from_step`, `similarity_min`, `across_videos`, `keep_by`.
+- `solve_quota`: `target_total`, `constraints`, `balance_axes`, opt `from_step`.
+- `visual_audit`: `audit_goal`, `from_step`/`filter_number`, `batch_mode` (auto|1x1|multi_part).
+- `backfill_quota`: `from_step`, `audit_step` (max 2; new set).
+- `make_set`: `all_of`/`any_of`/`none_of`, `from_step`, `rank_by`, `take`/`take_percent`, `per`.
+
+Tier 1 (opt-in OFF): `apply_action` (add/remove_label, move_to_folder, replace_text, add/remove_trigger_word, merge_tags, set_threshold; `arg`/`arg2`, `from_step`/`scope`). No Tier 2."""
+
+
+def _render_plan(tools: bool) -> list[str]:
+    return _split_sections(
+        "plan",
+        "Plan-and-Run Auto Mode (propose_plan)",
+        _PLAN_GUIDE_TEXT,
+    )
+
+
 GUIDES: dict[str, Guide] = {g.topic: g for g in (
     Guide(
         topic="recaption",
@@ -119,6 +145,14 @@ GUIDES: dict[str, Guide] = {g.topic: g for g in (
         needs=frozenset({"numbers", "identity"}),
         action=None,
         render=_render_attributes,
+    ),
+    Guide(
+        topic="plan",
+        title="Plan-and-Run Auto Mode (propose_plan)",
+        summary="drafting validated multi-step curation plans with `propose_plan`",
+        needs=frozenset({"numbers"}),
+        action=None,
+        render=_render_plan,
     ),
 )}
 

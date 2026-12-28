@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, computed_field, field_validator, model_serializer
 
 from backend.schemas import UtcDatetime
+from backend.schemas.analyst_plan import AnalystPlanOut
 from backend.schemas.health import FilterSpec
 
 # What the analyst's context can carry, each behind its own toggle. `images` is pixels
@@ -352,6 +353,7 @@ class ChatMessageOut(BaseModel):
     proposals: list[ProposalOut] = Field(default_factory=list)
     tool_calls: list[ToolCallOut] = Field(default_factory=list)
     actions: list[ActionOut] = Field(default_factory=list)
+    plans: list[AnalystPlanOut] = Field(default_factory=list)
     created_at: UtcDatetime
 
     model_config = {"from_attributes": True}

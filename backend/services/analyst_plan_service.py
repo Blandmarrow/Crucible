@@ -1,27 +1,99 @@
-"""Analyst Plan-and-Run orchestration hooks and startup reconciliation (M13 Phase 4).
+"""Analyst Plan-and-Run Auto Mode orchestration, validation, and step execution (M13 Phase 4).
 
-PR 1 establishes the job-queue completion hook (`advance_plan`), per-plan lock,
-chat-deletion cleanup helpers, and startup recovery (`reconcile_interrupted_plans`).
-PR 2 extends this module with the full state machine, deterministic step executors,
-Tier 1 Undo wrapper, and selective async wakeups.
+Implements Decision 27:
+- **Validation & dry-run (`validate_and_dry_run_plan`):** strict closed-enum step kinds,
+  per-kind Pydantic param validation (`extra="forbid"`), VRAM phase ordering
+  (`ensure_scores` before vision LLM steps), CLIP coverage check, privacy checks,
+  Tier 1 allowlist / Tier 2 permanent exclusion, and unified token estimation.
+- **Lifecycle:** `create_draft_plan`, `approve_and_start_plan`, `reject_plan`,
+  `pause_plan`, `resume_plan`, `cancel_plan`, `advance_plan`, and
+  `reconcile_interrupted_plans`.
+- **Deterministic step executors** (all inside `plan_busy_scope(plan.id)`):
+  Tier 0 (`ensure_scores`, additive `create_axes`, `tag_attributes` with >60-image
+  calibration pause + shortfall extrapolation, `find_near_duplicates`, `solve_quota`,
+  `visual_audit`, `backfill_quota` capped at 2 immutable rounds, `make_set`) and
+  double-opt-in Tier 1 (`apply_action` through `analyst_actions.execute_plan_tier1_action`
+  with `ChatAction`/`ChatActionChange` Undo and one pre-plan snapshot).
+- **Async wakeups:** scheduled via `asyncio.create_task` (never awaited inside
+  `job_queue._after_terminal`), preserving prompt KV-cache prefix via `chat_runner`.
+
+No router imports (`test_router_import_guard.py`).
 """
 from __future__ import annotations
 
 import asyncio
-import logging
+from collections import Counter
+from dataclasses import dataclass, field
 from datetime import datetime
+import logging
+import math
+from typing import Any, Literal
 
-from sqlalchemy import select
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.models import AnalystPlan, AttributeTagRun, BackgroundJob, VisualAuditRun
-from backend.models.analyst_plan import PLAN_ACTIVE_STATUSES
-from backend.services.dataset_busy import release_plan_busy, release_plan_busy_by_id
+from backend.models import (
+    AnalystPlan,
+    AnalystPlanStep,
+    AttributeTagResult,
+    AttributeTagRun,
+    BackgroundJob,
+    Chat,
+    ChatImageSet,
+    ChatMessage,
+    Dataset,
+    Image,
+    OpenAIProvider,
+    VisualAuditRun,
+)
+from backend.models.analyst_plan import PLAN_ACTIVE_STATUSES, PLAN_STEP_KINDS
+from backend.schemas.health import SCORE_FIELDS
+from backend.schemas.openai_provider import provider_is_billed
+from backend.services import (
+    analyst_actions,
+    analyst_context,
+    analyst_refs,
+    attribute_service,
+    attribute_tagger,
+    chat_runner,
+    image_set_service,
+    make_set_service,
+    near_duplicate_service,
+    quota_solver,
+    version_service,
+    vision_batching,
+    visual_audit_service,
+)
+from backend.services.dataset_busy import (
+    acquire_plan_busy,
+    ensure_not_busy,
+    plan_busy_scope,
+    release_plan_busy,
+    release_plan_busy_by_id,
+)
+from backend.services.threshold_service import get_thresholds
 from backend.workers.job_queue import job_queue
 
 logger = logging.getLogger(__name__)
 
+MAX_PLAN_STEPS = 12
+CALIBRATION_AUTO_THRESHOLD = 60
+MAX_AUDIT_BACKFILL_ROUNDS = 2
+SEVERE_SHORTFALL_RATIO = 0.80
+CLIP_VECTOR_BYTES = 768 * 2  # 1536 bytes (768 float16 values)
+
+TIER1_ACTIONS = analyst_actions.PLAN_TIER1_ACTIONS
+VISION_STEP_KINDS = frozenset({"tag_attributes", "visual_audit"})
+SET_PRODUCER_KINDS = frozenset({"find_near_duplicates", "solve_quota", "backfill_quota", "make_set"})
+QUOTA_PRODUCER_KINDS = frozenset({"solve_quota", "backfill_quota"})
+SCORE_CHECK_NAMES = ("technical", "aesthetic", "watermark", "embeddings", "dino", "nsfw")
+
 _plan_locks: dict[str, asyncio.Lock] = {}
+_wakeup_tasks: set[asyncio.Task] = set()
+_wakeup_by_chat: dict[str, set[asyncio.Task]] = {}
+_wakeup_by_dataset: dict[str, set[asyncio.Task]] = {}
 
 
 def _plan_lock(plan_id: str) -> asyncio.Lock:
@@ -30,6 +102,74 @@ def _plan_lock(plan_id: str) -> asyncio.Lock:
         lock = asyncio.Lock()
         _plan_locks[plan_id] = lock
     return lock
+
+
+async def drain_wakeups() -> None:
+    """Await all currently scheduled async plan wakeup tasks (primarily for tests/shutdown)."""
+    tasks = list(_wakeup_tasks)
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def cancel_wakeups(*, chat_id: str | None = None, dataset_id: str | None = None) -> None:
+    """Cancel and await any in-flight plan wakeups for a chat or dataset being deleted."""
+    targets: list[asyncio.Task] = []
+    if chat_id is not None:
+        targets.extend(_wakeup_by_chat.get(chat_id, ()))
+    if dataset_id is not None:
+        targets.extend(_wakeup_by_dataset.get(dataset_id, ()))
+    unique = [t for t in dict.fromkeys(targets) if not t.done()]
+    for t in unique:
+        t.cancel()
+    if unique:
+        await asyncio.wait(unique)
+
+
+def _schedule_wakeup(
+    plan_id: str,
+    chat_id: str,
+    dataset_id: str,
+    reason: str,
+    summary_lines: list[str],
+    *,
+    next_status: str,
+) -> None:
+    """Fire an async wakeup task without awaiting it inside `_after_terminal`."""
+    async def _runner() -> None:
+        try:
+            await chat_runner.run_plan_wakeup(
+                plan_id,
+                reason=reason,
+                summary_lines=summary_lines,
+                next_status=next_status,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — wakeups must never crash background tasks
+            logger.exception("Plan %s wakeup (%s) failed", plan_id, reason)
+
+    task = asyncio.create_task(_runner(), name=f"plan-wakeup-{plan_id[:8]}-{reason}")
+    _wakeup_tasks.add(task)
+    _wakeup_by_chat.setdefault(chat_id, set()).add(task)
+    _wakeup_by_dataset.setdefault(dataset_id, set()).add(task)
+
+    def _cleanup(t: asyncio.Task) -> None:
+        _wakeup_tasks.discard(t)
+        chat_set = _wakeup_by_chat.get(chat_id)
+        if chat_set is not None:
+            chat_set.discard(t)
+            if not chat_set:
+                _wakeup_by_chat.pop(chat_id, None)
+        ds_set = _wakeup_by_dataset.get(dataset_id)
+        if ds_set is not None:
+            ds_set.discard(t)
+            if not ds_set:
+                _wakeup_by_dataset.pop(dataset_id, None)
+
+    task.add_done_callback(_cleanup)
+
+
+# ── Cleanup helpers (chat / dataset delete) ────────────────────────────────────
 
 
 async def collect_chat_plan_cleanup(
@@ -52,13 +192,2060 @@ async def collect_chat_plan_cleanup(
     return out
 
 
+async def collect_dataset_plan_cleanup(
+    db: AsyncSession, dataset_id: str
+) -> list[tuple[str, str, list[str]]]:
+    """Snapshot `(dataset_id, plan_id, active_job_ids)` for all plans on `dataset_id`."""
+    plans = list(
+        (await db.execute(select(AnalystPlan).where(AnalystPlan.dataset_id == dataset_id)))
+        .scalars()
+        .all()
+    )
+    out: list[tuple[str, str, list[str]]] = []
+    for p in plans:
+        job_ids = [s.job_id for s in p.steps if s.status == "running" and s.job_id]
+        for jid in job_ids:
+            jrow = await db.get(BackgroundJob, jid)
+            if jrow is not None and jrow.status == "pending":
+                jrow.status = "cancelled"
+        out.append((p.dataset_id, p.id, job_ids))
+    return out
+
+
 def finish_plan_cleanup(items: list[tuple[str, str, list[str]]]) -> None:
     """Release plan busy holds and request cancellation on any active child jobs after
-    their owning chat has been deleted and committed."""
+    their owning chat/dataset has been deleted and committed."""
     for ds_id, plan_id, job_ids in items:
         for jid in job_ids:
             job_queue.request_cancel(jid)
         release_plan_busy(ds_id, plan_id)
+
+
+# ── Per-kind Pydantic parameter schemas (extra="forbid") ───────────────────────
+
+
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class _EnsureScoresParams(_StrictModel):
+    checks: list[Literal["technical", "aesthetic", "watermark", "embeddings", "dino", "nsfw"]] = Field(
+        default_factory=lambda: ["technical", "aesthetic", "embeddings"],
+        min_length=1,
+        max_length=6,
+    )
+    aesthetic_model: Literal["laion", "v2_5"] = "laion"
+    only_unscored: bool = True
+    from_step: int | None = Field(default=None, ge=0, le=MAX_PLAN_STEPS - 1)
+    filter_number: int | None = Field(default=None, ge=1, le=1_000_000)
+
+    @model_validator(mode="after")
+    def _dedupe(self):
+        self.checks = list(dict.fromkeys(self.checks))
+        if self.from_step is not None and self.filter_number is not None:
+            raise ValueError("Provide either from_step or filter_number, not both.")
+        return self
+
+
+class _AxisValueSpec(_StrictModel):
+    key: str = Field(min_length=1, max_length=64)
+    label: str = Field(default="", max_length=120)
+    desc: str = Field(default="", max_length=300)
+
+
+class _CreateAxisSpec(_StrictModel):
+    key: str = Field(min_length=1, max_length=64)
+    display_name: str = Field(default="", max_length=120)
+    kind: Literal["single", "multi"] = "single"
+    allowed_values: list[_AxisValueSpec] = Field(min_length=2, max_length=64)
+    rubric: str = Field(default="", max_length=2000)
+
+
+class _CreateAxesParams(_StrictModel):
+    axes: list[_CreateAxisSpec] = Field(min_length=1, max_length=20)
+
+
+class _TagAttributesParams(_StrictModel):
+    axes: list[str] | None = Field(default=None, min_length=1, max_length=20)
+    from_step: int | None = Field(default=None, ge=0, le=MAX_PLAN_STEPS - 1)
+    filter_number: int | None = Field(default=None, ge=1, le=1_000_000)
+    batch_mode: Literal["auto", "1x1", "multi_part", "sheet_2x2", "sheet_3x3"] = "auto"
+    calibration_size: int = Field(default=30, ge=1, le=200)
+    force_full: bool = False
+    overwrite_manual: bool = False
+    overwrite_fresh: bool = False
+    include_uncertain: bool = False
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.from_step is not None and self.filter_number is not None:
+            raise ValueError("Provide either from_step or filter_number, not both.")
+        if self.axes is not None:
+            self.axes = list(dict.fromkeys(a.strip().lower() for a in self.axes if a.strip()))
+            if not self.axes:
+                raise ValueError("axes must not be empty.")
+        return self
+
+
+class _FindNearDuplicatesParams(_StrictModel):
+    from_step: int | None = Field(default=None, ge=0, le=MAX_PLAN_STEPS - 1)
+    filter_number: int | None = Field(default=None, ge=1, le=1_000_000)
+    similarity_min: float = Field(default=0.96, ge=0.50, le=1.0)
+    include_flagged: bool = False
+    across_videos: bool = False
+    keep_by: Literal["blur_score", "aesthetic_score", "resolution", "earliest"] = "blur_score"
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.from_step is not None and self.filter_number is not None:
+            raise ValueError("Provide either from_step or filter_number, not both.")
+        return self
+
+
+class _QuotaConstraintSpec(_StrictModel):
+    axis: str = Field(min_length=1, max_length=64)
+    value: str = Field(min_length=1, max_length=64)
+    min_count: int | None = Field(default=None, ge=0, le=100_000)
+    max_count: int | None = Field(default=None, ge=0, le=100_000)
+    min_percent: float | None = Field(default=None, ge=0.0, le=100.0)
+    max_percent: float | None = Field(default=None, ge=0.0, le=100.0)
+
+
+class _RankTermSpec(_StrictModel):
+    field: Literal[SCORE_FIELDS]  # type: ignore[valid-type]
+    direction: Literal["desc", "asc"] = "desc"
+
+
+class _SolveQuotaParams(_StrictModel):
+    target_total: int = Field(ge=1, le=100_000)
+    constraints: list[_QuotaConstraintSpec] = Field(default_factory=list, max_length=64)
+    balance_axes: list[str] | None = Field(default=None, min_length=1, max_length=20)
+    from_step: int | None = Field(default=None, ge=0, le=MAX_PLAN_STEPS - 1)
+    filter_number: int | None = Field(default=None, ge=1, le=1_000_000)
+    exclude_rejects: bool = True
+    dedupe_similarity: float = Field(default=0.96, ge=0.50, le=1.0)
+    no_dedupe: bool = False
+    dedupe_across_videos: bool = False
+    rank_by: list[_RankTermSpec] | None = Field(default=None, min_length=1, max_length=3)
+    diversity_weight: float = Field(default=0.35, ge=0.0, le=1.0)
+    pause_on_shortfall: bool = False
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.from_step is not None and self.filter_number is not None:
+            raise ValueError("Provide either from_step or filter_number, not both.")
+        return self
+
+
+class _VisualAuditParams(_StrictModel):
+    audit_goal: str = Field(min_length=1, max_length=500)
+    from_step: int | None = Field(default=None, ge=0, le=MAX_PLAN_STEPS - 1)
+    filter_number: int | None = Field(default=None, ge=1, le=1_000_000)
+    batch_mode: Literal["auto", "1x1", "multi_part"] = "auto"
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.from_step is not None and self.filter_number is not None:
+            raise ValueError("Provide either from_step or filter_number, not both.")
+        if self.from_step is None and self.filter_number is None:
+            raise ValueError("visual_audit requires from_step or filter_number.")
+        return self
+
+
+class _BackfillQuotaParams(_StrictModel):
+    from_step: int | None = Field(default=None, ge=0, le=MAX_PLAN_STEPS - 1)
+    audit_step: int | None = Field(default=None, ge=0, le=MAX_PLAN_STEPS - 1)
+
+
+class _MakeSetParams(_StrictModel):
+    all_of: list[int] | None = Field(default=None, min_length=1, max_length=20)
+    any_of: list[int] | None = Field(default=None, min_length=1, max_length=20)
+    none_of: list[int] | None = Field(default=None, min_length=1, max_length=20)
+    all_of_steps: list[int] | None = Field(default=None, min_length=1, max_length=20)
+    any_of_steps: list[int] | None = Field(default=None, min_length=1, max_length=20)
+    none_of_steps: list[int] | None = Field(default=None, min_length=1, max_length=20)
+    from_step: int | None = Field(default=None, ge=0, le=MAX_PLAN_STEPS - 1)
+    rank_by: list[_RankTermSpec] | None = Field(default=None, min_length=1, max_length=3)
+    random: bool = False
+    take: int | None = Field(default=None, ge=1, le=100_000)
+    take_percent: float | None = Field(default=None, gt=0.0, le=100.0)
+    per: Literal["folder", "video", "label", "content_group"] | None = None
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.rank_by is not None and self.random:
+            raise ValueError("Give rank_by or random=true, not both.")
+        if self.take is not None and self.take_percent is not None:
+            raise ValueError("Give take or take_percent, not both.")
+        if self.per is not None and self.take is None and self.take_percent is None:
+            raise ValueError("per requires take or take_percent.")
+        if (
+            self.all_of is None
+            and self.any_of is None
+            and self.none_of is None
+            and self.all_of_steps is None
+            and self.any_of_steps is None
+            and self.none_of_steps is None
+            and self.from_step is None
+            and self.rank_by is None
+            and not self.random
+            and self.take is None
+            and self.take_percent is None
+        ):
+            raise ValueError("make_set requires at least one filter, step reference, rank_by, random, or take.")
+        return self
+
+
+class _ApplyActionParams(_StrictModel):
+    action: str = Field(min_length=1, max_length=64)
+    arg: str | None = Field(default=None, max_length=500)
+    arg2: str | None = Field(default=None, max_length=500)
+    from_step: int | None = Field(default=None, ge=0, le=MAX_PLAN_STEPS - 1)
+    filter_number: int | None = Field(default=None, ge=1, le=1_000_000)
+    scope: Literal["filter", "all", "threshold"] | None = None
+
+    @model_validator(mode="after")
+    def _check(self):
+        self.action = self.action.strip().lower()
+        if self.from_step is not None and self.filter_number is not None:
+            raise ValueError("Provide either from_step or filter_number, not both.")
+        return self
+
+
+_STEP_PARAM_MODELS: dict[str, type[_StrictModel]] = {
+    "ensure_scores": _EnsureScoresParams,
+    "create_axes": _CreateAxesParams,
+    "tag_attributes": _TagAttributesParams,
+    "find_near_duplicates": _FindNearDuplicatesParams,
+    "solve_quota": _SolveQuotaParams,
+    "visual_audit": _VisualAuditParams,
+    "backfill_quota": _BackfillQuotaParams,
+    "make_set": _MakeSetParams,
+    "apply_action": _ApplyActionParams,
+}
+
+
+# ── Validation & unified dry-run estimator ─────────────────────────────────────
+
+
+@dataclass
+class PlanValidationResult:
+    draft: dict[str, Any] | None = None
+    warnings: list[str] = field(default_factory=list)
+    error: str | None = None
+
+
+def _step_required_privacy(kind: str, params: dict[str, Any]) -> set[str]:
+    cats: set[str] = {"numbers"}
+    if kind in ("create_axes", "tag_attributes", "solve_quota", "backfill_quota"):
+        cats.add("identity")
+    elif kind == "make_set":
+        per = params.get("per")
+        if per in ("folder", "video"):
+            cats.add("file_names")
+        elif per == "label":
+            cats.add("tags")
+    elif kind == "apply_action":
+        act_name = str(params.get("action") or "")
+        act = analyst_actions.ACTIONS.get(act_name)
+        if act is not None:
+            cats |= set(act.needs)
+    return cats
+
+
+async def _axes_rubric_snapshot(db: AsyncSession, dataset_id: str) -> dict[str, str]:
+    axes = await attribute_service.list_axes(db, dataset_id)
+    return {a.key: (a.rubric_hash or "") for a in axes}
+
+
+async def validate_and_dry_run_plan(
+    db: AsyncSession,
+    ds: Dataset,
+    chat: Chat | None,
+    raw_plan: dict[str, Any],
+    privacy: dict[str, bool],
+) -> PlanValidationResult:
+    """Validate a `propose_plan` draft and compute per-step image/token dry-run estimates."""
+    title = str(raw_plan.get("title") or "").strip()
+    goal = str(raw_plan.get("goal") or "").strip()
+    raw_steps = raw_plan.get("steps")
+    if not title or len(title) > 120:
+        return PlanValidationResult(error="Plan title must be 1–120 characters.")
+    if not goal or len(goal) > 500:
+        return PlanValidationResult(error="Plan goal must be 1–500 characters.")
+    if not isinstance(raw_steps, list) or not (1 <= len(raw_steps) <= MAX_PLAN_STEPS):
+        return PlanValidationResult(error=f"A plan must have between 1 and {MAX_PLAN_STEPS} steps.")
+
+    thresholds = await get_thresholds(db)
+    total_images = int(
+        await db.scalar(select(func.count(Image.id)).where(Image.dataset_id == ds.id)) or 0
+    )
+    clip_valid_count = int(
+        await db.scalar(
+            select(func.count(Image.id)).where(
+                Image.dataset_id == ds.id,
+                Image.clip_embedding.is_not(None),
+                func.length(Image.clip_embedding) == CLIP_VECTOR_BYTES,
+            )
+        )
+        or 0
+    )
+    missing_clip = max(0, total_images - clip_valid_count)
+    stale_scores_count = int(
+        await db.scalar(
+            select(func.count(Image.id)).where(
+                Image.dataset_id == ds.id,
+                Image.scores_stale.is_(True),
+            )
+        )
+        or 0
+    )
+
+    existing_axes = await attribute_service.list_axes(db, ds.id)
+    known_axes: dict[str, set[str]] = {
+        a.key: {
+            str(v.get("key") or "")
+            for v in (a.allowed_values or [])
+            if isinstance(v, dict) and v.get("key")
+        }
+        for a in existing_axes
+    }
+
+    provider: OpenAIProvider | None = None
+    model = ""
+    if chat is not None and chat.provider_id:
+        provider = await db.get(OpenAIProvider, chat.provider_id)
+        model = (chat.model or (provider.default_model if provider is not None else "") or "").strip()
+
+    validated_steps: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    seen_vision_step = False
+    has_prior_embeddings_step = False
+    backfill_rounds = 0
+    has_tier1 = False
+    has_vision = False
+    step_kinds_by_idx: dict[int, str] = {}
+    step_est_size: dict[int, int] = {}
+    total_est_tokens = 0
+
+    for idx, raw_st in enumerate(raw_steps):
+        if not isinstance(raw_st, dict):
+            return PlanValidationResult(error=f"Step {idx + 1} must be an object.")
+        kind = str(raw_st.get("kind") or "").strip()
+        st_title = str(raw_st.get("title") or "").strip()
+        raw_params = raw_st.get("params") if isinstance(raw_st.get("params"), dict) else {}
+
+        if kind not in PLAN_STEP_KINDS:
+            return PlanValidationResult(
+                error=f"Step {idx + 1}: unknown kind {kind!r}. Allowed: {', '.join(PLAN_STEP_KINDS)}."
+            )
+        if not st_title or len(st_title) > 120:
+            return PlanValidationResult(error=f"Step {idx + 1}: title must be 1–120 characters.")
+
+        param_model = _STEP_PARAM_MODELS[kind]
+        try:
+            parsed = param_model.model_validate(raw_params)
+        except ValidationError as exc:
+            err_parts = [
+                f"{'.'.join(map(str, e.get('loc') or ()))}: {e.get('msg', 'invalid')}"
+                for e in exc.errors(include_input=False, include_url=False)[:4]
+            ]
+            return PlanValidationResult(
+                error=f"Step {idx + 1} ({kind}) invalid params: {'; '.join(err_parts)}"
+            )
+        params = parsed.model_dump(exclude_none=True)
+
+        # VRAM phase ordering: GPU PyTorch scoring must precede vision LLM steps.
+        if kind == "ensure_scores":
+            if seen_vision_step:
+                return PlanValidationResult(
+                    error=(
+                        f"Step {idx + 1} (ensure_scores) comes after a vision LLM step. "
+                        "Move ensure_scores before tag_attributes and visual_audit to avoid VRAM thrashing."
+                    )
+                )
+            if "embeddings" in params.get("checks", []):
+                has_prior_embeddings_step = True
+        if kind in VISION_STEP_KINDS:
+            seen_vision_step = True
+            has_vision = True
+
+        # Privacy check for this step.
+        needed_privacy = _step_required_privacy(kind, params)
+        missing_priv = sorted(c for c in needed_privacy if not privacy.get(c))
+        if missing_priv:
+            return PlanValidationResult(
+                error=(
+                    f"Step {idx + 1} ({kind}) needs privacy categor"
+                    f"{'ies' if len(missing_priv) > 1 else 'y'} {', '.join(missing_priv)}, "
+                    "which this chat does not share."
+                )
+            )
+
+        # Validate symbolic `from_step` / `audit_step` / `*_steps` references.
+        def _check_ref(ref_idx: int, allowed_kinds: frozenset[str], field_name: str) -> str | None:
+            if ref_idx >= idx:
+                return f"Step {idx + 1} ({kind}): {field_name}={ref_idx} must refer to an earlier step (< {idx})."
+            ref_kind = step_kinds_by_idx.get(ref_idx)
+            if ref_kind not in allowed_kinds:
+                return (
+                    f"Step {idx + 1} ({kind}): {field_name}={ref_idx} points to {ref_kind!r}, "
+                    f"expected one of {', '.join(sorted(allowed_kinds))}."
+                )
+            return None
+
+        if "from_step" in params:
+            allowed_src = QUOTA_PRODUCER_KINDS if kind == "backfill_quota" else SET_PRODUCER_KINDS
+            err = _check_ref(params["from_step"], allowed_src, "from_step")
+            if err:
+                return PlanValidationResult(error=err)
+        if kind == "backfill_quota":
+            backfill_rounds += 1
+            if backfill_rounds > MAX_AUDIT_BACKFILL_ROUNDS:
+                return PlanValidationResult(
+                    error=f"At most {MAX_AUDIT_BACKFILL_ROUNDS} backfill_quota rounds are allowed per plan."
+                )
+            if "audit_step" in params:
+                err = _check_ref(params["audit_step"], frozenset({"visual_audit"}), "audit_step")
+                if err:
+                    return PlanValidationResult(error=err)
+            elif not any(k == "visual_audit" for k in step_kinds_by_idx.values()):
+                return PlanValidationResult(
+                    error=f"Step {idx + 1} (backfill_quota) requires an earlier visual_audit step."
+                )
+            if "from_step" not in params and not any(
+                k in QUOTA_PRODUCER_KINDS for k in step_kinds_by_idx.values()
+            ):
+                return PlanValidationResult(
+                    error=f"Step {idx + 1} (backfill_quota) requires an earlier solve_quota step."
+                )
+        if kind == "make_set":
+            for fld in ("all_of_steps", "any_of_steps", "none_of_steps"):
+                for ref_i in params.get(fld) or ():
+                    err = _check_ref(ref_i, SET_PRODUCER_KINDS, fld)
+                    if err:
+                        return PlanValidationResult(error=err)
+
+        # Validate `filter_number` exists in chat if supplied.
+        if chat is not None and "filter_number" in params:
+            spec = await analyst_refs.resolve_filter(db, chat.id, int(params["filter_number"]))
+            if spec is None:
+                return PlanValidationResult(
+                    error=f"Step {idx + 1} ({kind}): [[filter:{params['filter_number']}]] was not found in this chat."
+                )
+
+        # Kind-specific validation & dry-run estimates.
+        tier = 0
+        est_images = total_images
+        est_tokens = 0
+        if "from_step" in params and params["from_step"] in step_est_size:
+            est_images = step_est_size[params["from_step"]]
+
+        if kind == "create_axes":
+            clean_axes: list[dict[str, Any]] = []
+            for ax in parsed.axes:  # type: ignore[attr-defined]
+                try:
+                    ax_key = attribute_service.normalize_slug_key(ax.key, field_name="axis key")
+                except ValueError as exc:
+                    return PlanValidationResult(error=f"Step {idx + 1} (create_axes): {exc}")
+                if ax_key in attribute_service.RESERVED_AXIS_KEYS:
+                    return PlanValidationResult(
+                        error=f"Step {idx + 1} (create_axes): {ax_key!r} is a reserved axis key."
+                    )
+                val_keys: list[str] = []
+                clean_vals: list[dict[str, str]] = []
+                for v in ax.allowed_values:
+                    try:
+                        vk = attribute_service.normalize_slug_key(v.key, field_name="value key")
+                    except ValueError as exc:
+                        return PlanValidationResult(
+                            error=f"Step {idx + 1} (create_axes): {exc} (on axis {ax_key!r})."
+                        )
+                    if vk in val_keys:
+                        return PlanValidationResult(
+                            error=f"Step {idx + 1} (create_axes): duplicate value key {vk!r} on axis {ax_key!r}."
+                        )
+                    val_keys.append(vk)
+                    clean_vals.append({
+                        "key": vk,
+                        "label": (v.label or vk.replace("_", " ").title()).strip()[:120],
+                        "desc": v.desc.strip()[:300],
+                    })
+                known_axes.setdefault(ax_key, set(val_keys))
+                clean_axes.append({
+                    "key": ax_key,
+                    "display_name": (ax.display_name or ax_key.replace("_", " ").title()).strip()[:120],
+                    "kind": ax.kind,
+                    "allowed_values": clean_vals,
+                    "rubric": ax.rubric.strip()[:2000],
+                })
+            params["axes"] = clean_axes
+            est_images = 0
+
+        elif kind == "tag_attributes":
+            req_axes = params.get("axes")
+            if req_axes:
+                missing_ax = [k for k in req_axes if k not in known_axes]
+                if missing_ax:
+                    return PlanValidationResult(
+                        error=(
+                            f"Step {idx + 1} (tag_attributes): unknown axis key(s) {', '.join(missing_ax)}. "
+                            "Add a create_axes step earlier in the plan first."
+                        )
+                    )
+                n_axes = len(req_axes)
+            else:
+                if not known_axes:
+                    return PlanValidationResult(
+                        error=(
+                            f"Step {idx + 1} (tag_attributes): this dataset has no attribute axes yet. "
+                            "Add a create_axes step earlier in the plan."
+                        )
+                    )
+                n_axes = len(known_axes)
+
+            cal_first = est_images > CALIBRATION_AUTO_THRESHOLD and not params.get("force_full", False)
+            est_tokens = _estimate_vision_step_tokens(
+                provider, model, est_images, n_axes=n_axes, task="attributes",
+                batch_mode=str(params.get("batch_mode") or "auto"),
+            )
+            if cal_first:
+                cal_n = min(est_images, int(params.get("calibration_size") or 30))
+                cal_tokens = _estimate_vision_step_tokens(
+                    provider, model, cal_n, n_axes=n_axes, task="attributes",
+                    batch_mode=str(params.get("batch_mode") or "auto"),
+                )
+                warnings.append(
+                    f"Step {idx + 1} (tag_attributes) targets ~{est_images:,} images (> {CALIBRATION_AUTO_THRESHOLD}), "
+                    f"so it will run {cal_n}-image calibration first (~{cal_tokens:,} tokens) and pause for review "
+                    f"before full tagging (~{est_tokens:,} tokens total)."
+                )
+
+        elif kind == "find_near_duplicates":
+            if missing_clip > 0 and not has_prior_embeddings_step:
+                return PlanValidationResult(
+                    error=(
+                        f"Step {idx + 1} (find_near_duplicates): {missing_clip} of {total_images} images "
+                        "lack valid CLIP embeddings. Prepend an ensure_scores step with checks=[\"embeddings\", ...]."
+                    )
+                )
+
+        elif kind == "solve_quota":
+            needs_clip = (not params.get("no_dedupe", False)) or float(params.get("diversity_weight", 0.35)) > 0.0
+            if needs_clip and missing_clip > 0 and not has_prior_embeddings_step:
+                return PlanValidationResult(
+                    error=(
+                        f"Step {idx + 1} (solve_quota): {missing_clip} of {total_images} images lack valid CLIP "
+                        "embeddings needed for deduplication/diversity. Prepend ensure_scores with "
+                        'checks=["embeddings", ...] (or set no_dedupe=true and diversity_weight=0).'
+                    )
+                )
+            for c in params.get("constraints") or ():
+                ak = str(c["axis"]).strip().lower()
+                vk = str(c["value"]).strip().lower()
+                c["axis"] = ak
+                c["value"] = vk
+                if ak not in known_axes:
+                    return PlanValidationResult(
+                        error=f"Step {idx + 1} (solve_quota): unknown axis {ak!r}. Define it in create_axes first."
+                    )
+                if vk not in known_axes[ak]:
+                    return PlanValidationResult(
+                        error=f"Step {idx + 1} (solve_quota): unknown value {vk!r} for axis {ak!r}."
+                    )
+            for ba in params.get("balance_axes") or ():
+                if str(ba).strip().lower() not in known_axes:
+                    return PlanValidationResult(
+                        error=f"Step {idx + 1} (solve_quota): unknown balance axis {ba!r}."
+                    )
+            est_images = min(est_images, int(params["target_total"])) if est_images else int(params["target_total"])
+
+        elif kind == "visual_audit":
+            est_tokens = _estimate_vision_step_tokens(
+                provider, model, est_images, n_axes=1, task="visual_audit",
+                batch_mode=str(params.get("batch_mode") or "auto"),
+            )
+
+        elif kind == "backfill_quota":
+            if "from_step" in params and params["from_step"] in step_est_size:
+                est_images = step_est_size[params["from_step"]]
+            else:
+                prev_q = max(
+                    (i for i, k in step_kinds_by_idx.items() if k in QUOTA_PRODUCER_KINDS),
+                    default=None,
+                )
+                if prev_q is not None and prev_q in step_est_size:
+                    est_images = step_est_size[prev_q]
+
+        elif kind == "make_set":
+            if "take" in params:
+                est_images = min(est_images, int(params["take"])) if est_images else int(params["take"])
+
+        elif kind == "apply_action":
+            act_name = params["action"]
+            if act_name not in TIER1_ACTIONS:
+                return PlanValidationResult(
+                    error=(
+                        f"Step {idx + 1} (apply_action): {act_name!r} is not allowed in auto-run plans. "
+                        f"Only reversible Tier 1 actions ({', '.join(sorted(TIER1_ACTIONS))}) may appear "
+                        "in a plan; Tier 2 destructive or generative ops must be proposed as manual actions after."
+                    )
+                )
+            tier = 1
+            has_tier1 = True
+            if act_name == "set_threshold":
+                if not params.get("arg") or params.get("arg2") is None:
+                    return PlanValidationResult(
+                        error=f"Step {idx + 1} (apply_action set_threshold): requires arg (threshold name) and arg2 (number)."
+                    )
+                skey, _sval, _fmt = analyst_actions._parse_threshold_spec(
+                    str(params["arg"]), str(params["arg2"])
+                )
+                if skey is None:
+                    return PlanValidationResult(
+                        error=f"Step {idx + 1} (apply_action set_threshold): {_fmt}"
+                    )
+                est_images = 0
+            else:
+                if act_name in ("add_label", "remove_label", "add_trigger_word", "remove_trigger_word") and not (
+                    params.get("arg") or ""
+                ).strip():
+                    return PlanValidationResult(
+                        error=f"Step {idx + 1} (apply_action {act_name}): requires non-empty arg."
+                    )
+                if act_name in ("replace_text", "merge_tags") and (
+                    params.get("arg") is None or params.get("arg2") is None
+                ):
+                    return PlanValidationResult(
+                        error=f"Step {idx + 1} (apply_action {act_name}): requires both arg and arg2."
+                    )
+                if act_name == "move_to_folder" and params.get("arg") is None:
+                    return PlanValidationResult(
+                        error=f"Step {idx + 1} (apply_action move_to_folder): requires arg (target subfolder)."
+                    )
+                if (
+                    params.get("from_step") is None
+                    and params.get("filter_number") is None
+                    and params.get("scope") != "all"
+                ):
+                    return PlanValidationResult(
+                        error=(
+                            f"Step {idx + 1} (apply_action {act_name}): specify from_step, "
+                            'filter_number, or scope="all".'
+                        )
+                    )
+
+        step_kinds_by_idx[idx] = kind
+        step_est_size[idx] = est_images
+        total_est_tokens += est_tokens
+        validated_steps.append({
+            "step_index": idx,
+            "kind": kind,
+            "tier": tier,
+            "title": st_title,
+            "params": params,
+            "estimate": {"images": est_images, "tokens": est_tokens},
+        })
+
+    if stale_scores_count > 0 and not any(s["kind"] == "ensure_scores" for s in validated_steps):
+        warnings.append(
+            f"{stale_scores_count} image(s) have stale scores from earlier edits; consider prepending ensure_scores."
+        )
+
+    if has_tier1 and not thresholds.analyst_plan_allow_tier1:
+        warnings.append(
+            "This plan includes Tier 1 edit step(s), but 'Allow plans to auto-run reversible edits' "
+            "is currently OFF in Settings -> Analyst. Enable it there and tick the Plan Card confirmation "
+            "box before approving, or remove the Tier 1 step."
+        )
+
+    if has_vision:
+        if provider is None or not model:
+            warnings.append("Select a vision-capable provider and model before approving this plan.")
+        else:
+            elig_err = attribute_tagger.eligibility_error(provider, model)
+            if elig_err:
+                warnings.append(f"Vision check required before approval: {elig_err}")
+
+    if provider is not None and provider_is_billed(provider) and total_est_tokens > 0:
+        daily_used = await chat_runner.billed_used(db)
+        daily_cap = int(thresholds.analyst_daily_budget_tokens)
+        plan_cap = int(thresholds.analyst_plan_budget_tokens)
+        if total_est_tokens > plan_cap:
+            warnings.append(
+                f"Estimated tokens (~{total_est_tokens:,}) exceed the default per-plan cap ({plan_cap:,}); "
+                "you can raise the cap on the Plan Card."
+            )
+        if daily_used + total_est_tokens > daily_cap:
+            warnings.append(
+                f"Estimated tokens (~{total_est_tokens:,}) plus today's usage ({daily_used:,}) exceed the "
+                f"daily billed cap ({daily_cap:,})."
+            )
+
+    draft = {
+        "title": title,
+        "goal": goal,
+        "estimated_tokens": total_est_tokens,
+        "has_tier1_steps": has_tier1,
+        "steps": validated_steps,
+    }
+    return PlanValidationResult(draft=draft, warnings=warnings)
+
+
+def _estimate_vision_step_tokens(
+    provider: OpenAIProvider | None,
+    model: str,
+    image_count: int,
+    *,
+    n_axes: int,
+    task: str,
+    batch_mode: str = "auto",
+) -> int:
+    if image_count <= 0:
+        return 0
+    if task == "visual_audit":
+        arm = visual_audit_service.resolve_audit_batch_mode(
+            batch_mode if batch_mode in visual_audit_service.AUDIT_BATCH_MODES else "auto",
+            provider,
+            model or None,
+        )
+        batch_size = 4 if arm == "multi_part" else 1
+        tok_per_img = (
+            attribute_tagger._provider_image_tokens_at(provider, model, vision_batching.DEFAULT_CELL_PX)
+            if provider is not None and model
+            else 258
+        )
+        batches = math.ceil(image_count / batch_size)
+        return image_count * (tok_per_img + 48) + batches * 240
+
+    # `attributes`
+    try:
+        arm = vision_batching.resolve_batch_mode(batch_mode, provider, model or None)
+    except ValueError:
+        arm = "1x1"
+    bs, _cols, _rows = vision_batching.arm_geometry(arm)
+    batches = math.ceil(image_count / max(1, bs))
+    if provider is not None and model:
+        tok_cell = attribute_tagger._provider_image_tokens_at(provider, model, vision_batching.DEFAULT_CELL_PX)
+        tok_sheet = attribute_tagger._provider_image_tokens_at(provider, model, vision_batching.DEFAULT_SHEET_PX)
+    else:
+        tok_cell, tok_sheet = 258, 512
+    img_tokens = (batches * tok_sheet) if arm in ("sheet_2x2", "sheet_3x3") else (image_count * tok_cell)
+    prompt_tokens = batches * (180 + n_axes * 45)
+    out_tokens = image_count * (20 + n_axes * 12)
+    return img_tokens + prompt_tokens + out_tokens
+
+
+# ── Creation & serialization helpers ───────────────────────────────────────────
+
+
+async def create_draft_plan(
+    db: AsyncSession,
+    *,
+    chat_id: str,
+    message_id: int,
+    dataset_id: str,
+    draft: dict[str, Any],
+) -> AnalystPlan:
+    """Persist a staged `propose_plan` draft bound to a committed assistant `ChatMessage`."""
+    plan = AnalystPlan(
+        chat_id=chat_id,
+        message_id=message_id,
+        dataset_id=dataset_id,
+        title=str(draft.get("title") or "")[:200],
+        goal=str(draft.get("goal") or ""),
+        status="draft",
+        estimated_tokens=int(draft.get("estimated_tokens") or 0),
+        current_step_index=0,
+        privacy_snapshot={},
+        axes_rubric_hashes={},
+        allow_tier1=False,
+        summary_json={"draft_warnings": list(draft.get("warnings") or [])},
+    )
+    db.add(plan)
+    await db.flush()
+    for st in draft.get("steps") or ():
+        db.add(
+            AnalystPlanStep(
+                plan_id=plan.id,
+                step_index=int(st["step_index"]),
+                kind=str(st["kind"]),
+                tier=int(st.get("tier") or 0),
+                title=str(st.get("title") or "")[:200],
+                status="pending",
+                params_json=dict(st.get("params") or {}),
+                result_json={"estimate": st.get("estimate")} if st.get("estimate") else None,
+            )
+        )
+    await db.flush()
+    await db.refresh(plan)
+    return plan
+
+
+async def compute_plan_drift(
+    db: AsyncSession, plan: AnalystPlan, chat: Chat | None
+) -> list[str]:
+    """Return human-readable drift warnings between pinned approval state and live DB state."""
+    warnings: list[str] = []
+    remaining = [s for s in (plan.steps or []) if s.status in ("pending", "running", "awaiting_calibration", "failed")]
+    if not remaining:
+        return warnings
+
+    needs_vision = any(s.kind in VISION_STEP_KINDS for s in remaining)
+    needs_tier1 = any(s.tier == 1 for s in remaining)
+
+    if needs_vision:
+        if not plan.provider_id:
+            warnings.append("The plan's provider was deleted.")
+        else:
+            prov = await db.get(OpenAIProvider, plan.provider_id)
+            if prov is None:
+                warnings.append("The plan's provider was deleted.")
+            else:
+                elig = attribute_tagger.eligibility_error(prov, plan.model)
+                if elig:
+                    warnings.append(f"Vision provider/model drift: {elig}")
+
+    if chat is not None and plan.privacy_snapshot:
+        prov = await db.get(OpenAIProvider, chat.provider_id) if chat.provider_id else None
+        live_privacy, _src = analyst_context.effective_privacy(prov, chat)
+        needed: set[str] = set()
+        for s in remaining:
+            needed |= _step_required_privacy(s.kind, s.params_json or {})
+        dropped = sorted(c for c in needed if plan.privacy_snapshot.get(c) and not live_privacy.get(c))
+        if dropped:
+            warnings.append(
+                f"Chat privacy tightened since approval (disabled: {', '.join(dropped)})."
+            )
+
+    if plan.axes_rubric_hashes:
+        live_hashes = await _axes_rubric_snapshot(db, plan.dataset_id)
+        changed = [
+            k for k, h in plan.axes_rubric_hashes.items()
+            if live_hashes.get(k) != h
+        ]
+        if changed:
+            warnings.append(
+                f"Attribute axis rubric/values changed since approval ({', '.join(sorted(changed))})."
+            )
+
+    if needs_tier1:
+        thresholds = await get_thresholds(db)
+        if not thresholds.analyst_plan_allow_tier1:
+            warnings.append(
+                "Tier 1 auto-execution was turned OFF in Settings -> Analyst since this plan was approved."
+            )
+
+    return warnings
+
+
+async def serialize_plan(db: AsyncSession, plan: AnalystPlan) -> dict[str, Any]:
+    """Build an `AnalystPlanOut`-compatible dict with live tokens_used and drift warnings."""
+    from backend.schemas.analyst_plan import AnalystPlanOut
+
+    thresholds = await get_thresholds(db)
+    chat = await db.get(Chat, plan.chat_id)
+    tokens_used = await chat_runner.billed_used_for_plan(db, plan.id, include_free=True)
+    drift = (
+        await compute_plan_drift(db, plan, chat)
+        if plan.status in ("paused", "paused_budget", "paused_error", "awaiting_calibration")
+        else []
+    )
+    out = AnalystPlanOut.model_validate(plan)
+    out.tokens_used = tokens_used
+    out.has_tier1_steps = any(s.tier == 1 for s in (plan.steps or []))
+    out.tier1_setting_enabled = bool(thresholds.analyst_plan_allow_tier1)
+    out.drift_warnings = drift
+    return out.model_dump()
+
+
+# ── Lifecycle transitions ──────────────────────────────────────────────────────
+
+
+async def _get_plan_for_chat(db: AsyncSession, chat_id: str, plan_id: str) -> tuple[Chat, AnalystPlan]:
+    chat = await db.get(Chat, chat_id)
+    if chat is None:
+        raise HTTPException(404, "Chat not found")
+    plan = await db.get(AnalystPlan, plan_id)
+    if plan is None or plan.chat_id != chat_id:
+        raise HTTPException(404, "Plan not found")
+    return chat, plan
+
+
+async def _ensure_no_other_active_plan(db: AsyncSession, dataset_id: str, *, exclude_id: str) -> None:
+    other = await db.scalar(
+        select(AnalystPlan.id).where(
+            AnalystPlan.dataset_id == dataset_id,
+            AnalystPlan.status.in_(PLAN_ACTIVE_STATUSES),
+            AnalystPlan.id != exclude_id,
+        ).limit(1)
+    )
+    if other is not None:
+        raise HTTPException(
+            409, "Another analyst plan is already running on this dataset. Pause or cancel it first."
+        )
+
+
+async def approve_and_start_plan(
+    db: AsyncSession,
+    chat_id: str,
+    plan_id: str,
+    *,
+    allow_tier1: bool = False,
+    max_tokens_budget: int | None = None,
+    provider_id: str | None = None,
+    model: str | None = None,
+) -> AnalystPlan:
+    """Approve a `draft` plan, acquire its plan-scoped `dataset_busy` hold, and start executing."""
+    chat, plan = await _get_plan_for_chat(db, chat_id, plan_id)
+    if plan.status != "draft":
+        raise HTTPException(409, f"Only a draft plan can be approved (current status: {plan.status}).")
+
+    await _ensure_no_other_active_plan(db, plan.dataset_id, exclude_id=plan.id)
+    ensure_not_busy(plan.dataset_id)
+
+    thresholds = await get_thresholds(db)
+    has_tier1 = any(s.tier == 1 for s in plan.steps)
+    if has_tier1:
+        if not thresholds.analyst_plan_allow_tier1:
+            raise HTTPException(
+                409,
+                "This plan contains Tier 1 edit step(s), but Tier 1 plan execution is OFF in "
+                "Settings -> Analyst. Enable it there before approving.",
+            )
+        if not allow_tier1:
+            raise HTTPException(
+                409,
+                "This plan contains Tier 1 edit step(s). Tick the confirmation box on the Plan Card "
+                "to opt in before approving.",
+            )
+
+    eff_provider_id = provider_id if provider_id is not None else chat.provider_id
+    prov = await db.get(OpenAIProvider, eff_provider_id) if eff_provider_id else None
+    if eff_provider_id and prov is None:
+        raise HTTPException(404, "Provider not found")
+    eff_model = (
+        (model or "").strip()
+        or (chat.model or "").strip()
+        or ((prov.default_model or "").strip() if prov is not None else "")
+    )
+
+    has_vision = any(s.kind in VISION_STEP_KINDS for s in plan.steps)
+    if has_vision:
+        if prov is None or not eff_model:
+            raise HTTPException(409, "Choose a vision-capable provider and model before approving this plan.")
+        await attribute_tagger.check_eligible(db, prov.id, eff_model)
+
+    billed = prov is not None and provider_is_billed(prov)
+    if billed and has_vision:
+        daily_used = await chat_runner.billed_used(db)
+        if daily_used >= int(thresholds.analyst_daily_budget_tokens):
+            raise HTTPException(
+                409,
+                f"Daily billed token budget already reached ({daily_used:,} / "
+                f"{int(thresholds.analyst_daily_budget_tokens):,} tokens). Raise it in Settings -> Analyst.",
+            )
+
+    privacy, _src = analyst_context.effective_privacy(prov, chat)
+    needed_privacy: set[str] = set()
+    for s in plan.steps:
+        needed_privacy |= _step_required_privacy(s.kind, s.params_json or {})
+    missing_priv = sorted(c for c in needed_privacy if not privacy.get(c))
+    if missing_priv:
+        raise HTTPException(
+            409,
+            f"This chat no longer shares required privacy categories: {', '.join(missing_priv)}.",
+        )
+
+    eff_budget = max_tokens_budget
+    if eff_budget is None and billed:
+        eff_budget = int(thresholds.analyst_plan_budget_tokens)
+
+    now = datetime.utcnow()
+    plan.provider_id = prov.id if prov is not None else None
+    plan.model = eff_model
+    plan.privacy_snapshot = dict(privacy)
+    plan.axes_rubric_hashes = await _axes_rubric_snapshot(db, plan.dataset_id)
+    plan.allow_tier1 = bool(has_tier1 and allow_tier1 and thresholds.analyst_plan_allow_tier1)
+    plan.max_tokens_budget = eff_budget
+    plan.status = "running"
+    plan.started_at = now
+    plan.pause_reason = None
+    plan.error_msg = None
+
+    acquire_plan_busy(plan.dataset_id, plan.id)
+    try:
+        await db.commit()
+    except Exception:
+        release_plan_busy(plan.dataset_id, plan.id)
+        raise
+
+    await _advance_plan_steps(plan.id)
+    await db.refresh(plan)
+    return plan
+
+
+async def reject_plan(db: AsyncSession, chat_id: str, plan_id: str) -> AnalystPlan:
+    _chat, plan = await _get_plan_for_chat(db, chat_id, plan_id)
+    if plan.status != "draft":
+        raise HTTPException(409, f"Only a draft plan can be rejected (current status: {plan.status}).")
+    plan.status = "rejected"
+    plan.finished_at = datetime.utcnow()
+    await db.commit()
+    await db.refresh(plan)
+    return plan
+
+
+async def pause_plan(db: AsyncSession, chat_id: str, plan_id: str) -> AnalystPlan:
+    async with _plan_lock(plan_id):
+        _chat, plan = await _get_plan_for_chat(db, chat_id, plan_id)
+        if plan.status not in ("running", "waking"):
+            raise HTTPException(409, f"Plan cannot be paused from status {plan.status!r}.")
+        plan.status = "paused"
+        plan.pause_reason = "Paused by user."
+        await db.commit()
+        release_plan_busy(plan.dataset_id, plan.id)
+        await db.refresh(plan)
+        return plan
+
+
+async def cancel_plan(db: AsyncSession, chat_id: str, plan_id: str) -> AnalystPlan:
+    active_job_ids: list[str] = []
+    async with _plan_lock(plan_id):
+        _chat, plan = await _get_plan_for_chat(db, chat_id, plan_id)
+        if plan.status in ("completed", "cancelled", "rejected"):
+            raise HTTPException(409, f"Plan is already {plan.status}.")
+        now = datetime.utcnow()
+        for step in plan.steps:
+            if step.status == "running" and step.job_id:
+                active_job_ids.append(step.job_id)
+                jrow = await db.get(BackgroundJob, step.job_id)
+                if jrow is not None and jrow.status == "pending":
+                    jrow.status = "cancelled"
+                    jrow.finished_at = now
+            if step.status in ("pending", "running", "awaiting_calibration"):
+                step.status = "cancelled"
+                step.finished_at = now
+        plan.status = "cancelled"
+        plan.finished_at = now
+        plan.pause_reason = None
+        await db.commit()
+        ds_id = plan.dataset_id
+        pid = plan.id
+
+    for jid in active_job_ids:
+        job_queue.request_cancel(jid)
+    await cancel_wakeups(chat_id=chat_id)
+    release_plan_busy(ds_id, pid)
+    await db.refresh(plan)
+    return plan
+
+
+async def resume_plan(
+    db: AsyncSession,
+    chat_id: str,
+    plan_id: str,
+    *,
+    max_tokens_budget: int | None = None,
+    clear_tokens_budget: bool = False,
+    skip_failed_step: bool = False,
+    promote_calibration: bool = False,
+) -> AnalystPlan:
+    """Resume a paused, budget-paused, error-paused, or calibration-awaiting plan."""
+    if clear_tokens_budget and max_tokens_budget is not None:
+        raise HTTPException(400, "Cannot specify both max_tokens_budget and clear_tokens_budget.")
+
+    async with _plan_lock(plan_id):
+        chat, plan = await _get_plan_for_chat(db, chat_id, plan_id)
+        if plan.status not in ("paused", "paused_budget", "paused_error", "awaiting_calibration"):
+            raise HTTPException(409, f"Plan cannot be resumed from status {plan.status!r}.")
+
+        await _ensure_no_other_active_plan(db, plan.dataset_id, exclude_id=plan.id)
+        ensure_not_busy(plan.dataset_id)
+
+        prev_status = plan.status
+
+        if clear_tokens_budget:
+            plan.max_tokens_budget = None
+        elif max_tokens_budget is not None:
+            plan.max_tokens_budget = max_tokens_budget
+
+        # Re-pin rubric hashes when explicitly promoting after calibration review.
+        if prev_status == "awaiting_calibration" and promote_calibration:
+            plan.axes_rubric_hashes = await _axes_rubric_snapshot(db, plan.dataset_id)
+
+        drift = await compute_plan_drift(db, plan, chat)
+        if drift:
+            raise HTTPException(409, "Cannot resume plan due to drift: " + " ".join(drift))
+
+        # Check plan budget headroom before re-acquiring busy.
+        if plan.max_tokens_budget is not None:
+            prov = await db.get(OpenAIProvider, plan.provider_id) if plan.provider_id else None
+            billed = prov is not None and provider_is_billed(prov)
+            used = await chat_runner.billed_used_for_plan(db, plan.id, include_free=not billed)
+            if used >= plan.max_tokens_budget:
+                raise HTTPException(
+                    409,
+                    f"Plan token budget is already reached ({used:,} / {plan.max_tokens_budget:,} tokens). "
+                    "Raise or clear max_tokens_budget to resume.",
+                )
+
+        if prev_status == "paused_error":
+            failed_step = next((s for s in plan.steps if s.status == "failed"), None)
+            if failed_step is not None:
+                if skip_failed_step:
+                    failed_step.status = "skipped"
+                    failed_step.finished_at = datetime.utcnow()
+                    plan.current_step_index = max(plan.current_step_index, failed_step.step_index + 1)
+                else:
+                    failed_step.status = "pending"
+                    failed_step.error_msg = None
+                    failed_step.finished_at = None
+                    failed_step.job_id = None
+                    plan.current_step_index = failed_step.step_index
+
+        elif prev_status == "awaiting_calibration":
+            cal_step = next((s for s in plan.steps if s.status == "awaiting_calibration"), None)
+            if cal_step is not None:
+                cal_step.status = "pending"
+                res = dict(cal_step.result_json or {})
+                res["promote_calibration"] = True
+                cal_step.result_json = res
+                plan.current_step_index = cal_step.step_index
+
+        plan.status = "running"
+        plan.pause_reason = None
+        plan.error_msg = None
+        acquire_plan_busy(plan.dataset_id, plan.id)
+        try:
+            await db.commit()
+        except Exception:
+            release_plan_busy(plan.dataset_id, plan.id)
+            raise
+
+    await _advance_plan_steps(plan.id)
+    await db.refresh(plan)
+    return plan
+
+
+# ── Step execution engine ──────────────────────────────────────────────────────
+
+
+def _step_filter_ref(plan: AnalystPlan, step_index: int) -> int | None:
+    step = next((s for s in plan.steps if s.step_index == step_index), None)
+    if step is None or not isinstance(step.result_json, dict):
+        return None
+    val = step.result_json.get("filter_ref")
+    return int(val) if isinstance(val, int) and val > 0 else None
+
+
+def _step_set_id(plan: AnalystPlan, step_index: int) -> str | None:
+    step = next((s for s in plan.steps if s.step_index == step_index), None)
+    if step is None or not isinstance(step.result_json, dict):
+        return None
+    val = step.result_json.get("set_id")
+    return str(val) if isinstance(val, str) and val else None
+
+
+async def _resolve_step_scope_spec(
+    db: AsyncSession, plan: AnalystPlan, params: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Resolve `from_step` or `filter_number` into a canonical gallery filter spec, or None."""
+    if params.get("from_step") is not None:
+        ref = _step_filter_ref(plan, int(params["from_step"]))
+        if ref is None:
+            set_id = _step_set_id(plan, int(params["from_step"]))
+            if set_id is None:
+                return None
+            return {"image_set": set_id, "image_set_part": "keep"}
+        return await analyst_refs.resolve_filter(db, plan.chat_id, ref)
+    if params.get("filter_number") is not None:
+        return await analyst_refs.resolve_filter(db, plan.chat_id, int(params["filter_number"]))
+    return None
+
+
+async def _resolve_step_scope_ids(
+    db: AsyncSession, plan: AnalystPlan, params: dict[str, Any]
+) -> list[str] | None:
+    """Return concrete image IDs if the step has a scope, or None for whole-dataset."""
+    if params.get("from_step") is None and params.get("filter_number") is None:
+        return None
+    spec = await _resolve_step_scope_spec(db, plan, params)
+    if spec is None:
+        return []
+    return await make_set_service._eval_spec_ids(db, plan.dataset_id, spec)
+
+
+def _update_plan_summary(plan: AnalystPlan) -> None:
+    artifacts: list[dict[str, Any]] = []
+    for s in plan.steps:
+        res = s.result_json if isinstance(s.result_json, dict) else {}
+        entry: dict[str, Any] = {
+            "step_index": s.step_index,
+            "kind": s.kind,
+            "status": s.status,
+        }
+        for key in (
+            "set_id",
+            "parent_set_id",
+            "filter_ref",
+            "runner_up_filter_ref",
+            "tag_run_id",
+            "audit_run_id",
+            "action_id",
+            "selected_count",
+            "target_total",
+            "shortfall_count",
+            "drop_count",
+        ):
+            if key in res and res[key] is not None:
+                entry[key] = res[key]
+        artifacts.append(entry)
+    summary = dict(plan.summary_json or {})
+    summary["steps"] = artifacts
+    plan.summary_json = summary
+
+
+def _build_completion_lines(plan: AnalystPlan) -> list[str]:
+    lines = [f"Plan completed: {plan.title}."]
+    for s in plan.steps:
+        res = s.result_json if isinstance(s.result_json, dict) else {}
+        ref = f" -> [[filter:{res['filter_ref']}]]" if isinstance(res.get("filter_ref"), int) else ""
+        extra = ""
+        if s.kind in ("solve_quota", "backfill_quota") and res.get("selected_count") is not None:
+            extra = f" ({res['selected_count']}/{res.get('target_total', res['selected_count'])} selected)"
+        elif s.kind == "visual_audit" and res.get("audited_images") is not None:
+            extra = (
+                f" (keep={res.get('keep_count', 0)}, drop={res.get('drop_count', 0)}, "
+                f"flag_retag={res.get('flag_retag_count', 0)})"
+            )
+        elif s.kind == "apply_action" and res.get("summary"):
+            extra = f" ({res['summary']})"
+        lines.append(f"- Step {s.step_index + 1} [{s.kind}]: {s.status}{ref}{extra}")
+    return lines
+
+
+async def _extrapolate_calibration_shortfalls(
+    db: AsyncSession, plan: AnalystPlan, tag_run: AttributeTagRun
+) -> dict[str, Any]:
+    """Project 30-image calibration class frequencies onto the full pool against any
+    downstream `solve_quota` constraints in the plan."""
+    results = list(
+        (
+            await db.execute(
+                select(AttributeTagResult).where(
+                    AttributeTagResult.tag_run_id == tag_run.id,
+                    AttributeTagResult.status == "ok",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    sample_n = len(results)
+    if sample_n == 0:
+        return {"sample_size": 0, "pool_size": 0, "warnings": []}
+
+    scope_rows = await attribute_tagger._resolve_scope_rows(
+        db, plan.dataset_id, scope_spec=tag_run.scope_spec, include_clip=False
+    )
+    pool_n = len(scope_rows)
+
+    counts: Counter[tuple[str, str]] = Counter()
+    for r in results:
+        pred = attribute_tagger._public_attr_map(r.human_corrected) or attribute_tagger._public_attr_map(r.predicted)
+        if not isinstance(pred, dict):
+            continue
+        for ak, val in pred.items():
+            if isinstance(val, str):
+                counts[(ak, val)] += 1
+            elif isinstance(val, list):
+                for v in val:
+                    if isinstance(v, str):
+                        counts[(ak, v)] += 1
+
+    extrap_warnings: list[str] = []
+    projected: dict[str, dict[str, int]] = {}
+    for (ak, vk), c in sorted(counts.items()):
+        proj = int(round(c / sample_n * pool_n))
+        projected.setdefault(ak, {})[vk] = proj
+
+    for step in plan.steps:
+        if step.kind != "solve_quota":
+            continue
+        params = step.params_json or {}
+        target = int(params.get("target_total") or 0)
+        for con in params.get("constraints") or ():
+            ak = str(con.get("axis") or "")
+            vk = str(con.get("value") or "")
+            min_c = con.get("min_count")
+            min_p = con.get("min_percent")
+            req = int(min_c) if min_c is not None else 0
+            if min_p is not None and target > 0:
+                req = max(req, int(round(target * float(min_p) / 100.0)))
+            if req <= 0:
+                continue
+            proj = projected.get(ak, {}).get(vk, 0)
+            if proj < req:
+                extrap_warnings.append(
+                    f"{ak}={vk}: projected ~{proj} in {pool_n} images vs min {req} required in step {step.step_index + 1}"
+                )
+
+    return {
+        "sample_size": sample_n,
+        "pool_size": pool_n,
+        "projected_counts": projected,
+        "warnings": extrap_warnings,
+    }
+
+
+async def _exec_ensure_scores(
+    db: AsyncSession, plan: AnalystPlan, step: AnalystPlanStep
+) -> tuple[str, dict[str, Any], str | None]:
+    params = step.params_json or {}
+    checks = list(params.get("checks") or ["technical", "aesthetic", "embeddings"])
+    aesthetic_model = str(params.get("aesthetic_model") or "laion")
+    only_unscored = bool(params.get("only_unscored", True))
+    image_ids = await _resolve_step_scope_ids(db, plan, params)
+    if image_ids is not None and len(image_ids) == 0:
+        return "skipped", {"reason": "No images in scope to score."}, None
+
+    res = await analyst_actions.start_plan_score_job(
+        db,
+        plan.dataset_id,
+        checks=checks,
+        aesthetic_model=aesthetic_model,
+        only_unscored=only_unscored,
+        image_ids=image_ids,
+        extra_config={"analyst_plan_id": plan.id, "analyst_plan_step_id": step.id},
+    )
+    job_id = res.get("job_id")
+    if not job_id:
+        return "skipped", {"checks": checks, "message": res.get("message") or "All images already scored."}, None
+    return "running", {"checks": checks, "aesthetic_model": aesthetic_model}, str(job_id)
+
+
+async def _exec_create_axes(
+    db: AsyncSession, plan: AnalystPlan, step: AnalystPlanStep
+) -> tuple[str, dict[str, Any], str | None]:
+    params = step.params_json or {}
+    existing = {a.key: a for a in await attribute_service.list_axes(db, plan.dataset_id)}
+    created: list[str] = []
+    reused: list[str] = []
+    for spec in params.get("axes") or ():
+        key = str(spec["key"]).strip().lower()
+        if key in existing:
+            reused.append(key)
+            continue
+        ax = await attribute_service.create_axis(
+            db,
+            plan.dataset_id,
+            key=key,
+            display_name=str(spec.get("display_name") or key.replace("_", " ").title()),
+            kind=str(spec.get("kind") or "single"),
+            allowed_values=list(spec.get("allowed_values") or []),
+            rubric=str(spec.get("rubric") or ""),
+        )
+        existing[ax.key] = ax
+        created.append(ax.key)
+    hashes = dict(plan.axes_rubric_hashes or {})
+    for key, ax in existing.items():
+        hashes[key] = ax.rubric_hash or ""
+    plan.axes_rubric_hashes = hashes
+    return "done", {"created": created, "reused": reused}, None
+
+
+async def _exec_tag_attributes(
+    db: AsyncSession, plan: AnalystPlan, step: AnalystPlanStep
+) -> tuple[str, dict[str, Any], str | None]:
+    if not plan.provider_id or not plan.model:
+        raise RuntimeError("No provider/model pinned for tag_attributes step.")
+    params = step.params_json or {}
+    prev_res = dict(step.result_json or {})
+    existing_run_id = prev_res.get("tag_run_id")
+    promoting = bool(prev_res.get("promote_calibration"))
+
+    extra_cfg = {"analyst_plan_id": plan.id, "analyst_plan_step_id": step.id}
+
+    # Resume existing tag run (from paused_budget / paused_error / awaiting_calibration).
+    if isinstance(existing_run_id, str) and existing_run_id:
+        run = await db.get(AttributeTagRun, existing_run_id)
+        if run is not None and run.status in ("calibration_ready", "paused_budget", "paused_error", "cancelled"):
+            try:
+                res = await attribute_tagger.resume_run(
+                    db,
+                    run,
+                    allow_promote=True,
+                    label_prefix="Plan: ",
+                    extra_config=extra_cfg,
+                    plan_id=plan.id,
+                )
+                jid = res.get("job_id")
+                if not jid:
+                    return "done", {**prev_res, "tag_run_id": run.id, "promote_calibration": False}, None
+                return "running", {**prev_res, "tag_run_id": run.id, "promote_calibration": False}, str(jid)
+            except HTTPException as exc:
+                # If the user edited rubrics during calibration review and clicked promote,
+                # start a fresh full run with the updated rubrics instead of getting stuck.
+                if not (promoting and exc.status_code == 409):
+                    raise
+
+    # Resolve axes by key.
+    all_axes = await attribute_service.list_axes(db, plan.dataset_id)
+    by_key = {a.key: a for a in all_axes}
+    req_keys = params.get("axes")
+    if req_keys:
+        missing = [k for k in req_keys if k not in by_key]
+        if missing:
+            raise RuntimeError(f"Unknown attribute axis key(s): {', '.join(missing)}")
+        axis_ids = [by_key[k].id for k in req_keys]
+    else:
+        axis_ids = [a.id for a in all_axes]
+    if not axis_ids:
+        raise RuntimeError("Dataset has no attribute axes to tag.")
+
+    scope_spec = await _resolve_step_scope_spec(db, plan, params)
+    image_ids: list[str] | None = None
+    if params.get("from_step") is not None or params.get("filter_number") is not None:
+        image_ids = await make_set_service._eval_spec_ids(db, plan.dataset_id, scope_spec or {})
+        if not image_ids:
+            return "skipped", {"reason": "No images in scope to tag."}, None
+        scope_spec = None
+
+    scope_rows = await attribute_tagger._resolve_scope_rows(
+        db, plan.dataset_id, image_ids=image_ids, scope_spec=scope_spec, include_clip=False
+    )
+    axes_objs = [a for a in all_axes if a.id in set(axis_ids)]
+    needed_map = await attribute_tagger.compute_axes_needed(
+        db,
+        scope_rows,
+        attribute_tagger._snapshot_axes(axes_objs),
+        dataset_id=plan.dataset_id,
+        overwrite_manual=bool(params.get("overwrite_manual", False)),
+        overwrite_fresh=bool(params.get("overwrite_fresh", False)),
+    )
+    needed_count = len(needed_map)
+    if needed_count == 0:
+        return "skipped", {"reason": "All images already have fresh attribute tags."}, None
+
+    force_full = bool(params.get("force_full", False)) or promoting
+    mode = "full" if (force_full or needed_count <= CALIBRATION_AUTO_THRESHOLD) else "calibration"
+    res = await attribute_tagger.start_run(
+        db,
+        plan.dataset_id,
+        provider_id=plan.provider_id,
+        model=plan.model,
+        axis_ids=axis_ids,
+        mode=mode,
+        batch_mode=str(params.get("batch_mode") or "auto"),
+        calibration_size=int(params.get("calibration_size") or 30),
+        overwrite_manual=bool(params.get("overwrite_manual", False)),
+        overwrite_fresh=bool(params.get("overwrite_fresh", False)),
+        include_uncertain=bool(params.get("include_uncertain", False)),
+        image_ids=image_ids,
+        scope_spec=scope_spec,
+        extra_config=extra_cfg,
+        plan_id=plan.id,
+    )
+    if not res.get("job_id"):
+        return "skipped", {"reason": res.get("message") or "All images already tagged."}, None
+    return (
+        "running",
+        {
+            **prev_res,
+            "tag_run_id": res["run_id"],
+            "mode": mode,
+            "needed_count": needed_count,
+            "promote_calibration": False,
+        },
+        str(res["job_id"]),
+    )
+
+
+async def _exec_find_near_duplicates(
+    db: AsyncSession, plan: AnalystPlan, step: AnalystPlanStep
+) -> tuple[str, dict[str, Any], str | None]:
+    params = step.params_json or {}
+    scope_ids = await _resolve_step_scope_ids(db, plan, params)
+    res = await near_duplicate_service.find_near_duplicates(
+        db,
+        plan.dataset_id,
+        image_ids=scope_ids,
+        similarity_min=float(params.get("similarity_min", 0.96)),
+        include_flagged=bool(params.get("include_flagged", False)),
+        across_videos=bool(params.get("across_videos", False)),
+        keep_by=str(params.get("keep_by") or "blur_score"),
+    )
+    if not res.groups:
+        return "done", {"groups_count": 0, "extras_count": 0}, None
+
+    members: list[tuple[str, int | None, str | None, float | None, int]] = []
+    rank = 0
+    for gid, grp in enumerate(res.groups):
+        for m in grp.members:
+            members.append((m.image_id, gid, "keep" if m.kept else "extra", float(m.similarity), rank))
+            rank += 1
+    img_set = await image_set_service.create_set(
+        db,
+        chat_id=plan.chat_id,
+        dataset_id=plan.dataset_id,
+        kind="near_duplicates",
+        recipe={
+            "similarity_min": float(params.get("similarity_min", 0.96)),
+            "across_videos": bool(params.get("across_videos", False)),
+            "keep_by": str(params.get("keep_by") or "blur_score"),
+            "groups": len(res.groups),
+            "extras": res.extras_count,
+        },
+        privacy_categories=["numbers"],
+        members=members,
+    )
+    extras_ref = await analyst_refs.number_filter(
+        db, plan.chat_id, {"image_set": img_set.id, "image_set_part": "extra"}
+    )
+    all_ref = await analyst_refs.number_filter(db, plan.chat_id, {"image_set": img_set.id})
+    return (
+        "done",
+        {
+            "set_id": img_set.id,
+            "filter_ref": extras_ref,
+            "all_filter_ref": all_ref,
+            "groups_count": len(res.groups),
+            "extras_count": res.extras_count,
+        },
+        None,
+    )
+
+
+async def _exec_solve_quota(
+    db: AsyncSession, plan: AnalystPlan, step: AnalystPlanStep
+) -> tuple[str, dict[str, Any], str | None]:
+    params = step.params_json or {}
+    scope_spec = await _resolve_step_scope_spec(db, plan, params)
+    raw_rank = params.get("rank_by")
+    rank_by = (
+        [(str(r["field"]), str(r.get("direction") or "desc")) for r in raw_rank]
+        if isinstance(raw_rank, list)
+        else None
+    )
+    dedupe_sim = None if params.get("no_dedupe") else float(params.get("dedupe_similarity", 0.96))
+    res = await quota_solver.solve_and_save_quota_set(
+        db,
+        dataset_id=plan.dataset_id,
+        target_total=int(params["target_total"]),
+        constraints=list(params.get("constraints") or []),
+        balance_axes=params.get("balance_axes"),
+        scope_spec=scope_spec,
+        exclude_rejects=bool(params.get("exclude_rejects", True)),
+        dedupe_similarity=dedupe_sim,
+        dedupe_across_videos=bool(params.get("dedupe_across_videos", False)),
+        rank_by=rank_by,
+        diversity_weight=float(params.get("diversity_weight", 0.35)),
+        chat_id=plan.chat_id,
+        save_set=True,
+    )
+    keep_ref: int | None = None
+    ru_ref: int | None = None
+    if res.set_id:
+        keep_ref = await analyst_refs.number_filter(
+            db, plan.chat_id, {"image_set": res.set_id, "image_set_part": "keep"}
+        )
+        if res.runner_up_ids:
+            ru_ref = await analyst_refs.number_filter(
+                db, plan.chat_id, {"image_set": res.set_id, "image_set_part": "runner_up"}
+            )
+    shortfall_total = sum(r.shortfall for r in res.constraint_reports)
+    ratio = len(res.selected_ids) / max(1, res.target_total)
+    severe_shortfall = ratio < SEVERE_SHORTFALL_RATIO
+    result_dict = {
+        "set_id": res.set_id,
+        "filter_ref": keep_ref,
+        "runner_up_filter_ref": ru_ref,
+        "selected_count": len(res.selected_ids),
+        "runner_up_count": len(res.runner_up_ids),
+        "target_total": res.target_total,
+        "shortfall_count": shortfall_total,
+        "severe_shortfall": severe_shortfall,
+        "constraint_reports": [
+            {
+                "axis": r.axis,
+                "value": r.value,
+                "min_count": r.min_count,
+                "selected_count": r.selected_count,
+                "shortfall": r.shortfall,
+            }
+            for r in res.constraint_reports
+        ],
+    }
+    return "done", result_dict, None
+
+
+async def _exec_visual_audit(
+    db: AsyncSession, plan: AnalystPlan, step: AnalystPlanStep
+) -> tuple[str, dict[str, Any], str | None]:
+    if not plan.provider_id or not plan.model:
+        raise RuntimeError("No provider/model pinned for visual_audit step.")
+    params = step.params_json or {}
+    prev_res = dict(step.result_json or {})
+    existing_audit_id = prev_res.get("audit_run_id")
+    extra_cfg = {"analyst_plan_id": plan.id, "analyst_plan_step_id": step.id}
+
+    if isinstance(existing_audit_id, str) and existing_audit_id:
+        existing_run = await db.get(VisualAuditRun, existing_audit_id)
+        if existing_run is not None and existing_run.status in ("paused_budget", "paused_error", "cancelled"):
+            res = await visual_audit_service.resume_run(
+                db,
+                existing_run,
+                label_prefix="Plan: ",
+                extra_config=extra_cfg,
+            )
+            if not res.get("job_id"):
+                summary = await visual_audit_service.audit_summary_dict(db, existing_run.id)
+                return "done", summary, None
+            return "running", {**prev_res, "audit_run_id": existing_run.id}, str(res["job_id"])
+
+    source_set_id: str | None = None
+    source_set_part: str | None = "keep"
+    image_ids: list[str] | None = None
+    if params.get("from_step") is not None:
+        source_set_id = _step_set_id(plan, int(params["from_step"]))
+        if source_set_id is None:
+            return "skipped", {"reason": "Source step produced no image set to audit."}, None
+        src_set = await db.get(ChatImageSet, source_set_id)
+        if src_set is not None and src_set.kind == "make_set":
+            source_set_part = None
+    else:
+        spec = await _resolve_step_scope_spec(db, plan, params)
+        if spec and isinstance(spec.get("image_set"), str):
+            source_set_id = spec["image_set"]
+            source_set_part = spec.get("image_set_part")
+        else:
+            image_ids = await make_set_service._eval_spec_ids(db, plan.dataset_id, spec or {})
+            if not image_ids:
+                return "skipped", {"reason": "No images in scope to audit."}, None
+
+    res = await visual_audit_service.start_run(
+        db,
+        plan.dataset_id,
+        provider_id=plan.provider_id,
+        model=plan.model,
+        audit_goal=str(params["audit_goal"]),
+        source_set_id=source_set_id,
+        source_set_part=source_set_part,
+        image_ids=image_ids,
+        batch_mode=str(params.get("batch_mode") or "auto"),
+        plan_id=plan.id,
+        label_prefix="Plan: ",
+        extra_config=extra_cfg,
+    )
+    if not res.get("job_id"):
+        return "skipped", {"reason": res.get("message") or "No images to audit."}, None
+    return "running", {"audit_run_id": res["run_id"], "source_set_id": source_set_id}, str(res["job_id"])
+
+
+async def _exec_backfill_quota(
+    db: AsyncSession, plan: AnalystPlan, step: AnalystPlanStep
+) -> tuple[str, dict[str, Any], str | None]:
+    prior_done_backfills = sum(
+        1 for s in plan.steps
+        if s.step_index < step.step_index and s.kind == "backfill_quota" and s.status == "done"
+    )
+    if prior_done_backfills >= MAX_AUDIT_BACKFILL_ROUNDS:
+        return "skipped", {"reason": f"Reached max audit backfill rounds ({MAX_AUDIT_BACKFILL_ROUNDS})."}, None
+
+    params = step.params_json or {}
+    quota_idx = params.get("from_step")
+    if quota_idx is None:
+        quota_step = next(
+            (
+                s for s in reversed(plan.steps)
+                if s.step_index < step.step_index and s.kind in QUOTA_PRODUCER_KINDS and s.status == "done"
+            ),
+            None,
+        )
+    else:
+        quota_step = next((s for s in plan.steps if s.step_index == int(quota_idx)), None)
+
+    audit_idx = params.get("audit_step")
+    if audit_idx is None:
+        audit_step = next(
+            (
+                s for s in reversed(plan.steps)
+                if s.step_index < step.step_index and s.kind == "visual_audit" and s.status == "done"
+            ),
+            None,
+        )
+    else:
+        audit_step = next((s for s in plan.steps if s.step_index == int(audit_idx)), None)
+
+    parent_set_id = (quota_step.result_json or {}).get("set_id") if quota_step else None
+    audit_run_id = (audit_step.result_json or {}).get("audit_run_id") if audit_step else None
+    if not isinstance(parent_set_id, str) or not parent_set_id:
+        return "skipped", {"reason": "No parent quota set found to backfill."}, None
+    if not isinstance(audit_run_id, str) or not audit_run_id:
+        return "skipped", {"reason": "No visual audit run found to backfill from."}, None
+
+    drops = await visual_audit_service.dropped_image_ids(db, audit_run_id)
+    if not drops:
+        return "skipped", {"reason": "Visual audit dropped 0 images; no backfill needed."}, None
+
+    res = await quota_solver.backfill_quota_set(
+        db,
+        dataset_id=plan.dataset_id,
+        parent_set_id=parent_set_id,
+        drop_image_ids=drops,
+        chat_id=plan.chat_id,
+    )
+    keep_ref: int | None = None
+    ru_ref: int | None = None
+    if res.set_id:
+        keep_ref = await analyst_refs.number_filter(
+            db, plan.chat_id, {"image_set": res.set_id, "image_set_part": "keep"}
+        )
+        if res.runner_up_ids:
+            ru_ref = await analyst_refs.number_filter(
+                db, plan.chat_id, {"image_set": res.set_id, "image_set_part": "runner_up"}
+            )
+    return (
+        "done",
+        {
+            "set_id": res.set_id,
+            "parent_set_id": parent_set_id,
+            "filter_ref": keep_ref,
+            "runner_up_filter_ref": ru_ref,
+            "dropped_count": len(drops),
+            "selected_count": len(res.selected_ids),
+            "target_total": res.target_total,
+            "shortfall_count": sum(r.shortfall for r in res.constraint_reports),
+        },
+        None,
+    )
+
+
+async def _exec_make_set(
+    db: AsyncSession, plan: AnalystPlan, step: AnalystPlanStep
+) -> tuple[str, dict[str, Any], str | None]:
+    params = step.params_json or {}
+
+    async def _collect_specs(nums: list[int] | None, step_refs: list[int] | None) -> list[dict[str, Any]]:
+        specs: list[dict[str, Any]] = []
+        for n in nums or ():
+            sp = await analyst_refs.resolve_filter(db, plan.chat_id, int(n))
+            if sp is not None:
+                specs.append(sp)
+        for sidx in step_refs or ():
+            sp = await _resolve_step_scope_spec(db, plan, {"from_step": sidx})
+            if sp is not None:
+                specs.append(sp)
+        return specs
+
+    all_steps = list(params.get("all_of_steps") or [])
+    if params.get("from_step") is not None:
+        all_steps.append(int(params["from_step"]))
+    all_specs = await _collect_specs(params.get("all_of"), all_steps)
+    any_specs = await _collect_specs(params.get("any_of"), params.get("any_of_steps"))
+    none_specs = await _collect_specs(params.get("none_of"), params.get("none_of_steps"))
+    raw_rank = params.get("rank_by")
+    rank_pairs = (
+        [(str(r["field"]), str(r.get("direction") or "desc")) for r in raw_rank]
+        if isinstance(raw_rank, list)
+        else []
+    )
+    res = await make_set_service.build_make_set(
+        db,
+        plan.dataset_id,
+        all_of_specs=all_specs,
+        any_of_specs=any_specs,
+        none_of_specs=none_specs,
+        rank_by=rank_pairs,
+        random_order=bool(params.get("random", False)),
+        take=params.get("take"),
+        take_percent=params.get("take_percent"),
+        per=params.get("per"),
+        seed=f"plan:{plan.id}:{step.step_index}",
+    )
+    if res.error:
+        raise RuntimeError(res.error)
+    if not res.members:
+        return "done", {"set_id": None, "selected_count": 0}, None
+
+    img_set = await image_set_service.create_set(
+        db,
+        chat_id=plan.chat_id,
+        dataset_id=plan.dataset_id,
+        kind="make_set",
+        recipe={k: v for k, v in params.items() if v is not None},
+        privacy_categories=["numbers"],
+        members=res.members,
+    )
+    ref = await analyst_refs.number_filter(db, plan.chat_id, {"image_set": img_set.id})
+    return "done", {"set_id": img_set.id, "filter_ref": ref, "selected_count": len(res.members)}, None
+
+
+async def _exec_apply_action(
+    db: AsyncSession, plan: AnalystPlan, step: AnalystPlanStep
+) -> tuple[str, dict[str, Any], str | None]:
+    thresholds = await get_thresholds(db)
+    if not plan.allow_tier1 or not thresholds.analyst_plan_allow_tier1:
+        raise RuntimeError(
+            "Tier 1 auto-execution is not enabled (requires both Settings -> Analyst toggle and Plan Card opt-in)."
+        )
+
+    chat = await db.get(Chat, plan.chat_id)
+    if chat is None:
+        raise RuntimeError("Owning chat was deleted.")
+
+    # Anchor ChatAction on the plan's message (or latest assistant message in chat).
+    anchor_msg_id = plan.message_id
+    if anchor_msg_id is None:
+        anchor_msg_id = await db.scalar(
+            select(ChatMessage.id)
+            .where(ChatMessage.chat_id == plan.chat_id, ChatMessage.role == "assistant")
+            .order_by(ChatMessage.seq.desc())
+            .limit(1)
+        )
+    if anchor_msg_id is None:
+        next_seq = int(
+            await db.scalar(
+                select(func.coalesce(func.max(ChatMessage.seq), -1)).where(ChatMessage.chat_id == plan.chat_id)
+            )
+        ) + 1
+        anchor = ChatMessage(
+            chat_id=plan.chat_id,
+            seq=next_seq,
+            role="assistant",
+            content=f"Executing plan: {plan.title}",
+            status="complete",
+        )
+        db.add(anchor)
+        await db.flush()
+        anchor_msg_id = anchor.id
+
+    # Take one pre-plan snapshot before the FIRST Tier 1 step executes.
+    if (
+        plan.pre_plan_version_id is None
+        and thresholds.versioning_mode != "off"
+        and thresholds.analyst_snapshot_before_action
+    ):
+        ver = await version_service.create_snapshot(
+            db,
+            plan.dataset_id,
+            name=None,
+            description=f"Taken before plan Tier 1 edits: {plan.title[:100]}",
+            source="analyst_plan",
+            require_complete=True,
+        )
+        plan.pre_plan_version_id = ver.id
+        await db.flush()
+
+    params = step.params_json or {}
+    act_name = str(params["action"])
+    filter_num: int | None = None
+    if act_name == "set_threshold":
+        scope_kind = "threshold"
+    elif params.get("from_step") is not None:
+        filter_num = _step_filter_ref(plan, int(params["from_step"]))
+        if filter_num is None:
+            set_id = _step_set_id(plan, int(params["from_step"]))
+            if set_id is None:
+                return "skipped", {"reason": "Source step produced no image set for apply_action."}, None
+            filter_num = await analyst_refs.number_filter(
+                db, plan.chat_id, {"image_set": set_id, "image_set_part": "keep"}
+            )
+        scope_kind = "filter"
+    elif params.get("filter_number") is not None:
+        filter_num = int(params["filter_number"])
+        scope_kind = "filter"
+    else:
+        scope_kind = "all"
+
+    action_row = await analyst_actions.execute_plan_tier1_action(
+        db,
+        chat,
+        anchor_msg_id,
+        action_name=act_name,
+        scope_kind=scope_kind,
+        filter_number=filter_num,
+        arg=params.get("arg"),
+        arg2=params.get("arg2"),
+        pre_plan_version_id=plan.pre_plan_version_id,
+    )
+    step.chat_action_id = action_row.id
+    res = dict(action_row.result or {})
+    res["action_id"] = action_row.id
+    res["action"] = act_name
+    if plan.pre_plan_version_id:
+        res["pre_plan_version_id"] = plan.pre_plan_version_id
+    return "done", res, None
+
+
+_STEP_EXECUTORS = {
+    "ensure_scores": _exec_ensure_scores,
+    "create_axes": _exec_create_axes,
+    "tag_attributes": _exec_tag_attributes,
+    "find_near_duplicates": _exec_find_near_duplicates,
+    "solve_quota": _exec_solve_quota,
+    "visual_audit": _exec_visual_audit,
+    "backfill_quota": _exec_backfill_quota,
+    "make_set": _exec_make_set,
+    "apply_action": _exec_apply_action,
+}
+
+
+async def _advance_plan_steps(plan_id: str) -> None:
+    """Execute synchronous steps in order until a background job is queued, a decision
+    boundary pauses the plan, or all steps complete."""
+    from backend.database import AsyncSessionLocal
+
+    release_target: tuple[str, str] | None = None
+    wakeup_req: tuple[str, str, str, str, list[str], str] | None = None
+
+    async with _plan_lock(plan_id):
+        with plan_busy_scope(plan_id):
+            async with AsyncSessionLocal() as db:
+                while True:
+                    plan = await db.get(AnalystPlan, plan_id)
+                    if plan is None:
+                        release_plan_busy_by_id(plan_id)
+                        return
+                    if plan.status != "running":
+                        return
+
+                    # Find next pending step at or after `current_step_index`.
+                    step = next(
+                        (
+                            s for s in plan.steps
+                            if s.step_index >= plan.current_step_index and s.status == "pending"
+                        ),
+                        None,
+                    )
+                    if step is None:
+                        now = datetime.utcnow()
+                        _update_plan_summary(plan)
+                        plan.status = "waking"
+                        plan.finished_at = now
+                        await db.commit()
+                        wakeup_req = (
+                            plan.id,
+                            plan.chat_id,
+                            plan.dataset_id,
+                            "completed",
+                            _build_completion_lines(plan),
+                            "completed",
+                        )
+                        break
+
+                    plan.current_step_index = step.step_index
+                    step.started_at = step.started_at or datetime.utcnow()
+                    executor = _STEP_EXECUTORS.get(step.kind)
+                    if executor is None:
+                        step.status = "failed"
+                        step.error_msg = f"Unsupported step kind: {step.kind}"
+                        plan.status = "paused_error"
+                        plan.error_msg = step.error_msg
+                        plan.pause_reason = step.error_msg
+                        _update_plan_summary(plan)
+                        await db.commit()
+                        release_target = (plan.dataset_id, plan.id)
+                        break
+
+                    try:
+                        st_status, result_data, job_id = await executor(db, plan, step)
+                    except (HTTPException, Exception) as exc:  # noqa: BLE001
+                        msg = (
+                            str(exc.detail) if isinstance(exc, HTTPException) else (str(exc) or type(exc).__name__)
+                        )[:500]
+                        logger.warning("Plan %s step %d (%s) failed: %s", plan.id, step.step_index, step.kind, msg)
+                        step.status = "failed"
+                        step.error_msg = msg
+                        step.finished_at = datetime.utcnow()
+                        plan.status = "paused_error"
+                        plan.error_msg = msg
+                        plan.pause_reason = msg
+                        _update_plan_summary(plan)
+                        await db.commit()
+                        release_target = (plan.dataset_id, plan.id)
+                        wakeup_req = (
+                            plan.id,
+                            plan.chat_id,
+                            plan.dataset_id,
+                            "paused_error",
+                            [f"Plan paused on step {step.step_index + 1} ({step.kind}): {msg}"],
+                            "paused_error",
+                        )
+                        break
+
+                    step.status = st_status
+                    step.result_json = result_data
+                    if job_id is not None:
+                        step.job_id = job_id
+                    if st_status in ("done", "skipped"):
+                        step.finished_at = datetime.utcnow()
+                        plan.current_step_index = step.step_index + 1
+                    _update_plan_summary(plan)
+
+                    # Decision boundary: severe shortfall on solve_quota.
+                    if (
+                        st_status == "done"
+                        and step.kind == "solve_quota"
+                        and result_data.get("severe_shortfall")
+                    ):
+                        selected = int(result_data.get("selected_count") or 0)
+                        target = int(result_data.get("target_total") or 0)
+                        ref = result_data.get("filter_ref")
+                        ref_txt = f" ([[filter:{ref}]])" if ref else ""
+                        sf_line = (
+                            f"Quota shortfall on step {step.step_index + 1}: selected {selected} of "
+                            f"{target} images{ref_txt}."
+                        )
+                        if (step.params_json or {}).get("pause_on_shortfall"):
+                            plan.status = "paused"
+                            plan.pause_reason = sf_line[:500]
+                            await db.commit()
+                            release_target = (plan.dataset_id, plan.id)
+                            wakeup_req = (
+                                plan.id,
+                                plan.chat_id,
+                                plan.dataset_id,
+                                "shortfall",
+                                [sf_line],
+                                "paused",
+                            )
+                            break
+                        # Continue remaining steps after reporting shortfall if more steps exist.
+                        has_more = any(
+                            s.step_index >= plan.current_step_index and s.status == "pending"
+                            for s in plan.steps
+                        )
+                        if has_more:
+                            plan.status = "waking"
+                            await db.commit()
+                            wakeup_req = (
+                                plan.id,
+                                plan.chat_id,
+                                plan.dataset_id,
+                                "shortfall",
+                                [sf_line, "Continuing with remaining plan steps after this update."],
+                                "running",
+                            )
+                            break
+
+                    await db.commit()
+                    if st_status == "running":
+                        # Background job is now in flight; `advance_plan` will continue on completion.
+                        break
+
+    if release_target is not None:
+        release_plan_busy(*release_target)
+    if wakeup_req is not None:
+        _schedule_wakeup(
+            wakeup_req[0],
+            wakeup_req[1],
+            wakeup_req[2],
+            wakeup_req[3],
+            wakeup_req[4],
+            next_status=wakeup_req[5],
+        )
 
 
 async def _child_run_status(
@@ -94,12 +2281,13 @@ async def advance_plan(plan_id: str, finished_job_id: str) -> None:
 
     release_target: tuple[str, str] | None = None
     release_by_id = False
+    should_continue = False
+    wakeup_req: tuple[str, str, str, str, list[str], str] | None = None
 
     async with _plan_lock(plan_id):
         async with AsyncSessionLocal() as db:
             plan = await db.get(AnalystPlan, plan_id)
             if plan is None:
-                # Chat or plan was deleted while a child job ran; ensure no stale lock leaks.
                 release_by_id = True
             elif plan.status == "running":
                 job = await db.get(BackgroundJob, finished_job_id)
@@ -131,6 +2319,14 @@ async def advance_plan(plan_id: str, finished_job_id: str) -> None:
                     plan.error_msg = step.error_msg
                     plan.pause_reason = step.error_msg
                     release_target = (plan.dataset_id, plan.id)
+                    wakeup_req = (
+                        plan.id,
+                        plan.chat_id,
+                        plan.dataset_id,
+                        "paused_error",
+                        [f"Plan paused on step {step.step_index + 1} ({step.kind}): {step.error_msg}"],
+                        "paused_error",
+                    )
                 else:
                     child_status, child_msg = await _child_run_status(db, job)
                     if child_status == "paused_budget":
@@ -146,7 +2342,31 @@ async def advance_plan(plan_id: str, finished_job_id: str) -> None:
                         plan.pause_reason = (
                             "Calibration finished — review the disagreement matrix and approve full tagging."
                         )
+                        tag_id = (job.config or {}).get("tag_run_id")
+                        extrap: dict[str, Any] = {}
+                        if isinstance(tag_id, str) and tag_id:
+                            trun = await db.get(AttributeTagRun, tag_id)
+                            if trun is not None:
+                                extrap = await _extrapolate_calibration_shortfalls(db, plan, trun)
+                        res_d = dict(step.result_json or {})
+                        res_d["calibration_extrapolation"] = extrap
+                        step.result_json = res_d
                         release_target = (plan.dataset_id, plan.id)
+                        cal_lines = [
+                            f"Calibration finished on step {step.step_index + 1} "
+                            f"({extrap.get('sample_size', 0)} of {extrap.get('pool_size', 0)} images)."
+                        ]
+                        for w in extrap.get("warnings") or ():
+                            cal_lines.append(f"- Shortfall projection: {w}")
+                        cal_lines.append("Review calibration corrections, then resume to run full tagging.")
+                        wakeup_req = (
+                            plan.id,
+                            plan.chat_id,
+                            plan.dataset_id,
+                            "calibration_ready",
+                            cal_lines,
+                            "awaiting_calibration",
+                        )
                     elif child_status in ("paused_error", "failed"):
                         step.status = "failed"
                         step.finished_at = now
@@ -156,6 +2376,14 @@ async def advance_plan(plan_id: str, finished_job_id: str) -> None:
                         plan.error_msg = msg
                         plan.pause_reason = msg
                         release_target = (plan.dataset_id, plan.id)
+                        wakeup_req = (
+                            plan.id,
+                            plan.chat_id,
+                            plan.dataset_id,
+                            "paused_error",
+                            [f"Plan paused on step {step.step_index + 1} ({step.kind}): {msg}"],
+                            "paused_error",
+                        )
                     elif child_status == "cancelled":
                         step.status = "cancelled"
                         step.finished_at = now
@@ -165,13 +2393,46 @@ async def advance_plan(plan_id: str, finished_job_id: str) -> None:
                     else:
                         step.status = "done"
                         step.finished_at = now
+                        if job.job_type == "visual_audit":
+                            audit_id = (job.config or {}).get("audit_run_id")
+                            if isinstance(audit_id, str) and audit_id:
+                                summary = await visual_audit_service.audit_summary_dict(db, audit_id)
+                                step.result_json = summary
+                                # If the next step is `backfill_quota` and 0 images were dropped, skip it.
+                                next_st = next(
+                                    (s for s in plan.steps if s.step_index == step.step_index + 1),
+                                    None,
+                                )
+                                if (
+                                    next_st is not None
+                                    and next_st.kind == "backfill_quota"
+                                    and next_st.status == "pending"
+                                    and int(summary.get("drop_count") or 0) == 0
+                                ):
+                                    next_st.status = "skipped"
+                                    next_st.finished_at = now
+                                    next_st.result_json = {
+                                        "reason": "Visual audit dropped 0 images; no backfill needed."
+                                    }
+                        elif job.job_type == "attribute_tag":
+                            tag_id = (job.config or {}).get("tag_run_id")
+                            if isinstance(tag_id, str) and tag_id:
+                                trun = await db.get(AttributeTagRun, tag_id)
+                                if trun is not None:
+                                    res_d = dict(step.result_json or {})
+                                    res_d.update({
+                                        "tag_run_id": trun.id,
+                                        "tagged_images": trun.tagged_images,
+                                        "failed_images": trun.failed_images,
+                                        "skipped_images": trun.skipped_images,
+                                    })
+                                    step.result_json = res_d
+
                         plan.current_step_index = max(
                             plan.current_step_index, step.step_index + 1
                         )
-                        if plan.current_step_index >= len(plan.steps):
-                            plan.status = "completed"
-                            plan.finished_at = now
-                            release_target = (plan.dataset_id, plan.id)
+                        should_continue = True
+                _update_plan_summary(plan)
                 await db.commit()
 
     # Release busy locks strictly AFTER db.commit() so no external mutation can race commit.
@@ -180,22 +2441,58 @@ async def advance_plan(plan_id: str, finished_job_id: str) -> None:
     elif release_target is not None:
         release_plan_busy(*release_target)
 
+    if wakeup_req is not None:
+        _schedule_wakeup(
+            wakeup_req[0],
+            wakeup_req[1],
+            wakeup_req[2],
+            wakeup_req[3],
+            wakeup_req[4],
+            next_status=wakeup_req[5],
+        )
+    elif should_continue:
+        await _advance_plan_steps(plan_id)
+
+
+async def finish_wakeup(plan_id: str, *, next_status: str, pause_reason: str | None = None) -> None:
+    """Called by `chat_runner.run_plan_wakeup` once a wakeup turn ends. Transitions `waking`
+    to `next_status`, releases `dataset_busy` if terminal/paused, or resumes stepping."""
+    from backend.database import AsyncSessionLocal
+
+    release_target: tuple[str, str] | None = None
+    should_advance = False
+
+    async with _plan_lock(plan_id):
+        async with AsyncSessionLocal() as db:
+            plan = await db.get(AnalystPlan, plan_id)
+            if plan is None:
+                release_plan_busy_by_id(plan_id)
+                return
+            if plan.status != "waking":
+                return
+            plan.status = next_status
+            if pause_reason is not None:
+                plan.pause_reason = pause_reason[:500]
+            if next_status == "completed":
+                plan.finished_at = plan.finished_at or datetime.utcnow()
+                release_target = (plan.dataset_id, plan.id)
+            elif next_status in ("paused", "paused_budget", "paused_error", "awaiting_calibration", "cancelled"):
+                release_target = (plan.dataset_id, plan.id)
+            elif next_status == "running":
+                should_advance = True
+            await db.commit()
+
+    if release_target is not None:
+        release_plan_busy(*release_target)
+    if should_advance:
+        await _advance_plan_steps(plan_id)
+
 
 async def reconcile_interrupted_plans(db: AsyncSession) -> int:
     """On startup (right after `mark_interrupted_jobs` and leaf run reconcilers), move any
     `AnalystPlan` left `running` or `waking` to `paused` (or `awaiting_calibration` /
     `paused_budget` if its child run finished in that state during shutdown grace) and
-    reconcile its interrupted running step.
-
-    Mirrors `run_service.reconcile_interrupted_runs` and `advance_plan`: if a child job
-    actually finished `completed` during shutdown grace AND its child run (if any) also
-    completed cleanly, that step is marked `done`; if a calibration finished
-    `calibration_ready`, both plan and step become `awaiting_calibration` keeping the job
-    link; if the child run paused on budget (`paused_budget`), the plan becomes
-    `paused_budget` keeping the job link; otherwise any interrupted `running` step resets
-    to `pending` so resuming retries/resumes it cleanly. Even if the final step completed
-    during shutdown grace, the plan pauses so Resume can deliver its completion summary.
-    """
+    reconcile its interrupted running step."""
     rows = list(
         (
             await db.execute(

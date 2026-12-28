@@ -1648,8 +1648,8 @@ async def list_dataset_exports(
 ) -> list[dict[str, Any]]:
     """Return recent durable `DatasetExport` rows for `dataset_id`, newest first.
 
-    Batch-loads linked snapshot names, image set labels, and job provenance warnings, and
-    inspects `.crucible-export.json` sidecars in a thread executor without returning the
+    Batch-loads linked snapshot names and image set labels, and inspects
+    `.crucible-export.json` sidecars in a thread executor without returning the
     potentially huge `image_ids` array.
     """
     # Select only scalar columns so listing never hydrates potentially huge `image_ids`
@@ -1695,20 +1695,6 @@ async def list_dataset_exports(
         ).scalars().all()
         sets_by_id = {s.id: s for s in srows}
 
-    job_ids = {r.job_id for r in rows if r.job_id}
-    warnings_by_job: dict[str, str] = {}
-    if job_ids:
-        jrows = (
-            await db.execute(
-                select(BackgroundJob.id, BackgroundJob.result_data).where(
-                    BackgroundJob.id.in_(job_ids)
-                )
-            )
-        ).all()
-        for jid, rdata in jrows:
-            if isinstance(rdata, dict) and isinstance(rdata.get("provenance_warning"), str):
-                warnings_by_job[jid] = rdata["provenance_warning"]
-
     loop = asyncio.get_running_loop()
     sidecar_map = await loop.run_in_executor(
         None, _inspect_sidecars_sync, [(r.id, r.output_dir) for r in rows]
@@ -1740,7 +1726,6 @@ async def list_dataset_exports(
                 "image_count": r.image_count,
                 "created_at": r.created_at,
                 "sidecar_status": sidecar_map.get(r.id, "missing"),
-                "provenance_warning": warnings_by_job.get(r.job_id) if r.job_id else None,
             }
         )
     return out

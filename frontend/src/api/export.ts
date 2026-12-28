@@ -124,7 +124,6 @@ export interface DatasetExportRecord {
   image_count: number;
   created_at: string;
   sidecar_status: SidecarStatus;
-  provenance_warning: string | null;
 }
 
 export const datasetExportsKey = (datasetId: string) => ["dataset-exports", datasetId] as const;

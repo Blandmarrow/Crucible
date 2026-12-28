@@ -62,7 +62,7 @@ While a run is active, the page displays each stage's status (`pending`, `runnin
 
 ### Paused runs and locked actions
 
-A paused run has no active job, so Crucible highlights it in two places: an amber dot on its plan in the ComfyUI plan list, and a **Run paused** chip in the top bar that links straight to **Runs** from any page. Crucible pauses every active run when the server restarts, so check for that chip after a restart.
+A paused run has no active job, so Crucible highlights it in two places: an amber dot on its plan in the ComfyUI plan list, and a **Run paused** (or **N runs paused**) chip in the top bar. When paused runs belong to one dataset, the chip links straight to that dataset's **Runs → ComfyUI Runs** tab from any page; when paused runs span multiple datasets, clicking **N runs paused** opens a picker listing each paused run with its dataset name so none are hidden. Crucible pauses every active run when the server restarts, so check for that chip after a restart.
 
 Only one run can be active or paused per dataset at a time. While a run on a plan is running or paused, its **Apply** and **Top up** buttons are blocked so nothing modifies rows between passes. The ComfyUI page grays out other blocked actions with a tooltip explaining why: deleting the plan, **Add row**, **Paste prompts…**, **Import .txt…**, deleting rows, **Add to plan** in the library, and copying or moving rows into the plan.
 

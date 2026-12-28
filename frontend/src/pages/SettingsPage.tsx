@@ -818,7 +818,7 @@ export default function SettingsPage() {
             <div>
               <div style={{ fontWeight: 500, fontSize: 13, marginBottom: 6 }}>Attribute summary on cards</div>
               <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
-                Shows a compact 1-line attribute summary on gallery cards when a dataset has structured attribute axes. Has no effect on datasets without axes.
+                Planned for an upcoming update: will show a compact 1-line attribute summary on gallery cards when a dataset has structured attribute axes. Your preference is saved now, but has no effect on gallery cards yet.
               </p>
               <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5 }} data-testid="toggle-gallery-card-attributes">
                 <input

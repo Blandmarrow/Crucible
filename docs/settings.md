@@ -15,7 +15,7 @@ Browser-local preferences that take effect immediately:
 - **Subfolder rename on move** (*Rename to subfolder name* by default, or *Keep original filenames*) — when disabled, moving images to a subfolder updates metadata only without renaming files.
 - **License badge on cards** (off by default) — shows each image's effective license on its thumbnail, including a muted **No license** badge when none is set. Updates all open galleries immediately and is unaffected by **Reset sort and filters** → [details](provenance.md).
 - **Style match meter on cards** (on by default) — shows a thin percentile bar under each thumbnail comparing its style-similarity score against the rest of the dataset → [details](style-similarity.md#reading-the-score). Images without a style score show no bar, and turning this off stops the gallery from fetching the distribution. Updates open galleries immediately and is unaffected by **Reset sort and filters**.
-- **Attribute summary on cards** (on by default) — shows a compact 1-line attribute summary on gallery cards when the dataset defines structured attribute axes (no effect on datasets with zero axes). Updates open galleries immediately.
+- **Attribute summary on cards** (on by default) — saves your preference for showing a compact 1-line attribute summary on gallery cards ahead of an upcoming update; it has no effect on gallery cards yet.
 - **Gallery defaults** — default sort order, caption filter (*All* / *Captioned only* / *Uncaptioned only*), and quality flag filter. Applied on your first visit to a dataset; after that, your last-used filters are remembered per dataset across browser restarts until you click **Reset sort and filters** in the gallery's **Filters** panel.
 
 ## Captioning

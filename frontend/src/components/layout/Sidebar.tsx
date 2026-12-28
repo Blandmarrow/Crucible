@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, useMatch, useNavigate } from "react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, PanelRight } from "lucide-react";
 import { datasetsApi } from "../../api/datasets";
 import { versioningApi } from "../../api/versioning";
@@ -13,6 +13,7 @@ import CrucibleMark from "../common/CrucibleMark";
 import { releaseNotesUrl, useAppVersion } from "../../hooks/useAppVersion";
 import { useErrorConsoleStore } from "../../store/errorConsoleStore";
 import { useChatStore } from "../../store/chatStore";
+import { useJobStore } from "../../store/jobStore";
 import { useUiPrefsStore } from "../../store/uiPrefsStore";
 import { useOpenChatBeside } from "../../hooks/useOpenChatBeside";
 import { usePopover } from "../../hooks/usePopover";
@@ -311,6 +312,13 @@ function DatasetSwitcherRow({
         data-testid="sidebar-dataset-switcher"
         title={`Switch dataset (${activeName})`}
         onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (open && e.key === "ArrowDown") {
+            e.preventDefault();
+            e.stopPropagation();
+            anchorRef.current?.querySelector<HTMLElement>(".sidebar-switcher-item")?.focus();
+          }
+        }}
       >
         <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {activeName}
@@ -390,6 +398,7 @@ export default function Sidebar() {
   const rest = match?.params?.["*"] ?? "";
   const currentSegment = rest.split("/")[0] || "gallery";
 
+  const qc = useQueryClient();
   const gpu = useGpuStats();
   const cpuRam = useCpuRamStats();
   const errorCount = useErrorConsoleStore((s) => s.errors.length);
@@ -453,7 +462,38 @@ export default function Sidebar() {
     queryFn: () => runsApi.list(datasetId!),
     enabled: !!datasetId,
     staleTime: 30_000,
+    refetchInterval: (q) => ((q.state.data ?? []).some((r) => r.status === "running") ? 2_000 : false),
   });
+
+  // Mirror RunsPage: refetch this dataset's runs whenever one of its jobs starts, ends,
+  // or changes status (statuses only, so progress ticks do not refetch).
+  const datasetJobsKey = useJobStore((s) => {
+    if (!datasetId) return "";
+    let key = "";
+    for (const j of s.activeJobs.values()) {
+      if (j.dataset_id === datasetId) key += `${j.job_id}:${j.status};`;
+    }
+    return key;
+  });
+  useEffect(() => {
+    if (datasetId && datasetJobsKey) {
+      qc.invalidateQueries({ queryKey: ["runs", datasetId] });
+    }
+  }, [datasetJobsKey, datasetId, qc]);
+
+  // Mirror RunsPage: when a run pauses, resumes, or cancels while RunsPage is unmounted,
+  // refresh TopBar's paused-runs pill without waiting for PAUSED_RUNS_KEY's staleTime.
+  const pausedDatasetRunsKey = datasetRuns
+    .filter((r) => r.status === "paused")
+    .map((r) => r.id)
+    .join(",");
+  const prevPausedRunsKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevPausedRunsKeyRef.current !== null && prevPausedRunsKeyRef.current !== pausedDatasetRunsKey) {
+      qc.invalidateQueries({ queryKey: PAUSED_RUNS_KEY });
+    }
+    prevPausedRunsKeyRef.current = pausedDatasetRunsKey;
+  }, [pausedDatasetRunsKey, qc]);
 
   const hasActiveStreamForDataset = useChatStore((s) =>
     !!datasetId && Object.values(s.streams).some((st) => st.datasetId === datasetId && st.phase !== "ended"),
@@ -652,6 +692,7 @@ export default function Sidebar() {
                 />
                 {activeBranch && (
                   <SidebarVersionPanel
+                    key={datasetId}
                     datasetId={datasetId}
                     branches={branches}
                     activeBranch={activeBranch}

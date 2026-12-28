@@ -1,10 +1,10 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router";
 import { useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { datasetsApi } from "../../api/datasets";
 import { jobsApi } from "../../api/jobs";
-import { runsApi, PAUSED_RUNS_KEY } from "../../api/runs";
+import { runsApi, PAUSED_RUNS_KEY, type Run } from "../../api/runs";
 import {
   ACTIVE_PLANS_KEY,
   ACTIVE_PLAN_STATUS_QUERY,
@@ -26,7 +26,8 @@ import { showImportSummaryToast } from "../../utils/importToast";
 import { formatReflagSuccessMessage } from "../../utils/reflagToast";
 import { invalidateDatasetContentScope } from "../../constants/queryKeys";
 import { createThrottledInvalidator } from "../../utils/throttledInvalidate";
-import { Columns2, Keyboard, RefreshCw } from "lucide-react";
+import { ChevronDown, Columns2, Keyboard, RefreshCw } from "lucide-react";
+import { usePopover } from "../../hooks/usePopover";
 import { handleToolbarArrowKeys } from "../../utils/keyboard";
 
 // Jobs that import/produce images incrementally — refresh the gallery each time
@@ -93,6 +94,340 @@ function planPauseReasonShort(plan: AnalystPlan): string {
   const curStep = plan.steps[plan.current_step_index];
   if (curStep?.kind === "visual_audit") return "audit";
   return "paused";
+}
+
+function handlePopoverArrowKeys(e: ReactKeyboardEvent<HTMLElement>) {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+  const items = Array.from(
+    e.currentTarget.querySelectorAll<HTMLElement>(".sidebar-switcher-item"),
+  );
+  if (items.length === 0) return;
+  const active = document.activeElement as HTMLElement | null;
+  const idx = active ? items.indexOf(active) : -1;
+  e.preventDefault();
+  e.stopPropagation();
+  let next = 0;
+  if (e.key === "ArrowDown") next = idx >= 0 ? (idx + 1) % items.length : 0;
+  else if (e.key === "ArrowUp") next = idx >= 0 ? (idx - 1 + items.length) % items.length : items.length - 1;
+  else if (e.key === "End") next = items.length - 1;
+  items[next]?.focus();
+}
+
+function PausedPlansPill({
+  pausedPlans,
+  onOpenPlan,
+}: {
+  pausedPlans: AnalystPlan[];
+  onOpenPlan: (plan: AnalystPlan) => void;
+}) {
+  const { open, setOpen, anchorRef, triggerRef } = usePopover<HTMLDivElement>();
+  const distinctDatasetCount = useMemo(
+    () => new Set(pausedPlans.map((p) => p.dataset_id)).size,
+    [pausedPlans],
+  );
+  const isMultiDataset = pausedPlans.length > 1 && distinctDatasetCount > 1;
+
+  useEffect(() => {
+    if (!isMultiDataset && open) setOpen(false);
+  }, [isMultiDataset, open, setOpen]);
+
+  if (pausedPlans.length === 0) return null;
+
+  if (pausedPlans.length === 1) {
+    const plan = pausedPlans[0];
+    return (
+      <button
+        type="button"
+        className="badge dot warn"
+        data-testid="topbar-paused-plans"
+        onClick={() => onOpenPlan(plan)}
+        style={{ cursor: "pointer" }}
+        title={`Paused plan: ${plan.title || "Analyst plan"}. Click to review or resume in Analyst chat.`}
+      >
+        Plan paused · {planPauseReasonShort(plan)}
+      </button>
+    );
+  }
+
+  if (!isMultiDataset) {
+    const dsId = pausedPlans[0].dataset_id;
+    const dsName = pausedPlans.find((p) => p.dataset_name)?.dataset_name || dsId.slice(0, 8);
+    return (
+      <Link
+        to={`/datasets/${dsId}/runs?tab=plans`}
+        className="badge dot warn"
+        data-testid="topbar-paused-plans"
+        style={{ textDecoration: "none" }}
+        title={`Paused plans in ${dsName}: ${pausedPlans.map((p) => p.title || "Analyst plan").join(", ")}. Open Runs → Analyst Plans.`}
+      >
+        {pausedPlans.length} plans paused
+      </Link>
+    );
+  }
+
+  return (
+    <div ref={anchorRef} style={{ position: "relative" }}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="badge dot warn"
+        data-testid="topbar-paused-plans"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        style={{ cursor: "pointer" }}
+        title={`Paused plans across ${distinctDatasetCount} datasets. Click to choose one to review or resume.`}
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (open && e.key === "ArrowDown") {
+            e.preventDefault();
+            e.stopPropagation();
+            anchorRef.current?.querySelector<HTMLElement>(".sidebar-switcher-item")?.focus();
+          }
+        }}
+      >
+        {pausedPlans.length} plans paused
+        <ChevronDown
+          size={11}
+          aria-hidden="true"
+          style={{
+            flexShrink: 0,
+            transform: open ? "rotate(180deg)" : "none",
+            transition: "transform .15s",
+          }}
+        />
+      </button>
+
+      {open && (
+        <div
+          role="dialog"
+          aria-label="Paused analyst plans"
+          className="sidebar-switcher-popover"
+          data-testid="topbar-paused-plans-popover"
+          style={{
+            position: "absolute",
+            left: "auto",
+            right: 0,
+            top: "calc(100% + 4px)",
+            zIndex: 60,
+            minWidth: 260,
+            maxWidth: 340,
+          }}
+          onKeyDown={handlePopoverArrowKeys}
+        >
+          <div
+            style={{
+              padding: "4px 8px 6px",
+              fontSize: 10.5,
+              fontWeight: 600,
+              letterSpacing: ".04em",
+              textTransform: "uppercase",
+              color: "var(--fg-dim)",
+              borderBottom: "1px solid var(--line)",
+              marginBottom: 2,
+            }}
+          >
+            Paused plans ({pausedPlans.length})
+          </div>
+          {pausedPlans.map((plan) => (
+            <button
+              key={plan.id}
+              type="button"
+              className="sidebar-switcher-item"
+              style={{ flexDirection: "column", alignItems: "stretch", gap: 2, padding: "7px 9px" }}
+              onClick={() => {
+                setOpen(false);
+                onOpenPlan(plan);
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: "var(--fg)",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                    minWidth: 0,
+                  }}
+                >
+                  {plan.dataset_name || plan.dataset_id.slice(0, 8)}
+                </span>
+                <span className="badge warn" style={{ fontSize: 10, padding: "1px 6px", flexShrink: 0 }}>
+                  {planPauseReasonShort(plan)}
+                </span>
+              </div>
+              <span
+                style={{
+                  fontSize: 11.5,
+                  color: "var(--fg-mute)",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {plan.title || "Analyst plan"}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PausedRunsPill({
+  pausedRuns,
+  onOpenRun,
+}: {
+  pausedRuns: Run[];
+  onOpenRun: (run: Run) => void;
+}) {
+  const { open, setOpen, anchorRef, triggerRef } = usePopover<HTMLDivElement>();
+  const distinctDatasetCount = useMemo(
+    () => new Set(pausedRuns.map((r) => r.dataset_id)).size,
+    [pausedRuns],
+  );
+  const isMultiDataset = pausedRuns.length > 1 && distinctDatasetCount > 1;
+
+  const { data: datasets = [] } = useQuery({
+    queryKey: ["datasets"],
+    queryFn: datasetsApi.list,
+    staleTime: 30_000,
+    enabled: isMultiDataset,
+  });
+
+  const datasetNameById = useMemo(
+    () => new Map(datasets.map((ds) => [ds.id, ds.name])),
+    [datasets],
+  );
+
+  useEffect(() => {
+    if (!isMultiDataset && open) setOpen(false);
+  }, [isMultiDataset, open, setOpen]);
+
+  if (pausedRuns.length === 0) return null;
+
+  if (!isMultiDataset) {
+    return (
+      <Link
+        to={`/datasets/${pausedRuns[0].dataset_id}/runs?tab=comfy`}
+        className="badge dot warn"
+        data-testid="topbar-paused-runs"
+        style={{ textDecoration: "none" }}
+        title={`Paused: ${pausedRuns.map((r) => r.name).join(", ")}. Open the Runs page to resume or cancel.`}
+      >
+        {pausedRuns.length === 1 ? "Run paused" : `${pausedRuns.length} runs paused`}
+      </Link>
+    );
+  }
+
+  return (
+    <div ref={anchorRef} style={{ position: "relative" }}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="badge dot warn"
+        data-testid="topbar-paused-runs"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        style={{ cursor: "pointer" }}
+        title={`Paused runs across ${distinctDatasetCount} datasets. Click to choose one to open.`}
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (open && e.key === "ArrowDown") {
+            e.preventDefault();
+            e.stopPropagation();
+            anchorRef.current?.querySelector<HTMLElement>(".sidebar-switcher-item")?.focus();
+          }
+        }}
+      >
+        {pausedRuns.length} runs paused
+        <ChevronDown
+          size={11}
+          aria-hidden="true"
+          style={{
+            flexShrink: 0,
+            transform: open ? "rotate(180deg)" : "none",
+            transition: "transform .15s",
+          }}
+        />
+      </button>
+
+      {open && (
+        <div
+          role="dialog"
+          aria-label="Paused runs"
+          className="sidebar-switcher-popover"
+          data-testid="topbar-paused-runs-popover"
+          style={{
+            position: "absolute",
+            left: "auto",
+            right: 0,
+            top: "calc(100% + 4px)",
+            zIndex: 60,
+            minWidth: 260,
+            maxWidth: 340,
+          }}
+          onKeyDown={handlePopoverArrowKeys}
+        >
+          <div
+            style={{
+              padding: "4px 8px 6px",
+              fontSize: 10.5,
+              fontWeight: 600,
+              letterSpacing: ".04em",
+              textTransform: "uppercase",
+              color: "var(--fg-dim)",
+              borderBottom: "1px solid var(--line)",
+              marginBottom: 2,
+            }}
+          >
+            Paused runs ({pausedRuns.length})
+          </div>
+          {pausedRuns.map((run) => {
+            const dsName = datasetNameById.get(run.dataset_id) || run.dataset_id.slice(0, 8);
+            return (
+              <button
+                key={run.id}
+                type="button"
+                className="sidebar-switcher-item"
+                style={{ flexDirection: "column", alignItems: "stretch", gap: 2, padding: "7px 9px" }}
+                onClick={() => {
+                  setOpen(false);
+                  onOpenRun(run);
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: "var(--fg)",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {dsName}
+                </span>
+                <span
+                  style={{
+                    fontSize: 11.5,
+                    color: "var(--fg-mute)",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {run.name || "Automated run"}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function Breadcrumbs() {
@@ -239,6 +574,14 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
       paneStore.syncFromRoute({ page: "chat", datasetId: plan.dataset_id, chatId: plan.chat_id });
     }
     navigate(`/datasets/${plan.dataset_id}/chat`);
+  }
+
+  function openRunInRunsPage(run: Run) {
+    const paneStore = usePaneStore.getState();
+    if (paneStore.enabled) {
+      paneStore.syncFromRoute({ page: "runs", datasetId: run.dataset_id });
+    }
+    navigate(`/datasets/${run.dataset_id}/runs?tab=comfy`);
   }
 
   const [showConfirm, setShowConfirm] = useState(false);
@@ -911,39 +1254,10 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
           </button>
         )}
         {pausedPlans.length > 0 && (
-          pausedPlans.length === 1 ? (
-            <button
-              type="button"
-              className="badge dot warn"
-              data-testid="topbar-paused-plans"
-              onClick={() => openPlanInChat(pausedPlans[0])}
-              style={{ cursor: "pointer" }}
-              title={`Paused plan: ${pausedPlans[0].title || "Analyst plan"}. Click to review or resume in Analyst chat.`}
-            >
-              Plan paused · {planPauseReasonShort(pausedPlans[0])}
-            </button>
-          ) : (
-            <Link
-              to={`/datasets/${pausedPlans[0].dataset_id}/runs?tab=plans`}
-              className="badge dot warn"
-              data-testid="topbar-paused-plans"
-              style={{ textDecoration: "none" }}
-              title={`Paused plans: ${pausedPlans.map((p) => p.title || "Analyst plan").join(", ")}. Open Runs → Analyst Plans.`}
-            >
-              {pausedPlans.length} plans paused
-            </Link>
-          )
+          <PausedPlansPill pausedPlans={pausedPlans} onOpenPlan={openPlanInChat} />
         )}
         {pausedRuns.length > 0 && (
-          <Link
-            to={`/datasets/${pausedRuns[0].dataset_id}/runs`}
-            className="badge dot"
-            data-testid="topbar-paused-runs"
-            style={{ color: "var(--warn)", textDecoration: "none" }}
-            title={`Paused: ${pausedRuns.map((r) => r.name).join(", ")}. Open the Runs page to resume or cancel.`}
-          >
-            {pausedRuns.length === 1 ? "Run paused" : `${pausedRuns.length} runs paused`}
-          </Link>
+          <PausedRunsPill pausedRuns={pausedRuns} onOpenRun={openRunInRunsPage} />
         )}
         {!runningJob && !uploadProgress && pendingJobs.length === 0 && !urgentGpu && runningPlans.length === 0 && (
           <span style={{ fontSize: 12, color: "var(--fg-dim)" }}>

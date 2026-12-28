@@ -53,18 +53,24 @@ function collectEmittedSets(plan: AnalystPlan): EmittedSetChip[] {
     const part =
       rawPart === "keep" || rawPart === "extra" || rawPart === "runner_up"
         ? rawPart
-        : step.kind === "solve_quota" || step.kind === "backfill_quota" || step.kind === "find_near_duplicates"
-          ? "keep"
-          : null;
+        : step.kind === "find_near_duplicates"
+          ? "extra"
+          : step.kind === "solve_quota" || step.kind === "backfill_quota"
+            ? "keep"
+            : null;
     const key = `${setId}:${part ?? ""}`;
     if (seen.has(key)) continue;
     seen.add(key);
     const count =
-      typeof res.selected_count === "number"
-        ? res.selected_count
-        : typeof res.member_count === "number"
-          ? res.member_count
-          : null;
+      part === "extra" && typeof res.extras_count === "number"
+        ? res.extras_count
+        : typeof res.selected_count === "number"
+          ? res.selected_count
+          : typeof res.member_count === "number"
+            ? res.member_count
+            : typeof res.extras_count === "number"
+              ? res.extras_count
+              : null;
     const partText = part === "keep" ? "Keep" : part === "runner_up" ? "Runner-ups" : part === "extra" ? "Extra copies" : null;
     const base = step.title || (step.kind === "solve_quota" || step.kind === "backfill_quota" ? "Quota Set" : "Image Set");
     const label = `${base}${partText ? ` · ${partText}` : ""}${count != null ? ` (${count})` : ""}`;

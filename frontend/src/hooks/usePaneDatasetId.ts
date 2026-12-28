@@ -100,7 +100,7 @@ function parseExportSetPart(raw: string | null | undefined): ExportSetPart | und
  * `?image_set_part=` in the routed case, `PaneView.exportSetId` / `exportSetPart`
  * inside a pane), and `consume`, which clears it once applied. Same pane-wins-outright
  * rule as `usePaneGalleryFilter` above: leaving it on the pane view would re-apply the
- * set right after the user clicks "Clear set".
+ * set right after the user clicks "Switch to full dataset".
  */
 export function usePaneExportSet(): {
   setId: string | undefined;

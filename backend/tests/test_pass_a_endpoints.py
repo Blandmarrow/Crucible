@@ -13,7 +13,6 @@ import json
 from backend.models import (
     AnalystPlan,
     AnalystPlanStep,
-    BackgroundJob,
     ChatImageSet,
     ChatImageSetMember,
     DatasetExport,
@@ -198,21 +197,13 @@ def test_dataset_exports_list_provenance_and_sidecar_states(tmp_path):
             doc2["stale"] = True
             sidecar2.write_text(json.dumps(doc2), encoding="utf-8")
 
-            # 3) Synthetic row pointing to a removed folder + job provenance_warning
+            # 3) Synthetic row pointing to a removed folder (no snapshot, no job)
             async with env.Session() as db:
-                warn_job = BackgroundJob(
-                    job_type="export",
-                    dataset_id=ds["id"],
-                    status="completed",
-                    result_data={"provenance_warning": "Disk warning test"},
-                )
-                db.add(warn_job)
-                await db.flush()
                 exp3 = DatasetExport(
                     dataset_id=ds["id"],
                     version_id=None,
                     version_dirty=None,
-                    job_id=warn_job.id,
+                    job_id=None,
                     export_kind="kohya",
                     output_dir=str(tmp_path / "does_not_exist"),
                     image_count=2,
@@ -236,10 +227,11 @@ def test_dataset_exports_list_provenance_and_sidecar_states(tmp_path):
             for it in items:
                 assert "image_ids" not in it
 
-            # Row 3 (missing folder + provenance_warning)
+            # Row 3 (missing folder, no snapshot, no provenance_warning field)
             assert items[0]["sidecar_status"] == "missing"
-            assert items[0]["provenance_warning"] == "Disk warning test"
+            assert "provenance_warning" not in items[0]
             assert items[0]["version_id"] is None
+            assert items[0]["job_id"] is None
 
             # Row 2 (stale sidecar + dirty snapshot)
             assert items[1]["export_kind"] == "aitoolkit"

@@ -71,7 +71,9 @@ reconciliation are [../backend-infrastructure.md](../backend-infrastructure.md).
   controls for `analyst_plan_budget_tokens` and `analyst_plan_allow_tier1`.
 - `frontend/src/components/layout/TopBar.tsx` and `frontend/src/pages/ChatPage.tsx`:
   terminal `visual_audit` / `attribute_tag` / `quality_score` / `analyst_action` SSE
-  invalidations for `["plan"]`, `["visual-audit", ds]`, `["chat"]`, and `["chat-preview"]`,
+  invalidations for `["plan"]`, `["plans"]`, `["visual-audit", ds]`, `["chat"]`, and
+  `["chat-preview"]` (plus `jobStatusKey` invalidating `ACTIVE_PLANS_KEY` and `PlanCard`
+  invalidating `ACTIVE_PLANS_KEY` + `datasetPlansKey(datasetId)` on status/step changes),
   plus active plan and `wakeup_pending` polling in `PlanCard` (1.5 s) and `ChatPage` (2 s,
   skipping `resumeReply` while a non-streamed plan wakeup is pending) so async wakeups
   appear without reloading.

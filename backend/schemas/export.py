@@ -31,6 +31,5 @@ class DatasetExportOut(BaseModel):
     image_count: int
     created_at: UtcDatetime
     sidecar_status: SidecarStatus = "missing"
-    provenance_warning: str | None = None
 
     model_config = {"from_attributes": True}

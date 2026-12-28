@@ -153,12 +153,13 @@ export const PAGE_GUIDES: Record<PageGuideKey, PageGuideContent> = {
   },
   runs: {
     pageName: "Runs",
-    title: "Automated pipeline runs",
-    summary: "Run generation, quality scoring, captioning, and export in one hands-off sequence.",
+    title: "ComfyUI runs and Analyst plans",
+    summary: "Run hands-off ComfyUI generation pipelines and track multi-step Analyst plans across every chat in this dataset.",
     points: [
-      "Pick a ComfyUI plan and choose which stages to run after images finish generating.",
-      "Enable repeating passes with a quality gate to keep generating until each blueprint folder hits its target.",
-      "Use Dry run first to verify models, ComfyUI connection, and budgets before starting.",
+      "ComfyUI Runs: pick a plan, choose post-generation stages (score, gate, caption, export), and use Dry run to check models, connection, and budgets before starting.",
+      "ComfyUI Runs: enable repeating passes with a quality gate to keep generating until each blueprint folder hits its target.",
+      "Analyst Plans: view every multi-step Analyst plan across all chats in this dataset, including status, step progress, and emitted image sets.",
+      "Analyst Plans: jump straight into the owning chat with Resume / Review for paused or calibration plans, or Open in Chat for active and completed ones.",
     ],
   },
   compare: {

@@ -430,7 +430,7 @@ test('a paused run shows an amber dot, locks what the server refuses, and a TopB
   expect(r.status()).toBe(409)
 
   await chip.click()
-  await expect(page).toHaveURL(/\/datasets\/[^/]+\/runs$/)
+  await expect(page).toHaveURL(/\/datasets\/[^/]+\/runs\?tab=comfy$/)
 
   // Cancelling clears the dot and the chip's run.
   r = await request.post(`/api/v1/runs/${started.id}/cancel`)

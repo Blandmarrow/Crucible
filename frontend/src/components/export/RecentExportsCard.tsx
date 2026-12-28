@@ -151,12 +151,6 @@ export default function RecentExportsCard({ datasetId }: { datasetId: string }) 
                         {partText && !rec.image_set_label?.toLowerCase().includes(partText.toLowerCase()) ? ` · ${partText}` : ""}
                       </div>
                     )}
-
-                    {rec.provenance_warning && (
-                      <div style={{ color: "var(--warn)", fontSize: 11 }}>
-                        ⚠ {rec.provenance_warning}
-                      </div>
-                    )}
                   </div>
                 );
               })}

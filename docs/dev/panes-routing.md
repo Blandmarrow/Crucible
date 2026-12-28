@@ -11,10 +11,10 @@ modal conventions in `docs/dev/styling.md`.
 
 **Sidebar** (`240px`, constrained with `gridTemplateRows: "minmax(0, 1fr)"` on the root shell grid and `minHeight: 0; overflow: hidden` on `<aside>`) uses `useMatch("/datasets/:datasetId/*")` (not `useParams`) to detect the active dataset, because the Sidebar renders outside the `<Routes>` tree and `useParams` would always return `{}` there. In split view the URL follows the first pane (`FirstPaneUrl`, § Split view pane manager), so this is the first pane's dataset.
 
-- **Global vs. Dataset contexts with fixed top/bottom landmarks:** Directly below the `49px` brand header sits a fixed `Datasets` link with count badge (identical Y in both views), and directly above the 2-column hardware meters sits a pinned **Utility Dock** (`Booru · Files · Logs · Settings`, collapsing from 4 to 3 columns via `uiPrefsStore.showBooruInSidebar`; `Logs` shows a `--bad` dot when `errorCount > 0`). Both live inside `<nav aria-label="Primary navigation">` alongside the scrollable middle section so arrow-key navigation covers all links (with `isInOverlay(e)` guarding open popovers).
+- **Global vs. Dataset contexts with fixed top/bottom landmarks:** Directly below the `49px` brand header sits a fixed `Datasets` link with count badge (identical Y in both views), and directly above the three stacked hardware meters (`CPU`, `RAM`, `GPU`) sits a pinned **Utility Dock** (`Booru · Files · Logs · Settings`, collapsing from 4 to 3 columns via `uiPrefsStore.showBooruInSidebar`; `Logs` shows a `--bad` dot when `errorCount > 0`). Both live inside `<nav aria-label="Primary navigation">` alongside the scrollable middle section so arrow-key navigation covers all links (with `isInOverlay(e)` guarding open popovers).
 - **Global body:** `Recent datasets` (up to 6 MRU-opened datasets from `RECENT_DATASETS_KEY`, filled from most recently updated live datasets).
-- **Dataset body:** A compact bordered **Dataset + Version switcher card** (Row 1: `usePopover` switcher navigating Pane 1 to the same sub-page, falling back to `gallery` from item detail; Row 2: embedded `SidebarVersionPanel` when a branch exists) followed by four lifecycle groups with uniform hairline dividers: **Curate** (`Gallery`, `Score images`, `Stats`, `Health` with error+warn count badge, `Analyst` with open-beside button and active pulse dot), **Refine** (`Captioning`, `Bulk Edit`, `Consolidate Tags`), collapsible **Automate** (`SIDEBAR_AUTOMATE_COLLAPSED_KEY`, active/paused dot when collapsed; `ComfyUI`, `Runs` with live/paused tail count), and **Ship & Iterate** (`Versions`, `Export`).
-- **TopBar (`49px`):** `PAGE_LABELS` covers all dataset routes plus global routes (`Booru Browser`, `File Browser`, `Settings`, `Logs`, `Compare`). Beside ComfyUI's `Run paused` pill, TopBar conditionally renders Analyst Plan pills (`Plan paused · {reason}` / `{N} plans paused` / `Plan running · Step X/Y` from `GET /api/v1/plans`, syncing Pane 1 directly in split view on click) and a provider-agnostic urgent GPU pill (`GPU busy · {job}` / `Waiting for LLM slot` from `GET /api/v1/providers/runtime-status`, hidden when idle or remote-only). `RunsPage` gates `?tab=plans` reads and writes to routed mode / Pane 1 (`firstLeafId`) so secondary split panes never leak or mutate Pane 1's URL.
+- **Dataset body:** A compact bordered **Dataset + Version switcher card** (Row 1: `usePopover` switcher navigating Pane 1 to the same sub-page, falling back to `gallery` from item detail; Row 2: embedded `SidebarVersionPanel` when a branch exists) followed by four lifecycle groups with uniform hairline dividers: **Curate** (`Gallery`, `Score images`, `Stats`, `Health` with error+warn count badge, `Analyst` with open-beside button and active pulse dot), **Refine** (`Captioning`, `Bulk Edit`, `Consolidate Tags`), collapsible **Automate** (`SIDEBAR_AUTOMATE_COLLAPSED_KEY`, active/paused dot when collapsed; `ComfyUI`, `Runs` with live/paused tail count — `Sidebar.tsx` keeps both live by polling `["runs", datasetId]` every 2 s while any run is `running`, invalidating `["runs", datasetId]` on `useJobStore` status changes for that dataset mirroring `RunsPage.tsx`, and refreshing `PAUSED_RUNS_KEY` when paused runs change), and **Ship & Iterate** (`Versions`, `Export`).
+- **TopBar (`49px`):** `PAGE_LABELS` maps dataset route segments (`gallery`, `captioning`, `quality`, …, `runs`), while global routes (`Booru Browser`, `File Browser`, `Settings`, `Logs`, `Compare`, `Datasets`) are handled by explicit `useMatch(...)` branches in `Breadcrumbs()`. Beside ComfyUI's `Run paused` pill (`PausedRunsPill`), TopBar conditionally renders Analyst Plan pills (`PausedPlansPill`: `Plan paused · {reason}` / `{N} plans paused`, plus `Plan running · Step X/Y` from `GET /api/v1/plans`, syncing Pane 1 directly in split view on click) and a provider-agnostic urgent GPU pill (`GPU busy · {job}` / `Waiting for LLM slot` from `GET /api/v1/providers/runtime-status`, hidden when idle or remote-only). When paused plans or paused runs belong to one dataset, the plural pill links directly to that dataset's `Runs` page (`?tab=plans` for plans, `?tab=comfy` for ComfyUI runs); when they span multiple datasets, clicking opens a `usePopover` dialog (`topbar-paused-plans-popover` / `topbar-paused-runs-popover`) listing each paused item with its dataset name so none are hidden. `RunsPage` gates `?tab=plans` reads and writes to routed mode / Pane 1 (`firstLeafId`) so secondary split panes never leak or mutate Pane 1's URL.
 
 ### Split view pane manager
 
@@ -44,7 +44,7 @@ All tree mutations (`splitNode`, `closeNode`, `updateLeafView`, `updateSplitSize
 | `usePaneGallerySubfolder()` | Same idea for `subfolder`, except the routed-mode source is `useSearchParams().get("subfolder")` rather than a route param — a subfolder is a filter, not an identity, so there is no route segment for it. **Not a `??` chain, unlike the three rows above**: inside a pane it returns `ctx.view.subfolder` and stops. `usePaneNavigate`'s `go` sets the pane view, and only the first pane's moves the URL, by path alone, so in split view the URL can still carry a query string routed before the split — falling through to it would apply one pane's deep link to its neighbour, and applying one resets that gallery to page 1. `""` is a real value (the dataset root); `undefined` means no link asked for anything. `GalleryPage` applies it once per *change* so a deep link never fights the sidebar — see `docs/dev/video/ui.md` |
 | `usePaneGallerySourceVideo()` | The lineage sibling of the row above, with the same pane-wins-outright rule: `ctx.view.sourceVideoId` inside a pane, `useSearchParams().get("source_video_id")` outside. Gallery-only, a deep-link target for "every frame this video produced". Unlike `subfolder`, `""` carries no meaning — the value is an opaque uuid. `routeToView` parses the pathname only, which is exactly why the query string carries it in routed mode. See `docs/dev/video/ui.md` |
 | `usePaneGalleryFilter()` | The gallery's `?filter=` deep link (M12) with the same pane-wins-outright rule — `ctx.view.filter` inside a pane, `?filter=` outside — plus `consume()`, which strips it from the URL (`replace`) or clears it from the view once applied. Unlike its two siblings it is consumed, because it replaces every gallery filter and would otherwise re-apply on the next mount. See `docs/dev/gallery/state.md` § The `?filter=` deep link |
-| `usePaneExportSet()` | The Export page's one-shot fixed-set deep link (from Gallery's **Export this Set**), with the same pane-wins-outright + `consume()` contract: `ctx.view.exportSetId` / `ctx.view.exportSetPart` inside a pane, `?image_set=` / `?image_set_part=` outside. `ExportPage` consumes it once applied (after its `datasetId`-change reset) so clicking **Clear set** stays cleared in split view |
+| `usePaneExportSet()` | The Export page's one-shot fixed-set deep link (from Gallery's **Export this Set**), with the same pane-wins-outright + `consume()` contract: `ctx.view.exportSetId` / `ctx.view.exportSetPart` inside a pane, `?image_set=` / `?image_set_part=` outside. `ExportPage` consumes it once applied (after its `datasetId`-change reset) so clicking **Switch to full dataset** stays cleared in split view |
 | `usePaneCompareIds()` | The Compare page's id list: `ctx.view.compareIds` inside a pane, the comma-separated `?ids=` outside, with the same pane-wins-outright rule as the two rows above. Unlike them it is the page's identity, not a one-shot deep link: `ComparePage` writes the list back as panes are removed or reordered. See `docs/dev/gallery/compare.md` |
 | `useOpenBeside()` | Opens a page in the **neighbouring** pane, `neighbourLeafId(layout, paneId)`: the first leaf of the other half of the split holding the caller, which then becomes active. With one pane, or outside split view, it is `go`. Compare uses it so the gallery that asked stays on screen, and Compare's own Open button uses it for the detail view. With `opts.split` it never replaces the caller: no neighbour means a new pane through the store's `openBeside`. The analyst chat's own buttons use that (`docs/dev/analyst/chat-ui.md` § Open beside) |
 | `usePaneNavigate()` | Returns `{ go(url, view, opts?), back(fallbackView) }`. **Inside a pane**: calls `paneStore.setView(paneId, view, opts)`; in the first pane the store also moves the URL (`FirstPaneUrl`, below), so `opts.replace` applies there and nowhere else, since the other panes have no history of their own. **Outside**: calls `navigate(url, { replace: opts?.replace })`. `ImageDetailPage`'s cross-page arrow navigation passes it so the browser history does not fill with one entry per image. **`back(fallbackView)` pops only where the URL follows the page and the entry before is the app's**: outside split view or in the first pane (`isRoutedPane`), with React Router's `history.state.idx` above 0. That number is 0 on the entry a deep link, typed URL or new tab loads and survives a reload, so a pop never leaves the app. Otherwise it shows `fallbackView` with `replace`: the other panes have no history to pop. It replaced, in the first pane, from PR #214 until the M12 review: that left the browser's own Back one press behind, on a duplicate entry. `frontend/e2e/detail-back.spec.ts` covers all four cases. All intra-app navigation that may occur inside a pane MUST use this hook; raw `navigate()` calls change the URL and trigger `RouteSyncer` which only updates pane 1. |
@@ -57,15 +57,18 @@ All tree mutations (`splitNode`, `closeNode`, `updateLeafView`, `updateSplitSize
 
 #### A pane's dataset is part of a page's identity
 
-Changing a pane's dataset in `PaneHeader` changes `view.datasetId` **without unmounting the
-page** — the one gesture in the app that does. A page seeding per-dataset state in `useState`
-initializers therefore keeps the *previous* dataset's state, while any persist effect with
-`datasetId` in its dep array happily re-fires and writes that state under the **new**
-dataset's key. The old dataset's remembered state is destroyed and the new one's is never
-read.
+Two gestures change a page's dataset **without unmounting it**: switching a pane's dataset in
+`PaneHeader` (updating `view.datasetId`), and switching datasets from the Sidebar's Dataset
+switcher in routed mode (updating `:datasetId` on the same `<Route>` element). A page seeding
+per-dataset state in `useState` initializers therefore keeps the *previous* dataset's state,
+while any persist effect with `datasetId` in its dep array happily re-fires and writes that
+state under the **new** dataset's key. The old dataset's remembered state is destroyed and the
+new one's is never read.
 
-Three pages carry `key={view.datasetId}` in `PageRenderer` for that reason, so a dataset
-change arrives as a fresh mount:
+Three pages carry `key={view.datasetId}` in `PageRenderer` — and the exact same three routes
+in `App.tsx` are wrapped in `DatasetKeyedRoute` (`<ErrorBoundary key={datasetId}><Component /></ErrorBoundary>`
+keying on `useParams().datasetId`) — so a dataset change arrives as a fresh mount in both split
+view and routed mode:
 
 | Page | What leaked without the key |
 |---|---|
@@ -73,26 +76,29 @@ change arrives as a fresh mount:
 | `TagConsolidatePage` | dataset A's analyzed tag-merge mapping, appliable to B (data corruption) |
 | `VersionsPage` | A's branch id written under B's key, and A's snapshot left in an open confirm dialog while the mutation targets B |
 
-**The other six dataset pages must not be keyed.** `CaptioningPage`, `QualityPage`,
-`StatsPage`, `ExportPage`, `BulkEditPage` and `ComfyPage` already re-seed through a
-`prevDatasetId` effect (e.g. `ExportPage.tsx` ~L301-330) and a remount would *harm* them:
-each holds an `activeJobId`/`detectJobId` in local state with no re-adoption path, so keying
-them drops a running job's progress bar and the `invalidateQueries` its completion fires.
-`ImageDetailPage`/`VideoDetailPage` seed nothing per-dataset and must not be keyed either —
-their arrow navigation changes `imageId` under a constant `datasetId`.
+**The other dataset pages must not be keyed.** `CaptioningPage`, `QualityPage`, `StatsPage`,
+`ExportPage`, `BulkEditPage`, and `ComfyPage` already re-seed through a `prevDatasetId` effect
+(e.g. `ExportPage.tsx` ~L338-367), and `RunsPage` keeps its per-dataset plan/folder in
+`perDataset[datasetId]` while resetting transient rewrite/dry-run state on dataset switch —
+a remount would *harm* them: each holds an `activeJobId`/`detectJobId` in local state with no
+re-adoption path, so keying them drops a running job's progress bar and the
+`invalidateQueries` its completion fires. `ImageDetailPage`/`VideoDetailPage` seed nothing
+per-dataset and must not be keyed either — their arrow navigation changes `imageId` under a
+constant `datasetId`.
 
 Accepted costs of the three keys: a rescan or import started from the gallery loses its
-completion toast if the pane switches away mid-job (today those effects fire against the
-*wrong* dataset, so the key is a strict improvement); `autoRescannedRef` resets, so
-auto-rescan-on-open can re-fire when returning to a dataset in the same pane, which is
-already what routed mode does on every visit; an in-flight `tag_consolidate` analyze is
+completion toast if the dataset switches away mid-job (without the key those effects fire
+against the *wrong* dataset, so the key is a strict improvement); `autoRescannedRef` resets,
+so auto-rescan-on-open can re-fire when returning to a dataset in the same pane, which is
+already what visiting via `DatasetsPage` does; an in-flight `tag_consolidate` analyze is
 orphaned rather than applied to the wrong dataset.
 
-`App.tsx` needs no equivalent. In routed mode every dataset link derives its id from the
-current match, the only cross-dataset jump is from `DatasetsPage` (a different route element,
-so the gallery has already unmounted), and a hand-typed URL is a full reload — nothing
-changes only `:datasetId` under a live page. `frontend/e2e/gallery-restore.spec.ts` pins the
-gallery case.
+Outside the page routes, `Sidebar.tsx` also keys `SidebarVersionPanel` on `datasetId` so
+switching datasets unmounts its expanded state, open restore modal, and `BranchSelector`'s
+in-flight checkout job state rather than letting checkout state cross datasets.
+`frontend/e2e/gallery-restore.spec.ts` (split-view pane switcher) and
+`frontend/e2e/ui-placement-pass-a.spec.ts` (Sidebar dataset switcher on Gallery and
+Consolidate Tags) pin this isolation.
 
 **App integration** (`frontend/src/App.tsx`):
 

@@ -366,7 +366,7 @@ export default function ExportPage() {
   }, [datasetId]);
 
   // Apply an incoming one-shot Export-this-Set target once and consume it from the
-  // pane view or URL so "Clear set" stays cleared and reloads do not restore it.
+  // pane view or URL so "Switch to full dataset" stays cleared and reloads do not restore it.
   // Ordered after the datasetId-change reset above so switching datasets with a new
   // target keeps the incoming set.
   useEffect(() => {

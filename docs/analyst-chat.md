@@ -97,6 +97,18 @@ Clickable `[[filter:N]]` chips in chat replies come in two kinds:
 
 Replies can attach cards proposing note edits, a new goal, target resolution, caption token limit, default license, finding dismissal, or dataset action. Nothing changes until you click **Accept** or **Confirm** → [Analyst Suggestions](analyst-suggestions.md).
 
+## Plan-and-Run Auto Mode
+
+When your chat uses a model that has passed **Check tool support**, you can give the analyst a multi-step curation goal—for example, creating attribute axes, batch-tagging a large dataset, solving a balanced quota set, visually auditing the selected images, and backfilling dropped outliers. The analyst drafts a validated plan and attaches a **Plan Card** beneath its reply. Nothing starts until you click **Approve & Run**.
+
+- **Three safety tiers**:
+  - **Tier 0 (Read-only scans & derived sets)**: Scoring, creating new attribute axes, batch attribute tagging, near-duplicate search, quota solving, visual audits, quota backfill, and fixed image sets run automatically once you approve the Plan Card.
+  - **Tier 1 (Reversible edits — opt-in, off by default)**: Applying labels, moving images to folders, caption text/trigger-word edits, merging tags, and setting thresholds require **both** enabling **Allow plans to auto-run reversible edits** in Settings → [Analyst](llm-providers.md#analyst) **and** ticking the unchecked confirmation checkbox on the Plan Card. Crucible takes one pre-plan snapshot (when versioning and action snapshots are on) before the first image edit and keeps per-step **Undo** right on the Plan Card.
+  - **Tier 2 (Destructive or generative edits)**: Deleting duplicates, moving to rejects, upscaling, captioning, recaptioning, and exporting never auto-run inside a plan. After a plan finishes, the analyst can still propose them as normal manual [action cards](analyst-suggestions.md#suggested-actions).
+- **Calibration review on large datasets**: When an attribute-tagging step covers more than 60 images, the plan tags a 30-image calibration sample first, projects quota feasibility onto the full pool, and pauses with a **Review Calibration** button so you can inspect or correct the sample before clicking **Approve & Run Full**.
+- **Visual audit review & backfill**: Completed visual audit steps include a **Review Audit** button showing per-image thumbnails, `keep` / `drop` / `flag_retag` badges, 1-line reasons, and click-to-override controls. Any following `backfill_quota` step emits a new immutable child set so earlier `[[filter:N]]` chips never change retroactively.
+- **Pausing, budgets, and dataset lock**: While a plan is running, Crucible locks the dataset against conflicting edits (`"Dataset is busy"`). Click **Pause** or **Cancel** anytime to release the lock. If a plan hits its per-plan or daily token cap (`Budget cap reached`), raise or clear the cap directly on the Plan Card and click **Resume** without re-running completed steps.
+
 ## When a reply goes wrong
 
 - **Cut off at Max tokens**: The reply hit the provider's **Max tokens** limit. Reasoning models spend thinking tokens from this same budget (for example, Gemini 2.5 Flash can get cut short at 1,024 where 2,048 succeeds). Raise **Max tokens** in Settings → [LLM Providers](llm-providers.md#llm-providers).

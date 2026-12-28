@@ -51,6 +51,7 @@ const GUIDE_WORDS: Record<string, string> = {
   recaption: "recaptioning",
   content_groups: "custom content groups",
   attributes: "dataset attributes & quotas",
+  plan: "plan-and-run",
 };
 
 /** A call in words: what the analyst looked up. An unknown tool shows its name. */
@@ -167,6 +168,10 @@ function describeCall(name: string, raw: string): string {
     case "solve_quota": {
       const t = typeof a.target_total === "number" && Number.isFinite(a.target_total) ? a.target_total : null;
       return t !== null ? `Solved a balanced quota set (target ${t})` : "Solved a balanced quota set";
+    }
+    case "propose_plan": {
+      const title = quoted(a.title);
+      return title ? `Drafting a curation plan (“${title}”)` : "Drafting a curation plan";
     }
     case "get_guide": {
       const rawTopic = typeof a.topic === "string" ? a.topic.trim().toLowerCase() : "";

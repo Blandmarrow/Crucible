@@ -16,19 +16,12 @@ rationale in [decisions.md](decisions.md).
 
 Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **Landed**.
 
-## Next session (updated 2026-12-28, M13 Phase 4 PR 2 implemented)
+## Next session (updated 2026-12-28, M13 Phase 4 PR 3 implemented)
 
-1. **M13 Phase 4 PR 3 — Plan Card & visual-audit UI + unhide plan drafting:** build the
-   Plan Card (approval, Tier 1 confirmation checkbox, progress, calibration, pause/resume/cancel)
-   and visual-audit review UI, add the Settings → Analyst Tier 1 toggle
-   (`analyst_plan_allow_tier1`) and plan budget field (`analyst_plan_budget_tokens`), unhide
-   `propose_plan` + `get_guide("plan")` (`PLAN_DRAFTING_ENABLED = True`), update user docs
-   (`docs/analyst-tools.md`, `docs/analyst-context.md`, `docs/analyst-suggestions.md`,
-   `docs/llm-providers.md`, `docs/versioning.md`), and add
-   Playwright E2E coverage ([decision 27](decisions/27-analyst-plan-and-run.md),
-   [plan-and-run.md](analyst/plan-and-run.md)).
-2. **UI placement pass (after Phase 4 shapes settle):** confirm the proposed +1-sidebar-item
-   layout before M14 lands.
+1. **UI placement pass (after M13 Phase 4):** confirm the proposed +1-sidebar-item layout
+   (Gallery + Health tab + Runs tab + `Training` item) before M14 lands.
+2. **M14 — LoRA Training Iteration Loop:** expand M14 into concrete tasks once the UI
+   placement pass settles ([analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14)).
 
 Earlier handoffs: [roadmap-archive/handoff-2026-12-27.md](roadmap-archive/handoff-2026-12-27.md).
 
@@ -38,7 +31,7 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-27.md](roadmap-archive/handof
 
 | Milestone | Goal | Design / Plan | Status |
 |---|---|---|---|
-| **M13 — Autonomous Analyst & Dataset Attributes** | Start-to-finish curation across 1,000–10,000+ images across all LLM providers: GPU handoff, first-class Attributes, batch multi-axis tagger, quota solver, Plan-and-Run Auto Mode | [analyst-next-plan/README.md](analyst-next-plan/README.md), [phase3-plan.md](analyst-next-plan/phase3-plan.md) | **In progress (Phases 1–3b + Phase 4 PRs 1–2 done; Phase 4 PR 3 next)** |
+| **M13 — Autonomous Analyst & Dataset Attributes** | Start-to-finish curation across 1,000–10,000+ images across all LLM providers: GPU handoff, first-class Attributes, batch multi-axis tagger, quota solver, Plan-and-Run Auto Mode | [analyst-next-plan/README.md](analyst-next-plan/README.md), [phase3-plan.md](analyst-next-plan/phase3-plan.md) | **Phases 1–4 complete (deferred UI placement pass next)** |
 | **M14 — LoRA Training Iteration Loop** | Track external LoRA runs (AI-Toolkit and other trainers — configs, linked Snapshots/Exports, checkpoint samples, notes) so the Analyst can guide `v1 → v2` dataset iteration | [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14) | Queued after M13 |
 
 ### M13 — Autonomous Analyst & Dataset Attributes
@@ -85,7 +78,7 @@ LLM providers (Strata, LM Studio, llama.cpp, Ollama, and billed remote APIs).
   zero host paths) in `backend/services/export_service.py` (`export_id` returned in
   `result_data`, non-fatal `provenance_warning` on save failure) so M13 exports survive
   30-day job pruning and auto-link when M14 ships.
-- [ ] **Phase 4 — Plan-and-Run Auto Mode** ([decision 27](decisions/27-analyst-plan-and-run.md)):
+- [x] **Phase 4 — Plan-and-Run Auto Mode** ([decision 27](decisions/27-analyst-plan-and-run.md)):
   - [x] **PR 1 (`feat/m13-phase4-plan-core`, 2026-12-28):** `analyst_plans` /
     `analyst_plan_steps` / `visual_audit_runs` / `visual_audit_results` migration
     (`d4e9a1b7c3f2`) + `analyst_plan_allow_tier1` / `analyst_plan_budget_tokens` settings,
@@ -100,10 +93,11 @@ LLM providers (Strata, LM Studio, llama.cpp, Ollama, and billed remote APIs).
     `get_guide("plan")` (gated behind `PLAN_DRAFTING_ENABLED = False` until PR 3 ships the
     Plan Card UI), `/plans` + `/visual-audits` REST routes, and `analyst_trials.py` plan
     conversations ([plan-and-run.md](analyst/plan-and-run.md)).
-  - [ ] **PR 3:** Plan Card & visual-audit review UI, Settings → Analyst Tier 1 toggle
+  - [x] **PR 3 (2026-12-28):** Plan Card & visual-audit review UI (`PlanCard.tsx`,
+    `VisualAuditReviewModal.tsx`), Settings → Analyst Tier 1 toggle
     (`analyst_plan_allow_tier1`) and plan budget field (`analyst_plan_budget_tokens`),
     unhiding `propose_plan` + `get_guide("plan")` (`PLAN_DRAFTING_ENABLED = True`), user
-    docs, and Playwright E2E.
+    docs, and Playwright E2E (`frontend/e2e/chat-plan.spec.ts`).
 - [ ] **UI placement pass (deferred):** confirm the proposed +1-sidebar-item layout
   (Gallery + Health tab + Runs tab + `Training` item) once data shapes settle.
 

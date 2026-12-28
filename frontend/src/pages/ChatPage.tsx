@@ -174,7 +174,20 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
   // A finding's images, or an action card's scope as it is now.
   const [showing, setShowing] = useState<{ title: string; filter_spec: FilterSpec | null } | null>(null);
 
-  const { data: detail } = useQuery({ queryKey: chatKey(chat.id), queryFn: () => chatsApi.get(chat.id) });
+  const { data: detail } = useQuery({
+    queryKey: chatKey(chat.id),
+    queryFn: () => chatsApi.get(chat.id),
+    // While any plan in this chat is running or writing a wakeup summary, poll lightly
+    // so new assistant wakeup messages and emitted filter refs appear automatically.
+    refetchInterval: (q) => {
+      const msgs = q.state.data?.messages;
+      if (!msgs) return false;
+      const hasActivePlan = msgs.some((m) =>
+        (m.plans ?? []).some((p) => p.status === "running" || p.status === "waking"),
+      );
+      return hasActivePlan ? 2000 : false;
+    },
+  });
   const refIndex = useChatRefIndex(datasetId, detail?.refs);
   const { data: report } = useHealthReport(datasetId);
   // The notes as they are now, so a suggestion whose note has gone shows as out of date.

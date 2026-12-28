@@ -17,11 +17,12 @@ reconciliation are [../backend-infrastructure.md](../backend-infrastructure.md).
   `selectin` relationship in `backend/models/chat.py`).
 - `backend/services/analyst_guides.py`: on-demand `get_guide("plan")` workflow guide
   (`needs={"numbers"}`, fits inside `TOOL_RESULT_MIN_CHARS` with zero truncation; hidden
-  while `analyst_tools.PLAN_DRAFTING_ENABLED` is `False`).
-- `backend/services/analyst_tools.py`: `PLAN_DRAFTING_ENABLED` gate (`False` until Phase 4
-  PR 3 ships the Plan Card UI) and `propose_plan` tool (`ProposePlanArgs`, `PlanStepArg`,
-  `_propose_plan`), returning validated draft data in `Outcome.staged_plan` (carried
-  through `ToolRender.staged_plan`) and refusing calls when `ToolCtx.in_wakeup` is `True`.
+  only if `analyst_tools.PLAN_DRAFTING_ENABLED` is set `False`).
+- `backend/services/analyst_tools.py`: `PLAN_DRAFTING_ENABLED` gate (`True` by default
+  since Phase 4 PR 3 shipped the Plan Card UI) and `propose_plan` tool (`ProposePlanArgs`,
+  `PlanStepArg`, `_propose_plan`), returning validated draft data in `Outcome.staged_plan`
+  (carried through `ToolRender.staged_plan`) and refusing calls when `ToolCtx.in_wakeup`
+  is `True`.
 - `backend/services/analyst_plan_service.py`: `validate_and_dry_run_plan`, lifecycle
   operations (`create_draft_plan`, `approve_and_start_plan`, `reject_plan`, `pause_plan`,
   `resume_plan`, `cancel_plan`), deterministic step executors (`_advance_plan_steps`),
@@ -42,14 +43,26 @@ reconciliation are [../backend-infrastructure.md](../backend-infrastructure.md).
   only, never raw arguments) and `_plans_section` (`## Active / recent plans`).
 - `backend/routers/analyst_plans.py` and `backend/schemas/analyst_plan.py`: REST routes
   under `/api/v1/chats/{chat_id}/plans` and `/api/v1/datasets/{dataset_id}/visual-audits`.
+- `frontend/src/api/plans.ts`, `frontend/src/components/chat/PlanCard.tsx`, and
+  `frontend/src/components/chat/VisualAuditReviewModal.tsx`: Plan Card UI (draft review,
+  optional per-plan cap override, double-opt-in Tier 1 checkbox, live step progress via
+  `useJobStore`, calibration review via `CalibrationReviewModal`'s `onPromote`, budget/error
+  pause controls, emitted set actions, and per-step Tier 1 Undo), plus visual audit verdict
+  review and click-to-override.
+- `frontend/src/components/settings/AnalystPanel.tsx` (`PlanAutoMode`): Settings → Analyst
+  controls for `analyst_plan_budget_tokens` and `analyst_plan_allow_tier1`.
+- `frontend/src/components/layout/TopBar.tsx` and `frontend/src/pages/ChatPage.tsx`:
+  terminal `visual_audit` / `attribute_tag` / `quality_score` / `analyst_action` SSE
+  invalidations for `["plan"]`, `["visual-audit", ds]`, and `["chat"]`, plus light active
+  plan polling in `ChatPage` so async wakeups appear without reloading.
 
 ## Drafting and validation
 
-`propose_plan` is tools-only (`tools_ok` required) and gated behind
-`analyst_tools.PLAN_DRAFTING_ENABLED` (`False` until Phase 4 PR 3 adds the Plan Card UI,
-hiding both `propose_plan` and `get_guide("plan")` from live chats). Even once enabled,
-`_propose_plan` refuses calls during automated wakeups (`ToolCtx.in_wakeup=True`) without
-altering the offered `tools` list so prompt KV caches stay intact.
+`propose_plan` is tools-only (`tools_ok` required) and enabled by default
+(`analyst_tools.PLAN_DRAFTING_ENABLED = True`; tests can still monkeypatch it `False` to
+verify the kill-switch). `_propose_plan` refuses calls during automated wakeups
+(`ToolCtx.in_wakeup=True`) without altering the offered `tools` list so prompt KV caches
+stay intact.
 `validate_and_dry_run_plan` validates every draft inside the tool loop so the model can
 self-correct in the same turn:
 
@@ -195,8 +208,11 @@ message (with zero LLM calls) when:
   `TOOL_RESULT_MIN_CHARS` with `cut == 0` and guards the fixed prompt + tool schema ceiling
   (`<= 32,000` chars).
 - `backend/tests/test_analyst_tools.py`: verifies `propose_plan` and `get_guide("plan")`
-  are hidden and refused by default (`PLAN_DRAFTING_ENABLED = False`) and covers both in
-  the 256-combination privacy sentinel matrix with `PLAN_DRAFTING_ENABLED = True`.
+  are offered by default (`PLAN_DRAFTING_ENABLED = True`), still hidden/refused when the
+  kill-switch is set `False`, and covered across the 256-combination privacy sentinel matrix.
 - `scripts/analyst_trials.py`: `plan-draft-quota` and `plan-vram-order` conversations verify
-  real models consult `get_guide("plan")`, respect VRAM ordering, and emit valid drafts
-  (requiring `PLAN_DRAFTING_ENABLED = True`, so they wait on PR 3 unhiding plan drafting).
+  real models consult `get_guide("plan")`, respect VRAM ordering, and emit valid drafts.
+- `frontend/e2e/chat-plan.spec.ts` (backed by `[[fake:plan]]`, `[[fake:plan-tier1]]`, and
+  `[[fake:plan-audit]]` plus automatic vision classifier replies in `backend/tests/fake_llm.py`):
+  covers Tier 0 full curation + visual audit review/override + backfill, `paused_budget` cap
+  extension + resume, and Settings → Analyst Tier 1 double opt-in + pre-plan snapshot + Undo.

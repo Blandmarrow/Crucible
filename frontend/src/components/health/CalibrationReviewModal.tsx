@@ -18,6 +18,9 @@ interface Props {
   datasetId: string;
   runId: string;
   onClose: () => void;
+  /** When opened from an Analyst Plan Card, promoting resumes the owning plan instead of
+   *  starting a detached tag run. */
+  onPromote?: () => void;
 }
 
 function readValues(obj: Record<string, unknown> | null | undefined, axisKey: string): string[] {
@@ -29,7 +32,7 @@ function readValues(obj: Record<string, unknown> | null | undefined, axisKey: st
 }
 
 /** 30-image calibration review & click-to-correct disagreement matrix modal. */
-export default function CalibrationReviewModal({ datasetId, runId, onClose }: Props) {
+export default function CalibrationReviewModal({ datasetId, runId, onClose, onPromote }: Props) {
   const qc = useQueryClient();
   const [showPromoteModal, setShowPromoteModal] = useState(false);
   const { data, isLoading, error } = useQuery({
@@ -103,7 +106,13 @@ export default function CalibrationReviewModal({ datasetId, runId, onClose }: Pr
             <button
               type="button"
               className="btn sm primary"
-              onClick={() => setShowPromoteModal(true)}
+              onClick={() => {
+                if (onPromote) {
+                  onPromote();
+                } else {
+                  setShowPromoteModal(true);
+                }
+              }}
               data-testid="calibration-promote-btn"
             >
               <Play size={12} /> Promote to full run

@@ -2,7 +2,7 @@
 
 Alongside answering questions, [Analyst Chat](analyst-chat.md) can propose changes: edits to notes, updates to dataset settings, finding dismissals, and batch actions. Every suggestion appears beneath the reply as a card.
 
-**Nothing changes until you click Accept or Confirm.** Every suggestion respects your [What gets sent](analyst-context.md#what-gets-sent) privacy settings—the analyst only suggests changes for data it is allowed to see. For background on Health findings and notes, see [Dataset Analyst: Health and Notes](analyst.md).
+**Nothing changes until you click Accept or Confirm.** Every suggestion respects your [What gets sent](analyst-context.md#what-gets-sent) privacy settings—the analyst only suggests changes for data it is allowed to see. For multi-step curation workflows approved through a single Plan Card (with Tier 0 read-only steps and opt-in Tier 1 undoable edits), see [Plan-and-Run Auto Mode](analyst-chat.md#plan-and-run-auto-mode). For background on Health findings and notes, see [Dataset Analyst: Health and Notes](analyst.md).
 
 ## Suggested notes
 

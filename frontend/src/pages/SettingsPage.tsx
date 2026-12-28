@@ -69,6 +69,8 @@ const DEFAULTS: Thresholds = {
   analyst_billed_max_calls_per_round: 5,
   analyst_billed_max_images_per_reply: 8,
   analyst_snapshot_before_action: true,
+  analyst_plan_allow_tier1: false,
+  analyst_plan_budget_tokens: 500_000,
   clip_text_on_cpu: false,
 };
 

@@ -61,6 +61,13 @@ Executed splits, and what each one taught, are recorded newest first in
 [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md). Executing a split
 deletes its entry below and adds a paragraph to the top of that record.
 
+## docs/analyst-chat.md
+
+- **Moves:** § Plan-and-Run Auto Mode (372 words), § Live filters vs. fixed image sets (436 words), and § Showing the analyst images + § Attaching a gallery filter (488 words) — or extract Plan-and-Run Auto Mode into its own topic guide alongside § Live filters vs. fixed image sets once M14 adds training-loop plan steps
+- **New file:** docs/analyst-plan-and-run.md (mirrors `docs/dev/analyst/plan-and-run.md`)
+- **Why here:** `docs/analyst-chat.md` is at 2,819 / 2,500 words after M13 Phase 4 PR 3 added § Plan-and-Run Auto Mode; moving autonomous multi-step plans + fixed image sets (~808 words, plus any M14 training-iteration plan guidance) leaves interactive chat basics, model choice, attachments, and troubleshooting well below 60% of the 2,500-word user budget
+- **Watch for:** `docs/analyst-tools.md`, `docs/analyst-context.md`, `docs/analyst-suggestions.md`, `docs/llm-providers.md`, and `docs/versioning.md` link to `#plan-and-run-auto-mode`; update those inbound links and add the new doc to `README.md` and `docs/features.md`
+
 ## docs/analyst.md
 
 - **Moves:** § Checking captions against images (583 words) and § Dataset attributes and quota solver (332 words)

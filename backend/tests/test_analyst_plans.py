@@ -127,13 +127,14 @@ async def _seed_clip_and_scores(env, ds_id: str, total_count: int) -> list[str]:
     return ids
 
 
-def test_plan_drafting_hidden_by_default(tmp_path):
-    """Decision B: with default `PLAN_DRAFTING_ENABLED = False`, `propose_plan` and
-    `get_guide("plan")` are absent from offered tools/guides and refused by `run_tool`."""
+def test_plan_drafting_kill_switch(tmp_path, monkeypatch):
+    """Default `PLAN_DRAFTING_ENABLED` is True (PR 3 shipped Plan Card UI); setting it
+    False still hides `propose_plan` and `get_guide("plan")` and refuses both."""
     async def scenario():
         async with api_env(tmp_path) as env:
             ds, _prov, chat_id = await _setup(env, probe=False, privacy=ALL_ON)
-            assert analyst_tools.PLAN_DRAFTING_ENABLED is False
+            assert analyst_tools.PLAN_DRAFTING_ENABLED is True
+            monkeypatch.setattr(analyst_tools, "PLAN_DRAFTING_ENABLED", False)
             assert "propose_plan" not in {
                 t.name for t in analyst_tools.offered(ALL_ON, vision=True, has_attributes=True)
             }

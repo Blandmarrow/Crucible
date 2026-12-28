@@ -15,7 +15,6 @@ import {
   RotateCcw,
   SkipForward,
   Sparkles,
-  Square,
   Tag,
   XCircle,
 } from "lucide-react";
@@ -1330,7 +1329,7 @@ export default function PlanCard({
                 onClick={() => cancel.mutate()}
                 data-testid="plan-cancel-btn"
               >
-                <Square size={11} /> Cancel
+                <XCircle size={12} /> Cancel
               </button>
             </>
           )}
@@ -1343,7 +1342,7 @@ export default function PlanCard({
               onClick={() => cancel.mutate()}
               data-testid="plan-cancel-btn"
             >
-              <Square size={11} /> Cancel
+              <XCircle size={12} /> Cancel
             </button>
           )}
 

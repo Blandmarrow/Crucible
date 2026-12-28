@@ -6,23 +6,36 @@ import asyncio
 import json
 
 import numpy as np
-from sqlalchemy import select
+import pytest
+from sqlalchemy import func, select
 
+from backend.ml.chat_stream import ChatStreamError
 from backend.models import (
     AnalystPlan,
+    AttributeTagRun,
+    BackgroundJob,
     Chat,
     ChatActionChange,
+    ChatImageSet,
+    ChatImageSetMember,
     ChatMessage,
+    Dataset,
     Image,
     ImageLabel,
     LlmUsage,
     OpenAIProvider,
+    VisualAuditRun,
 )
 from backend.schemas.chat import PRIVACY_CATEGORIES
 from backend.services import (
+    analyst_actions,
     analyst_context,
+    analyst_guides,
     analyst_plan_service,
+    analyst_refs,
     analyst_tools,
+    attribute_service,
+    caption_service,
     chat_runner,
     dataset_busy,
 )
@@ -30,6 +43,7 @@ from backend.tests.conftest import API, api_env, png_bytes, run, upload_image, w
 from backend.tests.fake_llm import Reply, ToolCall
 from backend.tests.test_chat_send import _send
 from backend.tests.test_chat_tools import _setup
+from backend.workers.job_queue import INTERRUPTED_MSG
 
 ALL_ON = {c: True for c in PRIVACY_CATEGORIES}
 
@@ -113,7 +127,46 @@ async def _seed_clip_and_scores(env, ds_id: str, total_count: int) -> list[str]:
     return ids
 
 
-def test_propose_plan_validation_vram_clip_privacy_and_tier_rules(tmp_path):
+def test_plan_drafting_hidden_by_default(tmp_path):
+    """Decision B: with default `PLAN_DRAFTING_ENABLED = False`, `propose_plan` and
+    `get_guide("plan")` are absent from offered tools/guides and refused by `run_tool`."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env, probe=False, privacy=ALL_ON)
+            assert analyst_tools.PLAN_DRAFTING_ENABLED is False
+            assert "propose_plan" not in {
+                t.name for t in analyst_tools.offered(ALL_ON, vision=True, has_attributes=True)
+            }
+            specs = analyst_tools.tool_specs(ALL_ON, vision=True, has_attributes=True)
+            spec_by_name = {s["function"]["name"]: s["function"] for s in specs}
+            assert "propose_plan" not in spec_by_name
+            assert "plan" not in [g.topic for g in analyst_guides.offered_guides(ALL_ON)]
+            assert "plan" not in spec_by_name["get_guide"]["parameters"]["properties"]["topic"]["enum"]
+
+            async with env.Session() as db:
+                ds_row = await db.get(Dataset, ds["id"])
+                plan_args = {
+                    "title": "Hidden Plan",
+                    "goal": "Should be refused while disabled",
+                    "steps": [{"kind": "make_set", "title": "Pick 1", "params": {"take": 1}}],
+                }
+                r_plan = await analyst_tools.run_tool(
+                    db, ds_row, "propose_plan", json.dumps(plan_args), ALL_ON, chat_id=chat_id
+                )
+                assert r_plan.error and "not enabled" in r_plan.text.lower()
+                assert r_plan.staged_plan is None
+
+                r_guide = await analyst_tools.run_tool(
+                    db, ds_row, "get_guide", json.dumps({"topic": "plan"}), ALL_ON, chat_id=chat_id
+                )
+                assert r_guide.error and "not available yet" in r_guide.text.lower()
+
+    run(scenario())
+
+
+def test_propose_plan_validation_vram_clip_privacy_and_tier_rules(tmp_path, monkeypatch):
+    monkeypatch.setattr(analyst_tools, "PLAN_DRAFTING_ENABLED", True)
+
     async def scenario():
         async with api_env(tmp_path) as env:
             ds, _prov, chat_id = await _setup(env, probe=False, privacy=ALL_ON)
@@ -256,7 +309,9 @@ def test_propose_plan_validation_vram_clip_privacy_and_tier_rules(tmp_path):
     run(scenario())
 
 
-def test_commit_bound_draft_staging_and_tool_digest(fake_llm, tmp_path):
+def test_commit_bound_draft_staging_and_tool_digest(fake_llm, tmp_path, monkeypatch):
+    monkeypatch.setattr(analyst_tools, "PLAN_DRAFTING_ENABLED", True)
+
     async def scenario():
         async with api_env(tmp_path) as env:
             ds, _prov, chat_id = await _setup(env, privacy=ALL_ON)
@@ -327,10 +382,12 @@ def test_commit_bound_draft_staging_and_tool_digest(fake_llm, tmp_path):
     run(scenario())
 
 
-def test_full_tier0_chain_audit_backfill_and_kv_cache_wakeup(fake_llm, tmp_path):
+def test_full_tier0_chain_audit_backfill_and_kv_cache_wakeup(fake_llm, tmp_path, monkeypatch):
     """End-to-end Tier 0 plan: ensure_scores (skipped since already scored) -> create_axes ->
     tag_attributes (<=60 runs full) -> solve_quota -> visual_audit -> backfill_quota (immutable
     child set) -> async completion wakeup preserving exact system prompt & tool specs."""
+    monkeypatch.setattr(analyst_tools, "PLAN_DRAFTING_ENABLED", True)
+
     async def scenario():
         async with api_env(tmp_path) as env:
             ds, prov_id, chat_id = await _setup(env, privacy=ALL_ON)
@@ -829,9 +886,11 @@ def test_plan_pause_cancel_and_dataset_delete_cleanup(tmp_path):
     run(scenario())
 
 
-def test_zero_drop_audit_skips_backfill_and_wakeup_handles_active_chat(fake_llm, tmp_path):
+def test_zero_drop_audit_skips_backfill_and_wakeup_handles_active_chat(fake_llm, tmp_path, monkeypatch):
     """When visual_audit drops 0 images, the following backfill_quota step is automatically
-    skipped; and a wakeup running when an interactive turn is active never collides on seq."""
+    skipped (carrying forward the quota set); and under Decision C, a mid-plan shortfall
+    wakeup waiting past `WAKEUP_WAIT_S` on a busy chat waits for the active reply to end,
+    writes a plain summary message without seq collision, and carries on (`running` -> `completed`)."""
     async def scenario():
         async with api_env(tmp_path) as env:
             ds, prov, chat_id = await _setup(env, privacy=ALL_ON)
@@ -839,8 +898,6 @@ def test_zero_drop_audit_skips_backfill_and_wakeup_handles_active_chat(fake_llm,
             await _seed_clip_and_scores(env, ds["id"], 4)
 
             async with env.Session() as db:
-                from backend.services import attribute_service
-
                 ax = await attribute_service.create_axis(
                     db,
                     ds["id"],
@@ -904,28 +961,1296 @@ def test_zero_drop_audit_skips_backfill_and_wakeup_handles_active_chat(fake_llm,
             done = (await env.client.get(f"{API}/chats/{chat_id}/plans/{plan_id}")).json()
             assert done["status"] == "completed"
             assert [s["status"] for s in done["steps"]] == ["done", "done", "skipped"]
+            assert done["steps"][2]["result_json"]["set_id"] == done["steps"][0]["result_json"]["set_id"]
+            assert done["steps"][2]["result_json"]["filter_ref"] == done["steps"][0]["result_json"]["filter_ref"]
 
-            # Test wakeup concurrency safety when `_starting[chat_id]` is held briefly.
-            prev_wait = chat_runner.WAKEUP_WAIT_S
-            chat_runner.WAKEUP_WAIT_S = 0.2
+            # Decision C: mid-plan shortfall wakeup (`next_status="running"`) while `_starting[chat_id]`
+            # is held longer than `WAKEUP_WAIT_S`. Once `_starting` releases, the wakeup writes a plain
+            # summary message and carries on (`running` -> executes remaining step -> `completed`).
+            async with env.Session() as db:
+                next_seq = int(
+                    await db.scalar(
+                        select(func.coalesce(func.max(ChatMessage.seq), -1)).where(ChatMessage.chat_id == chat_id)
+                    )
+                ) + 1
+                msg2 = ChatMessage(chat_id=chat_id, seq=next_seq, role="assistant", content="Plan 2", status="complete")
+                db.add(msg2)
+                await db.flush()
+                plan2 = await analyst_plan_service.create_draft_plan(
+                    db,
+                    chat_id=chat_id,
+                    message_id=msg2.id,
+                    dataset_id=ds["id"],
+                    draft={
+                        "title": "Shortfall carry-on plan",
+                        "goal": "Continue after busy-chat shortfall wakeup",
+                        "estimated_tokens": 0,
+                        "steps": [
+                            {"step_index": 0, "kind": "make_set", "tier": 0, "title": "First", "params": {"take": 2}},
+                            {"step_index": 1, "kind": "make_set", "tier": 0, "title": "Remaining", "params": {"take": 1}},
+                        ],
+                    },
+                )
+                plan2.steps[0].status = "done"
+                plan2.current_step_index = 1
+                plan2.status = "waking"
+                plan2.privacy_snapshot = dict(ALL_ON)
+                dataset_busy.acquire_plan_busy(ds["id"], plan2.id)
+                await db.commit()
+                plan2_id = plan2.id
+
+            fake_llm.replies.append(Reply(text="Remaining step finished cleanly."))
+            monkeypatch.setattr(chat_runner, "WAKEUP_WAIT_S", 0.15)
             marker = chat_runner._Starting(dataset_id=ds["id"])
             chat_runner._starting[chat_id] = marker
-            try:
-                async with env.Session() as db:
-                    p = await db.get(AnalystPlan, plan_id)
-                    p.status = "waking"
-                    await db.commit()
-                await chat_runner.run_plan_wakeup(
-                    plan_id, reason="shortfall", summary_lines=["Shortfall notice"], next_status="running"
-                )
-                # Deferred cleanly to `paused` without colliding on chat_messages.seq!
-                async with env.Session() as db:
-                    p2 = await db.get(AnalystPlan, plan_id)
-                    assert p2 is not None and p2.status == "paused"
-            finally:
-                chat_runner._starting.pop(chat_id, None)
+
+            async def _release_starting():
+                await asyncio.sleep(0.35)
+                if chat_runner._starting.get(chat_id) is marker:
+                    chat_runner._starting.pop(chat_id, None)
                 marker.done.set()
-                chat_runner.WAKEUP_WAIT_S = prev_wait
+
+            releaser = asyncio.create_task(_release_starting())
+            try:
+                tok = analyst_plan_service._bump_wakeup_token(plan2_id)
+                await chat_runner.run_plan_wakeup(
+                    plan2_id,
+                    reason="shortfall",
+                    summary_lines=["Shortfall notice"],
+                    next_status="running",
+                    expect_waking=True,
+                    wakeup_token=tok,
+                )
+                await releaser
+                await analyst_plan_service.drain_wakeups()
+            finally:
+                if chat_runner._starting.get(chat_id) is marker:
+                    chat_runner._starting.pop(chat_id, None)
+                marker.done.set()
+
+            p2_out = (await env.client.get(f"{API}/chats/{chat_id}/plans/{plan2_id}")).json()
+            assert p2_out["status"] == "completed", p2_out
+            assert p2_out["steps"][1]["status"] == "done"
+            assert not dataset_busy.has_plan_busy(ds["id"], plan2_id)
+            chat_msgs = (await env.client.get(f"{API}/chats/{chat_id}")).json()["messages"]
+            assert any("Shortfall notice" in m["content"] for m in chat_msgs)
 
     run(scenario())
 
+
+
+# ── Regression & step-scope harness ────────────────────────────────────────────
+
+_TAG_MOOD = {"axes": ["mood"], "batch_mode": "1x1"}
+_LABEL_ALL = {"action": "add_label", "arg": "x", "scope": "all"}
+_EMPTY_FILTER = {"score_field": "blur_score", "min_score": 99999}
+_PROPOSE_TIER1 = {
+    "title": "T",
+    "goal": "g",
+    "steps": [{"kind": "apply_action", "title": "L", "params": _LABEL_ALL}],
+}
+
+
+class _PlanWorld:
+    """Compact helper for one dataset, chat, and provider across plan regression tests."""
+
+    def __init__(self, env, ds: str, prov: dict | str, chat: str, ids: list[str]):
+        self.env, self.ds, self.chat, self.ids = env, ds, chat, ids
+        self.prov = prov["id"] if isinstance(prov, dict) else prov
+
+    async def plan(self, *steps: tuple[str, dict]) -> str:
+        async with self.env.Session() as db:
+            seq = await db.scalar(
+                select(func.coalesce(func.max(ChatMessage.seq), -1)).where(ChatMessage.chat_id == self.chat)
+            )
+            msg = ChatMessage(chat_id=self.chat, seq=seq + 1, role="assistant", content="Plan", status="complete")
+            db.add(msg)
+            await db.flush()
+            plan = await analyst_plan_service.create_draft_plan(
+                db,
+                chat_id=self.chat,
+                message_id=msg.id,
+                dataset_id=self.ds,
+                draft={
+                    "title": "P",
+                    "goal": "g",
+                    "steps": [
+                        {"step_index": i, "kind": k, "tier": int(k == "apply_action"), "title": k, "params": p}
+                        for i, (k, p) in enumerate(steps)
+                    ],
+                },
+            )
+            await db.commit()
+            return plan.id
+
+    async def post(self, plan_id: str, verb: str, **body):
+        return await self.env.client.post(f"{API}/chats/{self.chat}/plans/{plan_id}/{verb}", json=body)
+
+    async def get(self, plan_id: str) -> dict:
+        return (await self.env.client.get(f"{API}/chats/{self.chat}/plans/{plan_id}")).json()
+
+    async def run_plan(self, *steps: tuple[str, dict]) -> dict:
+        pid = await self.plan(*steps)
+        r = await self.post(pid, "approve", allow_tier1=True)
+        assert r.status_code == 200, r.text
+        await _wait_for_plan_status(
+            self.env,
+            self.chat,
+            pid,
+            {"completed", "paused", "paused_error", "paused_budget", "awaiting_calibration"},
+            timeout=15,
+        )
+        await analyst_plan_service.drain_wakeups()
+        return await self.get(pid)
+
+    async def filter(self, spec: dict) -> int:
+        async with self.env.Session() as db:
+            n = await analyst_refs.number_filter(db, self.chat, spec)
+            await db.commit()
+            return n
+
+    async def count(self, model) -> int:
+        async with self.env.Session() as db:
+            return int(await db.scalar(select(func.count()).select_from(model)))
+
+    async def settings(self, **body):
+        r = await self.env.client.patch(f"{API}/settings/thresholds", json=body)
+        assert r.status_code == 200, r.text
+
+
+def _run_plan_scenario(tmp_path, body, *, images: int = 4, vision: bool = True, axis: bool = False):
+    async def go():
+        async with api_env(tmp_path) as env:
+            ds, prov, chat = await _setup(env, privacy=ALL_ON)
+            if vision:
+                await _enable_vision_provider(env, prov, "fake-vision")
+            ids = await _seed_clip_and_scores(env, ds["id"], images)
+            w = _PlanWorld(env, ds["id"], prov, chat, ids)
+            await w.settings(analyst_plan_allow_tier1=True, versioning_mode="off")
+            if axis:
+                async with env.Session() as db:
+                    await attribute_service.create_axis(
+                        db,
+                        ds["id"],
+                        key="mood",
+                        display_name="Mood",
+                        kind="single",
+                        allowed_values=[{"key": "bright", "label": "B"}, {"key": "dark", "label": "D"}],
+                        rubric="r",
+                    )
+                    await db.commit()
+            await body(w)
+
+    run(go())
+
+
+def _mood_replies(n: int, delay: float = 0.0) -> list[Reply]:
+    return [Reply(text=json.dumps({"mood": "bright"}), chunk_delay=delay) for _ in range(n)]
+
+
+def _keep_replies(n: int) -> list[Reply]:
+    return [Reply(text=json.dumps({"verdict": "keep", "reason": "ok"})) for _ in range(n)]
+
+
+def _plan_brief(p: dict):
+    return p["status"], p.get("pause_reason"), [(s["kind"], s["status"], s.get("error_msg")) for s in p["steps"]]
+
+
+def _propose_tier1_reply() -> Reply:
+    return Reply(
+        text="",
+        finish_reason="tool_calls",
+        tool_calls=[ToolCall("propose_plan", json.dumps(_PROPOSE_TIER1))],
+    )
+
+
+# ── Migrated review regression tests (Findings 1–15c) ──────────────────────────
+
+
+def test_versions_page_lists_pre_plan_snapshot(fake_llm, tmp_path):
+    """Finding 1: Versions endpoint serializes `source="analyst_plan"` cleanly."""
+    async def body(w: _PlanWorld):
+        await w.settings(versioning_mode="manual", analyst_snapshot_before_action=True)
+        await w.run_plan(("apply_action", _LABEL_ALL))
+        r = await w.env.client.get(f"{API}/datasets/{w.ds}/versions")
+        assert r.status_code == 200, r.text
+        items = r.json()["items"] if isinstance(r.json(), dict) else r.json()
+        assert any(v["source"] == "analyst_plan" for v in items)
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_find_near_duplicates_step_runs(fake_llm, tmp_path):
+    """Finding 2: `find_near_duplicates` step populates group/extra counts and set members."""
+    async def body(w: _PlanWorld):
+        async with w.env.Session() as db:
+            for iid in w.ids[:2]:
+                (await db.get(Image, iid)).clip_embedding = _vec(1)
+            await db.commit()
+        p = await w.run_plan(("find_near_duplicates", {}))
+        assert p["status"] == "completed", _plan_brief(p)
+        res = p["steps"][0]["result_json"]
+        assert res["groups_count"] == 1 and res["extras_count"] == 1
+        assert res["set_id"] and res["filter_ref"]
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+@pytest.mark.parametrize("how", ["from_step", "filter_number"])
+def test_scoped_tag_attributes_runs(fake_llm, tmp_path, how):
+    """Finding 3: `tag_attributes` scoped via `from_step` or `filter_number` passes a list of IDs."""
+    async def body(w: _PlanWorld):
+        fake_llm.replies += _mood_replies(4)
+        if how == "from_step":
+            p = await w.run_plan(("make_set", {"take": 2}), ("tag_attributes", {**_TAG_MOOD, "from_step": 0}))
+            expected = 2
+        else:
+            # blur_score values are 150, 151, 152, 153 -> min_score=152 matches exactly 2 images.
+            n = await w.filter({"score_field": "blur_score", "min_score": 152.0})
+            p = await w.run_plan(("tag_attributes", {**_TAG_MOOD, "filter_number": n}))
+            expected = 2
+        assert p["status"] == "completed", _plan_brief(p)
+        assert p["steps"][-1]["result_json"]["tagged_images"] == expected
+
+    _run_plan_scenario(tmp_path, body, axis=True)
+
+
+def test_empty_set_does_not_label_whole_dataset(fake_llm, tmp_path):
+    """Finding 4a: empty `make_set` narrows `all_of_steps` / `any_of_steps` to 0 images, skips
+    downstream `apply_action`, and leaves `none_of_steps` excluding nothing."""
+    async def body(w: _PlanWorld):
+        none = await w.filter(_EMPTY_FILTER)
+        p = await w.run_plan(
+            ("make_set", {"all_of": [none]}),
+            ("make_set", {"all_of_steps": [0]}),
+            ("apply_action", {"action": "add_label", "arg": "x", "from_step": 1}),
+            ("make_set", {"any_of_steps": [0]}),
+            ("make_set", {"none_of_steps": [0]}),
+        )
+        assert p["status"] == "completed", _plan_brief(p)
+        # Non-vacuous check: step 0 genuinely produced an empty set.
+        assert p["steps"][0]["result_json"]["set_id"] is None
+        assert p["steps"][0]["result_json"]["selected_count"] == 0
+        assert p["steps"][1]["result_json"]["set_id"] is None
+        assert p["steps"][1]["result_json"]["selected_count"] == 0
+        assert p["steps"][2]["status"] == "skipped"
+        assert await w.count(ImageLabel) == 0
+        # Empty `any_of_steps` -> 0 images; empty `none_of_steps` -> excludes nothing (keeps all 4).
+        assert p["steps"][3]["result_json"]["set_id"] is None
+        assert p["steps"][3]["result_json"]["selected_count"] == 0
+        assert p["steps"][4]["result_json"]["selected_count"] == 4
+        assert p["steps"][4]["result_json"]["set_id"] is not None
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_empty_set_does_not_solve_quota_over_whole_dataset(fake_llm, tmp_path):
+    """Finding 4b: empty `from_step` skips `solve_quota` with 0 selected instead of solving whole dataset."""
+    async def body(w: _PlanWorld):
+        none = await w.filter(_EMPTY_FILTER)
+        p = await w.run_plan(
+            ("make_set", {"all_of": [none]}),
+            ("solve_quota", {"target_total": 4, "from_step": 0, "no_dedupe": True, "diversity_weight": 0.0}),
+        )
+        assert p["status"] == "completed", _plan_brief(p)
+        assert p["steps"][0]["result_json"]["set_id"] is None
+        assert p["steps"][0]["result_json"]["selected_count"] == 0
+        assert p["steps"][1]["status"] == "skipped", _plan_brief(p)
+        assert (p["steps"][1]["result_json"] or {}).get("selected_count") == 0
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_empty_set_does_not_tag_whole_dataset(fake_llm, tmp_path):
+    """Finding 4c: empty `from_step` skips `tag_attributes` with 0 `AttributeTagRun` rows."""
+    async def body(w: _PlanWorld):
+        fake_llm.replies += _mood_replies(4)
+        none = await w.filter(_EMPTY_FILTER)
+        p = await w.run_plan(("make_set", {"all_of": [none]}), ("tag_attributes", {**_TAG_MOOD, "from_step": 0}))
+        assert p["status"] == "completed", _plan_brief(p)
+        assert p["steps"][0]["result_json"]["set_id"] is None
+        assert p["steps"][0]["result_json"]["selected_count"] == 0
+        assert await w.count(AttributeTagRun) == 0
+        assert p["steps"][1]["status"] == "skipped", _plan_brief(p)
+
+    _run_plan_scenario(tmp_path, body, axis=True)
+
+
+@pytest.mark.parametrize("how", ["pause", "cancel_job", "pause_in_calibration"])
+def test_resume_does_not_skip_unfinished_step(fake_llm, tmp_path, how):
+    """Finding 5: resuming after pause, job cancellation, or pause during calibration never
+    skips past an unfinished step."""
+    async def body(w: _PlanWorld):
+        fake_llm.replies += _mood_replies(5, delay=0.05) + _mood_replies(70)
+        cal = {"calibration_size": 5} if how == "pause_in_calibration" else {}
+        pid = await w.plan(("tag_attributes", {**_TAG_MOOD, **cal}), ("make_set", {"take": 1}))
+        job = (await w.post(pid, "approve")).json()["steps"][0]["job_id"]
+        if how == "cancel_job":
+            await w.env.client.delete(f"{API}/jobs/{job}")
+        else:
+            assert (await w.post(pid, "pause")).status_code == 200
+        await wait_for_job(w.env, job, timeout=30)
+        await asyncio.sleep(0.3)
+        res = await w.post(pid, "resume")
+        assert res.status_code == 200, res.text
+        await _wait_for_plan_status(w.env, w.chat, pid, {"completed", "awaiting_calibration"}, timeout=15)
+        await analyst_plan_service.drain_wakeups()
+        p = await w.get(pid)
+        tag, after = (s["status"] for s in p["steps"])
+        assert not (after == "done" and tag != "done"), _plan_brief(p)
+        if how == "pause_in_calibration":
+            assert p["status"] == "awaiting_calibration" and tag == "awaiting_calibration", _plan_brief(p)
+        else:
+            assert p["status"] == "completed" and tag == "done" and after == "done", _plan_brief(p)
+
+    _run_plan_scenario(tmp_path, body, axis=True, images=62 if how == "pause_in_calibration" else 4)
+
+
+def test_zero_drop_audit_passes_quota_set_to_downstream_step(fake_llm, tmp_path):
+    """Finding 6: zero-drop audit skips `backfill_quota` while forwarding its parent quota set."""
+    async def body(w: _PlanWorld):
+        fake_llm.replies += _keep_replies(2) + [Reply(text="done")]
+        p = await w.run_plan(
+            ("solve_quota", {"target_total": 2}),
+            ("visual_audit", {"audit_goal": "g", "from_step": 0, "batch_mode": "1x1"}),
+            ("backfill_quota", {"from_step": 0, "audit_step": 1}),
+            ("apply_action", {"action": "add_label", "arg": "final", "from_step": 2}),
+        )
+        assert p["status"] == "completed", _plan_brief(p)
+        assert p["steps"][2]["status"] == "skipped"
+        assert await w.count(ImageLabel) == 2, _plan_brief(p)
+
+    _run_plan_scenario(tmp_path, body)
+
+
+def test_wakeup_uses_receiving_provider_privacy(fake_llm, tmp_path):
+    """Finding 7: wakeup intersects receiving provider privacy with chat privacy so dataset
+    names never leak to a billed remote provider."""
+    async def body(w: _PlanWorld):
+        await w.env.client.patch(f"{API}/chats/{w.chat}", json={"privacy": None})
+        async with w.env.Session() as db:
+            local = await db.get(OpenAIProvider, w.prov)
+            local.billed = False
+            remote = OpenAIProvider(
+                name="Remote", base_url=local.base_url, api_key="k", default_model="remote-m", billed=True
+            )
+            db.add(remote)
+            (await db.get(Dataset, w.ds)).name = "SECRETNAME"
+            await db.commit()
+            remote_id = remote.id
+        fake_llm.replies += [Reply(text="ok")]
+        pid = await w.plan(("make_set", {"take": 1}))
+        assert (await w.post(pid, "approve", provider_id=remote_id, model="remote-m")).status_code == 200
+        await analyst_plan_service.drain_wakeups()
+        sent = [q["json"] for q in fake_llm.requests if q["path"].endswith("/chat/completions")]
+        leaked = [q["model"] for q in sent if q["model"] == "remote-m" and "SECRETNAME" in json.dumps(q["messages"])]
+        assert leaked == []
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_rolled_back_step_pauses_plan_and_releases_busy(fake_llm, tmp_path, monkeypatch):
+    """Finding 8: step failure after rollback transitions plan to `paused_error` and releases busy."""
+    async def locked(*_a, **_k):
+        raise PermissionError("[WinError 32] file in use")
+
+    async def body(w: _PlanWorld):
+        async with w.env.Session() as db:
+            for img in (await db.execute(select(Image))).scalars():
+                img.caption_text = "a cat"
+            await db.commit()
+        monkeypatch.setattr(caption_service, "_write_sidecars_async", locked)
+        pid = await w.plan(("apply_action", {"action": "add_trigger_word", "arg": "zxw", "scope": "all"}))
+        r = await w.post(pid, "approve", allow_tier1=True)
+        assert r.status_code == 200, r.text
+        await analyst_plan_service.drain_wakeups()
+        p = await w.get(pid)
+        assert p["status"] == "paused_error", _plan_brief(p)
+        assert p["steps"][0]["status"] == "failed"
+        assert not dataset_busy.has_plan_busy(w.ds, pid)
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+@pytest.mark.parametrize("how", ["same_plan", "two_plans"])
+def test_concurrent_approve_only_one_wins(fake_llm, tmp_path, how):
+    """Finding 9: concurrent approves on the same plan or dataset serialize cleanly ([200, 409])."""
+    async def body(w: _PlanWorld):
+        a = await w.plan(("make_set", {"take": 1}))
+        b = a if how == "same_plan" else await w.plan(("make_set", {"take": 1}))
+        rs = await asyncio.gather(w.post(a, "approve"), w.post(b, "approve"))
+        await analyst_plan_service.drain_wakeups()
+        assert sorted(r.status_code for r in rs) == [200, 409]
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_stale_wakeup_does_not_overwrite_completed_plan(fake_llm, tmp_path, monkeypatch):
+    """Finding 10: a delayed earlier wakeup cannot overwrite a plan that already completed."""
+    async def body(w: _PlanWorld):
+        gate, real, calls = asyncio.Event(), chat_runner.stream_chat, []
+
+        async def first_call_waits(*a, **k):
+            calls.append(1)
+            if len(calls) == 1:
+                await gate.wait()
+            return await real(*a, **k)
+
+        monkeypatch.setattr(chat_runner, "stream_chat", first_call_waits)
+        fake_llm.replies += [Reply(text="failed"), Reply(text="finished")]
+        pid = await w.plan(("make_set", {"take": 1}), ("make_set", {"per": "content_group", "take": 1}))
+        await w.post(pid, "approve")
+        for _ in range(100):
+            if calls:
+                break
+            await asyncio.sleep(0.05)
+        assert (await w.post(pid, "resume", skip_failed_step=True)).status_code == 200
+        await asyncio.sleep(0.2)
+        gate.set()
+        await analyst_plan_service.drain_wakeups()
+        p = await w.get(pid)
+        assert p["status"] == "completed", _plan_brief(p)
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_cancelling_one_plan_leaves_other_plan_wakeup_intact(fake_llm, tmp_path):
+    """Finding 11: cancelling plan B only cancels plan B's wakeups, never plan A's."""
+    async def body(w: _PlanWorld):
+        a = await w.plan(("make_set", {"take": 1}))
+        b = await w.plan(("make_set", {"take": 1}))
+        marker = chat_runner._Starting(dataset_id=w.ds)
+        chat_runner._starting[w.chat] = marker
+        try:
+            await w.post(a, "approve")
+            await asyncio.sleep(0.1)
+            assert (await w.post(b, "cancel")).status_code == 200
+        finally:
+            chat_runner._starting.pop(w.chat, None)
+            marker.done.set()
+        await analyst_plan_service.drain_wakeups()
+        assert (await w.get(a))["status"] == "completed"
+        assert not dataset_busy.has_plan_busy(w.ds, a)
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_plan_made_set_and_near_dupes_preserve_source_privacy(fake_llm, tmp_path):
+    """Finding 12: sets produced by `make_set` and scoped `find_near_duplicates` inherit source
+    filter privacy categories."""
+    async def body(w: _PlanWorld):
+        n = await w.filter({"search": "zebra"})
+        async with w.env.Session() as db:
+            for iid in w.ids[:2]:
+                img = await db.get(Image, iid)
+                img.caption_text = "zebra"
+                img.clip_embedding = _vec(1)
+            await db.commit()
+        p = await w.run_plan(("make_set", {"all_of": [n]}), ("find_near_duplicates", {"filter_number": n}))
+        assert p["status"] == "completed", _plan_brief(p)
+        async with w.env.Session() as db:
+            sets = list((await db.execute(select(ChatImageSet))).scalars().all())
+        by_kind = {s.kind: s for s in sets}
+        assert "captions" in by_kind["make_set"].privacy_categories
+        assert "captions" in by_kind["near_duplicates"].privacy_categories
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_visual_audit_honors_narrowed_set_filter(fake_llm, tmp_path):
+    """Finding 13: `visual_audit` evaluates narrowed filters on top of an `image_set` instead of
+    auditing the whole set."""
+    async def body(w: _PlanWorld):
+        async with w.env.Session() as db:
+            (await db.get(Image, w.ids[0])).caption_text = "zebra"
+            await db.commit()
+        p = await w.run_plan(("make_set", {"take": 4}))
+        n = await w.filter({"image_set": p["steps"][0]["result_json"]["set_id"], "search": "zebra"})
+        fake_llm.replies.clear()
+        fake_llm.replies += _keep_replies(4)
+        await w.run_plan(("visual_audit", {"audit_goal": "g", "filter_number": n, "batch_mode": "1x1"}))
+        async with w.env.Session() as db:
+            assert await db.scalar(select(VisualAuditRun.total_images)) == 1
+
+    _run_plan_scenario(tmp_path, body)
+
+
+@pytest.mark.parametrize(
+    "kind,params",
+    [
+        (
+            "solve_quota",
+            {"target_total": 4, "constraints": [{"axis": "mood", "value": "dark", "min_count": 3, "max_count": 1}]},
+        ),
+        ("make_set", {"all_of": [999]}),
+        ("apply_action", {"action": "remove_label", "arg": "no-such-label", "scope": "all"}),
+    ],
+    ids=["min_over_max", "unknown_filter", "missing_label"],
+)
+def test_draft_validation_refuses_impossible_plans(fake_llm, tmp_path, kind, params):
+    """Finding 14: draft validation rejects impossible constraints, unknown filters, missing
+    labels, and disabled filter privacy; allows `remove_label` for a label created earlier."""
+    async def body(w: _PlanWorld):
+        async with w.env.Session() as db:
+            ds_row = await db.get(Dataset, w.ds)
+            chat_row = await db.get(Chat, w.chat)
+            res = await analyst_plan_service.validate_and_dry_run_plan(
+                db,
+                ds_row,
+                chat_row,
+                {"title": "t", "goal": "g", "steps": [{"kind": kind, "title": "s", "params": params}]},
+                ALL_ON,
+            )
+            assert res.error is not None
+
+            # `remove_label` IS valid when preceded by an `add_label` step creating that label.
+            ok_pair = await analyst_plan_service.validate_and_dry_run_plan(
+                db,
+                ds_row,
+                chat_row,
+                {
+                    "title": "Add then remove",
+                    "goal": "g",
+                    "steps": [
+                        {"kind": "apply_action", "title": "Add", "params": {"action": "add_label", "arg": "temp-tag", "scope": "all"}},
+                        {"kind": "apply_action", "title": "Remove", "params": {"action": "remove_label", "arg": "temp-tag", "scope": "all"}},
+                    ],
+                },
+                ALL_ON,
+            )
+            assert ok_pair.error is None
+
+            # Draft validation rejects a filter referencing a disabled privacy category (`captions`).
+            f_cap = await analyst_refs.number_filter(db, w.chat, {"search": "zebra"})
+            no_caps = {**ALL_ON, "captions": False}
+            priv_res = await analyst_plan_service.validate_and_dry_run_plan(
+                db,
+                ds_row,
+                chat_row,
+                {"title": "Priv", "goal": "g", "steps": [{"kind": "make_set", "title": "S", "params": {"all_of": [f_cap]}}]},
+                no_caps,
+            )
+            assert priv_res.error is not None and "captions" in priv_res.error.lower()
+
+    _run_plan_scenario(tmp_path, body, axis=True)
+
+
+def test_busy_chat_still_gets_finish_wakeup_message(fake_llm, tmp_path, monkeypatch):
+    """Finding 15a: if chat stays busy past `WAKEUP_WAIT_S`, finish wakeup waits for idle and
+    still delivers the completion summary message."""
+    async def body(w: _PlanWorld):
+        monkeypatch.setattr(chat_runner, "WAKEUP_WAIT_S", 0.2)
+        pid = await w.plan(("make_set", {"take": 1}))
+        before = await w.count(ChatMessage)
+        marker = chat_runner._Starting(dataset_id=w.ds)
+        chat_runner._starting[w.chat] = marker
+
+        async def reply_ends():
+            await asyncio.sleep(0.5)
+            chat_runner._starting.pop(w.chat, None)
+            marker.done.set()
+
+        ender = asyncio.create_task(reply_ends())
+        await w.post(pid, "approve")
+        await ender
+        await analyst_plan_service.drain_wakeups()
+        assert await w.count(ChatMessage) == before + 1
+        assert (await w.get(pid))["status"] == "completed"
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_wakeup_refuses_propose_plan_without_dropping_card(fake_llm, tmp_path, monkeypatch):
+    """Finding 15b: with `PLAN_DRAFTING_ENABLED=True`, `propose_plan` called during a wakeup
+    is refused (`in_wakeup=True`) without altering offered tools or promising a dropped Plan Card."""
+    monkeypatch.setattr(analyst_tools, "PLAN_DRAFTING_ENABLED", True)
+
+    async def body(w: _PlanWorld):
+        fake_llm.requests.clear()
+        fake_llm.replies += [_propose_tier1_reply(), Reply(text="done")]
+        await w.run_plan(("make_set", {"take": 1}))
+        chat_reqs = [q["json"] for q in fake_llm.requests if q["path"].endswith("/chat/completions")]
+        assert chat_reqs
+        # Tool schema stayed stable (KV-cache preserved): `propose_plan` remained offered,
+        # while the handler refused the call cleanly during wakeup.
+        assert any(
+            t["function"]["name"] == "propose_plan"
+            for t in (chat_reqs[0].get("tools") or [])
+        )
+        promised = any("Plan Card will attach" in json.dumps(q) for q in chat_reqs)
+        assert not promised
+        assert any("Cannot propose a new plan during an automated plan update" in json.dumps(q) for q in chat_reqs)
+        assert await w.count(AnalystPlan) == 1
+
+    _run_plan_scenario(tmp_path, body)
+
+
+def test_draft_warnings_persisted_on_staged_plan(fake_llm, tmp_path, monkeypatch):
+    """Finding 15c: `propose_plan` persists validation warnings in `summary_json["draft_warnings"]`."""
+    monkeypatch.setattr(analyst_tools, "PLAN_DRAFTING_ENABLED", True)
+
+    async def body(w: _PlanWorld):
+        await w.settings(analyst_plan_allow_tier1=False)
+        fake_llm.replies += [_propose_tier1_reply(), Reply(text="ok")]
+        _r, events = await _send(w.env, w.chat, "Draft a plan.")
+        warnings = events[-1][1]["plans"][0]["summary_json"]["draft_warnings"]
+        assert warnings and any("currently OFF" in msg for msg in warnings)
+
+    _run_plan_scenario(tmp_path, body)
+
+
+# ── Decision D: find_near_duplicates downstream steps target extra copies ──────
+
+
+def test_decision_d_find_near_duplicates_downstream_steps_target_extra_copies(fake_llm, tmp_path):
+    """Decision D: `find_near_duplicates` -> `visual_audit(from_step)`, `apply_action(from_step)`,
+    and `make_set(none_of_steps=[...])` all target the **extra copies**, leaving the kept copy intact."""
+    async def body(w: _PlanWorld):
+        # img 0 & img 1 are near-duplicates; img 1 has higher blur_score so img 1 = keep, img 0 = extra.
+        async with w.env.Session() as db:
+            img0 = await db.get(Image, w.ids[0])
+            img1 = await db.get(Image, w.ids[1])
+            img0.clip_embedding = _vec(1)
+            img1.clip_embedding = _vec(1)
+            img0.blur_score = 100.0
+            img1.blur_score = 500.0
+            await db.commit()
+        extra_id = w.ids[0]
+        keep_id = w.ids[1]
+
+        fake_llm.replies += _keep_replies(1) + [Reply(text="Done inspecting extras.")]
+        p = await w.run_plan(
+            ("find_near_duplicates", {"keep_by": "blur_score"}),
+            ("visual_audit", {"audit_goal": "Check extra copy", "from_step": 0, "batch_mode": "1x1"}),
+            ("apply_action", {"action": "add_label", "arg": "dupe-extra", "from_step": 0}),
+            ("make_set", {"none_of_steps": [0]}),
+        )
+        assert p["status"] == "completed", _plan_brief(p)
+        assert p["steps"][0]["result_json"]["extras_count"] == 1
+
+        # 1. visual_audit audited ONLY the extra copy (not the kept copy).
+        audit_run_id = p["steps"][1]["result_json"]["audit_run_id"]
+        aud = (await w.env.client.get(f"{API}/datasets/{w.ds}/visual-audits/{audit_run_id}")).json()
+        assert aud["total_images"] == 1
+        assert [r["image_id"] for r in aud["results"]] == [extra_id]
+
+        # 2. apply_action labeled ONLY the extra copy.
+        async with w.env.Session() as db:
+            labeled_ids = list((await db.execute(select(ImageLabel.image_id))).scalars().all())
+            assert labeled_ids == [extra_id]
+
+            # 3. make_set(none_of_steps=[0]) excluded ONLY the extra copy (kept copy + other 2 remain).
+            clean_set_id = p["steps"][3]["result_json"]["set_id"]
+            assert clean_set_id is not None
+            clean_members = list(
+                (
+                    await db.execute(
+                        select(ChatImageSetMember.image_id).where(ChatImageSetMember.set_id == clean_set_id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert set(clean_members) == {keep_id, w.ids[2], w.ids[3]}
+            assert extra_id not in clean_members
+
+    _run_plan_scenario(tmp_path, body)
+
+
+# ── Systematic scope coverage across all 9 step kinds ──────────────────────────
+
+
+def test_step_kind_scope_ensure_scores_unscoped_scoped_and_empty(fake_llm, tmp_path, monkeypatch):
+    """`ensure_scores`: unscoped (`image_ids=None`), `from_step`, `filter_number`, and empty scope."""
+    recorded_calls: list[list[str] | None] = []
+
+    async def fake_start_plan_score_job(db, dataset_id, *, image_ids=None, **_kwargs):
+        recorded_calls.append(image_ids)
+        return {"job_id": None, "message": "stubbed"}
+
+    monkeypatch.setattr(analyst_actions, "start_plan_score_job", fake_start_plan_score_job)
+
+    async def body(w: _PlanWorld):
+        n_two = await w.filter({"score_field": "blur_score", "min_score": 152.0})
+        n_empty = await w.filter(_EMPTY_FILTER)
+        p = await w.run_plan(
+            ("ensure_scores", {"checks": ["technical"]}),
+            ("make_set", {"take": 2}),
+            ("ensure_scores", {"checks": ["technical"], "from_step": 1}),
+            ("ensure_scores", {"checks": ["technical"], "filter_number": n_two}),
+            ("make_set", {"all_of": [n_empty]}),
+            ("ensure_scores", {"checks": ["technical"], "from_step": 4}),
+        )
+        assert p["status"] == "completed", _plan_brief(p)
+        assert p["steps"][4]["result_json"]["set_id"] is None
+        assert p["steps"][5]["status"] == "skipped"
+        # 3 score calls (unscoped, from_step, filter_number); empty scope skipped before calling.
+        assert len(recorded_calls) == 3
+        assert recorded_calls[0] is None
+        assert isinstance(recorded_calls[1], list) and len(recorded_calls[1]) == 2
+        assert isinstance(recorded_calls[2], list) and recorded_calls[2] == sorted(w.ids[2:])
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_step_kind_scope_create_axes_unscoped_and_additive(fake_llm, tmp_path):
+    """`create_axes`: creates new axes and additively reuses existing axes without duplicating."""
+    async def body(w: _PlanWorld):
+        p = await w.run_plan(
+            (
+                "create_axes",
+                {
+                    "axes": [
+                        {
+                            "key": "mood",
+                            "kind": "single",
+                            "allowed_values": [{"key": "bright"}, {"key": "dark"}],
+                        },
+                        {
+                            "key": "lighting",
+                            "kind": "single",
+                            "allowed_values": [{"key": "soft"}, {"key": "hard"}],
+                        },
+                    ]
+                },
+            ),
+        )
+        assert p["status"] == "completed", _plan_brief(p)
+        res = p["steps"][0]["result_json"]
+        assert res["reused"] == ["mood"]
+        assert res["created"] == ["lighting"]
+
+    _run_plan_scenario(tmp_path, body, vision=False, axis=True)
+
+
+def test_step_kind_scope_find_near_duplicates_unscoped_scoped_and_empty(fake_llm, tmp_path):
+    """`find_near_duplicates`: unscoped (2 groups), scoped (`from_step` & `filter_number`, 1 group),
+    and empty scope (`skipped` with 0 groups/extras)."""
+    async def body(w: _PlanWorld):
+        # Two duplicate pairs: (0, 1) with blur 150/151 and (2, 3) with blur 152/153.
+        async with w.env.Session() as db:
+            (await db.get(Image, w.ids[0])).clip_embedding = _vec(1)
+            (await db.get(Image, w.ids[1])).clip_embedding = _vec(1)
+            (await db.get(Image, w.ids[2])).clip_embedding = _vec(2)
+            (await db.get(Image, w.ids[3])).clip_embedding = _vec(2)
+            await db.commit()
+        n_high = await w.filter({"score_field": "blur_score", "min_score": 152.0})
+        n_empty = await w.filter(_EMPTY_FILTER)
+
+        p = await w.run_plan(
+            ("find_near_duplicates", {}),
+            ("make_set", {"all_of": [n_high]}),
+            ("find_near_duplicates", {"from_step": 1}),
+            ("find_near_duplicates", {"filter_number": n_high}),
+            ("make_set", {"all_of": [n_empty]}),
+            ("find_near_duplicates", {"from_step": 4}),
+            ("find_near_duplicates", {"filter_number": n_empty}),
+        )
+        assert p["status"] == "completed", _plan_brief(p)
+        assert p["steps"][0]["result_json"]["groups_count"] == 2
+        assert p["steps"][2]["result_json"]["groups_count"] == 1
+        assert p["steps"][3]["result_json"]["groups_count"] == 1
+        assert p["steps"][5]["status"] == "skipped" and p["steps"][5]["result_json"]["groups_count"] == 0
+        assert p["steps"][6]["status"] == "skipped" and p["steps"][6]["result_json"]["groups_count"] == 0
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_step_kind_scope_solve_quota_unscoped_scoped_and_empty(fake_llm, tmp_path):
+    """`solve_quota`: unscoped, scoped (`from_step` & `filter_number`), and empty scope."""
+    async def body(w: _PlanWorld):
+        n_high = await w.filter({"score_field": "blur_score", "min_score": 152.0})
+        n_empty = await w.filter(_EMPTY_FILTER)
+        p = await w.run_plan(
+            ("solve_quota", {"target_total": 4, "no_dedupe": True, "diversity_weight": 0.0}),
+            ("make_set", {"all_of": [n_high]}),
+            ("solve_quota", {"target_total": 2, "from_step": 1, "no_dedupe": True, "diversity_weight": 0.0}),
+            ("solve_quota", {"target_total": 2, "filter_number": n_high, "no_dedupe": True, "diversity_weight": 0.0}),
+            ("make_set", {"all_of": [n_empty]}),
+            ("solve_quota", {"target_total": 2, "from_step": 4, "no_dedupe": True, "diversity_weight": 0.0}),
+        )
+        assert p["status"] == "completed", _plan_brief(p)
+        assert p["steps"][0]["result_json"]["selected_count"] == 4
+        assert p["steps"][2]["result_json"]["selected_count"] == 2
+        assert p["steps"][3]["result_json"]["selected_count"] == 2
+        assert p["steps"][5]["status"] == "skipped" and p["steps"][5]["result_json"]["selected_count"] == 0
+
+        async with w.env.Session() as db:
+            from_step_ids = set(
+                (
+                    await db.execute(
+                        select(ChatImageSetMember.image_id).where(
+                            ChatImageSetMember.set_id == p["steps"][2]["result_json"]["set_id"]
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            filter_ids = set(
+                (
+                    await db.execute(
+                        select(ChatImageSetMember.image_id).where(
+                            ChatImageSetMember.set_id == p["steps"][3]["result_json"]["set_id"]
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert from_step_ids == set(w.ids[2:])
+            assert filter_ids == set(w.ids[2:])
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_step_kind_scope_visual_audit_and_backfill_variants(fake_llm, tmp_path):
+    """`visual_audit` (`from_step`, `filter_number`, empty scope) and `backfill_quota` with empty parent."""
+    async def body(w: _PlanWorld):
+        n_high = await w.filter({"score_field": "blur_score", "min_score": 152.0})
+        n_empty = await w.filter(_EMPTY_FILTER)
+        fake_llm.replies += _keep_replies(4) + [Reply(text="Done.")]
+        p = await w.run_plan(
+            ("make_set", {"all_of": [n_high]}),
+            ("visual_audit", {"audit_goal": "Check from_step", "from_step": 0, "batch_mode": "1x1"}),
+            ("visual_audit", {"audit_goal": "Check filter", "filter_number": n_high, "batch_mode": "1x1"}),
+            ("make_set", {"all_of": [n_empty]}),
+            ("visual_audit", {"audit_goal": "Check empty", "from_step": 3, "batch_mode": "1x1"}),
+            ("backfill_quota", {"from_step": 3, "audit_step": 4}),
+        )
+        assert p["status"] == "completed", _plan_brief(p)
+        assert p["steps"][1]["result_json"]["audited_images"] == 2
+        assert p["steps"][2]["result_json"]["audited_images"] == 2
+        assert p["steps"][4]["status"] == "skipped"
+        assert p["steps"][5]["status"] == "skipped"
+        assert await w.count(VisualAuditRun) == 2
+
+    _run_plan_scenario(tmp_path, body)
+
+
+def test_step_kind_scope_make_set_and_apply_action_variants(fake_llm, tmp_path):
+    """`make_set` (unscoped, `from_step`, `filter_number`) and `apply_action` (unscoped, `from_step`,
+    `filter_number`, and empty scope skipped before taking any pre-plan snapshot)."""
+    async def body(w: _PlanWorld):
+        await w.settings(versioning_mode="manual", analyst_snapshot_before_action=True)
+        n_empty = await w.filter(_EMPTY_FILTER)
+        # Empty `apply_action` must skip BEFORE taking a pre-plan snapshot.
+        p_empty = await w.run_plan(
+            ("make_set", {"all_of": [n_empty]}),
+            ("apply_action", {"action": "add_label", "arg": "never", "from_step": 0}),
+            ("apply_action", {"action": "add_label", "arg": "never2", "filter_number": n_empty}),
+        )
+        assert p_empty["status"] == "completed", _plan_brief(p_empty)
+        assert p_empty["steps"][1]["status"] == "skipped"
+        assert p_empty["steps"][2]["status"] == "skipped"
+        assert p_empty["pre_plan_version_id"] is None
+        assert await w.count(ImageLabel) == 0
+
+        # Non-empty `make_set` + `apply_action` across `from_step`, `filter_number`, and `scope="all"`.
+        n_one = await w.filter({"score_field": "blur_score", "min_score": 153.0})
+        p = await w.run_plan(
+            ("make_set", {"take": 2}),
+            ("make_set", {"from_step": 0, "take": 1}),
+            ("apply_action", {"action": "add_label", "arg": "from-step-lbl", "from_step": 1}),
+            ("apply_action", {"action": "add_label", "arg": "filter-lbl", "filter_number": n_one}),
+            ("apply_action", {"action": "add_label", "arg": "all-lbl", "scope": "all"}),
+        )
+        assert p["status"] == "completed", _plan_brief(p)
+        assert p["pre_plan_version_id"] is not None
+        assert p["steps"][0]["result_json"]["selected_count"] == 2
+        assert p["steps"][1]["result_json"]["selected_count"] == 1
+        # 1 (from_step) + 1 (filter_number) + 4 (all) = 6 ImageLabel rows.
+        assert await w.count(ImageLabel) == 6
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+# ── Partial/cancelled wakeup accounting, reconcile, & live privacy drift ───────
+
+
+def test_wakeup_partial_and_cancelled_token_usage_and_partial_message_cleanup(fake_llm, tmp_path, monkeypatch):
+    """Failed or cancelled mid-stream wakeups record estimated `LlmUsage(source="plan_job", plan_id=...)`
+    and close any stranded `partial` `ChatMessage` as `cancelled` while releasing `_starting`."""
+    async def body(w: _PlanWorld):
+        # Case 1: stream fails mid-stream after opening -> records estimated plan_job usage and completes fallback.
+        async def failing_stream(_client, *, on_text, on_open, on_send, **_kwargs):
+            on_send()
+            on_open()
+            on_text("Partial before crash")
+            raise ChatStreamError("transient", "connection dropped", opened=True)
+
+        monkeypatch.setattr(chat_runner, "stream_chat", failing_stream)
+        p1 = await w.run_plan(("make_set", {"take": 1}))
+        assert p1["status"] == "completed", _plan_brief(p1)
+        async with w.env.Session() as db:
+            u1 = list(
+                (await db.execute(select(LlmUsage).where(LlmUsage.plan_id == p1["id"]))).scalars().all()
+            )
+            assert len(u1) == 1
+            assert u1[0].source == "plan_job" and u1[0].estimated is True
+            assert u1[0].tokens_in > 0 and u1[0].tokens_out > 0
+            partials = list(
+                (await db.execute(select(ChatMessage).where(ChatMessage.status == "partial"))).scalars().all()
+            )
+            assert partials == []
+
+        # Case 2: stream cancelled mid-stream -> records estimated plan_job usage, closes `partial` as `cancelled`,
+        # preserves partial text, and clears `_starting`.
+        started = asyncio.Event()
+        hold = asyncio.Event()
+
+        async def blocking_stream(_client, *, on_text, on_open, on_send, **_kwargs):
+            on_send()
+            on_open()
+            on_text("Halfway wakeup text")
+            started.set()
+            await hold.wait()
+
+        monkeypatch.setattr(chat_runner, "stream_chat", blocking_stream)
+        pid2 = await w.plan(("make_set", {"take": 1}))
+        assert (await w.post(pid2, "approve")).status_code == 200
+        await asyncio.wait_for(started.wait(), timeout=5.0)
+        await analyst_plan_service.cancel_wakeups(plan_id=pid2)
+
+        assert w.chat not in chat_runner._starting
+        async with w.env.Session() as db:
+            u2 = list(
+                (await db.execute(select(LlmUsage).where(LlmUsage.plan_id == pid2))).scalars().all()
+            )
+            assert len(u2) == 1
+            assert u2[0].source == "plan_job" and u2[0].estimated is True
+            assert u2[0].tokens_in > 0 and u2[0].tokens_out > 0
+            msgs = list(
+                (
+                    await db.execute(
+                        select(ChatMessage).where(ChatMessage.chat_id == w.chat).order_by(ChatMessage.seq.asc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert not any(m.status == "partial" for m in msgs)
+            cancelled_msgs = [m for m in msgs if m.status == "cancelled"]
+            assert len(cancelled_msgs) == 1
+            assert "Halfway wakeup text" in cancelled_msgs[0].content
+            assert (cancelled_msgs[0].tokens_in or 0) > 0 and (cancelled_msgs[0].tokens_out or 0) > 0
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_reconcile_interrupted_plans_settles_paused_plan_with_running_step(fake_llm, tmp_path):
+    """`reconcile_interrupted_plans` settles a `paused` plan that still has a `running` step
+    both when its child job finished and when its child job was interrupted at shutdown."""
+    async def body(w: _PlanWorld):
+        pid_done = await w.plan(("ensure_scores", {"checks": ["technical"]}), ("make_set", {"take": 1}))
+        pid_intr = await w.plan(("ensure_scores", {"checks": ["technical"]}), ("make_set", {"take": 1}))
+        async with w.env.Session() as db:
+            job_done = BackgroundJob(
+                job_type="score_images",
+                dataset_id=w.ds,
+                status="completed",
+                config={"analyst_plan_id": pid_done},
+            )
+            job_intr = BackgroundJob(
+                job_type="score_images",
+                dataset_id=w.ds,
+                status="failed",
+                error_msg=INTERRUPTED_MSG,
+                config={"analyst_plan_id": pid_intr},
+            )
+            db.add_all([job_done, job_intr])
+            await db.flush()
+
+            p_done = await db.get(AnalystPlan, pid_done)
+            p_done.status = "paused"
+            p_done.pause_reason = "Paused by user."
+            p_done.steps[0].status = "running"
+            p_done.steps[0].job_id = job_done.id
+            dataset_busy.acquire_plan_busy(w.ds, pid_done)
+
+            p_intr = await db.get(AnalystPlan, pid_intr)
+            p_intr.status = "paused"
+            p_intr.pause_reason = "Paused by user."
+            p_intr.steps[0].status = "running"
+            p_intr.steps[0].job_id = job_intr.id
+            await db.commit()
+
+            count = await analyst_plan_service.reconcile_interrupted_plans(db)
+            assert count == 2
+
+        p1 = await w.get(pid_done)
+        assert p1["status"] == "paused"
+        assert p1["steps"][0]["status"] == "done"
+        assert p1["current_step_index"] == 1
+        assert not dataset_busy.has_plan_busy(w.ds, pid_done)
+
+        p2 = await w.get(pid_intr)
+        assert p2["status"] == "paused"
+        assert p2["steps"][0]["status"] == "pending"
+        assert p2["steps"][0]["job_id"] is None
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_between_step_privacy_drift_pauses_plan_before_next_step(fake_llm, tmp_path, monkeypatch):
+    """`_advance_plan_steps` re-checks live chat privacy before every step and pauses cleanly
+    if a required privacy category was turned off while an earlier step ran."""
+    async def body(w: _PlanWorld):
+        real_make_set = analyst_plan_service._exec_make_set
+
+        async def make_set_then_tighten_privacy(db, plan, step):
+            out = await real_make_set(db, plan, step)
+            chat = await db.get(Chat, w.chat)
+            chat.privacy = {**ALL_ON, "tags": False}
+            return out
+
+        monkeypatch.setitem(analyst_plan_service._STEP_EXECUTORS, "make_set", make_set_then_tighten_privacy)
+        p = await w.run_plan(
+            ("make_set", {"take": 2}),
+            ("apply_action", {"action": "add_label", "arg": "blocked", "from_step": 0}),
+        )
+        assert p["status"] == "paused", _plan_brief(p)
+        assert p["steps"][0]["status"] == "done"
+        assert p["steps"][1]["status"] == "pending"
+        assert "privacy tightened" in (p["pause_reason"] or "").lower()
+        assert "tags" in (p["pause_reason"] or "").lower()
+        assert await w.count(ImageLabel) == 0
+        assert not dataset_busy.has_plan_busy(w.ds, p["id"])
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+# ── Code review (#22) regression tests ─────────────────────────────────────────
+
+
+def test_wakeup_prompt_redacts_private_fields_and_skips_llm_when_numbers_off(fake_llm, tmp_path):
+    """#22 Must fix #2: wakeup prompts filter `plan.title`, `apply_action` summary,
+    `calibration_ready` axis keys, and `paused_error` details against `eff_privacy`, and
+    fall back to a local deterministic message (0 LLM calls) when `numbers` is off."""
+    async def body(w: _PlanWorld):
+        # 1. Receiving billed provider (default `numbers`-only privacy) must not see `plan.title`.
+        await w.env.client.patch(f"{API}/chats/{w.chat}", json={"privacy": None})
+        async with w.env.Session() as db:
+            local = await db.get(OpenAIProvider, w.prov)
+            local.billed = False
+            remote = OpenAIProvider(
+                name="BilledWakeup",
+                base_url=local.base_url,
+                api_key="k",
+                default_model="billed-m",
+                billed=True,
+            )
+            db.add(remote)
+            await db.commit()
+            remote_id = remote.id
+
+        pid = await w.plan(("make_set", {"take": 1}))
+        async with w.env.Session() as db:
+            p_row = await db.get(AnalystPlan, pid)
+            p_row.title = "SECRET_PLAN_TITLE_99"
+            await db.commit()
+
+        fake_llm.requests.clear()
+        fake_llm.replies.append(Reply(text="Summary without title."))
+        assert (await w.post(pid, "approve", provider_id=remote_id, model="billed-m")).status_code == 200
+        await analyst_plan_service.drain_wakeups()
+
+        sent = [q["json"] for q in fake_llm.requests if q["path"].endswith("/chat/completions")]
+        assert sent, "Expected billed wakeup LLM call when numbers=True"
+        assert "SECRET_PLAN_TITLE_99" not in json.dumps(sent)
+
+        # 2. `build_wakeup_prompt_lines` redacts `apply_action` summary, `calibration_ready`
+        #    axis/value keys, and `paused_error` details when their privacy categories are off.
+        async with w.env.Session() as db:
+            p_completed = await db.get(AnalystPlan, pid)
+            p_completed.steps[0].kind = "apply_action"
+            p_completed.steps[0].status = "done"
+            p_completed.steps[0].params_json = {"action": "add_label", "arg": "SECRET_LABEL_99", "scope": "all"}
+            p_completed.steps[0].result_json = {
+                "action": "add_label",
+                "summary": "Added label SECRET_LABEL_99 to 4 images",
+            }
+            num_only = {c: (c == "numbers") for c in PRIVACY_CATEGORIES}
+            comp_lines = analyst_plan_service.build_wakeup_prompt_lines(
+                p_completed, "completed", ["Plan completed: SECRET_PLAN_TITLE_99."], num_only
+            )
+            comp_blob = "\n".join(comp_lines)
+            assert "SECRET_PLAN_TITLE_99" not in comp_blob
+            assert "SECRET_LABEL_99" not in comp_blob
+
+            cal_lines = analyst_plan_service.build_wakeup_prompt_lines(
+                p_completed,
+                "calibration_ready",
+                [
+                    "Calibration finished on step 1 (5 of 62 images).",
+                    "- Shortfall projection: secret_axis=secret_val: projected ~0 in 62 images vs min 40",
+                    "Review calibration corrections, then resume to run full tagging.",
+                ],
+                num_only,
+            )
+            cal_blob = "\n".join(cal_lines)
+            assert "secret_axis" not in cal_blob and "secret_val" not in cal_blob
+
+            err_lines = analyst_plan_service.build_wakeup_prompt_lines(
+                p_completed,
+                "paused_error",
+                ["Plan paused on step 1 (apply_action): PermissionError on C:/SECRET_FILE_99.txt"],
+                num_only,
+            )
+            err_blob = "\n".join(err_lines)
+            assert "SECRET_FILE_99" not in err_blob
+
+        # 3. When `eff_privacy["numbers"]` is False, `run_plan_wakeup` makes ZERO LLM calls
+        #    and writes a local deterministic summary message instead.
+        pid_no_num = await w.plan(("make_set", {"take": 1}))
+        async with w.env.Session() as db:
+            chat = await db.get(Chat, w.chat)
+            chat.privacy = {c: False for c in PRIVACY_CATEGORIES}
+            p_row2 = await db.get(AnalystPlan, pid_no_num)
+            p_row2.status = "waking"
+            p_row2.provider_id = w.prov
+            p_row2.model = "fake-chat"
+            await db.commit()
+
+        before_msgs = await w.count(ChatMessage)
+        fake_llm.requests.clear()
+        tok = analyst_plan_service._bump_wakeup_token(pid_no_num)
+        await chat_runner.run_plan_wakeup(
+            pid_no_num,
+            reason="completed",
+            summary_lines=["Plan completed: local-only summary."],
+            next_status="completed",
+            expect_waking=True,
+            wakeup_token=tok,
+        )
+        llm_calls = [q for q in fake_llm.requests if q["path"].endswith("/chat/completions")]
+        assert llm_calls == []
+        assert await w.count(ChatMessage) == before_msgs + 1
+        assert (await w.get(pid_no_num))["status"] == "completed"
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_tier1_snapshot_skipped_for_set_threshold_and_reused_across_retry(fake_llm, tmp_path, monkeypatch):
+    """#22 Should fix #3: `set_threshold` skips taking a pre-plan snapshot, and a failed Tier 1
+    edit keeps its committed `pre_plan_version_id` so retrying does not create a second snapshot."""
+    async def body(w: _PlanWorld):
+        await w.settings(versioning_mode="manual", analyst_snapshot_before_action=True)
+
+        # 1. `set_threshold` modifies no images -> no pre-plan snapshot taken.
+        p_thresh = await w.run_plan(
+            ("apply_action", {"action": "set_threshold", "arg": "blur_threshold", "arg2": "120"}),
+        )
+        assert p_thresh["status"] == "completed", _plan_brief(p_thresh)
+        assert p_thresh["pre_plan_version_id"] is None
+        vers_r = await w.env.client.get(f"{API}/datasets/{w.ds}/versions")
+        assert vers_r.status_code == 200
+        vers = vers_r.json()["items"] if isinstance(vers_r.json(), dict) else vers_r.json()
+        assert [v for v in vers if v["source"] == "analyst_plan"] == []
+
+        # 2. Failed Tier 1 image edit commits `pre_plan_version_id` first; retry reuses it.
+        async with w.env.Session() as db:
+            for img in (await db.execute(select(Image))).scalars():
+                img.caption_text = "a cat"
+            await db.commit()
+
+        real_write = caption_service._write_sidecars_async
+        fail_once = {"flag": True}
+
+        async def flaky_write(*args, **kwargs):
+            if fail_once["flag"]:
+                fail_once["flag"] = False
+                raise PermissionError("[WinError 32] file in use")
+            return await real_write(*args, **kwargs)
+
+        monkeypatch.setattr(caption_service, "_write_sidecars_async", flaky_write)
+        pid = await w.plan(("apply_action", {"action": "add_trigger_word", "arg": "zxw", "scope": "all"}))
+        assert (await w.post(pid, "approve", allow_tier1=True)).status_code == 200
+        await analyst_plan_service.drain_wakeups()
+
+        paused = await w.get(pid)
+        assert paused["status"] == "paused_error", _plan_brief(paused)
+        snap_id = paused["pre_plan_version_id"]
+        assert snap_id is not None
+
+        res = await w.post(pid, "resume")
+        assert res.status_code == 200, res.text
+        await analyst_plan_service.drain_wakeups()
+
+        done = await w.get(pid)
+        assert done["status"] == "completed", _plan_brief(done)
+        assert done["pre_plan_version_id"] == snap_id
+        vers_after = (await w.env.client.get(f"{API}/datasets/{w.ds}/versions")).json()
+        vers_list = vers_after["items"] if isinstance(vers_after, dict) else vers_after
+        plan_snaps = [v for v in vers_list if v["source"] == "analyst_plan"]
+        assert len(plan_snaps) == 1 and plan_snaps[0]["id"] == snap_id
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_approve_with_overridden_provider_pins_its_default_model(fake_llm, tmp_path):
+    """#22 Should fix #4: approving with an overridden `provider_id` and `model=None` pins
+    that provider's `default_model`, never the chat's model from another provider."""
+    async def body(w: _PlanWorld):
+        async with w.env.Session() as db:
+            chat = await db.get(Chat, w.chat)
+            chat.model = "chat-provider-model"
+            local = await db.get(OpenAIProvider, w.prov)
+            other = OpenAIProvider(
+                name="OtherProv",
+                base_url=local.base_url,
+                api_key="k",
+                default_model="other-default-model",
+                billed=False,
+            )
+            db.add(other)
+            await db.commit()
+            other_id = other.id
+
+        pid = await w.plan(("make_set", {"take": 1}))
+        r = await w.post(pid, "approve", provider_id=other_id)
+        assert r.status_code == 200, r.text
+        await analyst_plan_service.drain_wakeups()
+
+        done = await w.get(pid)
+        assert done["status"] == "completed", _plan_brief(done)
+        assert done["provider_id"] == other_id
+        assert done["model"] == "other-default-model"
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_stale_paused_error_wakeup_on_busy_chat_skipped_after_resume(fake_llm, tmp_path, monkeypatch):
+    """#22 Should fix #6: a stale non-`running` (`paused_error`) wakeup waiting on a busy chat
+    must not post its stale pause message once the user has already resumed/skipped the step."""
+    async def body(w: _PlanWorld):
+        monkeypatch.setattr(chat_runner, "WAKEUP_WAIT_S", 0.15)
+        fake_llm.replies += [Reply(text="Plan completed cleanly.")]
+        pid = await w.plan(
+            ("make_set", {"per": "content_group", "take": 1}),
+            ("make_set", {"take": 1}),
+        )
+        marker = chat_runner._Starting(dataset_id=w.ds)
+        chat_runner._starting[w.chat] = marker
+        try:
+            # Step 0 fails (no content grouping) -> plan enters `paused_error` and schedules
+            # a `paused_error` wakeup that blocks in the busy-chat wait.
+            assert (await w.post(pid, "approve")).status_code == 200
+            await asyncio.sleep(0.25)
+            assert (await w.get(pid))["status"] == "paused_error"
+
+            # User resumes skipping the failed step while chat is still busy -> invalidates token!
+            res = await w.post(pid, "resume", skip_failed_step=True)
+            assert res.status_code == 200, res.text
+        finally:
+            if chat_runner._starting.get(w.chat) is marker:
+                chat_runner._starting.pop(w.chat, None)
+            marker.done.set()
+
+        await analyst_plan_service.drain_wakeups()
+        done = await w.get(pid)
+        assert done["status"] == "completed", _plan_brief(done)
+        msgs = (await w.env.client.get(f"{API}/chats/{w.chat}")).json()["messages"]
+        assert not any("Plan paused on step" in (m.get("content") or "") for m in msgs)
+
+    _run_plan_scenario(tmp_path, body, vision=False)

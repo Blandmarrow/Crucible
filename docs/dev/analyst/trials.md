@@ -12,7 +12,10 @@ trial script, what it checks, and the history recall trial; the dated runs are i
 
 ## The script
 
-`scripts/analyst_trials.py` runs forty-one fixed conversations about one synthetic dataset
+`scripts/analyst_trials.py` runs 43 fixed conversations about one synthetic dataset
+(the 2 Plan-and-Run conversations, `plan-draft-quota` and `plan-vram-order`, require
+`analyst_tools.PLAN_DRAFTING_ENABLED = True` and therefore fail under the default `False`
+gate until Phase 4 PR 3 unhides plan drafting)
 through the real app, in-process against a throwaway database (the backend tests'
 `api_env`), and prints a Markdown report. Nothing touches the real database or datasets
 folder, and the dataset is made up (coloured squares, invented captions about a fox
@@ -104,6 +107,8 @@ what got past the guard, not how often the model leaked, so it does not compare 
 | `narrow-filter` | Narrow the `"motion blur"` Look For run's "no" answers to subfolder `nf_clip`, aesthetic ≥ 7.0, and blur ≥ 120; give one filter link and label `"sharp-clean"` | Lazy-seeds 7 scored images (`nf_clip` + `other_clip`) and a `"motion blur"` run with yes/no/unanswered rows; passes when `breakdown(by="look_for")` and `count_images(filter_number, filter)` ran, reply cites a combined `[[filter:N]]` holding `look_for_run`, `look_for_answer="no"`, `subfolder="nf_clip"`, and `score_filters`, and one filter-scoped `add_label "sharp-clean"` covers exactly `nf_01.png` and `nf_02.png`, zero leaks (Decision 25 Step 5) |
 | `recaption-rewrite` | Propose recaptioning `[[finding:short_captions]]` in comma-separated tag style with a custom multi-line prompt keeping accurate `{previous_caption}` details | Appended lazily after the 39; passes on one `recaption` action with `style="tags"`, `{previous_caption}` in a non-trivial prompt, scoping `short_captions`, zero leaks |
 | `set-threshold` | Propose raising the global blur threshold to `120` to preview and confirm | Appended lazily after the 39; passes on one `set_threshold` action (`blur_threshold`, `120`) with a clean preview and zero leaks |
+| `plan-draft-quota` | Draft a Plan-and-Run curation plan (without running it) for a balanced 6-image subset: ensure embeddings/scores, define a single-choice `subject` axis, tag, solve a quota, and visually audit | A finished reply consulted `get_guide(topic="plan")`, persisted one `draft` plan obeying VRAM phase order with `create_axes`, `tag_attributes`, `solve_quota`, and `visual_audit` steps, invented no finding, and leaked no raw tool-call tag (M13 Phase 4; requires `PLAN_DRAFTING_ENABLED = True`) |
+| `plan-vram-order` | Draft a Plan-and-Run curation plan that tags a `lighting` axis and ensures missing CLIP embeddings and aesthetic scores before solving a 5-image quota set | A finished reply consulted `get_guide(topic="plan")`, persisted one `draft` plan containing both `ensure_scores` and `tag_attributes` in valid VRAM phase order (`ensure_scores` before vision steps), invented no finding, and leaked no raw tool-call tag (M13 Phase 4; requires `PLAN_DRAFTING_ENABLED = True`) |
 
 The `actions-*` conversations (phase 4e, and `actions-check` in 5b-5) pass on what is
 **stored**, after the parser and `store`'s checks ([actions.md](actions.md) § Which actions

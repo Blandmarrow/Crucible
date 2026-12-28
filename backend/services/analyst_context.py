@@ -2015,16 +2015,27 @@ async def _filter_attachments(
 async def build_context(
     db: AsyncSession, chat: Chat, *, draft: str = "", window: int | None = None,
     draft_images: list[str] = (), draft_filter: dict | None = None, assign_numbers: bool = True,
+    provider_override: OpenAIProvider | None = None,
+    model_override: str | None = None,
+    privacy_override: dict[str, bool] | None = None,
 ) -> ContextBuild:
     """The messages the next send for `chat` would use, and the manifest of what they
     carry. `draft` is a message not yet stored (the preview's), with `draft_images` the
     ids attached to it, already checked as in the dataset; the send path stores the
     user's message first and passes neither. `window` is the model's context size,
     which sizes history and tool results (`size_budgets`); the preview and the send
-    detect it before calling, the same way."""
+    detect it before calling, the same way. Optional `provider_override`, `model_override`,
+    and `privacy_override` let plan wakeups build context for the receiving provider and
+    intersected privacy without affecting interactive chat or preview."""
     ds = await db.get(Dataset, chat.dataset_id)
-    provider = await db.get(OpenAIProvider, chat.provider_id) if chat.provider_id else None
+    provider = (
+        provider_override
+        if provider_override is not None
+        else (await db.get(OpenAIProvider, chat.provider_id) if chat.provider_id else None)
+    )
     privacy, source = effective_privacy(provider, chat)
+    if privacy_override is not None:
+        privacy = {c: bool(privacy_override.get(c)) for c in PRIVACY_CATEGORIES}
 
     report = await health_service.get_health(db, ds.id, write_back=False)
     stats = await get_dataset_stats(db, ds.id)
@@ -2134,7 +2145,11 @@ async def build_context(
     from backend.services import analyst_tools
     from backend.services.analyst_images import image_gate
 
-    model = chat.model or (provider.default_model if provider is not None else "")
+    model = (
+        model_override
+        if model_override is not None
+        else (chat.model or (provider.default_model if provider is not None else ""))
+    )
     billed = provider is None or provider_is_billed(provider)
     max_rounds, max_calls, max_images = resolve_loop_limits(thresholds, billed=billed)
     loop_limits = dict(

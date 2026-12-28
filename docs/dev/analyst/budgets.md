@@ -20,9 +20,11 @@ settings are [chat.md](chat.md), mid-turn budget stops between tool rounds are
 
 ## Budgets
 
-`chat_runner.budget_status` sums `llm_usage` rows; it keeps no counter. **Only billed usage
-counts, and only a billed provider is refused.** Billed means `provider_is_billed` at call
-time, recorded on the row. For each send the chat's billed total and today's billed total
+`chat_runner.budget_status` sums `llm_usage` rows; it keeps no counter. **For chat and
+daily budgets, only billed usage counts and only a billed provider is refused** (an
+explicit per-plan `max_tokens_budget` also enforces on a free provider, below). Billed
+means `provider_is_billed` at call time, recorded on the row. For each send the chat's
+billed total and today's billed total
 (`local_day`, the machine's calendar date) are compared with the two settings. The
 comparison uses the most the send could use: the context's estimate plus the provider's
 `max_tokens` for the reply. A send that would pass either budget is a 409 whose message names
@@ -39,10 +41,11 @@ after its usage is recorded, or at once when the send is refused. `budget_status
 other sends' holds to the day's total (`BudgetOut.day_held`, named in the 409), and so does
 `_budget_stop` between tool rounds. It is in memory only, since a restart ends the replies
 with it. The chat's own budget needs none: a chat writes one reply at a time. **Known
-limit:** a caption check, look-for, or attribute batch tagger job on the same billed
-provider is not held. It records each call as it ends, so only its calls in flight are
-unseen (unlike caption check and Look For, the attribute batch tagger pauses itself when
-today's billed total reaches `analyst_daily_budget_tokens`).
+limit:** a caption check, look-for, attribute batch tagger, visual audit, or plan wakeup on
+the same billed provider is not held. Each records its calls as they end, so only calls in
+flight are unseen (unlike caption check and Look For, the attribute batch tagger, visual
+audit, and plan wakeups check `analyst_daily_budget_tokens` and pause or fall back once
+reached).
 
 **Plan-and-Run isolation (`source="plan_job"`).** Plan-owned `attribute_tag` and
 `visual_audit` jobs plus plan wakeups (`chat_runner.run_plan_wakeup`) write
@@ -66,7 +69,8 @@ A provider's `max_concurrent` is how many requests its server takes at once. By 
 ruling of 2026-11-18 and M13 Phase 2, every OpenAI-compatible request holds one slot of
 `llm_limiter.slot(...)` while in flight: Analyst chat, UI probes (`tool_probe`,
 `vision_probe`, `logprobs_probe`), captioning (`/captioning/run`, `/captioning/pipeline`),
-caption check, Look For, attribute batch tagging (`attribute_tagger.py`), and ComfyUI
+caption check, Look For, attribute batch tagging (`attribute_tagger.py`), visual audits
+(`visual_audit_service.py`), plan wakeups (`chat_runner.run_plan_wakeup`), and ComfyUI
 prompt generation (`prompt_generator`: one-shot
 `generate_prompts`, background `generate_prompts_job`, `generate_outline`, and
 `RewriteSession`). A job's `InOrderCalls` bound is unchanged and still sets its own window
@@ -74,9 +78,9 @@ prompt generation (`prompt_generator`: one-shot
 
 - **Two priority tiers (`INTERACTIVE = 0` over `BACKGROUND = 1`).** Interactive calls
   (Analyst chat, UI probes, one-shot `/comfy/generate-prompts`) always wake ahead of queued
-  background work (captioning, caption check, Look For, attribute batch tagging, background
-  prompt/outline/rewrite jobs); FIFO within each tier. A waiter cancelled while queued leaves
-  without a slot.
+  background work (captioning, caption check, Look For, attribute batch tagging, visual
+  audits, plan wakeups, background prompt/outline/rewrite jobs); FIFO within each tier. A
+  waiter cancelled while queued leaves without a slot.
 - **Local `server_root` keying.** Local providers (`not _is_remote(base_url)`) pointing at
   the same host+port share one limit (`local:<server_root>`). While multiple provider rows
   contend on that server at once, the effective cap is `min(max_concurrent)` across

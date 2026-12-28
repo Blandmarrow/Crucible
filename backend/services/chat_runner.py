@@ -819,7 +819,7 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                      window: int | None = None, prompt_chars: int | None = None,
                      viewed: int = 0,
                      last_actual_in: int | None = None, last_prompt_chars: int = 0,
-                     has_attributes: bool = False) -> list[tuple]:
+                     has_attributes: bool = False, in_wakeup: bool = False) -> list[tuple]:
     """Run one round's calls, store each as a `ChatToolCall` row, and merge the
     categories their results carried into the reply's manifest in the same commit, so
     the history rule withholds this reply once one of them is turned off. Returns
@@ -907,7 +907,7 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                         vision=images_ok, images_left=call_images_left,
                         images_window_capped=call_images_capped,
                         max_images=max_images,
-                        has_attributes=has_attributes)
+                        has_attributes=has_attributes, in_wakeup=in_wakeup)
                     if render.staged_plan is not None:
                         run.staged_plan = render.staged_plan
                     round_chars += len(render.text)
@@ -1555,28 +1555,40 @@ def _build_wakeup_prompt(reason: str, summary_lines: list[str]) -> str:
     return encoded[:WAKEUP_PROMPT_MAX_BYTES].decode("utf-8", errors="ignore").rstrip() + "…"
 
 
-async def _wait_for_chat_idle(chat_id: str, timeout_s: float) -> bool:
-    """Wait up to `timeout_s` for any interactive send on `chat_id` to finish."""
-    deadline = asyncio.get_running_loop().time() + timeout_s
+async def _wait_for_chat_idle(
+    chat_id: str, timeout_s: float | None, *, dataset_id: str | None = None
+) -> bool:
+    """Wait up to `timeout_s` (or until idle when `timeout_s is None`) for any
+    interactive send on `chat_id` to finish. Returns `False` immediately if the chat or
+    dataset enters `deleting`, or when `timeout_s` expires."""
+    deadline = (
+        None if timeout_s is None else asyncio.get_running_loop().time() + timeout_s
+    )
     while True:
-        if chat_id in _deleting_chats:
+        if chat_id in _deleting_chats or (
+            dataset_id is not None and dataset_id in _deleting_datasets
+        ):
             return False
         marker = _starting.get(chat_id)
         active = active_for_chat(chat_id)
         if marker is None and active is None:
             return True
-        rem = deadline - asyncio.get_running_loop().time()
-        if rem <= 0:
-            return False
-        if marker is not None:
+        if deadline is not None:
+            rem = deadline - asyncio.get_running_loop().time()
+            if rem <= 0:
+                return False
+            step = min(rem, 0.5)
+        else:
+            step = 0.5
+        if marker is not None and not marker.done.is_set():
             try:
-                await asyncio.wait_for(marker.done.wait(), timeout=min(rem, 0.5))
+                await asyncio.wait_for(marker.done.wait(), timeout=step)
             except asyncio.TimeoutError:
                 pass
         elif active is not None and active.task is not None and not active.task.done():
-            await asyncio.wait({active.task}, timeout=min(rem, 0.5))
+            await asyncio.wait({active.task}, timeout=step)
         else:
-            await asyncio.sleep(min(rem, 0.1))
+            await asyncio.sleep(min(step, 0.05))
 
 
 async def _write_deterministic_wakeup_message(
@@ -1616,59 +1628,198 @@ async def _write_deterministic_wakeup_message(
         await s.commit()
 
 
+async def _shield_cleanup(coro) -> None:
+    """Run a cleanup coroutine to completion even if the enclosing task is cancelled again."""
+    task = asyncio.ensure_future(coro)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.wait({task})
+        if not task.cancelled() and task.exception() is not None:
+            raise task.exception()
+
+
 async def run_plan_wakeup(
     plan_id: str,
     *,
     reason: str,
     summary_lines: list[str],
     next_status: str = "completed",
+    expect_waking: bool = True,
+    wakeup_token: int | None = None,
 ) -> None:
     """Concurrency-safe, KV-cache-preserving async wakeup turn for an `AnalystPlan`.
 
-    Uses `build_context(..., draft=wakeup_prompt)` so the system prompt and tool schema
-    list stay byte-identical to interactive turns, runs on `llm_limiter.BACKGROUND`,
-    records usage under `LlmUsage(source="plan_job", plan_id=plan_id)`, and transitions
-    the plan out of `waking` via `analyst_plan_service.finish_wakeup`."""
+    Uses `build_context(..., draft=wakeup_prompt)` with the receiving provider and
+    intersected privacy so private context never leaks across providers while staying
+    byte-identical to interactive turns when provider/model/privacy match. Runs on
+    `llm_limiter.BACKGROUND`, records usage (including partial/failed/cancelled rounds)
+    under `LlmUsage(source="plan_job", plan_id=plan_id)`, and transitions the plan out of
+    `waking` via `analyst_plan_service.finish_wakeup` only when `expect_waking=True`."""
     from backend.database import AsyncSessionLocal
     from backend.models import AnalystPlan
+    from backend.schemas.chat import PRIVACY_CATEGORIES
     from backend.services import analyst_plan_service
+    from backend.services.analyst_context import effective_privacy
 
-    async with AsyncSessionLocal() as s:
-        plan = await s.get(AnalystPlan, plan_id)
-        if plan is None:
-            return
-        chat_id = plan.chat_id
-        dataset_id = plan.dataset_id
-        provider_id = plan.provider_id
-        pinned_model = plan.model
-        plan_budget = plan.max_tokens_budget
+    chat_id: str | None = None
+    dataset_id: str | None = None
+    provider_id: str | None = None
+    pinned_model: str | None = None
+    plan_budget: int | None = None
 
-    if chat_id in _deleting_chats or dataset_id in _deleting_datasets:
-        await analyst_plan_service.finish_wakeup(plan_id, next_status=next_status)
-        return
-
-    idle = await _wait_for_chat_idle(chat_id, WAKEUP_WAIT_S)
-    if chat_id in _deleting_chats or dataset_id in _deleting_datasets:
-        await analyst_plan_service.finish_wakeup(plan_id, next_status=next_status)
-        return
-
-    # Claim `_starting[chat_id]` synchronously if idle; if still busy after WAKEUP_WAIT_S,
-    # skip waiting on the LLM and write a clean deterministic update once idle or return.
-    if not idle or chat_id in _starting or active_for_chat(chat_id) is not None:
-        await analyst_plan_service.finish_wakeup(
-            plan_id,
-            next_status="paused" if next_status == "running" else next_status,
-            pause_reason="Deferred plan wakeup while an interactive message was running."
-            if next_status == "running"
-            else None,
-        )
-        return
-
-    marker = _Starting(dataset_id=dataset_id)
-    _starting[chat_id] = marker
+    marker: _Starting | None = None
+    holding_starting = False
     final_next_status = next_status
     final_pause_reason: str | None = None
+    should_finish_wakeup = expect_waking
+    was_cancelled = False
+
+    # Created partial reply + usage totals (visible to `finally` on cancellation/failure).
+    reply_id: int | None = None
+    finalized_reply = False
+    cfg: _Provider | None = None
+    run_parts: list[str] = []
+    total_in = 0
+    total_out = 0
+    total_est = False
+    total_cached: int | None = None
+
+    # Per-round state for partial/failed/cancelled usage accounting.
+    round_opened = False
+    round_sent = False
+    round_refused = False
+    round_parts: list[str] = []
+    round_leak_guard: ToolCallLeakFilter | None = None
+    round_prompt_chars = 0
+    round_recorded = True
+
+    async def _record_partial_round_usage() -> None:
+        nonlocal round_recorded, total_in, total_out, total_est
+        if round_recorded or cfg is None:
+            return
+        round_text = "".join(round_parts)
+        raw_chars = round_leak_guard.raw_chars if round_leak_guard is not None else len(round_text)
+        if round_opened or round_text or raw_chars > 0 or (cfg.billed and round_sent and not round_refused):
+            rec_in = estimate_tokens(round_prompt_chars)
+            rec_out = estimate_tokens(max(len(round_text), raw_chars))
+            await _shield_cleanup(record_llm_usage(
+                provider_id=cfg.id,
+                tokens_in=rec_in,
+                tokens_out=rec_out,
+                estimated=True,
+                billed=cfg.billed,
+                source="plan_job",
+                chat_id=chat_id,
+                message_id=reply_id,
+                plan_id=plan_id,
+            ))
+            total_in += rec_in
+            total_out += rec_out
+            total_est = True
+        round_recorded = True
+
+    async def _close_partial_reply() -> None:
+        if reply_id is None:
+            return
+        partial_text = "".join(run_parts)
+        if round_parts:
+            rt = "".join(round_parts)
+            if rt:
+                partial_text = (partial_text + "\n\n" + rt) if partial_text.strip() else rt
+        partial_text = partial_text.strip()
+        async with AsyncSessionLocal() as s:
+            msg = await s.get(ChatMessage, reply_id)
+            if msg is not None and msg.status == "partial":
+                msg.status = "cancelled"
+                msg.content = partial_text
+                if total_in or total_out:
+                    msg.tokens_in = total_in
+                    msg.tokens_out = total_out
+                    msg.tokens_estimated = total_est
+                    msg.tokens_cached = total_cached
+                if partial_text and dataset_id is not None:
+                    try:
+                        msg.related_findings = await _related(s, dataset_id, partial_text)
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    await _record_ref_state(s, msg, partial_text)
+                except Exception:  # noqa: BLE001
+                    pass
+                await s.commit()
+
     try:
+        async with AsyncSessionLocal() as s:
+            plan = await s.get(AnalystPlan, plan_id)
+            if plan is None:
+                should_finish_wakeup = False
+                return
+            chat_id = plan.chat_id
+            dataset_id = plan.dataset_id
+            provider_id = plan.provider_id
+            pinned_model = plan.model
+            plan_budget = plan.max_tokens_budget
+
+        if chat_id in _deleting_chats or dataset_id in _deleting_datasets:
+            should_finish_wakeup = False
+            return
+
+        idle = await _wait_for_chat_idle(chat_id, WAKEUP_WAIT_S, dataset_id=dataset_id)
+        if chat_id in _deleting_chats or dataset_id in _deleting_datasets:
+            should_finish_wakeup = False
+            return
+        if wakeup_token is not None and not analyst_plan_service.is_wakeup_token_current(
+            plan_id, wakeup_token
+        ):
+            should_finish_wakeup = False
+            return
+
+        # If the chat stayed busy past WAKEUP_WAIT_S (Finding 15a & Decision C), wait until
+        # the active interactive reply finishes, write the deterministic plain summary, and
+        # let `finally` carry on (`running` for shortfall) or complete (`completed`).
+        if not idle or chat_id in _starting or active_for_chat(chat_id) is not None:
+            idle_after = await _wait_for_chat_idle(chat_id, None, dataset_id=dataset_id)
+            if not idle_after or chat_id in _deleting_chats or dataset_id in _deleting_datasets:
+                should_finish_wakeup = False
+                return
+            if wakeup_token is not None and not analyst_plan_service.is_wakeup_token_current(
+                plan_id, wakeup_token
+            ):
+                should_finish_wakeup = False
+                return
+            if next_status == "running" and expect_waking:
+                async with AsyncSessionLocal() as s:
+                    cur_plan = await s.get(AnalystPlan, plan_id)
+                    if cur_plan is None or cur_plan.status != "waking":
+                        should_finish_wakeup = False
+                        return
+            while chat_id in _starting or active_for_chat(chat_id) is not None:
+                idle_again = await _wait_for_chat_idle(chat_id, None, dataset_id=dataset_id)
+                if not idle_again or chat_id in _deleting_chats or dataset_id in _deleting_datasets:
+                    should_finish_wakeup = False
+                    return
+            if wakeup_token is not None and not analyst_plan_service.is_wakeup_token_current(
+                plan_id, wakeup_token
+            ):
+                should_finish_wakeup = False
+                return
+            marker = _Starting(dataset_id=dataset_id)
+            _starting[chat_id] = marker
+            holding_starting = True
+            try:
+                await _write_deterministic_wakeup_message(chat_id, dataset_id, summary_lines)
+            finally:
+                if _starting.get(chat_id) is marker:
+                    _starting.pop(chat_id, None)
+                marker.done.set()
+                holding_starting = False
+            return
+
+        marker = _Starting(dataset_id=dataset_id)
+        _starting[chat_id] = marker
+        holding_starting = True
+
         async with AsyncSessionLocal() as s:
             chat = await s.get(Chat, chat_id)
             plan = await s.get(AnalystPlan, plan_id)
@@ -1678,7 +1829,7 @@ async def run_plan_wakeup(
             provider = await s.get(OpenAIProvider, prov_id) if prov_id else None
             model = (
                 (pinned_model or "").strip()
-                or (chat.model or "").strip()
+                or ((chat.model or "").strip() if provider is not None and provider.id == chat.provider_id else "")
                 or ((provider.default_model or "").strip() if provider is not None else "")
             )
             if provider is None or not model:
@@ -1718,10 +1869,38 @@ async def run_plan_wakeup(
                 )
                 return
 
+            # Privacy intersection (Finding 7): never share wider than either the receiving
+            # provider's privacy or the chat's current provider privacy.
+            chat_provider = (
+                provider
+                if chat.provider_id == provider.id
+                else (await s.get(OpenAIProvider, chat.provider_id) if chat.provider_id else None)
+            )
+            prov_privacy, _ = effective_privacy(provider, chat)
+            chat_privacy, _ = effective_privacy(chat_provider, chat)
+            eff_privacy = {
+                c: bool(prov_privacy.get(c) and chat_privacy.get(c))
+                for c in PRIVACY_CATEGORIES
+            }
+            if not eff_privacy.get("numbers"):
+                await _write_deterministic_wakeup_message(chat_id, dataset_id, summary_lines)
+                return
+
             window_res = await context_window.detect(provider, model)
             window = window_res.tokens if window_res else None
-            wakeup_prompt = _build_wakeup_prompt(reason, summary_lines)
-            built = await build_context(db=s, chat=chat, draft=wakeup_prompt, window=window)
+            llm_lines = analyst_plan_service.build_wakeup_prompt_lines(
+                plan, reason, summary_lines, eff_privacy
+            )
+            wakeup_prompt = _build_wakeup_prompt(reason, llm_lines)
+            built = await build_context(
+                db=s,
+                chat=chat,
+                draft=wakeup_prompt,
+                window=window,
+                provider_override=provider,
+                model_override=model,
+                privacy_override=eff_privacy,
+            )
             messages, _unread = await analyst_images.materialize(
                 s, [m.model_dump() for m in built.messages], provider
             )
@@ -1747,11 +1926,6 @@ async def run_plan_wakeup(
             reply_id = reply.id
 
         # Run the LLM wakeup outside the DB session (same prompt/tools prefix, BACKGROUND priority).
-        run_parts: list[str] = []
-        total_in = 0
-        total_out = 0
-        total_est = False
-        total_cached: int | None = None
         rnd = 0
         status = "complete"
         error_kind: str | None = None
@@ -1763,21 +1937,25 @@ async def run_plan_wakeup(
         try:
             await llm_server.prepare_gpu_for_local_llm(cfg.base_url)
             while True:
-                prompt_chars = _request_chars(messages, tools, image_tokens=cfg.image_tokens)
+                round_prompt_chars = _request_chars(messages, tools, image_tokens=cfg.image_tokens)
                 offer = bool(tools) and rnd < WAKEUP_MAX_TOOL_ROUNDS
                 if bool(tools) and rnd > 0 and not offer:
                     _append_wrapup_notice(messages, _wrapup_notice(True, WAKEUP_MAX_TOOL_ROUNDS))
-                round_parts: list[str] = []
-                leak_guard = ToolCallLeakFilter(round_parts.append)
-                opened = sent = refused = False
+                    round_prompt_chars = _request_chars(messages, tools, image_tokens=cfg.image_tokens)
+                round_parts = []
+                round_leak_guard = ToolCallLeakFilter(round_parts.append)
+                round_opened = False
+                round_sent = False
+                round_refused = False
+                round_recorded = False
 
                 def _on_open() -> None:
-                    nonlocal opened
-                    opened = True
+                    nonlocal round_opened
+                    round_opened = True
 
                 def _on_send() -> None:
-                    nonlocal sent
-                    sent = True
+                    nonlocal round_sent
+                    round_sent = True
 
                 wait_s = first_token_limit(cfg)
                 async with llm_limiter.slot(
@@ -1800,7 +1978,7 @@ async def run_plan_wakeup(
                             max_tokens=cfg.max_tokens,
                             first_token_s=wait_s,
                             idle_s=IDLE_S,
-                            on_text=leak_guard.feed,
+                            on_text=round_leak_guard.feed,
                             on_open=_on_open,
                             on_send=_on_send,
                             tools=tools or None,
@@ -1808,19 +1986,20 @@ async def run_plan_wakeup(
                         )
                     finally:
                         await client.close()
-                leak_guard.flush()
+                round_leak_guard.flush()
                 round_text = "".join(round_parts)
                 calls = [c for c in result.tool_calls if c.name]
+                raw_chars = round_leak_guard.raw_chars
 
-                rec_in = result.tokens_in if result.tokens_in is not None else estimate_tokens(prompt_chars)
+                rec_in = result.tokens_in if result.tokens_in is not None else estimate_tokens(round_prompt_chars)
                 rec_out = (
                     result.tokens_out
                     if result.tokens_out is not None
-                    else estimate_tokens(max(len(round_text), leak_guard.raw_chars) + sum(len(c.arguments) for c in calls))
+                    else estimate_tokens(max(len(round_text), raw_chars) + sum(len(c.arguments) for c in calls))
                 )
                 rec_est = result.tokens_in is None or result.tokens_out is None
-                if opened or round_text or calls or (cfg.billed and sent and not refused):
-                    await record_llm_usage(
+                if round_opened or round_text or raw_chars > 0 or calls or (cfg.billed and round_sent and not round_refused):
+                    recording = asyncio.ensure_future(record_llm_usage(
                         provider_id=cfg.id,
                         tokens_in=rec_in,
                         tokens_out=rec_out,
@@ -1831,17 +2010,34 @@ async def run_plan_wakeup(
                         chat_id=chat_id,
                         message_id=reply_id,
                         plan_id=plan_id,
-                    )
+                    ))
+                    try:
+                        await asyncio.shield(recording)
+                    except asyncio.CancelledError:
+                        await asyncio.wait({recording})
+                        if not recording.cancelled() and recording.exception() is None:
+                            round_recorded = True
+                            total_in += rec_in
+                            total_out += rec_out
+                            total_est = total_est or rec_est
+                            if result.tokens_cached is not None:
+                                total_cached = (total_cached or 0) + result.tokens_cached
+                        raise
+                    round_recorded = True
                     total_in += rec_in
                     total_out += rec_out
                     total_est = total_est or rec_est
                     if result.tokens_cached is not None:
                         total_cached = (total_cached or 0) + result.tokens_cached
+                else:
+                    round_recorded = True
 
                 if round_text:
                     if run_parts and run_parts[-1].strip():
                         run_parts.append("\n\n")
                     run_parts.append(round_text)
+                round_parts = []
+                round_leak_guard = None
 
                 if offer and calls and result.finish_reason != "length":
                     dummy_run = _Run(
@@ -1860,6 +2056,7 @@ async def run_plan_wakeup(
                         images_left=0,
                         sizing=sizing,
                         has_attributes=built.has_attributes,
+                        in_wakeup=True,
                     )
                     messages.append({
                         "role": "assistant",
@@ -1871,13 +2068,27 @@ async def run_plan_wakeup(
                     rnd += 1
                     continue
                 break
-        except (ChatStreamError, Exception) as exc:  # noqa: BLE001
+        except ChatStreamError as exc:
+            round_opened = round_opened or exc.opened
+            round_refused = exc.refused
+            try:
+                await _record_partial_round_usage()
+            except Exception:  # noqa: BLE001
+                logger.warning("Plan %s: could not record failed wakeup usage", plan_id, exc_info=True)
             logger.warning("Plan %s wakeup LLM call failed (%s); falling back to structured summary", plan_id, exc)
             if not "".join(run_parts).strip():
                 run_parts = ["\n".join(summary_lines)]
-            if isinstance(exc, ChatStreamError) and exc.kind == "budget" and next_status == "running":
+            if exc.kind == "budget" and next_status == "running":
                 final_next_status = "paused_budget"
                 final_pause_reason = str(exc)[:500]
+        except Exception as exc:  # noqa: BLE001
+            try:
+                await _record_partial_round_usage()
+            except Exception:  # noqa: BLE001
+                logger.warning("Plan %s: could not record failed wakeup usage", plan_id, exc_info=True)
+            logger.warning("Plan %s wakeup LLM call failed (%s); falling back to structured summary", plan_id, exc)
+            if not "".join(run_parts).strip():
+                run_parts = ["\n".join(summary_lines)]
 
         final_text = "".join(run_parts).strip() or "\n".join(summary_lines)
         async with AsyncSessionLocal() as s:
@@ -1911,14 +2122,52 @@ async def run_plan_wakeup(
                         msg.actions.clear()
                         msg.dropped_actions = None
                 await s.commit()
+        finalized_reply = True
+    except asyncio.CancelledError:
+        was_cancelled = True
+        raise
     finally:
-        _starting.pop(chat_id, None)
-        marker.done.set()
-        await analyst_plan_service.finish_wakeup(
-            plan_id,
-            next_status=final_next_status,
-            pause_reason=final_pause_reason,
+        if holding_starting and chat_id is not None:
+            if _starting.get(chat_id) is marker:
+                _starting.pop(chat_id, None)
+            if marker is not None:
+                marker.done.set()
+            holding_starting = False
+
+        if not round_recorded and cfg is not None:
+            try:
+                await _record_partial_round_usage()
+            except Exception:  # noqa: BLE001
+                logger.warning("Plan %s: could not record partial wakeup usage", plan_id, exc_info=True)
+
+        if reply_id is not None and not finalized_reply:
+            try:
+                await _shield_cleanup(_close_partial_reply())
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "Plan %s: could not close partial wakeup message %s",
+                    plan_id, reply_id, exc_info=True,
+                )
+
+        is_deleting = (
+            (chat_id is not None and chat_id in _deleting_chats)
+            or (dataset_id is not None and dataset_id in _deleting_datasets)
         )
+        if should_finish_wakeup and not (was_cancelled and is_deleting):
+            settle_status = final_next_status
+            settle_reason = final_pause_reason
+            if was_cancelled and settle_status == "running":
+                settle_status = "paused"
+                settle_reason = settle_reason or "Plan wakeup interrupted."
+            try:
+                await _shield_cleanup(analyst_plan_service.finish_wakeup(
+                    plan_id,
+                    next_status=settle_status,
+                    pause_reason=settle_reason,
+                    wakeup_token=wakeup_token,
+                ))
+            except Exception:  # noqa: BLE001
+                logger.warning("Plan %s: finish_wakeup failed during cleanup", plan_id, exc_info=True)
 
 
 async def stop_all() -> None:

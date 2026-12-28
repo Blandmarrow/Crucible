@@ -16,7 +16,7 @@ export interface Version {
   description: string;
   image_count: number;
   created_at: string;
-  source: "manual" | "pre_restore" | "branch_init" | "analyst_action" | "reflag";
+  source: "manual" | "pre_restore" | "branch_init" | "analyst_action" | "analyst_plan" | "reflag";
   is_pinned: boolean;
 }
 

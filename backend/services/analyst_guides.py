@@ -95,15 +95,15 @@ def _render_attributes(tools: bool) -> list[str]:
 
 
 _PLAN_GUIDE_TEXT = """\
-Call `propose_plan` for a 1-12 step plan approved once on a Plan Card. Call `get_guide("plan")` in Round 1.
+`propose_plan`: 1-12 step plan (Plan Card approval). Call `get_guide("plan")` in Round 1.
 
-VRAM: `ensure_scores` BEFORE vision (`tag_attributes`, `visual_audit`). Chain sets via `from_step` (0-based).
+VRAM: `ensure_scores` BEFORE vision (`tag_attributes`, `visual_audit`). Chain via `from_step` (0-based).
 
 Tier 0:
 - `ensure_scores`: `checks` (technical|aesthetic|watermark|embeddings|dino|nsfw), `aesthetic_model`, `only_unscored`.
-- `create_axes`: `axes` ([{key, display_name, kind: single|multi, allowed_values: [{key, label, desc}], rubric}]). Additive.
+- `create_axes`: `axes` ([{key, display_name, kind: single|multi, allowed_values: [{key, label, desc}], rubric}]); additive.
 - `tag_attributes`: `axes`, opt `from_step`/`filter_number` (>60 calibrates 30 first).
-- `find_near_duplicates`: opt `from_step`, `similarity_min`, `across_videos`, `keep_by`.
+- `find_near_duplicates`: opt `from_step`, `similarity_min`, `across_videos`, `keep_by` (`from_step` targets extra copies).
 - `solve_quota`: `target_total`, `constraints`, `balance_axes`, opt `from_step`.
 - `visual_audit`: `audit_goal`, `from_step`/`filter_number`, `batch_mode` (auto|1x1|multi_part).
 - `backfill_quota`: `from_step`, `audit_step` (max 2; new set).
@@ -172,9 +172,13 @@ def offered_guides(
     action_names: list[str] | set[str] | None = None,
 ) -> list[Guide]:
     """Guides available under `privacy` (and optionally restricted to `action_names`)."""
+    from backend.services import analyst_tools
+
     allowed_actions = set(action_names) if action_names is not None else None
     out: list[Guide] = []
     for g in GUIDES.values():
+        if g.topic == "plan" and not analyst_tools.PLAN_DRAFTING_ENABLED:
+            continue
         if privacy is not None and not all(privacy.get(c) for c in g.needs):
             continue
         if allowed_actions is not None and g.action is not None and g.action not in allowed_actions:

@@ -374,7 +374,9 @@ def test_reconcile_interrupted_plans_handles_completed_and_interrupted_steps(tmp
     run(scenario())
 
 
-def test_job_queue_propagates_plan_busy_scope_into_plan_owned_job(tmp_path):
+def test_job_queue_propagates_plan_busy_scope_into_plan_owned_job(tmp_path, monkeypatch):
+    import asyncio
+
     from backend.tests.conftest import wait_for_job
     from backend.workers.job_queue import job_queue
 
@@ -384,6 +386,19 @@ def test_job_queue_propagates_plan_busy_scope_into_plan_owned_job(tmp_path):
             ds_id = ds["id"]
             seen_ok = False
             inner_kept_plan_hold = False
+            advanced_event = asyncio.Event()
+            advanced_plans: list[str] = []
+
+            # Keep step 1 pending after step 0 settles so advance_plan's handoff does
+            # not immediately execute the unconfigured visual_audit step and release
+            # the plan busy hold before we assert on it.
+            async def _stub_advance_plan_steps(pid: str) -> None:
+                advanced_plans.append(pid)
+                advanced_event.set()
+
+            monkeypatch.setattr(
+                analyst_plan_service, "_advance_plan_steps", _stub_advance_plan_steps
+            )
 
             async with env.Session() as db:
                 chat = Chat(dataset_id=ds_id, title="scope chat")
@@ -436,6 +451,8 @@ def test_job_queue_propagates_plan_busy_scope_into_plan_owned_job(tmp_path):
                 assert final["status"] == "completed"
                 assert seen_ok is True
                 assert inner_kept_plan_hold is True
+                await asyncio.wait_for(advanced_event.wait(), timeout=5.0)
+                assert advanced_plans == [plan_id]
                 # Step 1 is still pending, so the plan remains running and holds its lock.
                 assert dataset_busy.has_plan_busy(ds_id, plan_id)
             finally:

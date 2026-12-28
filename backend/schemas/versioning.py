@@ -36,8 +36,11 @@ class VersionOut(BaseModel):
     image_count: int
     created_at: UtcDatetime
     # `analyst_action`: taken before an analyst action the user confirmed (M12).
+    # `analyst_plan`: taken before a plan's first Tier 1 edit step (M13 Phase 4).
     # `reflag`: taken before re-flagging from stored quality scores (Decision 25 Step 15).
-    source: Literal["manual", "pre_restore", "branch_init", "analyst_action", "reflag"]
+    source: Literal[
+        "manual", "pre_restore", "branch_init", "analyst_action", "analyst_plan", "reflag"
+    ]
     is_pinned: bool
 
     model_config = {"from_attributes": True}

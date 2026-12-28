@@ -45,23 +45,29 @@ before.
 `_history` prepends two pure, prompt-cache-stable lines to the top of the next `user` turn
 (and onto the preview's `draft` when present, leaving `assistant` turns pure model output so
 models do not mimic them): a one-line
-`[Tools used: ...]` digest (`format_tool_digest`, tool names, filter/image numbers and counts
-only — never reading `ChatToolCall.arguments`, and reading `<dataset-data>` lines only through
-strictly anchored `[[image:N]]`/`[[filter:N]]` patterns for `get_image` and `breakdown`) and
-a `[Crucible note: ...]` line naming any dropped or partially adjusted action suggestions
+`[Tools used: ...]` digest (`format_tool_digest`, tool names, filter/image numbers, counts,
+and for `propose_plan` the cleaned plan title and step count from rendered facts — never
+reading `ChatToolCall.arguments`, and reading `<dataset-data>` lines only through strictly
+anchored `[[image:N]]`/`[[filter:N]]` patterns for `get_image` and `breakdown`) and a
+`[Crucible note: ...]` line naming any dropped or partially adjusted action suggestions
 (`dropped_actions`) or unissued ref citations (`invalid_refs`). A withheld or trimmed reply
 emits neither.
+
 At the end of `parts.data` (inside `<dataset-data>`, still emitted when Tags, Captions and
 File names are off, and behind the steadier sections for prompt caching), `build_context` adds
-`## Look-for runs in this chat (newest first)` and `## Actions in this chat` (newest 20
-`ChatAction` rows with their current status, counts, and handed-on job status) under
-`numbers`. Label/tag names gate on `tags`, subfolder paths on `file_names`, caption edit texts
-on `captions`, and content-group details on `identity` (marking each exposed category
-`sent=True` in `manifest.categories`); `set_threshold` emits only its allowlisted setting
-name, numeric value, and before/after values under `numbers`. A withheld parent reply hides every model-written
-argument, look-for phrase, and content-group summary across both sections; whenever any is
-shown, `_sent_then(msg)` is merged into `manifest.history_categories` (`carried`) so
-transitive withholding survives once that reply leaves the history budget.
+`## Look-for runs in this chat (newest first)`, `## Actions in this chat` (newest 20
+`ChatAction` rows with their current status, counts, and handed-on job status), and
+`## Active / recent plans` (`_plans_section`, newest 5 `AnalystPlan` rows with status,
+completed/total step counts, and plan-created `[[filter:N]]` sets under `numbers`, plus the
+cleaned plan title under `identity` when the drafting reply is not withheld). Label/tag names
+gate on `tags`, subfolder paths on `file_names`, caption edit texts on `captions`, and
+content-group details on `identity` (marking each exposed category `sent=True` in
+`manifest.categories`); `set_threshold` emits only its allowlisted setting name, numeric
+value, and before/after values under `numbers`. A withheld parent reply hides every
+model-written argument, look-for phrase, plan title, and content-group summary across these
+sections; whenever any is shown, `_sent_then(msg)` is merged into
+`manifest.history_categories` (`carried`) so transitive withholding survives once that reply
+leaves the history budget.
 
 **"Since your last reply"** diffs the newest reply the model wrote (an `error` row is
 skipped) against now: "images 130 → 100; blurry 30 → 0 (resolved)". It reads that reply's

@@ -32,14 +32,18 @@ In `backend/models/chat.py`, migration `d4b8e2a6c1f9`:
   `tokens_cached`, here and on the reply's row, is the part of the input the server read
   from its prompt cache, NULL when it did not say ([request-cost.md](request-cost.md)).
   Migration `f3b8c2d9a4e1` also added `source` (default `"chat"`, written as `"batch_job"`
-  by the attribute tagger, caption check, and Look for, and as `"plan_job"` by plan-owned
-  jobs such as `visual_audit_service.py`), `job_id` (`SET NULL` on `background_jobs.id`,
-  populated by those batch/plan jobs), and `plan_id` (linking to `analyst_plans.id` from
-  migration `d4e9a1b7c3f2`, with no FK so deleting a plan never refunds daily budget).
+  by standalone attribute tagger runs, caption check, and Look for, and as `"plan_job"` by
+  plan-owned `attribute_tag` and `visual_audit` jobs plus plan wakeups), `job_id`
+  (`SET NULL` on `background_jobs.id`, populated by those batch/plan jobs), and `plan_id`
+  (linking to `analyst_plans.id` from migration `d4e9a1b7c3f2`, with no FK so deleting a
+  plan never refunds daily budget).
 
-Two budgets live on `ThresholdSettings`, `analyst_chat_budget_tokens` (default 200,000) and
-`analyst_daily_budget_tokens` (1,000,000), with a floor of 1,000 so a typo cannot block every
-send. Only billed providers meet them.
+Three budgets live on `ThresholdSettings`: `analyst_chat_budget_tokens` (default 200,000)
+and `analyst_daily_budget_tokens` (1,000,000), both with a floor of 1,000 so a typo cannot
+block every send (billed providers only), plus `analyst_plan_budget_tokens` (default
+500,000), which sets the default per-plan token cap on billed providers (an explicit
+`AnalystPlan.max_tokens_budget` also enforces on free providers; see [budgets.md](budgets.md)
+and [plan-and-run.md](plan-and-run.md)).
 
 ## Privacy: three layers
 
@@ -90,8 +94,11 @@ the rest, with defaults that follow `billed`, and an unknown category is still a
 ## `build_context`: the one choke point
 
 `backend/services/analyst_context.py::build_context(db, chat, *, draft="", window=None,
-draft_images=(), assign_numbers=True)` returns the
-messages, a `ContextManifest` and the effective privacy. `draft_images` are the ids attached
+draft_images=(), draft_filter=None, assign_numbers=True, provider_override=None,
+model_override=None, privacy_override=None)` returns the
+messages, a `ContextManifest` and the effective privacy. Plan wakeups pass the three
+`*_override` arguments so context is built for the receiving plan provider with privacy
+intersected against the chat's current provider ([plan-and-run.md](plan-and-run.md)). `draft_images` are the ids attached
 to a draft, and the preview passes `assign_numbers=False` so that looking never hands out a
 number ([images-chat.md](images-chat.md) § Attachments). **It is the only code that assembles
 what an LLM sees about a dataset**, and the privacy filter is applied there and nowhere else.
@@ -131,8 +138,8 @@ What each category sends:
 
 | Category | What it sends |
 |---|---|
-| `numbers` | Counts, distributions, the "Also here" line (how many subfolders, labels in use, images with detections, videos including unextracted count, video frames, generated images, look-for runs outside this chat, and—when grouped—a compact content-groups mode/count/coverage/staleness cue, never a name: `analyst_breakdown.summary_line` + `_other_look_for_count`), the steady settings block (target resolution, caption token limit, default licence—a custom one only as "a custom licence", never its text, [proposals.md](proposals.md) § Settings and dismissals—active quality thresholds from `threshold_service.get_thresholds`, and versioning status with branch/snapshot counts), full score/embedding/caption-check coverage (with `StyleSimilarityRun` mode when present), the active findings with their ids, any out-of-date quality flags (earlier/current threshold and before/after counts), the dismissed ones by id and count, and "since your last reply" |
-| `identity` | The dataset's name, goal, (when versioning is on) active branch name, and attribute axis/value names in attached or stored `attr_filter` descriptions |
+| `numbers` | Counts, distributions, the "Also here" line (how many subfolders, labels in use, images with detections, videos including unextracted count, video frames, generated images, look-for runs outside this chat, and—when grouped—a compact content-groups mode/count/coverage/staleness cue, never a name: `analyst_breakdown.summary_line` + `_other_look_for_count`), the steady settings block (target resolution, caption token limit, default licence—a custom one only as "a custom licence", never its text, [proposals.md](proposals.md) § Settings and dismissals—active quality thresholds from `threshold_service.get_thresholds`, and versioning status with branch/snapshot counts), full score/embedding/caption-check coverage (with `StyleSimilarityRun` mode when present), the active findings with their ids, any out-of-date quality flags (earlier/current threshold and before/after counts), the dismissed ones by id and count, active/recent plan status, step progress, and plan-created `[[filter:N]]` sets (`## Active / recent plans`), and "since your last reply" |
+| `identity` | The dataset's name, goal, (when versioning is on) active branch name, attribute axis/value names in attached or stored `attr_filter` descriptions, and active/recent plan titles in `## Active / recent plans` (when the drafting reply is not withheld) |
 | `notes` | Dataset notes and About me, numbered per section; a dismissal shows as a preference naming its finding |
 | `tags` | The top 30 tags over tag-style captions, the ones in nearly every caption, examples used once |
 | `captions` | A sample of up to 20 captions, each cut to 300 characters |

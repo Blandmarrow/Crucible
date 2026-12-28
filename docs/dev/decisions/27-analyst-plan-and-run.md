@@ -54,6 +54,6 @@
   - **Allowing Tier 2 destructive ops inside auto-run plans:** deleting files or overwriting
     originals without per-action preview/confirmation is too risky for an autonomous loop.
 - **How it's verified:** `backend/tests/test_dataset_busy_plans.py`,
-  `backend/tests/test_visual_audit.py`, `backend/tests/test_llm_usage_isolation.py`, and
-  `scripts/analyst_trials.py` (with plan executor tests and Playwright E2E coverage added
-  in Phase 4 PRs 2–3).
+  `backend/tests/test_visual_audit.py`, `backend/tests/test_llm_usage_isolation.py`,
+  `backend/tests/test_analyst_plans.py`, and `scripts/analyst_trials.py` (Playwright E2E
+  coverage arrives with the Plan Card UI in Phase 4 PR 3).

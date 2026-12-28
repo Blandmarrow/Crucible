@@ -245,8 +245,9 @@ Key rules:
   job-local wave concurrency down to floor `1`, `contained_path` gate before pixels leave
   the machine, and conditional `pixel_tag` guard before writing `image_attributes`.
 - **Pausing, reconciliation, config key & `job_retry`:** `BackgroundJob.config` carries
-  `"tag_run_id"` (never `"run_id"`). Hitting `max_tokens_budget` or (on billed providers
-  only) `analyst_daily_budget_tokens` pauses cleanly as `paused_budget`; fatal auth errors,
+  `"tag_run_id"` (never `"run_id"`). Hitting `max_tokens_budget`, the owning plan's
+  `AnalystPlan.max_tokens_budget` (when run inside a plan), or (on billed providers only)
+  `analyst_daily_budget_tokens` pauses cleanly as `paused_budget`; fatal auth errors,
   server shutdown (`job_queue.interrupted_by_stop`), or `MAX_CONSECUTIVE_ERRORS` (5) pause
   as `paused_error` while keeping committed progress. Cancelling a pending job
   (`routers/jobs.py`), early worker failures (`job_queue._after_terminal`), and startup
@@ -256,9 +257,10 @@ Key rules:
   passes `allow_promote=False` and refuses (409) retrying an older `calibration` job once
   the run is `calibration_ready` or `full`.
 - **Unified `LlmUsage` ledger:** records `LlmUsage` via `chat_runner.record_llm_usage(...,
-  source="batch_job", job_id=job_id)` whenever a reply arrives or a sent non-4xx request
-  fails on a billed provider (a refused 4xx call, or a failed call on a free provider,
-  writes no row; shared with `look_for` and `caption_check`).
+  source="batch_job", job_id=job_id)` for standalone runs — or `source="plan_job",
+  plan_id=plan_id` when owned by an `AnalystPlan` — whenever a reply arrives or a sent
+  non-4xx request fails on a billed provider (a refused 4xx call, or a failed call on a
+  free provider, writes no row; shared with `look_for` and `caption_check`).
   `chat_runner.billed_used(chat_id=...)` scopes interactive chat budgets to
   `LlmUsage.source == "chat"`, while `billed_used()` (daily budget) sums all billed sources.
 
@@ -312,9 +314,10 @@ using pure Python + NumPy (zero `scipy`; measured on CPU at ~78 ms for 200 picks
   `QuotaSolveOut` / `QuotaSolveResult` (stale tags still participate so rubric edits do not
   empty sets, while `QuotaSolverModal` and Analyst `solve_quota` warn when either count is
   non-zero).
-- **Immutable child-set backfill (`backfill_quota_set`, API-only):** currently exposed only
-  via `POST /quota-backfill` (no UI page or Analyst tool calls it yet). Dropping audited
-  images never mutates the parent `ChatImageSet`; it creates a new child
+- **Immutable child-set backfill (`backfill_quota_set`):** exposed via
+  `POST /quota-backfill` and called by Plan-and-Run's `backfill_quota` step
+  (`docs/dev/analyst/plan-and-run.md`; no standalone UI page or chat tool yet). Dropping
+  audited images never mutates the parent `ChatImageSet`; it creates a new child
   `ChatImageSet(kind="quota_set")` carrying `parent_set_id` and cumulative
   `dropped_image_ids`, excludes the entire near-duplicate group of dropped images
   (`exclude_dup_groups_of`) so twins cannot re-enter, unconditionally preserves surviving
@@ -353,5 +356,6 @@ using pure Python + NumPy (zero `scipy`; measured on CPU at ~78 ms for 200 picks
   `attr_stale`, and one-shot `image_set` pre-selection (`usePaneExportSet`); `VisionCheck`
   shows the two-point `vision_regime` and `recommended_batch_mode` badge.
 - **PR 3 tests:** `backend/tests/test_quota_solver.py`, `backend/tests/test_analyst_tools.py`
-  (256-combination privacy sentinel matrix with 17 sentinels including `axissent` and 65 tool
-  calls), `backend/tests/test_analyst_guides.py`, and `frontend/e2e/attributes.spec.ts`.
+  (256-combination privacy sentinel matrix with 17 sentinels including `axissent` and 67 tool
+  calls; see `docs/dev/analyst/tool-registry.md`), `backend/tests/test_analyst_guides.py`,
+  and `frontend/e2e/attributes.spec.ts`.

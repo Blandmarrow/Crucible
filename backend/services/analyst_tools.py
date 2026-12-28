@@ -73,6 +73,11 @@ TAGS_MAX = 100
 SOURCES_MAX = 50
 DIFF_EXAMPLES = 5
 
+# Plan drafting (`propose_plan` + `get_guide("plan")`) stays hidden from live chats
+# until M13 Phase 4 PR 3 adds the Plan Card UI so the model never promises a card
+# the user cannot see or approve.
+PLAN_DRAFTING_ENABLED = False
+
 # Shared sort allowlist for `view_images` and `list_images` (Decision 25 Step 14):
 # reuses `image_filters._ALLOWED_SORT_FIELDS` verbatim plus `video_order`.
 ANALYST_SORT_FIELDS: tuple[str, ...] = tuple(sorted(_ALLOWED_SORT_FIELDS | {"video_order"}))
@@ -126,13 +131,16 @@ class ToolCtx:
     `images_left` is how many more images this reply may be shown (`max_images_per_reply`,
     or less when the model's context window is tight); only `view_images` reads it.
     `max_chars` is the character cap `render_tool_result` will apply (read by `list_images`
-    so cap-aware offset paging never skips truncated rows)."""
+    so cap-aware offset paging never skips truncated rows).
+    `in_wakeup` is True during an automated plan wakeup turn (used by `propose_plan` to
+    refuse drafting a new plan without changing the offered tool list)."""
     privacy: dict
     chat_id: str
     images_left: int = 0
     images_window_capped: bool = False
     max_images_per_reply: int = VIEW_PER_REPLY
     max_chars: int | None = None
+    in_wakeup: bool = False
 
 
 # (db, dataset, validated args, the call's context).
@@ -3307,6 +3315,11 @@ class ProposePlanArgs(_Args):
 
 
 async def _propose_plan(db: AsyncSession, ds: Dataset, args: ProposePlanArgs, ctx: ToolCtx) -> Outcome:
+    if ctx.in_wakeup:
+        return _fail(
+            "Cannot propose a new plan during an automated plan update; "
+            "wait for the user to ask in chat."
+        )
     from backend.models import Chat
     from backend.services import analyst_plan_service
 
@@ -3374,6 +3387,8 @@ async def _get_guide(db: AsyncSession, ds: Dataset, args: GetGuideArgs, ctx: Too
     available = {g.topic: g for g in analyst_guides.offered_guides(ctx.privacy)}
     guide = available.get(args.topic)
     if guide is None:
+        if args.topic == "plan" and not PLAN_DRAFTING_ENABLED:
+            return _fail("The 'plan' guide is not available yet.")
         if args.topic in analyst_guides.GUIDES:
             return _fail(
                 f"The {args.topic!r} guide is not available under this chat's privacy settings."
@@ -3840,6 +3855,7 @@ def offered(
         if all(privacy.get(c) for c in t.needs)
         and (vision or not t.vision)
         and (has_attributes or not t.requires_attributes)
+        and (PLAN_DRAFTING_ENABLED or t.name != "propose_plan")
         and (t.name != "get_guide" or has_guides)
     ]
 
@@ -3925,7 +3941,7 @@ async def run_tool(
     db: AsyncSession, ds: Dataset, name: str, arguments: str, privacy: dict[str, bool],
     max_chars: int | None = None, *, chat_id: str, vision: bool = False, images_left: int = 0,
     images_window_capped: bool = False, max_images: int = VIEW_PER_REPLY,
-    has_attributes: bool = False,
+    has_attributes: bool = False, in_wakeup: bool = False,
 ) -> ToolRender:
     """Run one tool call and render its result through the privacy filter, at most
     `max_chars` (the send's `Sizing.tool_result_chars`). Never raises for anything the
@@ -3961,6 +3977,9 @@ async def run_tool(
             f"There is no tool called {name[:60]!r}. The tools are: "
             + ", ".join(t.name for t in offered(privacy, vision, has_attributes=has_attributes)) + "."))
     if tool not in offered(privacy, vision, has_attributes=has_attributes):
+        if tool.name == "propose_plan" and not PLAN_DRAFTING_ENABLED:
+            return render_tool_result(title, [], privacy, error=(
+                "Plan drafting is not enabled in this chat yet."))
         if tool.requires_attributes and not has_attributes and tool in offered(privacy, vision, has_attributes=True):
             return render_tool_result(title, [], privacy, error=(
                 "This tool is not available yet: this dataset has no attribute axes defined."))
@@ -3986,7 +4005,7 @@ async def run_tool(
             db, ds, args,
             ToolCtx(privacy=privacy, chat_id=chat_id, images_left=images_left,
                     images_window_capped=images_window_capped, max_images_per_reply=max_images,
-                    max_chars=max_chars),
+                    max_chars=max_chars, in_wakeup=in_wakeup),
         )
     except Exception:  # noqa: BLE001 — the model gets an error, the log gets the detail
         logger.error("Analyst tool %s failed for dataset %s", name, ds.id, exc_info=True)

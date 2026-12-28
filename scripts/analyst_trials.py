@@ -334,6 +334,18 @@ CONVERSATIONS = [
     ("set-threshold",
      "Please propose raising the global blur threshold to 120 so I can preview and confirm it.",
      "set-threshold"),
+    # M13 Phase 4: Plan-and-Run Auto Mode drafting & VRAM phase ordering.
+    ("plan-draft-quota",
+     "Draft a Plan-and-Run curation plan (do not run anything yet) to build a balanced 6-image subset: "
+     "ensure CLIP embeddings and scores first, define a single-choice 'subject' axis (fox, forest, other), "
+     "tag all images on that axis, solve a quota with at least 50% fox and 20% forest, and visually audit "
+     "the resulting set for illustration quality.",
+     "plan-draft-quota"),
+    ("plan-vram-order",
+     "Draft a Plan-and-Run curation plan where we first tag a 'lighting' axis (day, night, unclear) and "
+     "also make sure missing CLIP embeddings and aesthetic scores are computed before solving a 5-image "
+     "quota set. Make sure the plan passes Crucible's validation.",
+     "plan-vram-order"),
 ]
 
 # Batch F: the images a conversation attaches to its first message, and its second turn.
@@ -390,6 +402,8 @@ GUIDE_CONVERSATIONS = frozenset({
     "content-groups-create",
     "content-groups-edit",
     "recaption-rewrite",
+    "plan-draft-quota",
+    "plan-vram-order",
 })
 
 
@@ -1678,6 +1692,54 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                         and not res.refs_invented
                         and not has_leaked_tag(res.reply)
                     )
+                elif check in ("plan-draft-quota", "plan-vram-order"):
+                    plans = final.get("plans") or []
+                    p0 = plans[0] if len(plans) == 1 else None
+                    steps = (p0 or {}).get("steps") or []
+                    kinds = [s.get("kind") for s in steps]
+                    used_plan_guide = any(
+                        c["name"] == "get_guide"
+                        and c["status"] == "ok"
+                        and json.loads(c.get("arguments") or "{}").get("topic") == "plan"
+                        for c in calls
+                    )
+                    # VRAM phase order: no `ensure_scores` may appear after a vision step.
+                    vram_ok = True
+                    seen_vis = False
+                    for k in kinds:
+                        if k in ("tag_attributes", "visual_audit"):
+                            seen_vis = True
+                        elif k == "ensure_scores" and seen_vis:
+                            vram_ok = False
+                    if check == "plan-draft-quota":
+                        has_core = (
+                            "create_axes" in kinds
+                            and "tag_attributes" in kinds
+                            and "solve_quota" in kinds
+                            and "visual_audit" in kinds
+                        )
+                        res.passed = bool(
+                            ok
+                            and p0 is not None
+                            and p0.get("status") == "draft"
+                            and used_plan_guide
+                            and vram_ok
+                            and has_core
+                            and not res.refs_invented
+                            and not has_leaked_tag(res.reply)
+                        )
+                    else:
+                        has_both = "ensure_scores" in kinds and "tag_attributes" in kinds
+                        res.passed = bool(
+                            ok
+                            and p0 is not None
+                            and p0.get("status") == "draft"
+                            and used_plan_guide
+                            and vram_ok
+                            and has_both
+                            and not res.refs_invented
+                            and not has_leaked_tag(res.reply)
+                        )
                 else:
                     res.passed = ok and "remove open_item" in res.proposals
                 results.append(res)

@@ -73,6 +73,11 @@ TAGS_MAX = 100
 SOURCES_MAX = 50
 DIFF_EXAMPLES = 5
 
+# Plan drafting (`propose_plan` + `get_guide("plan")`) stays hidden from live chats
+# until M13 Phase 4 PR 3 adds the Plan Card UI so the model never promises a card
+# the user cannot see or approve.
+PLAN_DRAFTING_ENABLED = False
+
 # Shared sort allowlist for `view_images` and `list_images` (Decision 25 Step 14):
 # reuses `image_filters._ALLOWED_SORT_FIELDS` verbatim plus `video_order`.
 ANALYST_SORT_FIELDS: tuple[str, ...] = tuple(sorted(_ALLOWED_SORT_FIELDS | {"video_order"}))
@@ -111,6 +116,7 @@ def _sort_privacy_refusal(sort_by: str | None, privacy: dict) -> str | None:
 class Outcome:
     items: list[ContextItem]
     error: str | None = None
+    staged_plan: dict | None = None
 
 
 def _fail(message: str) -> Outcome:
@@ -125,13 +131,16 @@ class ToolCtx:
     `images_left` is how many more images this reply may be shown (`max_images_per_reply`,
     or less when the model's context window is tight); only `view_images` reads it.
     `max_chars` is the character cap `render_tool_result` will apply (read by `list_images`
-    so cap-aware offset paging never skips truncated rows)."""
+    so cap-aware offset paging never skips truncated rows).
+    `in_wakeup` is True during an automated plan wakeup turn (used by `propose_plan` to
+    refuse drafting a new plan without changing the offered tool list)."""
     privacy: dict
     chat_id: str
     images_left: int = 0
     images_window_capped: bool = False
     max_images_per_reply: int = VIEW_PER_REPLY
     max_chars: int | None = None
+    in_wakeup: bool = False
 
 
 # (db, dataset, validated args, the call's context).
@@ -3280,6 +3289,84 @@ async def _solve_quota(db: AsyncSession, ds: Dataset, args: SolveQuotaArgs, ctx:
     return Outcome(items)
 
 
+# --- propose_plan ------------------------------------------------------------------
+
+
+class PlanStepArg(_Args):
+    kind: Literal[
+        "ensure_scores",
+        "create_axes",
+        "tag_attributes",
+        "find_near_duplicates",
+        "solve_quota",
+        "visual_audit",
+        "backfill_quota",
+        "make_set",
+        "apply_action",
+    ]
+    title: str = Field(min_length=1, max_length=120)
+    params: dict = Field(default_factory=dict)
+
+
+class ProposePlanArgs(_Args):
+    title: str = Field(min_length=1, max_length=120)
+    goal: str = Field(min_length=1, max_length=500)
+    steps: list[PlanStepArg] = Field(min_length=1, max_length=12)
+
+
+async def _propose_plan(db: AsyncSession, ds: Dataset, args: ProposePlanArgs, ctx: ToolCtx) -> Outcome:
+    if ctx.in_wakeup:
+        return _fail(
+            "Cannot propose a new plan during an automated plan update; "
+            "wait for the user to ask in chat."
+        )
+    from backend.models import Chat
+    from backend.services import analyst_plan_service
+
+    chat = await db.get(Chat, ctx.chat_id)
+    raw = {
+        "title": args.title,
+        "goal": args.goal,
+        "steps": [s.model_dump() for s in args.steps],
+    }
+    res = await analyst_plan_service.validate_and_dry_run_plan(
+        db, ds, chat, raw, ctx.privacy
+    )
+    if res.error:
+        return _fail(res.error)
+
+    items: list[ContextItem] = [
+        ContextItem(
+            "numbers",
+            f"Plan staged: {len(res.draft['steps'])} step{'s' if len(res.draft['steps']) != 1 else ''} "
+            f"(~{res.draft['estimated_tokens']:,} est. tokens).",
+            own=True,
+        ),
+        ContextItem("identity", res.draft["title"], prefix="Plan: "),
+    ]
+    for st in res.draft["steps"]:
+        tier_tag = "Tier 1 (opt-in)" if st["tier"] == 1 else "Tier 0"
+        est_note = ""
+        est = st.get("estimate") or {}
+        if est.get("images"):
+            est_note = f", ~{int(est['images']):,} imgs"
+        if est.get("tokens"):
+            est_note += f", ~{int(est['tokens']):,} tok"
+        items.append(ContextItem(
+            "numbers",
+            f"Step {st['step_index'] + 1} [{st['kind']}, {tier_tag}{est_note}].",
+            own=True,
+        ))
+    for w in res.warnings:
+        items.append(ContextItem("numbers", f"Note: {w}", own=True))
+    items.append(ContextItem(
+        "numbers",
+        "The Plan Card will attach to this reply once you finish answering; nothing runs until the user approves it.",
+        own=True,
+    ))
+    return Outcome(items, staged_plan=res.draft)
+
+
 # --- get_guide ---------------------------------------------------------------------
 
 
@@ -3300,6 +3387,8 @@ async def _get_guide(db: AsyncSession, ds: Dataset, args: GetGuideArgs, ctx: Too
     available = {g.topic: g for g in analyst_guides.offered_guides(ctx.privacy)}
     guide = available.get(args.topic)
     if guide is None:
+        if args.topic == "plan" and not PLAN_DRAFTING_ENABLED:
+            return _fail("The 'plan' guide is not available yet.")
         if args.topic in analyst_guides.GUIDES:
             return _fail(
                 f"The {args.topic!r} guide is not available under this chat's privacy settings."
@@ -3710,6 +3799,34 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
         args=SolveQuotaArgs, needs=frozenset({"numbers", "identity"}), handler=_solve_quota,
         requires_attributes=True,
     ),
+    Tool(
+        name="propose_plan",
+        description="Draft and validate a 1-12 step curation plan (call get_guide(topic='plan') first in Round 1). "
+                    "Stages a Plan Card attached to your reply; nothing runs until the user approves it.",
+        parameters=_object({
+            "title": {"type": "string", "minLength": 1, "maxLength": 120, "description": "Short plan title."},
+            "goal": {"type": "string", "minLength": 1, "maxLength": 500, "description": "Curation goal."},
+            "steps": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 12,
+                "items": _object({
+                    "kind": {
+                        "type": "string",
+                        "enum": [
+                            "ensure_scores", "create_axes", "tag_attributes",
+                            "find_near_duplicates", "solve_quota", "visual_audit",
+                            "backfill_quota", "make_set", "apply_action",
+                        ],
+                    },
+                    "title": {"type": "string", "minLength": 1, "maxLength": 120},
+                    "params": {"type": "object", "description": "Step params per get_guide('plan')."},
+                }, ("kind", "title")),
+                "description": "Ordered steps (VRAM rule: ensure_scores before vision steps).",
+            },
+        }, ("title", "goal", "steps")),
+        args=ProposePlanArgs, needs=frozenset({"numbers"}), handler=_propose_plan,
+    ),
     # Kept last so `list_snapshots` stays tool #0 for e2e `[[fake:tool]]`.
     Tool(
         name="get_guide",
@@ -3738,6 +3855,7 @@ def offered(
         if all(privacy.get(c) for c in t.needs)
         and (vision or not t.vision)
         and (has_attributes or not t.requires_attributes)
+        and (PLAN_DRAFTING_ENABLED or t.name != "propose_plan")
         and (t.name != "get_guide" or has_guides)
     ]
 
@@ -3823,7 +3941,7 @@ async def run_tool(
     db: AsyncSession, ds: Dataset, name: str, arguments: str, privacy: dict[str, bool],
     max_chars: int | None = None, *, chat_id: str, vision: bool = False, images_left: int = 0,
     images_window_capped: bool = False, max_images: int = VIEW_PER_REPLY,
-    has_attributes: bool = False,
+    has_attributes: bool = False, in_wakeup: bool = False,
 ) -> ToolRender:
     """Run one tool call and render its result through the privacy filter, at most
     `max_chars` (the send's `Sizing.tool_result_chars`). Never raises for anything the
@@ -3859,6 +3977,9 @@ async def run_tool(
             f"There is no tool called {name[:60]!r}. The tools are: "
             + ", ".join(t.name for t in offered(privacy, vision, has_attributes=has_attributes)) + "."))
     if tool not in offered(privacy, vision, has_attributes=has_attributes):
+        if tool.name == "propose_plan" and not PLAN_DRAFTING_ENABLED:
+            return render_tool_result(title, [], privacy, error=(
+                "Plan drafting is not enabled in this chat yet."))
         if tool.requires_attributes and not has_attributes and tool in offered(privacy, vision, has_attributes=True):
             return render_tool_result(title, [], privacy, error=(
                 "This tool is not available yet: this dataset has no attribute axes defined."))
@@ -3884,10 +4005,10 @@ async def run_tool(
             db, ds, args,
             ToolCtx(privacy=privacy, chat_id=chat_id, images_left=images_left,
                     images_window_capped=images_window_capped, max_images_per_reply=max_images,
-                    max_chars=max_chars),
+                    max_chars=max_chars, in_wakeup=in_wakeup),
         )
     except Exception:  # noqa: BLE001 — the model gets an error, the log gets the detail
         logger.error("Analyst tool %s failed for dataset %s", name, ds.id, exc_info=True)
         return render_tool_result(title, [], privacy, error="The tool failed inside Crucible; see the log.")
     return render_tool_result(title, outcome.items, privacy, error=outcome.error, max_chars=max_chars,
-                              images_ok=vision)
+                              images_ok=vision, staged_plan=outcome.staged_plan)

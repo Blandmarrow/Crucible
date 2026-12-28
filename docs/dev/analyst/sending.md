@@ -27,7 +27,11 @@ run as this file describes; the loop between them is [tool-loop.md](tool-loop.md
    chat (409), or a budget the send could pass ([budgets.md](budgets.md) § Budgets, 409).
    The chat goes into `_starting` straight after its sync checks, with no await between,
    and leaves it once its run is registered. A double-click gets a 409, never a second
-   send whose rows collide on `seq`. A delete waits for it (§ Cancel, delete and shutdown).
+   send whose rows collide on `seq`. Plan wakeups (`run_plan_wakeup`,
+   [plan-and-run.md](plan-and-run.md)) also hold `_starting[chat_id]` for their entire turn
+   without ever entering `_runs`, so interactive Send gets a 409 while a wakeup is writing
+   and wakeups have no live SSE stream or Stop button. A delete waits for `_starting`
+   (§ Cancel, delete and shutdown).
 2. **Both rows before the call.** The window is detected first, as the preview detects it,
    since it sizes the history and tool results ([chat-history.md](chat-history.md) § Sizing to the window).
    The user's message is stored, and the chat gets its title from it if it had none. Then
@@ -175,16 +179,19 @@ is [chat-ui.md](chat-ui.md) § Rendering a reply.
   own INSERT with a 500. Each `_starting` entry carries an event set when `start` leaves;
   by then the run is in `_runs` to be stopped, or the send was refused and stored nothing.
 - **The two routes delete inside `chat_runner.deleting(...)`**, which marks the chat or the
-  dataset before its first await, stops the replies, and keeps the mark until the route has
-  committed. `start` refuses a marked chat with a 409 (`DELETING_MSG`). Stopping alone left
+  dataset before its first await, cancels active plan wakeups first
+  (`analyst_plan_service.cancel_wakeups(chat_id=..., dataset_id=...)`), stops the replies,
+  and keeps the mark until the route has committed. `start` refuses a marked chat with a
+  409 (`DELETING_MSG`). Stopping alone left
   a gap: a send that began after the stop and before the commit either failed on its INSERT
   or ran a billed call against rows the cascade was about to remove. The page can cause it,
   since Send comes back on as soon as the delete is asked for. `delete_dataset` also calls
   `ensure_not_busy` a second time inside the block, because the stop can now wait on a
   starting send and a versioning job may have taken the dataset meanwhile.
-- At shutdown, `lifespan` calls `stop_all`: each reply ends `error: interrupted`, with what
-  it used recorded. At startup, `mark_interrupted` turns any `partial` row a crash left into
-  the same, beside the job queue's own sweep.
+- At shutdown, `lifespan` calls `stop_all`: active plan wakeups
+  (`analyst_plan_service._wakeup_tasks`) are cancelled and awaited first, then each reply
+  ends `error: interrupted`, with what it used recorded. At startup, `mark_interrupted`
+  turns any `partial` row a crash left into the same, beside the job queue's own sweep.
 
 ## Tests
 

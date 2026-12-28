@@ -314,6 +314,16 @@ def _calls(
         ("get_guide", {"topic": "recaption"}),
         ("get_guide", {"topic": "content_groups"}),
         ("get_guide", {"topic": "attributes"}),
+        ("get_guide", {"topic": "plan"}),
+        # M13 Phase 4: Plan-and-Run drafting tool.
+        ("propose_plan", {
+            "title": "Score and group",
+            "goal": "Ensure scores and find near-duplicates",
+            "steps": [
+                {"kind": "ensure_scores", "title": "Ensure CLIP", "params": {"checks": ["embeddings"]}},
+                {"kind": "find_near_duplicates", "title": "Find dupes", "params": {}},
+            ],
+        }),
         # M13 Phase 3: dataset attributes & quota solver.
         ("breakdown", {"by": "attributes"}),
         ("count_images", {"filter": {"attributes": [{"axis": "axissent_axis", "op": "in", "values": ["axissent_val"]}]}}),
@@ -406,13 +416,32 @@ def test_each_schema_names_its_models_fields():
     assert first.name == "list_snapshots" and not first.parameters["required"]
 
 
-def test_a_tool_is_offered_only_with_its_categories():
+def test_a_tool_is_offered_only_with_its_categories(monkeypatch):
+    # Default (PLAN_DRAFTING_ENABLED=False): `propose_plan` and `get_guide("plan")` stay hidden.
+    assert analyst_tools.PLAN_DRAFTING_ENABLED is False
     assert [t.name for t in offered(_privacy({"numbers"}))] == [
         "list_snapshots", "get_finding", "count_images", "get_image", "list_images", "compare_snapshot",
         "breakdown", "source_stats", "search_visual", "find_near_duplicates", "make_set", "get_guide"]
     assert [t.name for t in offered(_privacy({"captions"}))] == ["sample_captions"]
     assert [t.name for t in offered(_privacy({"tags"}))] == ["tag_stats"]
     assert offered(_privacy(set())) == []
+    assert [s["function"]["name"] for s in tool_specs(ALL_ON)] == [
+        n for n in TOOLS if n not in ("view_images", "solve_quota", "propose_plan")
+    ]
+    assert [s["function"]["name"] for s in tool_specs(ALL_ON, vision=True)] == [
+        n for n in TOOLS if n not in ("solve_quota", "propose_plan")
+    ]
+    assert [s["function"]["name"] for s in tool_specs(ALL_ON, vision=True, has_attributes=True)] == [
+        n for n in TOOLS if n != "propose_plan"
+    ]
+    default_guide = next(s for s in tool_specs(ALL_ON) if s["function"]["name"] == "get_guide")
+    assert "plan" not in default_guide["function"]["parameters"]["properties"]["topic"]["enum"]
+
+    # With PLAN_DRAFTING_ENABLED=True: `propose_plan` and `get_guide("plan")` are offered under `numbers`.
+    monkeypatch.setattr(analyst_tools, "PLAN_DRAFTING_ENABLED", True)
+    assert [t.name for t in offered(_privacy({"numbers"}))] == [
+        "list_snapshots", "get_finding", "count_images", "get_image", "list_images", "compare_snapshot",
+        "breakdown", "source_stats", "search_visual", "find_near_duplicates", "make_set", "propose_plan", "get_guide"]
     # `view_images` needs Images and every image gate open (`vision`), besides numbers;
     # `solve_quota` needs numbers, identity, and `has_attributes=True`.
     assert [s["function"]["name"] for s in tool_specs(ALL_ON)] == [
@@ -422,6 +451,8 @@ def test_a_tool_is_offered_only_with_its_categories():
         n for n in TOOLS if n != "solve_quota"
     ]
     assert [s["function"]["name"] for s in tool_specs(ALL_ON, vision=True, has_attributes=True)] == list(TOOLS)
+    enabled_guide = next(s for s in tool_specs(ALL_ON) if s["function"]["name"] == "get_guide")
+    assert "plan" in enabled_guide["function"]["parameters"]["properties"]["topic"]["enum"]
     assert "solve_quota" in {t.name for t in offered(_privacy({"numbers", "identity"}), has_attributes=True)}
     assert "solve_quota" not in {t.name for t in offered(_privacy({"numbers"}), has_attributes=True)}
     assert "solve_quota" not in {t.name for t in offered(_privacy({"numbers", "identity"}), has_attributes=False)}
@@ -476,7 +507,7 @@ def test_render_filters_cleans_and_caps():
 # --- The privacy property ----------------------------------------------------------
 
 
-def test_no_tool_sends_a_disabled_category(tmp_path):
+def test_no_tool_sends_a_disabled_category(tmp_path, monkeypatch):
     async def scenario():
         async with api_env(tmp_path) as env:
             ds_id, first, second, filtered = await _seed(env)
@@ -488,6 +519,18 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
                 f_det = await analyst_refs.number_filter(db, chat_id, {"detection_label_exact": "DETSENT_class"})
                 await db.commit()
             calls = _calls(first, second, filtered, f_cap, f_search, f_sub, f_det)
+            # Default (PLAN_DRAFTING_ENABLED=False): `propose_plan` and `get_guide("plan")` are not offered and refused.
+            assert analyst_tools.PLAN_DRAFTING_ENABLED is False
+            assert "propose_plan" not in {t.name for t in offered(ALL_ON, vision=True, has_attributes=True)}
+            assert "propose_plan" not in {s["function"]["name"] for s in tool_specs(ALL_ON, vision=True, has_attributes=True)}
+            plan_call_args = next(args for name, args in calls if name == "propose_plan")
+            refused_plan = await _run(env, ds_id, "propose_plan", plan_call_args, ALL_ON, has_attributes=True)
+            assert refused_plan.error and "not enabled" in refused_plan.text.lower() and refused_plan.staged_plan is None
+            refused_guide = await _run(env, ds_id, "get_guide", {"topic": "plan"}, ALL_ON, has_attributes=True)
+            assert refused_guide.error and "not available yet" in refused_guide.text.lower()
+
+            # Enable plan drafting to cover `propose_plan` and `get_guide("plan")` across the full 256-combo matrix.
+            monkeypatch.setattr(analyst_tools, "PLAN_DRAFTING_ENABLED", True)
             root = str(settings.datasets_dir.resolve())
             seen_all_on = ""
             for bits in itertools.product((False, True), repeat=len(TOGGLES)):

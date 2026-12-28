@@ -23,6 +23,7 @@ const SOURCE_BADGE: Record<string, { label: string; cls: string }> = {
   reflag:      { label: "Pre-reflag",  cls: "badge warn" },
   branch_init: { label: "Branch init", cls: "badge info" },
   analyst_action: { label: "Analyst action", cls: "badge info" },
+  analyst_plan:   { label: "Analyst plan",   cls: "badge info" },
 };
 
 function SourceBadge({ source }: { source: string }) {

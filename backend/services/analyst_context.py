@@ -48,6 +48,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.licenses import LICENSE_IDS, license_label
 from backend.models import (
+    AnalystPlan,
     BackgroundJob,
     Chat,
     ChatAction,
@@ -457,6 +458,8 @@ class ToolRender:
     error: bool = False
     # The images whose pixels may go with this result, as (number, image id) (batch F3).
     images: list[tuple[int, str]] = field(default_factory=list)
+    # Validated plan draft staged by `propose_plan` (M13 Phase 4); persisted on commit.
+    staged_plan: dict | None = None
 
 
 # --- Privacy ---------------------------------------------------------------------
@@ -613,6 +616,7 @@ def _default_license(value: str | None) -> str:
 # How many of the chat's look-for runs and past actions the context lists, newest first.
 LOOK_FOR_RUNS_SHOWN = 10
 PAST_ACTIONS_SHOWN = 20
+RECENT_PLANS_SHOWN = 5
 
 _HANDED_ON_JOB_KEYS = (
     "rest_job_id",
@@ -873,6 +877,55 @@ async def _past_actions_section(
         used_cats |= cats
         if exposed:
             carried_cats |= sent_then
+    return _Section("numbers", "\n".join(lines), items=len(rows)), used_cats, carried_cats
+
+
+async def _plans_section(
+    db: AsyncSession, chat: Chat, privacy: dict[str, bool],
+) -> tuple[_Section | None, set[str], set[str]]:
+    """Compact summary of active and recent Plan-and-Run sessions in this chat (M13 Phase 4).
+
+    Status, step counts, and `[[filter:N]]` refs go under `numbers`; plan title and goal
+    require `identity` (and are redacted when the drafting reply's categories are now off)."""
+    rows = list((await db.execute(
+        select(AnalystPlan, ChatMessage)
+        .outerjoin(ChatMessage, ChatMessage.id == AnalystPlan.message_id)
+        .where(AnalystPlan.chat_id == chat.id, AnalystPlan.dataset_id == chat.dataset_id)
+        .order_by(AnalystPlan.created_at.desc())
+        .limit(RECENT_PLANS_SHOWN)
+    )).all())
+    if not rows:
+        return None, set(), set()
+
+    now_off = {c for c, on in privacy.items() if not on}
+    lines = ["## Active / recent plans"]
+    used_cats: set[str] = set()
+    carried_cats: set[str] = set()
+    for plan, msg in rows:
+        sent_then = _sent_then(msg) if msg is not None else set()
+        withheld = bool(sent_then & now_off)
+        steps = list(plan.steps or [])
+        done_n = sum(1 for s in steps if s.status in ("done", "skipped"))
+        total_n = len(steps)
+        refs: list[str] = []
+        for s in steps:
+            res = s.result_json if isinstance(s.result_json, dict) else {}
+            for key in ("filter_ref", "runner_up_filter_ref"):
+                val = res.get(key)
+                if isinstance(val, int) and val > 0:
+                    tag = f"[[filter:{val}]]"
+                    if tag not in refs:
+                        refs.append(tag)
+        if privacy.get("identity") and not withheld and (plan.title or "").strip():
+            head = f'"{_clean(plan.title, 80)}"'
+            used_cats.add("identity")
+            carried_cats |= sent_then
+        else:
+            head = f"Plan {plan.id[:8]}"
+        bits = [f"status={plan.status}", f"steps={done_n}/{total_n}"]
+        if refs:
+            bits.append("sets=" + ", ".join(refs[:6]))
+        lines.append(f"- {head}: {'; '.join(bits)}.")
     return _Section("numbers", "\n".join(lines), items=len(rows)), used_cats, carried_cats
 
 
@@ -1293,7 +1346,7 @@ def format_tool_item(item: "ContextItem", privacy: dict[str, bool]) -> tuple[str
 
 def render_tool_result(
     title: str, items: list["ContextItem | ImageItem"], privacy: dict[str, bool], *, error: str | None = None,
-    max_chars: int | None = None, images_ok: bool = False,
+    max_chars: int | None = None, images_ok: bool = False, staged_plan: dict | None = None,
 ) -> ToolRender:
     """A tool's items as the text the model gets: **the tools' privacy filter**, as
     `build_context` is the context's. An item whose category is off is left out and
@@ -1353,6 +1406,7 @@ def render_tool_result(
         sent.add("images")
     return ToolRender(
         text=text, categories=sorted(sent), chars=len(text), withheld=withheld, cut=cut, images=images,
+        staged_plan=staged_plan,
     )
 
 
@@ -1398,6 +1452,8 @@ _DIGEST_QUOTA_RE = re.compile(
     r"Selected\s+(\d+)\s+of\s+target\s+(\d+)\s+images\s*->\s*\[\[filter:(\d{1,7})\]\]"
     r"(?:\s*\((\d+)\s+runner-ups\s*->\s*\[\[filter:(\d{1,7})\]\]\))?"
 )
+_DIGEST_PLAN_RE = re.compile(r"^- Plan staged:\s*(\d+)\s+steps?\b", re.MULTILINE)
+_DIGEST_PLAN_TITLE_RE = re.compile(r"^- Plan:\s*(.+)$", re.MULTILINE)
 _DIGEST_BREAKDOWN_RES: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"(\d+)\s+duplicate\s+groups?"), "{0} duplicate groups"),
     (re.compile(r"(\d+)\s+subfolders?"), "{0} subfolders"),
@@ -1552,6 +1608,15 @@ def _digest_one_call(c: ChatToolCall) -> str:
             return base
         if "Solved 0 images" in facts:
             return "solve_quota (0 images)"
+        return name
+    if name == "propose_plan":
+        if m := _DIGEST_PLAN_RE.search(facts):
+            steps_n = m.group(1)
+            noun = "step" if steps_n == "1" else "steps"
+            if tm := _DIGEST_PLAN_TITLE_RE.search(facts):
+                title_clean = _clean(tm.group(1), 60)
+                return f"propose_plan ({title_clean}, {steps_n} {noun})"
+            return f"propose_plan ({steps_n} {noun})"
         return name
     if name == "breakdown":
         fnums: list[int] = []
@@ -1950,16 +2015,27 @@ async def _filter_attachments(
 async def build_context(
     db: AsyncSession, chat: Chat, *, draft: str = "", window: int | None = None,
     draft_images: list[str] = (), draft_filter: dict | None = None, assign_numbers: bool = True,
+    provider_override: OpenAIProvider | None = None,
+    model_override: str | None = None,
+    privacy_override: dict[str, bool] | None = None,
 ) -> ContextBuild:
     """The messages the next send for `chat` would use, and the manifest of what they
     carry. `draft` is a message not yet stored (the preview's), with `draft_images` the
     ids attached to it, already checked as in the dataset; the send path stores the
     user's message first and passes neither. `window` is the model's context size,
     which sizes history and tool results (`size_budgets`); the preview and the send
-    detect it before calling, the same way."""
+    detect it before calling, the same way. Optional `provider_override`, `model_override`,
+    and `privacy_override` let plan wakeups build context for the receiving provider and
+    intersected privacy without affecting interactive chat or preview."""
     ds = await db.get(Dataset, chat.dataset_id)
-    provider = await db.get(OpenAIProvider, chat.provider_id) if chat.provider_id else None
+    provider = (
+        provider_override
+        if provider_override is not None
+        else (await db.get(OpenAIProvider, chat.provider_id) if chat.provider_id else None)
+    )
     privacy, source = effective_privacy(provider, chat)
+    if privacy_override is not None:
+        privacy = {c: bool(privacy_override.get(c)) for c in PRIVACY_CATEGORIES}
 
     report = await health_service.get_health(db, ds.id, write_back=False)
     stats = await get_dataset_stats(db, ds.id)
@@ -2005,9 +2081,12 @@ async def build_context(
 
     action_cats: set[str] = set()
     action_carried: set[str] = set()
+    plan_cats: set[str] = set()
+    plan_carried: set[str] = set()
     lf_carried: set[str] = set()
     lf_lines: list[str] = []
     actions_sec: _Section | None = None
+    plans_sec: _Section | None = None
     if privacy["numbers"]:
         # Late: `analyst_breakdown` builds its items from this module.
         from backend.services.analyst_breakdown import summary_line
@@ -2032,6 +2111,7 @@ async def build_context(
             style_run_label=_style_run_label(style_run),
         ))
         actions_sec, action_cats, action_carried = await _past_actions_section(db, chat, privacy)
+        plans_sec, plan_cats, plan_carried = await _plans_section(db, chat, privacy)
         # Last of all: it is there on the send after a change and gone on the next, so
         # anywhere earlier it would move everything behind it both times.
         delta = _delta_text(prev_reply, summary, image_count)
@@ -2056,6 +2136,8 @@ async def build_context(
         ))
     if actions_sec is not None:
         parts.data.append(actions_sec)
+    if plans_sec is not None:
+        parts.data.append(plans_sec)
 
     # Tools, only for a model that passed the probe. Imported here: analyst_tools builds
     # on this module.
@@ -2063,7 +2145,11 @@ async def build_context(
     from backend.services import analyst_tools
     from backend.services.analyst_images import image_gate
 
-    model = chat.model or (provider.default_model if provider is not None else "")
+    model = (
+        model_override
+        if model_override is not None
+        else (chat.model or (provider.default_model if provider is not None else ""))
+    )
     billed = provider is None or provider_is_billed(provider)
     max_rounds, max_calls, max_images = resolve_loop_limits(thresholds, billed=billed)
     loop_limits = dict(
@@ -2189,7 +2275,7 @@ async def build_context(
     # Record the source replies' categories for any echoed past-action arguments or
     # look-for phrases so transitive withholding still fires even after the originating
     # reply drops out of the history budget.
-    carried |= action_carried | lf_carried
+    carried |= action_carried | lf_carried | plan_carried
     messages = [ContextMessage(role="system", content=system), *history]
     if draft.strip():
         if messages[-1].role == "user":
@@ -2218,7 +2304,7 @@ async def build_context(
     # Any category exposed by a pending/draft attached gallery filter or past action
     # summary is marked sent so `_sent_then` properly withholds the reply if privacy
     # is tightened later.
-    for cat in filter_cats | action_cats:
+    for cat in filter_cats | action_cats | plan_cats:
         if cat in categories:
             categories[cat].sent = True
     # The tool schemas travel with every request that offers them, so they count. Attached

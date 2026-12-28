@@ -71,11 +71,17 @@ captions once captions are turned off ([chat-history.md](chat-history.md) § His
 ## The registry
 
 Tool schemas travel with every request that offers tools, so holding the tool count down
-matters: with every category on, datasets without attribute axes offer 15 tools (18,142
-characters as compact JSON; 19,350 with default spacing) with vision or 14 tools (16,610
-compact; 17,717 default) without vision; datasets with at least one attribute axis add
-`solve_quota` for 16 tools (20,472 compact; 21,856 default) with vision or 15 tools (18,940
-compact; 20,223 default) without vision. The nested `ToolFilter` schema is sent once (on
+matters. While `PLAN_DRAFTING_ENABLED = False` (active today until Phase 4 PR 3 adds the
+Plan Card UI, hiding `propose_plan` and `get_guide("plan")`), every category on yields:
+datasets without attribute axes offer 15 tools (18,142 characters as compact JSON; 19,350
+with default spacing) with vision or 14 tools (16,610 compact; 17,717 default) without
+vision; datasets with at least one attribute axis add `solve_quota` for 16 tools (20,472
+compact; 21,856 default) with vision or 15 tools (18,940 compact; 20,223 default) without
+vision. Once PR 3 sets `PLAN_DRAFTING_ENABLED = True`, `propose_plan` and the `"plan"`
+guide topic bring those counts to 16 tools (19,223 compact; 20,510 default) with vision or
+15 tools (17,691 compact; 18,877 default) without vision on datasets without axes, and 17
+tools (21,553 compact; 23,016 default) with vision or 16 tools (20,021 compact; 21,383
+default) without vision with axes. The nested `ToolFilter` schema is sent once (on
 `count_images`, after Decision 25 Step 8 dropped `sample_captions`'s inline `filter` and
 the 2026-12-26 prompt diet tightened descriptions).
 
@@ -95,16 +101,18 @@ Each `Tool` in `TOOLS` has:
   the filter is the second. A tool marked **`vision`** (`view_images`) also needs `vision`,
   every image gate open (`analyst_images.image_gate`); a tool marked **`requires_attributes`**
   (`solve_quota`) also needs `has_attributes=True` so datasets without axes pay zero schema overhead.
-- **A handler**, `(db, dataset, args, ctx) -> Outcome(items, error)`. `ctx` is a `ToolCtx`:
-  the chat's privacy, which is for what a tool may *query* by, since its output goes
-  through the filter whatever the handler does; the chat's id, whose numbering a tool gives
-  images and filters ([refs.md](refs.md)); `images_left`, how many more images the reply may
-  be shown; `images_window_capped`, whether the context window lowered that number;
-  `max_images_per_reply`, the send's configured per-reply image limit; and `max_chars`, the
-  character cap `render_tool_result` will apply (read by `list_images` so cap-aware offset
-  paging never skips truncated rows).
+- **A handler**, `(db, dataset, args, ctx) -> Outcome(items, error, staged_plan)`. `ctx` is a
+  `ToolCtx`: the chat's privacy, which is for what a tool may *query* by, since its output
+  goes through the filter whatever the handler does; the chat's id, whose numbering a tool
+  gives images and filters ([refs.md](refs.md)); `images_left`, how many more images the
+  reply may be shown; `images_window_capped`, whether the context window lowered that
+  number; `max_images_per_reply`, the send's configured per-reply image limit; `max_chars`,
+  the character cap `render_tool_result` will apply (read by `list_images` so cap-aware
+  offset paging never skips truncated rows); and `in_wakeup`, whether the call runs inside an
+  automated plan wakeup (where `_propose_plan` refuses drafting without changing the offered
+  `tools` list).
 
-`run_tool(db, ds, name, arguments, privacy, max_chars, *, chat_id, vision, images_left, images_window_capped, max_images)` is
+`run_tool(db, ds, name, arguments, privacy, max_chars, *, chat_id, vision, images_left, images_window_capped, max_images, has_attributes=False, in_wakeup=False)` is
 the one entry point. An unknown tool, one not offered under this privacy, arguments that
 are not a JSON object (nested deep enough to exhaust the parser included) or fail
 validation, and a handler that raises all become a short error the model can act on; a
@@ -135,7 +143,8 @@ call's row ([refs.md](refs.md) § Written by tools, committed by the loop).
 | `find_near_duplicates` | `filter_number`, `similarity_min` (`0.50`–`1.0`, default `0.96`), `include_flagged`, `across_videos`, `keep_by` (`blur_score` / `aesthetic_score` / `resolution` / `earliest`) | numbers | `near_duplicate_service.find_near_duplicates` (CPU-only, pure NumPy over stored CLIP vectors, within each video by default or across all candidates); saves all grouped members in one fixed `ChatImageSet` (`part="keep"|"extra"`) numbered as two `[[filter:N]]` sets (extras and all members) | vector coverage, missing-vector and skipped-flagged counts, group/extra counts, fixed-set `[[filter:N]]` links, largest group size and chaining-drift note, `duplicate_threshold` note, sample groups with CLIP cosine and advisory pHash distances (numbers); base file names (file_names labels) |
 | `make_set` | `all_of`, `any_of`, `none_of` (up to 20 filter numbers each), `rank_by` (1–3 `{field, direction}` score columns) or `random`, `take` or `take_percent`, `per` (`folder` / `video` / `label` / `content_group`) | numbers (`per` adds `file_names` for `folder`/`video`, `tags` for `label`) | `make_set_service.build_make_set`: combines numbered filters (inverting look-for runs in `none_of` to opposite answer while excluding/counting unanswered images), averages midrank score percentiles or shuffles deterministically, slices overall or per group; returns a live filter on pure compatible `all_of`, else saves a fixed `ChatImageSet` (`kind="make_set"`) | match count, `[[filter:N]]`, `describe_filter_for_model` recipe, live-vs-fixed note, unanswered look-for count, missing-score and ungrouped counts, mixed `aesthetic_model` warning (numbers) |
 | `solve_quota` | `target_total`, `constraints` (`axis`, `value`, min/max count or percent), `balance_axes`, `filter_number`, `exclude_rejects`, `dedupe_similarity`, `no_dedupe`, `dedupe_across_videos`, `rank_by`, `diversity_weight` | numbers, identity, and `has_attributes=True` | `quota_solver.solve_and_save_quota_set`: pure-NumPy MRV + joint dedupe + incremental FPS diversity; saves `ChatImageSet(kind="quota_set")` with `part="keep"` and `part="runner_up"` numbered as `[[filter:N]]` | selected/runner-up counts, `[[filter:N]]` links, dedupe/vector/score/shortfall counts (numbers); per-constraint reports and balance distributions (identity) |
-| `get_guide` | `topic` (dynamic enum of currently offered topics from `analyst_guides.GUIDES`, e.g. `recaption`, `content_groups`, `attributes`) | numbers (plus per-guide `needs`, e.g. `identity` for `content_groups` and `attributes`; omitted when no guide is offered) | `analyst_guides.GUIDES`: Crucible's own static syntax/workflow rules (kept last in `TOOLS` so `list_snapshots` stays tool #0 for e2e `[[fake:tool]]`); every guide fits inside `TOOL_RESULT_MIN_CHARS` (1,500) with zero truncation; `analyst_actions.prompt_section` forwards `privacy` to `guide_index_prompt`, which splits action vs. workflow wording | `- Guide: <topic>` header (read by `format_tool_digest`, never raw arguments) plus Crucible's own block syntax or workflow rules (`numbers`, `own=True`) |
+| `propose_plan` | `title`, `goal`, `steps` (`[{kind, title, params}]`, 1–12 steps) | numbers (plus per-step categories validated inside `validate_and_dry_run_plan`, e.g. `identity` for axes/quota, `tags` for labels); hidden while `PLAN_DRAFTING_ENABLED = False` (until PR 3) and refused when `in_wakeup=True` | `analyst_plan_service.validate_and_dry_run_plan`: validates VRAM phase order, CLIP coverage, privacy, Tier 1/Tier 2 rules, and dry-run token estimates; stages draft on `ToolRender.staged_plan` for commit-bound persistence on clean completion ([plan-and-run.md](plan-and-run.md)) | staged step count, per-step tier/estimate lines, warnings (numbers); plan title (identity) |
+| `get_guide` | `topic` (dynamic enum of currently offered topics from `analyst_guides.GUIDES`, e.g. `recaption`, `content_groups`, `attributes`, and `plan` once `PLAN_DRAFTING_ENABLED = True`) | numbers (plus per-guide `needs`, e.g. `identity` for `content_groups` and `attributes`; omitted when no guide is offered) | `analyst_guides.GUIDES`: Crucible's own static syntax/workflow rules (kept last in `TOOLS` so `list_snapshots` stays tool #0 for e2e `[[fake:tool]]`); every guide fits inside `TOOL_RESULT_MIN_CHARS` (1,500) with zero truncation; `analyst_actions.prompt_section` forwards `privacy` to `guide_index_prompt`, which splits action vs. workflow wording | `- Guide: <topic>` header (read by `format_tool_digest`, never raw arguments) plus Crucible's own block syntax or workflow rules (`numbers`, `own=True`) |
 
 Per-tool notes, filter rules, and breakdown view details are in
 [tool-catalog.md](tool-catalog.md); the four fixed-set tools (`make_set`,
@@ -161,8 +170,8 @@ Per-tool notes, filter rules, and breakdown view details are in
   (snapshot name and description, branch name, active and paused custom content-group names
   and phrases/excludes, gallery look-for phrase/exclude, dataset attribute axis and value
   names, dismissal reason, captions, tags, file names, subfolder, source names and custom
-  license, label, detection class, and generation prompts), and 65 tool calls (including
-  `get_guide` for all topics, `scores`, `content_group` and `attributes` filters,
+  license, label, detection class, and generation prompts), and 67 tool calls (including
+  `get_guide` for all topics, `propose_plan`, `scores`, `content_group` and `attributes` filters,
   `breakdown(by="content")`, `breakdown(by="look_for")` with yes/no answers,
   `breakdown(by="attributes")`, filtered `breakdown` calls with `filter_number`,
   example-only `search_visual`, `find_near_duplicates` both within-video and

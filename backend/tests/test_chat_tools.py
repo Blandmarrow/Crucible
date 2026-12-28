@@ -191,7 +191,8 @@ def test_privacy_decides_which_tools_are_offered(fake_llm, tmp_path):
             await _send(env, chat_id, "Hi")
             assert _offered(_chat_requests(fake_llm)[-1]) == ["list_snapshots", "get_finding", "count_images", "get_image",
                                                                 "list_images", "compare_snapshot", "breakdown", "source_stats",
-                                                                "search_visual", "find_near_duplicates", "make_set", "get_guide"]
+                                                                "search_visual", "find_near_duplicates", "make_set",
+                                                                "get_guide"]
             captions_only = {c: c == "captions" for c in SHARE_ALL}
             await env.client.patch(f"{API}/chats/{chat_id}", json={"privacy": captions_only})
             await _send(env, chat_id, "Again")

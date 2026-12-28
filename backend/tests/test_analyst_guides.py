@@ -42,25 +42,41 @@ def test_every_guide_fits_inside_tool_result_min_chars():
             assert "mode: independent" in rendered.text
 
 
-def test_privacy_gates_offered_guides_and_dynamic_enum():
-    # Numbers + identity: all three guides offered.
+def test_privacy_gates_offered_guides_and_dynamic_enum(monkeypatch):
+    # Default (PLAN_DRAFTING_ENABLED=False): `plan` guide is hidden from live chats.
+    assert analyst_tools.PLAN_DRAFTING_ENABLED is False
     all_specs = {s["function"]["name"]: s["function"] for s in analyst_tools.tool_specs(ALL_ON)}
     assert all_specs["get_guide"]["parameters"]["properties"]["topic"]["enum"] == [
         "recaption", "content_groups", "attributes",
     ]
 
-    # Numbers only (identity off): only recaption offered (content_groups & attributes need identity).
+    # Numbers only (identity off): only `recaption` is offered while `plan` is hidden.
     num_only = _privacy({"numbers"})
     num_specs = {s["function"]["name"]: s["function"] for s in analyst_tools.tool_specs(num_only)}
     assert num_specs["get_guide"]["parameters"]["properties"]["topic"]["enum"] == ["recaption"]
-    # Privacy propagation: prompt_section must not advertise identity-gated workflow guides when identity is off.
+    # Privacy propagation: prompt_section must not advertise identity-gated or disabled workflow guides.
     num_only_prompt = analyst_actions.prompt_section(analyst_actions.offered(num_only), tools=True, privacy=num_only)
     assert "attributes" not in num_only_prompt
     assert "content_groups" not in num_only_prompt
+    assert "- plan:" not in num_only_prompt
     assert "recaption" in num_only_prompt
 
     # Numbers off: get_guide is not offered at all.
     no_num = _privacy({"identity", "captions", "tags"})
+    assert "get_guide" not in {t.name for t in analyst_tools.offered(no_num)}
+
+    # With PLAN_DRAFTING_ENABLED=True: `plan` is offered whenever `numbers` is on.
+    monkeypatch.setattr(analyst_tools, "PLAN_DRAFTING_ENABLED", True)
+    all_specs_on = {s["function"]["name"]: s["function"] for s in analyst_tools.tool_specs(ALL_ON)}
+    assert all_specs_on["get_guide"]["parameters"]["properties"]["topic"]["enum"] == [
+        "recaption", "content_groups", "attributes", "plan",
+    ]
+    num_specs_on = {s["function"]["name"]: s["function"] for s in analyst_tools.tool_specs(num_only)}
+    assert num_specs_on["get_guide"]["parameters"]["properties"]["topic"]["enum"] == ["recaption", "plan"]
+    num_only_prompt_on = analyst_actions.prompt_section(analyst_actions.offered(num_only), tools=True, privacy=num_only)
+    assert "- plan:" in num_only_prompt_on
+    assert "attributes" not in num_only_prompt_on
+    assert "content_groups" not in num_only_prompt_on
     assert "get_guide" not in {t.name for t in analyst_tools.offered(no_num)}
 
 
@@ -124,7 +140,7 @@ def test_fixed_prompt_and_tool_schema_size_ceiling():
     ])
     tools_json = json.dumps(analyst_tools.tool_specs(ALL_ON, vision=True))
     total_chars = len(static_prompt) + len(tools_json)
-    assert total_chars <= 30_000, f"Fixed prompt + tools grew to {total_chars:,} chars"
+    assert total_chars <= 32_000, f"Fixed prompt + tools grew to {total_chars:,} chars"
 
 
 def test_get_guide_runtime_privacy_unknown_topic_and_action_hint(tmp_path):

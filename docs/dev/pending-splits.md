@@ -61,12 +61,12 @@ Executed splits, and what each one taught, are recorded newest first in
 [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md). Executing a split
 deletes its entry below and adds a paragraph to the top of that record.
 
-## docs/analyst-chat.md
+## docs/analyst-suggestions.md
 
-- **Moves:** § Plan-and-Run Auto Mode (372 words), § Live filters vs. fixed image sets (436 words), and § Showing the analyst images + § Attaching a gallery filter (488 words) — or extract Plan-and-Run Auto Mode into its own topic guide alongside § Live filters vs. fixed image sets once M14 adds training-loop plan steps
-- **New file:** docs/analyst-plan-and-run.md (mirrors `docs/dev/analyst/plan-and-run.md`)
-- **Why here:** `docs/analyst-chat.md` is at 2,819 / 2,500 words after M13 Phase 4 PR 3 added § Plan-and-Run Auto Mode; moving autonomous multi-step plans + fixed image sets (~808 words, plus any M14 training-iteration plan guidance) leaves interactive chat basics, model choice, attachments, and troubleshooting well below 60% of the 2,500-word user budget
-- **Watch for:** `docs/analyst-tools.md`, `docs/analyst-context.md`, `docs/analyst-suggestions.md`, `docs/llm-providers.md`, and `docs/versioning.md` link to `#plan-and-run-auto-mode`; update those inbound links and add the new doc to `README.md` and `docs/features.md`
+- **Moves:** § Available actions (~1,350 words, the per-action catalogue inside § Suggested actions)
+- **New file:** docs/analyst-actions.md (mirrors `docs/dev/analyst/action-kinds.md` + `docs/dev/analyst/action-image-jobs.md`)
+- **Why here:** `docs/analyst-suggestions.md` reached 2,506 / 2,500 words; moving the 15-action catalogue leaves notes, settings/dismissals, card anatomy, and confirm/snapshot/Undo rules around ~1,150 words (~46%) and the action reference around ~1,400 words (~56%), both under 60% of the 2,500-word user budget
+- **Watch for:** `docs/analyst-chat.md`, `docs/analyst-plan-and-run.md`, `docs/analyst.md`, `docs/captioning.md`, `docs/llm-providers.md`, `docs/look-for.md`, and `docs/versioning.md` link to `#suggested-actions` (which can stay as a brief pointer section in `analyst-suggestions.md` or repoint to `analyst-actions.md`); add the new doc to `README.md` and `docs/features.md`
 
 ## docs/analyst.md
 

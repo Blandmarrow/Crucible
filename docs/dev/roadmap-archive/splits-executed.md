@@ -13,6 +13,20 @@ Splits executed before 2026-11-14 are in
 
 ## December 2026
 
+One user doc split ran on 2026-12-28 on `feat/m13-phase4-plan-ui` ahead of expanding
+Plan-and-Run Auto Mode user documentation after the PR 3 review.
+`docs/analyst-chat.md` (2,819 words) → `docs/analyst-plan-and-run.md` (1,834 words, 73%
+including the expanded Plan-and-Run review guidance, moving `§ Plan-and-Run Auto Mode` and
+`§ Live filters vs. fixed image sets`), leaving `docs/analyst-chat.md` at 2,078 words (83%
+of the 2,500-word user budget): the subsystem seam held cleanly (leaving interactive chat
+image/filter attachments inside `analyst-chat.md` rather than mixing them into Plan-and-Run,
+though the queued entry's arithmetic had under-estimated the remaining chat body). Inbound
+links and anchors were repointed across `docs/analyst-tools.md`, `docs/analyst-context.md`,
+`docs/analyst-suggestions.md`, `docs/llm-providers.md`, `docs/versioning.md`, plus
+`docs/export.md` and `docs/gallery.md` (which linked `#live-filters-vs-fixed-image-sets`
+and were missed by Watch-for), `docs/analyst.md`, `docs/dev/analyst.md`, `README.md`, and
+`docs/features.md`.
+
 One gallery doc split ran on 2026-12-26 during pre-M13 housekeeping.
 `docs/dev/gallery/drag-drop.md` (3,563 words) → `docs/dev/gallery/drag-gestures.md` (1,849
 words, 53%, moving `§ Reading the drop target`, `§ Dragging a subfolder onto another`, and

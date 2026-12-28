@@ -25,14 +25,18 @@ reconciliation are [../backend-infrastructure.md](../backend-infrastructure.md).
   is `True`.
 - `backend/services/analyst_plan_service.py`: `validate_and_dry_run_plan`, lifecycle
   operations (`create_draft_plan`, `approve_and_start_plan`, `reject_plan`, `pause_plan`,
-  `resume_plan`, `cancel_plan`), deterministic step executors (`_advance_plan_steps`),
-  `advance_plan`, `finish_wakeup`, `compute_plan_drift`, `reconcile_interrupted_plans`, and
-  chat/dataset deletion cleanup helpers (`collect_chat_plan_cleanup`,
-  `collect_dataset_plan_cleanup`, `finish_plan_cleanup`). Zero `backend.routers` imports
-  (`test_router_import_guard.py`).
+  `resume_plan`, `cancel_plan`), server-authored step descriptions (`describe_plan_step`),
+  plan output enrichment (`enrich_plan_out`, `is_wakeup_pending`), visual-audit sync &
+  override lock helpers (`sync_audit_step_result`, `is_audit_overrides_locked`),
+  deterministic step executors (`_advance_plan_steps`), `advance_plan`, `finish_wakeup`,
+  `compute_plan_drift`, `reconcile_interrupted_plans`, and chat/dataset deletion cleanup
+  helpers (`collect_chat_plan_cleanup`, `collect_dataset_plan_cleanup`,
+  `finish_plan_cleanup`). Zero `backend.routers` imports (`test_router_import_guard.py`).
 - `backend/services/visual_audit_service.py`: resumable `job_type = "visual_audit"` job
   (`1x1` or `multi_part` only — never contact sheets), `audit_summary_dict`,
-  `override_audit_verdict`, and `dropped_image_ids`.
+  `list_audit_results` (stable `image_id ASC` order), `override_audit_verdict` (checks
+  `is_audit_overrides_locked` and syncs owning plan step via `sync_audit_step_result`),
+  and `dropped_image_ids`.
 - `backend/services/analyst_actions.py`: `PLAN_TIER1_ACTIONS`, `start_plan_score_job`
   (keeps `analyst_plan_service.py` free of router imports), and `execute_plan_tier1_action`
   (creates real `ChatAction` + `ChatActionChange` rows via `_run_inline`).
@@ -41,20 +45,29 @@ reconciliation are [../backend-infrastructure.md](../backend-infrastructure.md).
   `run_plan_wakeup`.
 - `backend/services/analyst_context.py`: `format_tool_digest` for `propose_plan` (facts
   only, never raw arguments) and `_plans_section` (`## Active / recent plans`).
-- `backend/routers/analyst_plans.py` and `backend/schemas/analyst_plan.py`: REST routes
-  under `/api/v1/chats/{chat_id}/plans` and `/api/v1/datasets/{dataset_id}/visual-audits`.
+- `backend/routers/analyst_plans.py`, `backend/schemas/analyst_plan.py`, and
+  `backend/routers/chats.py`: REST routes under `/api/v1/chats/{chat_id}/plans` and
+  `/api/v1/datasets/{dataset_id}/visual-audits` (populating `overrides_locked` /
+  `overrides_locked_reason`), plus `_serialize_message` in `routers/chats.py` calling
+  `enrich_plan_out` so embedded plans carry `wakeup_pending` and server-authored `details`.
 - `frontend/src/api/plans.ts`, `frontend/src/components/chat/PlanCard.tsx`, and
-  `frontend/src/components/chat/VisualAuditReviewModal.tsx`: Plan Card UI (draft review,
-  optional per-plan cap override, double-opt-in Tier 1 checkbox, live step progress via
-  `useJobStore`, calibration review via `CalibrationReviewModal`'s `onPromote`, budget/error
-  pause controls, emitted set actions, and per-step Tier 1 Undo), plus visual audit verdict
-  review and click-to-override.
+  `frontend/src/components/chat/VisualAuditReviewModal.tsx`: Plan Card UI (draft review
+  with server-authored step `details`, optional per-plan cap override, double-opt-in Tier 1
+  checkbox listing exact Tier 1 step details, live step progress via `useJobStore`,
+  calibration review via `CalibrationReviewModal`'s `onPromote` + `promoteBlockedReason`,
+  audit-review pause panel before backfill, pause-after-step status, token cap controls in
+  all resumable states plus plain Resume for daily-cap pauses, per-step cache invalidation,
+  emitted set actions, and per-step Tier 1 Undo with `undo_summary`), plus visual audit
+  verdict review (`failed` row badge/filter with no buttons, read-only banner when
+  `overrides_locked`, and click-to-override syncing the Plan Card).
 - `frontend/src/components/settings/AnalystPanel.tsx` (`PlanAutoMode`): Settings → Analyst
   controls for `analyst_plan_budget_tokens` and `analyst_plan_allow_tier1`.
 - `frontend/src/components/layout/TopBar.tsx` and `frontend/src/pages/ChatPage.tsx`:
   terminal `visual_audit` / `attribute_tag` / `quality_score` / `analyst_action` SSE
-  invalidations for `["plan"]`, `["visual-audit", ds]`, and `["chat"]`, plus light active
-  plan polling in `ChatPage` so async wakeups appear without reloading.
+  invalidations for `["plan"]`, `["visual-audit", ds]`, `["chat"]`, and `["chat-preview"]`,
+  plus active plan and `wakeup_pending` polling in `PlanCard` (1.5 s) and `ChatPage` (2 s,
+  skipping `resumeReply` while a non-streamed plan wakeup is pending) so async wakeups
+  appear without reloading.
 
 ## Drafting and validation
 
@@ -82,12 +95,18 @@ self-correct in the same turn:
   (allowing `remove_label` for labels created by an earlier `add_label` step in the same
   plan); and caps `backfill_quota` at `MAX_AUDIT_BACKFILL_ROUNDS = 2`.
 - **Privacy and safety tiers:** verifies chat privacy covers every step's required
-  categories. `apply_action` allows only the 8 inline undoable zero-choice Tier 1 actions
+  categories — including `"images"` for vision steps (`VISION_STEP_KINDS`: `tag_attributes`
+  and `visual_audit`, added in `_step_required_privacy` so drafting, approval, between-step
+  live checks, and resume drift checks all enforce the chat's **Images** toggle).
+  `apply_action` allows only the 8 inline undoable zero-choice Tier 1 actions
   (`PLAN_TIER1_ACTIONS`); Tier 2 destructive or generative operations are permanently
   refused. When `ThresholdSettings.analyst_plan_allow_tier1` is `False`, drafts containing
   Tier 1 steps still stage with an explicit warning (`PlanValidationResult.warnings`,
   persisted in `summary_json["draft_warnings"]`) and cannot be approved until both the
-  setting and the Plan Card confirmation box are enabled.
+  setting and the Plan Card confirmation box are enabled. `describe_plan_step` produces
+  plain server-authored parameter and scope lines (`AnalystPlanStepOut.details`) directly
+  from `step.params_json` so users never approve a Tier 1 edit or vision/quota step from
+  the model's free-text `step.title` alone.
 - **Commit-bound staging:** `propose_plan` attaches the validated draft to
   `run.staged_plan` (replacing any earlier draft in the same reply). Only
   `chat_runner._finish` persists `AnalystPlan(status="draft", message_id=msg.id)` on a
@@ -127,44 +146,79 @@ hold.
   Any resume from `awaiting_calibration` promotes the step to full tagging; passing
   `promote_calibration=True` also re-pins `axes_rubric_hashes` so rubrics edited during
   calibration review pass drift checks (starting a fresh full run when rubrics changed).
-- **Resume and startup reconciliation:** `resume_plan` settles any `running` or `cancelled`
-  step before advancing — re-attaching if the child job is still in flight, applying
-  `_settle_finished_step_job` if it already finished (`calibration_ready` included), or
-  resetting to `pending` — and `_advance_plan_steps` refuses to step past a `running` step.
-  `reconcile_interrupted_plans` reconciles `running`, `waking`, and `paused` plans that
-  still hold a `running` step on startup.
-- **Visual audit and immutable backfill:** if `visual_audit` drops 0 images (or
-  `_exec_backfill_quota` finds 0 drops), the `backfill_quota` step is marked `skipped`
-  while carrying forward the parent quota set's `set_id`, `filter_ref`,
-  `runner_up_filter_ref`, and counts so downstream `from_step` steps keep working.
-  Otherwise `backfill_quota` calls `quota_solver.backfill_quota_set` to create a new
-  immutable child `ChatImageSet` and new `[[filter:N]]` ref, capped at 2 rounds.
-- **Tier 1 double opt-in and Undo:** `_exec_apply_action` re-verifies both
-  `plan.allow_tier1` and live `ThresholdSettings.analyst_plan_allow_tier1`, takes one
-  pre-plan snapshot (`version_service.create_snapshot(..., source="analyst_plan")`, allowed
-  in `VersionOut.source` and `VersionsPage.tsx`'s `SOURCE_BADGE`) before the first
+- **Pause-after-step, resume, and startup reconciliation:** `pause_plan` moves the plan to
+  `paused`; when a step is still `running`, it keeps `dataset_busy` held (and
+  `_ensure_no_other_active_plan` blocks starting another plan on the dataset) until
+  `advance_plan` settles the finishing step cleanly without advancing to the next step and
+  releases `dataset_busy` right after commit (`PlanCard` displays `"Pausing…"` with
+  **Continue running** and **Cancel**; `cancel_plan` still cancels the running job
+  immediately). `resume_plan` passes `allow_plan_id=plan.id` to `ensure_not_busy` so
+  re-attaching to a finishing step succeeds without 409, checks both the per-plan cap and
+  (when billed vision steps remain) the live daily billed cap upfront (409 naming Settings
+  → Analyst), settles any `running` or `cancelled` step before advancing — re-attaching if
+  the child job is still in flight, applying `_settle_finished_step_job` if it already
+  finished (`calibration_ready` included), or resetting to `pending` — and
+  `_advance_plan_steps` refuses to step past a `running` step. `reconcile_interrupted_plans`
+  reconciles `running`, `waking`, and `paused` plans that still hold a `running` step on
+  startup.
+- **Visual audit review pause and immutable backfill:** if `visual_audit` drops and flags 0
+  images, a following pending `backfill_quota` step is marked `skipped` while carrying
+  forward the parent quota set's `set_id`, `filter_ref`, `runner_up_filter_ref`, and counts
+  so downstream `from_step` steps keep working. When `drop_count > 0` or
+  `flag_retag_count > 0` and a pending `backfill_quota` step follows,
+  `_settle_finished_step_job` advances `current_step_index`, pauses the plan for review
+  (`status="paused"`, recording `audit_review_run_id` and `audit_review_step_index` in
+  `summary_json`, cleared on resume/cancel), releases `dataset_busy`, and schedules an
+  async `paused` wakeup. While paused before backfill, `override_audit_verdict` updates
+  verdicts in stable `image_id ASC` order and calls `sync_audit_step_result` in the same
+  transaction so `PlanCard` counts stay in sync. Resuming runs `backfill_quota` via
+  `quota_solver.backfill_quota_set` (skipping cleanly if overrides removed all drops, or
+  creating a new immutable child `ChatImageSet` and `[[filter:N]]` ref, capped at 2 rounds),
+  after which `is_audit_overrides_locked` locks overrides on that audit run (HTTP 409 and
+  read-only UI banner).
+- **Tier 1 double opt-in, Undo, and frontend cache invalidation:** `_exec_apply_action`
+  re-verifies both `plan.allow_tier1` and live `ThresholdSettings.analyst_plan_allow_tier1`,
+  takes one pre-plan snapshot (`version_service.create_snapshot(..., source="analyst_plan")`,
+  allowed in `VersionOut.source` and `VersionsPage.tsx`'s `SOURCE_BADGE`) before the first
   image-modifying Tier 1 step (skipping `set_threshold`, which changes no images) when
   versioning and `analyst_snapshot_before_action` are on, commits
   `plan.pre_plan_version_id` immediately so retries never take a duplicate snapshot, and
   executes through `analyst_actions.execute_plan_tier1_action` so per-step chat Undo works
-  via `POST /chats/{id}/actions/{aid}/undo`.
-- **Drift checks on resume:** `compute_plan_drift` refuses resume with HTTP 409 if the
-  provider/model lost vision eligibility, chat privacy dropped a required category, axis
-  rubrics changed (outside `promote_calibration=True`), or Tier 1 auto-execution was turned
-  off in Settings while Tier 1 steps remain.
+  via `POST /chats/{id}/actions/{aid}/undo` (rendering `result.undo_summary` in both the
+  toast and `PlanStepRow`). `PlanCard` invalidates the touched dataset caches (attributes,
+  dataset content, labels, captions via `invalidateCaptionScope`, subfolders + `["image"]`,
+  thresholds + `["dataset-health"]`, and versions/branches on `pre_plan_version_id`) once
+  per newly `done` step regardless of plan status, and omits `image_set_part` when exporting
+  a `make_set` set (`entry.part === null`).
+- **Drift checks and cap controls on resume:** `compute_plan_drift(..., exclude_step_ids=...)`
+  refuses resume with HTTP 409 if the provider/model lost vision eligibility, chat privacy
+  dropped a required category (including `"images"` for vision steps), axis rubrics changed
+  (outside `promote_calibration=True`), or Tier 1 auto-execution was turned off in Settings
+  while remaining Tier 1 steps exist (`resume_plan(..., skip_failed_step=True)` passes the
+  failed step's id in `exclude_step_ids`). `PlanCard` surfaces cap-extension and clear-cap
+  controls in every resumable state (`paused_budget`, `paused`, `paused_error`, and
+  `awaiting_calibration`) whenever `tokens_used >= max_tokens_budget` (sending cap changes
+  together with `promote_calibration` or `skip_failed_step`, and blocking modal promote via
+  `promoteBlockedReason`), while showing a plain **Resume** button and Settings → Analyst
+  link when `paused_budget` was triggered by the daily billed cap under the plan's own cap.
 
 ## Async wakeups and KV-cache preservation
 
 Wakeups (`completed`, `calibration_ready`, `paused`, `paused_error`, `shortfall`) are
-scheduled via `asyncio.create_task` (never awaited inside `job_queue._after_terminal`, with
-`paused` triggered by live between-step privacy drift) and tracked in
-`_wakeup_tasks`, `_wakeup_by_plan`, `_wakeup_by_chat`, and `_wakeup_by_dataset` so
-`cancel_plan` cancels only that plan (`cancel_wakeups(plan_id=...)`) while chat/dataset
+scheduled via `asyncio.create_task` right after `await db.commit()` and before exiting
+`AsyncSessionLocal()` (closing the poll race where a paused plan could be read before its
+wakeup task is registered; never awaited inside `job_queue._after_terminal`, with `paused`
+triggered by live between-step privacy drift or pre-backfill visual-audit review) and
+tracked in `_wakeup_tasks`, `_wakeup_by_plan`, `_wakeup_by_chat`, and `_wakeup_by_dataset`
+so `cancel_plan` cancels only that plan (`cancel_wakeups(plan_id=...)`) while chat/dataset
 deletion (`chat_runner.deleting`) and shutdown (`chat_runner.stop_all`) cancel cleanly by
-chat, dataset, or all. Per-plan monotonic tokens (`_plan_wakeup_tokens`) and
-`expect_waking` ensure only the current wakeup scheduled from `waking` can transition
-`plan.status` in `finish_wakeup`, and stale wakeups of any kind waiting on a busy chat
-skip posting once superseded by a pause, resume, or cancel.
+chat, dataset, or all. `is_wakeup_pending(plan_id)` inspects `_wakeup_by_plan` and is
+exposed as `AnalystPlanOut.wakeup_pending` on both `/plans` and `/chats` responses so
+`PlanCard` (1.5 s) and `ChatPage` (2 s) keep polling and refresh the chat automatically
+once a paused, calibration, or error summary completes. Per-plan monotonic tokens
+(`_plan_wakeup_tokens`) and `expect_waking` ensure only the current wakeup scheduled from
+`waking` can transition `plan.status` in `finish_wakeup`, and stale wakeups of any kind
+waiting on a busy chat skip posting once superseded by a pause, resume, or cancel.
 
 `chat_runner.run_plan_wakeup` shares `_deleting_chats` and `_deleting_datasets` with
 interactive sends, reads `_runs` only to wait for an active reply, and holds
@@ -197,22 +251,34 @@ message (with zero LLM calls) when:
 
 ## Tests and trials
 
-- `backend/tests/test_analyst_plans.py`: `propose_plan` validation (VRAM, CLIP, privacy,
-  Tier 2 exclusion, Tier 1 warning, backfill cap), commit-bound draft staging and tool
-  digest, full Tier 0 chain (`ensure_scores` skip → `create_axes` → `tag_attributes` →
-  `solve_quota` → `visual_audit` → immutable `backfill_quota` + audit REST override +
-  KV-cache wakeup), `> 60`-image calibration pause + extrapolation + promote, Tier 1 double
-  opt-in + pre-plan snapshot + chat Undo, `paused_budget` extend/resume + drift guard,
-  pause/cancel + dataset delete cleanup, zero-drop backfill skip, and wakeup concurrency.
+- `backend/tests/test_analyst_plans.py` and `backend/tests/test_visual_audit.py`:
+  `propose_plan` validation (VRAM, CLIP, `"images"` privacy on vision steps, Tier 2
+  exclusion, Tier 1 warning, backfill cap, server-authored step `details`), commit-bound
+  draft staging and tool digest, full Tier 0 chain (`ensure_scores` skip → `create_axes` →
+  `tag_attributes` → `solve_quota` → `visual_audit` → audit-review pause + live REST
+  override syncing step counts + stable `image_id` ordering → immutable `backfill_quota` +
+  post-backfill 409 override lock + KV-cache wakeup), `> 60`-image calibration pause +
+  extrapolation + cap-bumped promote, Tier 1 double opt-in + pre-plan snapshot + chat Undo,
+  `paused_budget` (per-plan cap bump vs. daily billed cap upfront 409 & plain resume),
+  `skip_failed_step` drift exclusion, pause-after-step busy-lock retention + re-attach vs.
+  immediate cancel, `wakeup_pending` flag lifecycle, dataset delete cleanup, zero-drop
+  backfill skip, and wakeup concurrency.
 - `backend/tests/test_analyst_guides.py`: verifies `get_guide("plan")` fits inside
   `TOOL_RESULT_MIN_CHARS` with `cut == 0` and guards the fixed prompt + tool schema ceiling
   (`<= 32,000` chars).
 - `backend/tests/test_analyst_tools.py`: verifies `propose_plan` and `get_guide("plan")`
   are offered by default (`PLAN_DRAFTING_ENABLED = True`), still hidden/refused when the
   kill-switch is set `False`, and covered across the 256-combination privacy sentinel matrix.
-- `scripts/analyst_trials.py`: `plan-draft-quota` and `plan-vram-order` conversations verify
-  real models consult `get_guide("plan")`, respect VRAM ordering, and emit valid drafts.
-- `frontend/e2e/chat-plan.spec.ts` (backed by `[[fake:plan]]`, `[[fake:plan-tier1]]`, and
-  `[[fake:plan-audit]]` plus automatic vision classifier replies in `backend/tests/fake_llm.py`):
-  covers Tier 0 full curation + visual audit review/override + backfill, `paused_budget` cap
-  extension + resume, and Settings → Analyst Tier 1 double opt-in + pre-plan snapshot + Undo.
+- `scripts/analyst_trials.py`: `plan-draft-quota` and `plan-vram-order` conversations (in
+  `IMAGE_CONVERSATIONS`) verify real models consult `get_guide("plan")`, respect VRAM
+  ordering, and emit valid drafts.
+- `frontend/e2e/chat-plan.spec.ts` (backed by `[[fake:plan]]`, `[[fake:plan-tier1]]`,
+  `[[fake:plan-audit]]`, `[[fake:plan-make-set]]`, `[[fake:plan-caption-edit]]`,
+  `[[fake:plan-cal-cap]]`, and `[[fake:plan-slow-pause]]` plus automatic vision classifier
+  and `"slow-summary"` wakeup replies in `backend/tests/fake_llm.py`): covers Tier 0
+  curation + audit-review pause, stable-order override syncing card counts, backfill,
+  post-backfill read-only lock, and **Save as Label** persistence; `paused_budget` cap
+  extension + resume; >60-image calibration cap exhaustion + modal block + raise & promote;
+  `make_set` **Export this Set**; slow paused wakeup summary arriving automatically;
+  draft Tier 1 step details + double opt-in + pre-plan snapshot + live caption refresh +
+  partial-Undo `undo_summary`.

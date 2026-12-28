@@ -118,6 +118,53 @@ function asString(v: unknown): string | null {
   return typeof v === "string" && v.length > 0 ? v : null;
 }
 
+type ActionInvalidationTarget = "labels" | "captions" | "subfolders" | "content_groups" | "thresholds" | null;
+
+function inferActionInvalidation(action: string | null): ActionInvalidationTarget {
+  if (!action) return null;
+  if (action === "add_label" || action === "remove_label") return "labels";
+  if (
+    action === "replace_text" ||
+    action === "add_trigger_word" ||
+    action === "remove_trigger_word" ||
+    action === "merge_tags"
+  ) {
+    return "captions";
+  }
+  if (action === "move_to_folder") return "subfolders";
+  if (action === "set_threshold") return "thresholds";
+  return null;
+}
+
+function isStepSettled(s: AnalystPlanStep): boolean {
+  return s.status === "done" || (s.kind === "backfill_quota" && s.status === "skipped");
+}
+
+function invalidateForActionTarget(
+  qc: ReturnType<typeof useQueryClient>,
+  datasetId: string,
+  target: ActionInvalidationTarget | undefined,
+) {
+  if (target === "labels") {
+    invalidateLabelScope(qc);
+  } else if (target === "captions") {
+    invalidateCaptionScope(qc, datasetId);
+  } else if (target === "subfolders") {
+    invalidateDatasetContentScope(qc, datasetId);
+    qc.invalidateQueries({ queryKey: ["image"] });
+    qc.invalidateQueries({ queryKey: ["export-preview"] });
+    qc.invalidateQueries({ queryKey: ["chat-preview"] });
+  } else if (target === "thresholds") {
+    qc.invalidateQueries({ queryKey: ["settings", "thresholds"] });
+    qc.invalidateQueries({ queryKey: ["dataset-health"] });
+    qc.invalidateQueries({ queryKey: ["chat-preview"] });
+    qc.invalidateQueries({ queryKey: ["quality", "reflag-preview"] });
+  }
+  if (target) {
+    qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
+  }
+}
+
 /** Plan-and-Run Auto Mode card rendered below an assistant reply (Decision 27). */
 export default function PlanCard({
   chatId,
@@ -137,15 +184,25 @@ export default function PlanCard({
   const refs = useChatRefs();
 
   // Always fetch enriched runtime telemetry (`tokens_used`, `tier1_setting_enabled`,
-  // `drift_warnings`) and poll at 1.5 s while the plan is active.
+  // `drift_warnings`, `wakeup_pending`) and poll at 1.5 s while the plan is active,
+  // a step is still finishing (e.g. pausing after current step), or a wakeup summary
+  // is still being written in the background.
   const { data: plan } = useQuery({
     queryKey: planKey(chatId, initialPlan.id),
     queryFn: () => plansApi.get(chatId, initialPlan.id),
     initialData: initialPlan,
     initialDataUpdatedAt: 0,
     refetchInterval: (q) => {
-      const st = q.state.data?.status;
-      return st && ACTIVE_STATUSES.has(st) ? 1500 : false;
+      const d = q.state.data;
+      const st = d?.status;
+      if (
+        (st && ACTIVE_STATUSES.has(st)) ||
+        Boolean(d?.wakeup_pending) ||
+        Boolean(d?.steps.some((s) => s.status === "running"))
+      ) {
+        return 1500;
+      }
+      return false;
     },
   });
 
@@ -170,44 +227,62 @@ export default function PlanCard({
     }
   }, [activeJobStatus, chatId, plan.id, qc]);
 
-  // Whenever plan status transitions (e.g. running -> completed / awaiting_calibration /
-  // paused_* / waking -> completed), refresh the chat so wakeup summaries, new filter
-  // refs, and Tier 1 ChatActions appear automatically without a manual reload.
+  const hasRunningStep = plan.steps.some((s) => s.status === "running");
+  const wakeupPending = Boolean(plan.wakeup_pending);
+  const isPausing = plan.status === "paused" && hasRunningStep;
+  const capReached = plan.max_tokens_budget != null && plan.tokens_used >= plan.max_tokens_budget;
+
+  // Whenever plan status transitions, a step finishes, or a background wakeup summary
+  // completes (`wakeup_pending`: true -> false), refresh the chat and invalidate the
+  // exact dataset caches touched by each newly completed step (regardless of plan status).
   const prevStatusRef = useRef<PlanStatus>(plan.status);
   const prevDoneCountRef = useRef<number>(
     plan.steps.filter((s) => s.status === "done" || s.status === "skipped").length,
   );
+  const prevWakeupPendingRef = useRef<boolean>(wakeupPending);
+  const settledStepsRef = useRef<Set<string>>(
+    new Set(plan.steps.filter(isStepSettled).map((s) => s.id)),
+  );
+  const seenPreVersionRef = useRef<boolean>(Boolean(plan.pre_plan_version_id));
+
   useEffect(() => {
     const doneCount = plan.steps.filter((s) => s.status === "done" || s.status === "skipped").length;
     const statusChanged = prevStatusRef.current !== plan.status;
     const stepProgressed = doneCount !== prevDoneCountRef.current;
+    const wakeupFinished = prevWakeupPendingRef.current && !wakeupPending;
     prevStatusRef.current = plan.status;
     prevDoneCountRef.current = doneCount;
-    if (!statusChanged && !stepProgressed) return;
+    prevWakeupPendingRef.current = wakeupPending;
 
-    qc.invalidateQueries({ queryKey: chatKey(chatId) });
-    qc.invalidateQueries({ queryKey: chatsKey(datasetId) });
-    qc.invalidateQueries({ queryKey: chatPreviewKey(chatId) });
+    if (statusChanged || stepProgressed || wakeupFinished) {
+      qc.invalidateQueries({ queryKey: chatKey(chatId) });
+      qc.invalidateQueries({ queryKey: chatsKey(datasetId) });
+      qc.invalidateQueries({ queryKey: chatPreviewKey(chatId) });
+    }
 
-    if (
-      plan.status === "completed" ||
-      plan.status === "awaiting_calibration" ||
-      plan.status === "paused_error" ||
-      plan.status === "paused_budget"
-    ) {
-      if (plan.steps.some((s) => s.kind === "create_axes" || s.kind === "tag_attributes")) {
+    for (const s of plan.steps) {
+      if (!isStepSettled(s) || settledStepsRef.current.has(s.id)) continue;
+      settledStepsRef.current.add(s.id);
+      if (s.kind === "create_axes" || s.kind === "tag_attributes") {
         invalidateAttributeScope(qc, datasetId);
-      }
-      if (plan.steps.some((s) => s.kind === "apply_action")) {
-        invalidateLabelScope(qc);
+      } else if (s.kind === "ensure_scores") {
         invalidateDatasetContentScope(qc, datasetId);
-      }
-      if (plan.pre_plan_version_id) {
-        qc.invalidateQueries({ queryKey: ["versions", datasetId] });
-        qc.invalidateQueries({ queryKey: ["branches", datasetId] });
+      } else if (s.kind === "visual_audit" || s.kind === "backfill_quota") {
+        qc.invalidateQueries({ queryKey: ["visual-audit", datasetId] });
+      } else if (s.kind === "apply_action") {
+        const linked = s.chat_action_id != null ? actionsById?.get(s.chat_action_id) : undefined;
+        const target =
+          linked?.invalidates ?? inferActionInvalidation(asString(asRecord(s.params_json)?.action));
+        invalidateForActionTarget(qc, datasetId, target);
       }
     }
-  }, [plan.status, plan.steps, plan.pre_plan_version_id, chatId, datasetId, qc]);
+
+    if (plan.pre_plan_version_id && !seenPreVersionRef.current) {
+      seenPreVersionRef.current = true;
+      qc.invalidateQueries({ queryKey: ["versions", datasetId] });
+      qc.invalidateQueries({ queryKey: ["branches", datasetId] });
+    }
+  }, [plan.status, plan.steps, plan.pre_plan_version_id, wakeupPending, actionsById, chatId, datasetId, qc]);
 
   // Draft controls
   const [tier1Checked, setTier1Checked] = useState(false);
@@ -287,18 +362,13 @@ export default function PlanCard({
   const undoAction = useMutation({
     mutationFn: (actionId: number) => chatsApi.actOnAction(chatId, actionId, "undo"),
     onSuccess: (out) => {
-      if (out.invalidates === "labels") invalidateLabelScope(qc);
-      if (out.invalidates === "captions") invalidateCaptionScope(qc, datasetId);
-      if (out.invalidates === "subfolders") {
-        invalidateDatasetContentScope(qc, datasetId);
-        qc.invalidateQueries({ queryKey: ["image"] });
-      }
-      if (out.invalidates === "thresholds") {
-        qc.invalidateQueries({ queryKey: ["settings", "thresholds"] });
-        qc.invalidateQueries({ queryKey: ["dataset-health"] });
-      }
+      invalidateForActionTarget(qc, datasetId, out.invalidates);
       void refreshPlanAndChat();
-      toast.success("Step undone");
+      const undoSummary =
+        typeof out.result?.undo_summary === "string" && out.result.undo_summary
+          ? out.result.undo_summary
+          : null;
+      toast.success(undoSummary || "Step undone");
     },
     onError: (err) => toast.error(apiErrorDetail(err, "Could not undo this step")),
   });
@@ -341,6 +411,19 @@ export default function PlanCard({
     const r = asRecord(s.result_json);
     return s.kind === "visual_audit" && !!asString(r?.audit_run_id);
   });
+  const doneAuditSteps = auditSteps.filter((s) => s.status === "done");
+
+  // Paused specifically for visual audit review before backfill (Decision C)
+  const summaryRec = asRecord(plan.summary_json);
+  const auditReviewRunId =
+    plan.status === "paused" && !isPausing ? asString(summaryRec?.audit_review_run_id) : null;
+  const auditReviewStepIndex = asNumber(summaryRec?.audit_review_step_index);
+  const auditReviewStep =
+    auditReviewStepIndex != null
+      ? plan.steps.find((s) => s.step_index === auditReviewStepIndex)
+      : doneAuditSteps[doneAuditSteps.length - 1];
+  const auditReviewRes = asRecord(auditReviewStep?.result_json);
+  const tier1Steps = plan.steps.filter((s) => s.tier === 1);
 
   // Emitted sets (deduped by setId, keeping the latest step reference)
   const emittedSets = useMemo<EmittedSetEntry[]>(() => {
@@ -394,14 +477,44 @@ export default function PlanCard({
   };
 
   const exportSet = (entry: EmittedSetEntry) => {
-    const part = entry.part ?? "keep";
-    const qs = new URLSearchParams({ image_set: entry.setId, image_set_part: part }).toString();
+    const params = new URLSearchParams({ image_set: entry.setId });
+    if (entry.part) params.set("image_set_part", entry.part);
     openBeside(
-      `/datasets/${datasetId}/export?${qs}`,
-      { page: "export", datasetId, exportSetId: entry.setId, exportSetPart: part },
+      `/datasets/${datasetId}/export?${params.toString()}`,
+      {
+        page: "export",
+        datasetId,
+        exportSetId: entry.setId,
+        ...(entry.part ? { exportSetPart: entry.part } : {}),
+      },
       { split: true },
     );
   };
+
+  const parseExtendCap = () => {
+    const raw = extendCapInput.trim() ? Number(extendCapInput.trim()) : suggestedBump;
+    return Number.isFinite(raw) && raw >= 1 ? Math.round(raw) : suggestedBump;
+  };
+
+  const renderExtendCapInput = (idSuffix: string) => (
+    <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+      <label htmlFor={`${uid}-extend-cap-${idSuffix}`} style={{ fontSize: 12, color: "var(--fg-mute)" }}>
+        Extend cap (tokens):
+      </label>
+      <input
+        id={`${uid}-extend-cap-${idSuffix}`}
+        type="number"
+        className="input"
+        min={(plan.tokens_used || 0) + 1}
+        step={50_000}
+        placeholder={String(suggestedBump)}
+        value={extendCapInput}
+        onChange={(e) => setExtendCapInput(e.target.value)}
+        style={{ width: 150, height: 28, fontSize: 12 }}
+        data-testid="plan-extend-budget-input"
+      />
+    </div>
+  );
 
   const approveDisabled = busy || (hasTier1 && (!tier1SettingEnabled || !tier1Checked));
 
@@ -421,7 +534,7 @@ export default function PlanCard({
           gap: 10,
           fontSize: 12.5,
           opacity: muted ? 0.72 : 1,
-          borderColor: ACTIVE_STATUSES.has(plan.status) ? "var(--accent)" : undefined,
+          borderColor: ACTIVE_STATUSES.has(plan.status) || isPausing ? "var(--accent)" : undefined,
         }}
       >
         {/* Header */}
@@ -432,9 +545,17 @@ export default function PlanCard({
               <strong id={`${uid}-title`} style={{ fontSize: 13.5, overflowWrap: "anywhere" }}>
                 {plan.title}
               </strong>
-              <span className={`badge ${statusMeta.cls}`} data-testid="plan-status-badge">
-                {statusMeta.label}
+              <span
+                className={`badge ${isPausing ? "warn" : statusMeta.cls}`}
+                data-testid="plan-status-badge"
+              >
+                {isPausing ? "Pausing…" : statusMeta.label}
               </span>
+              {wakeupPending && plan.status !== "waking" && (
+                <span className="badge info" data-testid="plan-wakeup-pending">
+                  Writing summary…
+                </span>
+              )}
               {hasTier1 && (
                 <span className="badge warn" title="Includes reversible Tier 1 dataset edit step(s)">
                   Tier 1 edits
@@ -575,10 +696,32 @@ export default function PlanCard({
                     data-testid="plan-tier1-checkbox"
                   />
                   <span>
-                    Allow this plan to auto-run reversible Tier 1 edits (keeps per-step Undo and takes a
-                    pre-plan snapshot when Versioning is on).
+                    Allow this plan to auto-run reversible Tier 1 edits (keeps per-step Undo and takes one
+                    pre-plan snapshot before the first image edit when Versioning and &ldquo;Take a snapshot
+                    before each action&rdquo; are on).
                   </span>
                 </label>
+                {tier1Steps.length > 0 && (
+                  <ul
+                    data-testid="plan-tier1-steps-summary"
+                    style={{
+                      margin: "4px 0 0",
+                      paddingLeft: 24,
+                      fontSize: 11.5,
+                      color: "var(--fg-dim)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 2,
+                    }}
+                  >
+                    {tier1Steps.map((s) => (
+                      <li key={s.id} style={{ overflowWrap: "anywhere" }}>
+                        <strong>Step {s.step_index + 1}:</strong>{" "}
+                        {s.details && s.details.length > 0 ? s.details.join(" · ") : s.title}
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 {!tier1SettingEnabled && (
                   <div
                     style={{ fontSize: 11.5, color: "var(--warn)", marginTop: 4 }}
@@ -629,6 +772,16 @@ export default function PlanCard({
                 ))}
               </ul>
             )}
+            {capReached && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 2 }}>
+                <div style={{ fontSize: 12, color: "var(--warn)" }}>
+                  Plan token cap reached ({plan.tokens_used.toLocaleString()} /{" "}
+                  {plan.max_tokens_budget?.toLocaleString()} tokens). Raise or clear the cap to run full
+                  tagging.
+                </div>
+                {renderExtendCapInput("cal")}
+              </div>
+            )}
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 2 }}>
               {calTagRunId && (
                 <button
@@ -640,21 +793,153 @@ export default function PlanCard({
                   <Eye size={12} /> Review Calibration ({asNumber(calExtrap?.sample_size) ?? 30} images)
                 </button>
               )}
+              {capReached ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    disabled={busy}
+                    onClick={() =>
+                      resume.mutate({
+                        promote_calibration: true,
+                        max_tokens_budget: parseExtendCap(),
+                      })
+                    }
+                    data-testid="plan-promote-calibration-btn"
+                  >
+                    <Play size={12} /> Raise cap &amp; Run Full
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    disabled={busy}
+                    onClick={() =>
+                      resume.mutate({
+                        promote_calibration: true,
+                        clear_tokens_budget: true,
+                      })
+                    }
+                    data-testid="plan-promote-clear-cap-btn"
+                  >
+                    Run Full without cap
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="btn sm primary"
+                  disabled={busy}
+                  onClick={() => resume.mutate({ promote_calibration: true })}
+                  data-testid="plan-promote-calibration-btn"
+                >
+                  <Play size={12} /> Approve &amp; Run Full
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Dedicated visual audit review pause panel (Decision C) */}
+        {auditReviewRunId && (
+          <div
+            style={{
+              padding: "8px 10px",
+              borderRadius: 6,
+              background: "var(--surface-2)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+            }}
+            data-testid="plan-audit-review-panel"
+          >
+            <div style={{ fontSize: 12, color: "var(--warn)", fontWeight: 500 }} data-testid="plan-pause-reason">
+              {plan.pause_reason || "Visual audit found items to review before running backfill."}
+            </div>
+            {auditReviewRes && (
+              <div style={{ fontSize: 12, color: "var(--fg-mute)" }} data-testid="plan-audit-review-counts">
+                Audited {asNumber(auditReviewRes.audited_images) ?? 0}:{" "}
+                <span style={{ color: "var(--good)" }}>{asNumber(auditReviewRes.keep_count) ?? 0} keep</span> ·{" "}
+                <span style={{ color: "var(--bad)" }}>{asNumber(auditReviewRes.drop_count) ?? 0} drop</span> ·{" "}
+                <span style={{ color: "var(--warn)" }}>{asNumber(auditReviewRes.flag_retag_count) ?? 0} flag</span>
+                {(asNumber(auditReviewRes.failed_images) ?? 0) > 0 && (
+                  <>
+                    {" "}·{" "}
+                    <span style={{ color: "var(--bad)" }}>
+                      {asNumber(auditReviewRes.failed_images)} failed
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+            {plan.drift_warnings.length > 0 && (
+              <ul
+                style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: "var(--warn)" }}
+                data-testid="plan-drift-warnings"
+              >
+                {plan.drift_warnings.map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
+            )}
+            {capReached && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 2 }}>
+                <div style={{ fontSize: 12, color: "var(--warn)" }}>
+                  Plan token cap reached ({plan.tokens_used.toLocaleString()} /{" "}
+                  {plan.max_tokens_budget?.toLocaleString()} tokens). Raise or clear the cap to continue.
+                </div>
+                {renderExtendCapInput("audit")}
+              </div>
+            )}
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 2 }}>
               <button
                 type="button"
-                className="btn sm primary"
-                disabled={busy}
-                onClick={() => resume.mutate({ promote_calibration: true })}
-                data-testid="plan-promote-calibration-btn"
+                className="btn sm"
+                onClick={() => setAuditRunId(auditReviewRunId)}
+                data-testid="plan-review-audit-btn"
               >
-                <Play size={12} /> Approve &amp; Run Full
+                <Eye size={12} /> Review Audit
               </button>
+              {capReached ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    disabled={busy}
+                    onClick={() => resume.mutate({ max_tokens_budget: parseExtendCap() })}
+                    data-testid="plan-resume-extend-btn"
+                  >
+                    <Play size={12} /> Raise cap &amp; Continue to Backfill
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    disabled={busy}
+                    onClick={() => resume.mutate({ clear_tokens_budget: true })}
+                    data-testid="plan-resume-clear-cap-btn"
+                  >
+                    Continue without cap
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="btn sm primary"
+                  disabled={busy}
+                  onClick={() => resume.mutate({})}
+                  data-testid="plan-resume-btn"
+                >
+                  <Play size={12} /> Continue to Backfill
+                </button>
+              )}
             </div>
           </div>
         )}
 
         {/* Pause / Budget / Error notice + drift warnings */}
-        {(plan.status === "paused" || plan.status === "paused_budget" || plan.status === "paused_error" || plan.status === "failed") && (
+        {((plan.status === "paused" && !auditReviewRunId) ||
+          plan.status === "paused_budget" ||
+          plan.status === "paused_error" ||
+          plan.status === "failed") && (
           <div
             style={{
               padding: "8px 10px",
@@ -673,7 +958,9 @@ export default function PlanCard({
               }}
               data-testid="plan-pause-reason"
             >
-              {plan.pause_reason || plan.error_msg || "Plan paused."}
+              {isPausing
+                ? "Finishing the current step before pausing. Click Cancel to stop it now."
+                : plan.pause_reason || plan.error_msg || "Plan paused."}
             </div>
 
             {plan.drift_warnings.length > 0 && (
@@ -687,45 +974,110 @@ export default function PlanCard({
               </ul>
             )}
 
-            {plan.status === "paused_budget" && (
-              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 2 }}>
-                <label htmlFor={`${uid}-extend-cap`} style={{ fontSize: 12, color: "var(--fg-mute)" }}>
-                  Extend cap (tokens):
-                </label>
-                <input
-                  id={`${uid}-extend-cap`}
-                  type="number"
-                  className="input"
-                  min={(plan.tokens_used || 0) + 1}
-                  step={50_000}
-                  placeholder={String(suggestedBump)}
-                  value={extendCapInput}
-                  onChange={(e) => setExtendCapInput(e.target.value)}
-                  style={{ width: 150, height: 28, fontSize: 12 }}
-                  data-testid="plan-extend-budget-input"
-                />
-                <button
-                  type="button"
-                  className="btn sm primary"
-                  disabled={busy}
-                  onClick={() => {
-                    const raw = extendCapInput.trim() ? Number(extendCapInput.trim()) : suggestedBump;
-                    const cap = Number.isFinite(raw) && raw >= 1 ? Math.round(raw) : suggestedBump;
-                    resume.mutate({ max_tokens_budget: cap });
-                  }}
-                  data-testid="plan-resume-extend-btn"
-                >
-                  <Play size={12} /> Raise cap &amp; Resume
-                </button>
+            {plan.status === "paused_budget" && !capReached && (
+              <div style={{ fontSize: 12, color: "var(--fg-mute)" }} data-testid="plan-daily-budget-note">
+                Daily billed token budget reached while under this plan&apos;s own cap. Raise the daily
+                limit in{" "}
                 <button
                   type="button"
                   className="btn sm ghost"
-                  disabled={busy}
-                  onClick={() => resume.mutate({ clear_tokens_budget: true })}
-                  data-testid="plan-resume-clear-cap-btn"
+                  style={{ padding: "0 4px", height: "auto", fontSize: 12, textDecoration: "underline" }}
+                  onClick={() => navigate("/settings")}
                 >
-                  Resume without cap
-                </button>
+                  Settings → Analyst
+                </button>{" "}
+                and then click Resume.
+              </div>
+            )}
+
+            {(plan.status === "paused_budget" || plan.status === "paused") && capReached && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 2 }}>
+                {plan.status === "paused" && (
+                  <div style={{ fontSize: 12, color: "var(--warn)" }}>
+                    Plan token cap reached ({plan.tokens_used.toLocaleString()} /{" "}
+                    {plan.max_tokens_budget?.toLocaleString()} tokens). Raise or clear the cap to resume.
+                  </div>
+                )}
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  {renderExtendCapInput("pause")}
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    disabled={busy}
+                    onClick={() => resume.mutate({ max_tokens_budget: parseExtendCap() })}
+                    data-testid="plan-resume-extend-btn"
+                  >
+                    <Play size={12} /> {isPausing ? "Raise cap & Continue" : "Raise cap & Resume"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    disabled={busy}
+                    onClick={() => resume.mutate({ clear_tokens_budget: true })}
+                    data-testid="plan-resume-clear-cap-btn"
+                  >
+                    {isPausing ? "Continue without cap" : "Resume without cap"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {plan.status === "paused_error" && capReached && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 2 }}>
+                <div style={{ fontSize: 12, color: "var(--warn)" }}>
+                  Plan token cap reached ({plan.tokens_used.toLocaleString()} /{" "}
+                  {plan.max_tokens_budget?.toLocaleString()} tokens). Raise or clear the cap to retry or
+                  skip.
+                </div>
+                {renderExtendCapInput("error")}
+                <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    disabled={busy}
+                    onClick={() => resume.mutate({ max_tokens_budget: parseExtendCap() })}
+                    data-testid="plan-resume-btn"
+                  >
+                    <Play size={12} /> Raise cap &amp; Retry step
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={busy}
+                    onClick={() =>
+                      resume.mutate({
+                        skip_failed_step: true,
+                        max_tokens_budget: parseExtendCap(),
+                      })
+                    }
+                    data-testid="plan-skip-step-btn"
+                  >
+                    <SkipForward size={12} /> Raise cap &amp; Skip failed step
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    disabled={busy}
+                    onClick={() => resume.mutate({ clear_tokens_budget: true })}
+                    data-testid="plan-resume-clear-cap-btn"
+                  >
+                    Retry without cap
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    disabled={busy}
+                    onClick={() =>
+                      resume.mutate({
+                        skip_failed_step: true,
+                        clear_tokens_budget: true,
+                      })
+                    }
+                    data-testid="plan-skip-clear-cap-btn"
+                  >
+                    Skip without cap
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -870,21 +1222,23 @@ export default function PlanCard({
             flexWrap: "wrap",
           }}
         >
-          {auditSteps.length > 0 && plan.status === "completed" && (
-            <button
-              type="button"
-              className="btn sm"
-              style={{ marginRight: "auto" }}
-              onClick={() => {
-                const last = auditSteps[auditSteps.length - 1];
-                const id = asString(asRecord(last.result_json)?.audit_run_id);
-                if (id) setAuditRunId(id);
-              }}
-              data-testid="plan-review-audit-btn"
-            >
-              <Eye size={12} /> Review Audit
-            </button>
-          )}
+          {doneAuditSteps.length > 0 &&
+            !auditReviewRunId &&
+            (plan.status === "completed" || plan.status === "paused") && (
+              <button
+                type="button"
+                className="btn sm"
+                style={{ marginRight: "auto" }}
+                onClick={() => {
+                  const last = doneAuditSteps[doneAuditSteps.length - 1];
+                  const id = asString(asRecord(last.result_json)?.audit_run_id);
+                  if (id) setAuditRunId(id);
+                }}
+                data-testid="plan-review-audit-btn"
+              >
+                <Eye size={12} /> Review Audit
+              </button>
+            )}
 
           {plan.status === "draft" && (
             <>
@@ -915,6 +1269,11 @@ export default function PlanCard({
                 type="button"
                 className="btn sm"
                 disabled={busy}
+                title={
+                  hasRunningStep
+                    ? "Pause after the current step finishes (use Cancel to stop immediately)"
+                    : "Pause plan"
+                }
                 onClick={() => pause.mutate()}
                 data-testid="plan-pause-btn"
               >
@@ -955,28 +1314,43 @@ export default function PlanCard({
               >
                 Cancel
               </button>
-              <button
-                type="button"
-                className="btn sm primary"
-                disabled={busy}
-                onClick={() => resume.mutate({})}
-                data-testid="plan-resume-btn"
-              >
-                <Play size={12} /> Resume
-              </button>
+              {!auditReviewRunId && !capReached && (
+                <button
+                  type="button"
+                  className="btn sm primary"
+                  disabled={busy}
+                  onClick={() => resume.mutate({})}
+                  data-testid="plan-resume-btn"
+                >
+                  <Play size={12} /> {isPausing ? "Continue running" : "Resume"}
+                </button>
+              )}
             </>
           )}
 
           {plan.status === "paused_budget" && (
-            <button
-              type="button"
-              className="btn sm ghost"
-              disabled={busy}
-              onClick={() => cancel.mutate()}
-              data-testid="plan-cancel-btn"
-            >
-              Cancel
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn sm ghost"
+                disabled={busy}
+                onClick={() => cancel.mutate()}
+                data-testid="plan-cancel-btn"
+              >
+                Cancel
+              </button>
+              {!capReached && (
+                <button
+                  type="button"
+                  className="btn sm primary"
+                  disabled={busy}
+                  onClick={() => resume.mutate({})}
+                  data-testid="plan-resume-btn"
+                >
+                  <Play size={12} /> Resume
+                </button>
+              )}
+            </>
           )}
 
           {plan.status === "paused_error" && (
@@ -990,24 +1364,28 @@ export default function PlanCard({
               >
                 Cancel
               </button>
-              <button
-                type="button"
-                className="btn sm"
-                disabled={busy}
-                onClick={() => resume.mutate({ skip_failed_step: true })}
-                data-testid="plan-skip-step-btn"
-              >
-                <SkipForward size={12} /> Skip failed step
-              </button>
-              <button
-                type="button"
-                className="btn sm primary"
-                disabled={busy}
-                onClick={() => resume.mutate({})}
-                data-testid="plan-resume-btn"
-              >
-                <Play size={12} /> Retry step
-              </button>
+              {!capReached && (
+                <>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={busy}
+                    onClick={() => resume.mutate({ skip_failed_step: true })}
+                    data-testid="plan-skip-step-btn"
+                  >
+                    <SkipForward size={12} /> Skip failed step
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    disabled={busy}
+                    onClick={() => resume.mutate({})}
+                    data-testid="plan-resume-btn"
+                  >
+                    <Play size={12} /> Retry step
+                  </button>
+                </>
+              )}
             </>
           )}
         </div>
@@ -1018,6 +1396,11 @@ export default function PlanCard({
           datasetId={datasetId}
           runId={calibrationRunId}
           onClose={() => setCalibrationRunId(null)}
+          promoteBlockedReason={
+            capReached
+              ? "Plan token cap reached — close this window and raise or clear the cap on the Plan Card to run full tagging."
+              : null
+          }
           onPromote={() => {
             setCalibrationRunId(null);
             resume.mutate({ promote_calibration: true });
@@ -1091,6 +1474,10 @@ function PlanStepRow({
     step.chat_action_id != null &&
     (linkedAction ? linkedAction.undoable : step.status === "done");
   const isUndone = linkedAction?.status === "undone";
+  const undoSummary =
+    isUndone && typeof linkedAction?.result?.undo_summary === "string" && linkedAction.result.undo_summary
+      ? linkedAction.result.undo_summary
+      : null;
 
   return (
     <li
@@ -1128,9 +1515,40 @@ function PlanStepRow({
         </span>
       </div>
 
+      {step.details && step.details.length > 0 && (
+        <ul
+          data-testid={`plan-step-details-${step.step_index}`}
+          style={{
+            margin: 0,
+            paddingLeft: 36,
+            fontSize: 11.5,
+            color: "var(--fg-mute)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 1,
+          }}
+        >
+          {step.details.map((line, i) => (
+            <li key={i} style={{ overflowWrap: "anywhere" }}>
+              {line}
+            </li>
+          ))}
+        </ul>
+      )}
+
       {summary && (
         <div style={{ fontSize: 11.5, color: "var(--fg-mute)", paddingLeft: 20 }}>
           {summary}
+        </div>
+      )}
+
+      {undoSummary && (
+        <div
+          role="status"
+          style={{ fontSize: 11.5, color: "var(--fg-mute)", paddingLeft: 20 }}
+          data-testid={`plan-step-undo-summary-${step.step_index}`}
+        >
+          {undoSummary}
         </div>
       )}
 
@@ -1221,7 +1639,9 @@ function formatStepSummary(
   if (step.kind === "visual_audit") {
     const audited = asNumber(res.audited_images);
     if (audited != null) {
-      return `Audited ${audited}: ${asNumber(res.keep_count) ?? 0} keep, ${asNumber(res.drop_count) ?? 0} drop, ${asNumber(res.flag_retag_count) ?? 0} flag`;
+      const failed = asNumber(res.failed_images) ?? 0;
+      const base = `Audited ${audited}: ${asNumber(res.keep_count) ?? 0} keep, ${asNumber(res.drop_count) ?? 0} drop, ${asNumber(res.flag_retag_count) ?? 0} flag`;
+      return failed > 0 ? `${base}, ${failed} failed` : base;
     }
   }
   if (step.kind === "tag_attributes") {

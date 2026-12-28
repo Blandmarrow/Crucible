@@ -105,13 +105,31 @@ After them, in this order:
   `length` stop well under `max_tokens`, as a full context ends a reply; `length` itself
   reports `max_tokens` as its completion tokens), `overflow` (a 400
   `exceed_context_size_error`), `notes`, `notes-malformed`, `settings`, `settings-malformed`, `actions`,
-  `actions-malformed`, `caption-action`, `recaption-action`, `check-action`, `label-action`, `look-for-action`,
-  `caption-edit`, `tool`, `refs`, `view` (calls `view_images` with `{}`),
-  `no-usage`, `no` (a caption check's "no", with logprobs, so a marker inside one image's
+  `threshold-action`, `actions-malformed`, `invented-ref`, `caption-action`, `recaption-action`,
+  `check-action`, `label-action`, `look-for-action`, `caption-edit`, `content-groups`,
+  `content-groups-phrases`, `tool`, `refs`, `view` (calls `view_images` with `{}`),
+  `search-visual`, `visual-set`, `near-dupes`, `narrow-filter`, `make-set`, `filter-actions`,
+  `folder-action`, the Plan-and-Run presets (`plan`, `plan-tier1`, `plan-audit`,
+  `plan-make-set`, `plan-caption-edit`, `plan-cal-cap`, `plan-slow-pause`, each running
+  `get_guide("plan")` in round 0 and `propose_plan` in round 1),
+  `no-usage`, `cached`, `no` (a caption check's "no", with logprobs, so a marker inside one image's
   caption answers that image alone), `slow`, `stall`, `429`, `500` and `401`. An unknown
   marker is a 400 naming it. `slow` and `stall` work on plain requests too, which matters
   because a caption job does not stream: a plain reply waits the same total, and a plain
   stall answers nothing and then drops the connection.
+- **Automated plan wakeups with `"slow-summary"`** (`_plan_wakeup_answer`): any
+  `[Crucible Plan Update: ...]` wakeup request whose conversation or plan title contains
+  `"slow-summary"` (used by `plan-cal-cap` and `plan-slow-pause`) streams a delayed
+  (~2.25 s, `chunk_size=12`, `chunk_delay=0.75`) high-token (`prompt_tokens=3000`,
+  `completion_tokens=500`) reply so E2E tests deterministically exercise slow paused
+  wakeups and post-calibration token cap exhaustion.
+- **Vision classifier prompts** (`_vision_classifier_answer`): requests carrying
+  `vision_batching.py`'s `"precise visual dataset classifier"` system prompt are answered
+  deterministically by inspecting attached image centre pixel colours without scripting —
+  returning JSON verdicts for `visual_audit` (`drop` on red when the goal includes
+  `drop-red`, `flag_retag` on blue when it includes `flag-blue`, otherwise `keep`) and
+  allowed-value JSON objects for multi-axis `attribute_tag` (green maps to allowed value
+  index 1 when available, others to index 0).
 - **Without a marker, a request with `logprobs: true` gets a confident yes**, which lets the
   logprobs probe pass, **except a question about a bare colour** (`Does this image show:
   "red"?`, red, green or blue), answered by the image's centre

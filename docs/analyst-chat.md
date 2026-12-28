@@ -1,6 +1,6 @@
 # Analyst Chat
 
-The **Analyst** page gives you an AI chat scoped to one dataset. The model reads the dataset's health findings, your goal, and your notes, helps prioritize fixes, and proposes concrete next steps. It never modifies your dataset on its own: every [suggested action](analyst-suggestions.md#suggested-actions) runs only after you click **Confirm** (snapshot-backed actions take a snapshot first unless you disable snapshots, while label, caption, Look for, and custom content-group actions never take one).
+The **Analyst** page gives you an AI chat scoped to one dataset. The model reads the dataset's health findings, your goal, and your notes, helps prioritize fixes, and proposes concrete next steps. It never modifies your dataset on its own: every standalone [suggested action](analyst-suggestions.md#suggested-actions) runs only after you click **Confirm** (snapshot-backed actions take a snapshot first unless you disable snapshots, while standalone label, caption, folder-move, threshold, Look for, and custom content-group actions take none), and multi-step [Plan-and-Run Auto Mode](analyst-plan-and-run.md) workflows run only after you approve a Plan Card (with double opt-in and one pre-plan snapshot before the first image edit for reversible Tier 1 edits when Versioning and action snapshots are on).
 
 The findings and notes it reads live on the Health page ([Dataset Analyst: Health and Notes](analyst.md)). Click **`? Guide`** in the header anytime for a quick page summary.
 
@@ -62,7 +62,7 @@ You can attach up to **8 images** to a message:
 
 Attached thumbnails wait above the message box; click **×** to remove one. When you send your question, the analyst refers to attached images as clickable links ("image 3"). Images are transmitted once—later messages remind the analyst they were attached earlier without re-uploading them.
 
-Images are transmitted only when all three conditions are met ([details](analyst-context.md)):
+Images are transmitted (whether attached, fetched with `view_images`, or inspected by [Plan-and-Run](analyst-plan-and-run.md) vision steps) only when all three conditions are met ([details](analyst-context.md)):
 
 1. The chat's **Images** toggle is enabled in **What gets sent**.
 2. The provider's **Allow sending images in Analyst chat and Caption check** option is enabled.
@@ -81,33 +81,11 @@ You can also send your current Gallery filter to the chat instead of attaching i
 - If the filter mentions text from a privacy category currently turned off in this chat (for example, a subfolder name when **File names** is off), both the chip and **What gets sent** warn you before sending. Remove the chip if you do not want to share it.
 - If a content group referenced by an older filter chip was later replaced by a regroup, the chip marks itself as replaced instead of opening an unfiltered gallery.
 
-## Live filters vs. fixed image sets
+## Suggested notes, actions, and plans
 
-Clickable `[[filter:N]]` chips in chat replies come in two kinds:
+Replies can attach cards proposing note edits, a new goal, target resolution, caption token limit, default license, finding dismissal, or standalone dataset action. Nothing changes until you click **Accept** or **Confirm** → [Analyst Suggestions](analyst-suggestions.md).
 
-- **Live filters** (from `count_images` or a Health finding) apply normal Gallery filter controls and update automatically as you edit captions, scores, folders, or labels.
-- **Fixed image sets** (from an analyst CLIP visual search, near-duplicate search, combined set builder, or [quota solver](analyst.md#dataset-attributes-and-quota-solver)—whether run in chat via `solve_quota` or on the **Health → Attributes** page) save the exact images that matched when the tool ran. Their chip starts with **fixed set:** and describes how the set was built in Crucible's own words.
-  - The analyst can combine earlier `[[filter:N]]` links with AND (`all_of`), OR (`any_of`), and NOT (`none_of`), rank by 1–3 scores (averaged by percentile) or shuffle randomly, and keep the top count or percentage overall or per folder, video, label, or content group. When a simple AND fits in one Gallery filter, Crucible returns a live filter instead of a fixed set. Excluding a Look For run—directly or through a fixed set built from Look For runs—keeps only images that answered the opposite (**no** when excluding matches, **yes** when excluding non-matches) and leaves unanswered images out. Images missing a requested ranking score, or with no source video, label, or active content group when slicing per group, are left out and counted. Because an image can carry multiple labels or belong to multiple independent content groups, taking the top N from each group can leave a group with more than N images in the combined set.
-  - Clicking a fixed-set chip opens all matching images in the Gallery beside the chat with a removable chip on the filter row, alongside one-click **Save as Label** and **Export this Set** buttons. Normal Gallery filters (Captions, Search, Scores, Subfolders, Labels, Attributes, and so on) narrow the set further.
-  - Narrowing a fixed set with extra filter conditions (in chat or a link) creates a **live filter over a fixed set**: the set's own members stay fixed, while the extra conditions update live as images change. Tool results and chip tooltips say which kind a link is.
-  - The analyst can inspect more images from the set, narrow it with additional filters, or suggest confirmed actions (such as adding a label) across the entire set.
-  - Deleting a chat removes fixed sets created in that chat. Standalone quota sets made on the **Health → Attributes** page are not tied to a chat and survive deleting a chat (they stay until the dataset is deleted). Any chat or Gallery chip pointing to a deleted set marks itself as **gone** and matches zero images instead of falling back to the whole dataset.
-
-## Suggested notes and actions
-
-Replies can attach cards proposing note edits, a new goal, target resolution, caption token limit, default license, finding dismissal, or dataset action. Nothing changes until you click **Accept** or **Confirm** → [Analyst Suggestions](analyst-suggestions.md).
-
-## Plan-and-Run Auto Mode
-
-When your chat uses a model that has passed **Check tool support**, you can give the analyst a multi-step curation goal—for example, creating attribute axes, batch-tagging a large dataset, solving a balanced quota set, visually auditing the selected images, and backfilling dropped outliers. The analyst drafts a validated plan and attaches a **Plan Card** beneath its reply. Nothing starts until you click **Approve & Run**.
-
-- **Three safety tiers**:
-  - **Tier 0 (Read-only scans & derived sets)**: Scoring, creating new attribute axes, batch attribute tagging, near-duplicate search, quota solving, visual audits, quota backfill, and fixed image sets run automatically once you approve the Plan Card.
-  - **Tier 1 (Reversible edits — opt-in, off by default)**: Applying labels, moving images to folders, caption text/trigger-word edits, merging tags, and setting thresholds require **both** enabling **Allow plans to auto-run reversible edits** in Settings → [Analyst](llm-providers.md#analyst) **and** ticking the unchecked confirmation checkbox on the Plan Card. Crucible takes one pre-plan snapshot (when versioning and action snapshots are on) before the first image edit and keeps per-step **Undo** right on the Plan Card.
-  - **Tier 2 (Destructive or generative edits)**: Deleting duplicates, moving to rejects, upscaling, captioning, recaptioning, and exporting never auto-run inside a plan. After a plan finishes, the analyst can still propose them as normal manual [action cards](analyst-suggestions.md#suggested-actions).
-- **Calibration review on large datasets**: When an attribute-tagging step covers more than 60 images, the plan tags a 30-image calibration sample first, projects quota feasibility onto the full pool, and pauses with a **Review Calibration** button so you can inspect or correct the sample before clicking **Approve & Run Full**.
-- **Visual audit review & backfill**: Completed visual audit steps include a **Review Audit** button showing per-image thumbnails, `keep` / `drop` / `flag_retag` badges, 1-line reasons, and click-to-override controls. Any following `backfill_quota` step emits a new immutable child set so earlier `[[filter:N]]` chips never change retroactively.
-- **Pausing, budgets, and dataset lock**: While a plan is running, Crucible locks the dataset against conflicting edits (`"Dataset is busy"`). Click **Pause** or **Cancel** anytime to release the lock. If a plan hits its per-plan or daily token cap (`Budget cap reached`), raise or clear the cap directly on the Plan Card and click **Resume** without re-running completed steps.
+For multi-step curation workflows approved through a single Plan Card—and for how clickable `[[filter:N]]` **live filters** differ from **fixed image sets**—see [Plan-and-Run Auto Mode](analyst-plan-and-run.md).
 
 ## When a reply goes wrong
 

@@ -6,13 +6,14 @@ Documentation Map near the end; load only the ones a task needs.
 
 ## Working here
 
-**Milestone (2026-12-26):** M1–M3, M5, M6 (ComfyUI automation, PR #110), M7's style port,
+**Milestone (2026-12-28):** M1–M3, M5, M6 (ComfyUI automation, PR #110), M7's style port,
 M9 (scale and data safety, decisions 13 and 15), M10 (job throughput, decision 14), M11
-(but for #48), M12 (the dataset analyst, PR #271), and Decision 25 (analyst sets and loop
-reliability) are merged. Active work is **M13** (Autonomous Analyst & Dataset Attributes)
-followed by **M14** (LoRA Training Iteration Loop), tracked in `docs/dev/roadmap.md` and
-`docs/dev/analyst-next-plan/README.md`. Older parked work (M4 on `feat/m4-rating-port`,
-M7 Stage 3, M9/M10 deferred items) lives under `docs/dev/roadmap.md` § Later.
+(but for #48), M12 (the dataset analyst, PR #271), Decision 25 (analyst sets and loop
+reliability), and M13 (Autonomous Analyst & Dataset Attributes, Phases 1–4) are done. Next
+up is the deferred UI placement pass followed by **M14** (LoRA Training Iteration Loop),
+tracked in `docs/dev/roadmap.md` and `docs/dev/analyst-next-plan/README.md`. Older parked
+work (M4 on `feat/m4-rating-port`, M7 Stage 3, M9/M10 deferred items) lives under
+`docs/dev/roadmap.md` § Later.
 
 ## Commands
 
@@ -222,14 +223,14 @@ substantial edit.
 | `docs/dev/menus-popovers.md` | Working on the right-click menu or an anchored popover/dropdown — `ContextMenu`, `usePopover`, `MenuButton`, `LabelPicker`, `HelpTip`, `PageGuide`, the disabled-item focus rule, why `placement` is not a style choice | ~1900 |
 | `docs/dev/backend-infrastructure.md` | Working on `main.py`'s lifespan, the job queue, SSE, job cancellation, retrying a stopped job or a CI workflow — `JobQueue.stop()`'s bounded grace-then-cancel shutdown, the broadcaster's never-dropped terminal events, the Windows CI job, the run hook `_after_terminal`, `job_retry.py`'s handler registry | ~3300 |
 | `docs/dev/http-edge.md` | Working on middleware, `request_guard.py`, the SPA catch-all, an app-level exception handler (the `FileInUseError`/`ModelInUseError` 409s, the 422 redaction), or the shutdown/restart/health endpoints and restart loop — `CRUCIBLE_ALLOWED_HOSTS`, why there is no CORS, the restart poll's missing deadline, Restart and Shutdown under `manage dev`'s `--reload` | ~2300 |
-| `docs/dev/backend-tests.md` | Writing or fixing a backend test, adding a test/CI dependency, or faking an LLM provider (`fake_llm.py`, its `[[fake:…]]` markers, the `fake_llm` fixture) — which harness a test drives, what `backend/requirements-ci.txt` installs, the `needs_torch`/`needs_cv2`/`needs_symlinks` gates, the autouse fixture that keeps LLM-server calls off the network, `api_env` foreign keys, coverage and its `.coveragerc`, ruff and the migration drift check | ~1500 |
+| `docs/dev/backend-tests.md` | Writing or fixing a backend test, adding a test/CI dependency, or faking an LLM provider (`fake_llm.py`, its `[[fake:…]]` markers, the `fake_llm` fixture) — which harness a test drives, what `backend/requirements-ci.txt` installs, the `needs_torch`/`needs_cv2`/`needs_symlinks` gates, the autouse fixture that keeps LLM-server calls off the network, `api_env` foreign keys, coverage and its `.coveragerc`, ruff and the migration drift check | ~1700 |
 | `docs/dev/database.md` | Working on a model or Alembic migration, an index or FK `ondelete`, deferred columns, `check_migrations.py`, or startup/pre-migration DB backups — the drift check's `ACCEPTED_DRIFT` and `db_maintenance` rotation, the stripped folder-path migration, index hints (`indexed_by`) and why `ix_images_dataset_id` must stay | ~2550 |
 | `docs/dev/dataset-folders.md` | Working on a dataset's folder on disk — `remove_dataset_dir`, the orphan sweep and `.orphaned/`, `_settle_root_spelling`, or `root_relocation.py` — the sweep's refusals, the empty-tree rmdir, the pre-repair backups | ~1650 |
 | `docs/dev/environment-setup.md` | Working on `manage.ps1`/`manage.sh`, torch wheels, portable `.zip`, `repair_venv.py`, or `scripts/launcher.ps1` — Node check, lockfile reset, update recovery, WPF launcher | ~2850 |
 | `docs/dev/server-start.md` | Working on the bind address or `--lan`, or the startup splash at launch — `bind_host.py`/`CRUCIBLE_HOST` precedence, `splash_server.py`'s handover to uvicorn | ~1300 |
 | `docs/dev/comfyui.md` | **Start here for anything ComfyUI** — the `comfy` router, `comfy_service.py` and ComfyClient, plans, pins and prompt rows, the `comfy_generate` run and the fake ComfyUI, `ComfyPage`, the prompt library panel, Copy to plan and drag and drop, LLM prompt generation (`prompt_generator.py`), blueprints (`comfy_leaves`, `blueprint_expand.py`/`blueprint_service.py`, Apply, Top up, the `comfy_outline` draft job, the `comfy_rewrite` prose pass and `prompt_origin`), workflow sync and the bridge extension, automated runs (`Run`, `run_service.py`, `advance_run`, the Runs page) and their goal loop (`next_pass`, the gate and `rejects/`, budgets, the paid-call cap, carrying on past a cap), the snapshot stage, the dry run and shared start check (`plan_run`), run recipes (`run_recipes`, export/import) and the remembered start form; its § Where things live table routes from a code path to the file in `docs/dev/comfyui/` that owns it | ~1850 (+ details) |
 | `docs/dev/postmortems.md` | Doing a code review or investigating a bug — the postmortem index: past incidents as one-line rows with LIVE/MITIGATED/STRUCTURAL status, linking `docs/dev/postmortems/` | ~2750 |
-| `docs/dev/roadmap.md` | Deciding what to work on next, landing a task, or picking up a branch mid-way — order and dependencies of open work and the dated "Next session" handoff; tick it in the same session | ~1500 |
+| `docs/dev/roadmap.md` | Deciding what to work on next, landing a task, or picking up a branch mid-way — order and dependencies of open work and the dated "Next session" handoff; tick it in the same session | ~950 |
 | `docs/dev/decisions.md` | Asking *why* the project does X, or proposing to change direction — the decision log: what was decided, by whom, and what was rejected | ~2700 |
 | `docs/dev/multiple-installs.md` | Running a second install, on this machine or another — ports per install, the never-share-a-datasets-folder rule, datasets on a network share, moving a database between machines, running as a systemd service | ~650 |
 

@@ -344,6 +344,7 @@ def test_commit_bound_draft_staging_and_tool_digest(fake_llm, tmp_path, monkeypa
             assert plan["status"] == "draft"
             assert plan["title"] == "Clean Curation Plan"
             assert len(plan["steps"]) == 2
+            assert plan["steps"][0]["details"], "SSE done event must include enriched step details"
 
             # Verify digest reads facts only (never raw args) and context lists active/recent plan.
             async with env.Session() as db:
@@ -456,7 +457,8 @@ def test_full_tier0_chain_audit_backfill_and_kv_cache_wakeup(fake_llm, tmp_path,
             # 2. Queue fake LLM replies for:
             #    - 6 tag_attributes 1x1 calls (4 character, 2 scenery)
             #    - 3 visual_audit 1x1 calls (drop the 1st, keep the other 2)
-            #    - 1 async completion wakeup reply
+            #    - 1 audit-review pause wakeup reply (Decision C)
+            #    - 1 async completion wakeup reply after resuming backfill
             for i in range(6):
                 val = "character" if i < 4 else "scenery"
                 fake_llm.replies.append(Reply(text=json.dumps({"category": val})))
@@ -464,6 +466,7 @@ def test_full_tier0_chain_audit_backfill_and_kv_cache_wakeup(fake_llm, tmp_path,
                 Reply(text=json.dumps({"verdict": "drop", "reason": "Blurry edges"})),
                 Reply(text=json.dumps({"verdict": "keep", "reason": "Sharp and clean"})),
                 Reply(text=json.dumps({"verdict": "keep", "reason": "Good framing"})),
+                Reply(text="Audit found 1 drop; review verdicts before running backfill."),
                 Reply(text="All steps finished! Here is your final backfilled set."),
             ]
 
@@ -471,14 +474,13 @@ def test_full_tier0_chain_audit_backfill_and_kv_cache_wakeup(fake_llm, tmp_path,
             assert app_r.status_code == 200, app_r.text
             assert app_r.json()["status"] == "running"
 
-            # Wait for tag_attributes job, then visual_audit job, then async wakeup.
+            # Wait for tag_attributes job, then visual_audit job, which pauses for review (Decision C).
             step2_job = app_r.json()["steps"][2]["job_id"]
             assert app_r.json()["steps"][0]["status"] == "skipped"  # already scored!
             assert app_r.json()["steps"][1]["status"] == "done"     # create_axes
             assert step2_job is not None
             await wait_for_job(env, step2_job, timeout=30)
 
-            # Wait briefly for visual_audit job to be enqueued and complete.
             audit_job = None
             for _ in range(50):
                 p_now = (await env.client.get(f"{API}/chats/{chat_id}/plans/{plan_id}")).json()
@@ -488,12 +490,32 @@ def test_full_tier0_chain_audit_backfill_and_kv_cache_wakeup(fake_llm, tmp_path,
                 await asyncio.sleep(0.05)
             assert audit_job is not None
             await wait_for_job(env, audit_job, timeout=30)
+            paused_plan = await _wait_for_plan_status(env, chat_id, plan_id, {"paused"})
+            await analyst_plan_service.drain_wakeups()
+            assert paused_plan["status"] == "paused", paused_plan
+            assert not dataset_busy.has_plan_busy(ds["id"], plan_id)
+            assert paused_plan["steps"][4]["status"] == "done"
+            assert paused_plan["steps"][5]["status"] == "pending"
+            audit_run_id = paused_plan["steps"][4]["result_json"]["audit_run_id"]
+            assert paused_plan["summary_json"]["audit_review_run_id"] == audit_run_id
+            assert paused_plan["summary_json"]["audit_review_step_index"] == 4
+
+            # Before backfill runs, visual audit REST inspection shows overrides unlocked.
+            aud_before = await env.client.get(f"{API}/datasets/{ds['id']}/visual-audits/{audit_run_id}")
+            assert aud_before.status_code == 200
+            assert aud_before.json()["overrides_locked"] is False
+            assert aud_before.json()["drop_count"] == 1 and aud_before.json()["keep_count"] == 2
+
+            # Resume to run backfill_quota and finish the plan.
+            res_r = await env.client.post(f"{API}/chats/{chat_id}/plans/{plan_id}/resume", json={})
+            assert res_r.status_code == 200, res_r.text
             await _wait_for_plan_status(env, chat_id, plan_id, {"completed", "waking"})
             await analyst_plan_service.drain_wakeups()
 
             final_plan = (await env.client.get(f"{API}/chats/{chat_id}/plans/{plan_id}")).json()
             assert final_plan["status"] == "completed", final_plan
             assert not dataset_busy.has_plan_busy(ds["id"], plan_id)
+            assert "audit_review_run_id" not in (final_plan.get("summary_json") or {})
             assert [s["status"] for s in final_plan["steps"]] == [
                 "skipped", "done", "done", "done", "done", "done"
             ]
@@ -506,19 +528,18 @@ def test_full_tier0_chain_audit_backfill_and_kv_cache_wakeup(fake_llm, tmp_path,
             assert final_plan["steps"][5]["result_json"]["dropped_count"] == 1
             assert final_plan["steps"][5]["result_json"]["selected_count"] == 3
 
-            # Visual audit REST inspection + verdict override.
-            audit_run_id = final_plan["steps"][4]["result_json"]["audit_run_id"]
+            # After backfill runs, overrides are locked (409).
             aud_get = await env.client.get(f"{API}/datasets/{ds['id']}/visual-audits/{audit_run_id}")
             assert aud_get.status_code == 200
             aud_data = aud_get.json()
-            assert aud_data["drop_count"] == 1 and aud_data["keep_count"] == 2
+            assert aud_data["overrides_locked"] is True
+            assert aud_data["overrides_locked_reason"]
             dropped_item = next(r for r in aud_data["results"] if r["effective_verdict"] == "drop")
             ov = await env.client.post(
                 f"{API}/datasets/{ds['id']}/visual-audits/{audit_run_id}/override",
                 json={"image_id": dropped_item["image_id"], "verdict": "keep"},
             )
-            assert ov.status_code == 200
-            assert ov.json()["drop_count"] == 0 and ov.json()["keep_count"] == 3
+            assert ov.status_code == 409
 
             # Completion wakeup message landed in chat & used `source="plan_job"`, identical tool names!
             chat_detail = (await env.client.get(f"{API}/chats/{chat_id}")).json()
@@ -1292,6 +1313,26 @@ def test_resume_does_not_skip_unfinished_step(fake_llm, tmp_path, how):
             assert (await w.post(pid, "pause")).status_code == 200
         await wait_for_job(w.env, job, timeout=30)
         await asyncio.sleep(0.3)
+        if how == "pause_in_calibration":
+            # Decision D: pausing during calibration lets calibration finish and settle
+            # cleanly into `awaiting_calibration` without advancing to `make_set`.
+            p_cal = await _wait_for_plan_status(w.env, w.chat, pid, {"awaiting_calibration"}, timeout=15)
+            await analyst_plan_service.drain_wakeups()
+            assert p_cal["status"] == "awaiting_calibration", _plan_brief(p_cal)
+            assert [s["status"] for s in p_cal["steps"]] == ["awaiting_calibration", "pending"]
+            assert not dataset_busy.has_plan_busy(w.ds, pid)
+            # Promoting calibration via resume finishes full tagging and then `make_set`.
+            res = await w.post(pid, "resume", promote_calibration=True)
+            assert res.status_code == 200, res.text
+            full_job = res.json()["steps"][0]["job_id"]
+            assert full_job
+            await wait_for_job(w.env, full_job, timeout=30)
+            await _wait_for_plan_status(w.env, w.chat, pid, {"completed"}, timeout=15)
+            await analyst_plan_service.drain_wakeups()
+            p = await w.get(pid)
+            assert p["status"] == "completed", _plan_brief(p)
+            assert [s["status"] for s in p["steps"]] == ["done", "done"]
+            return
         res = await w.post(pid, "resume")
         assert res.status_code == 200, res.text
         await _wait_for_plan_status(w.env, w.chat, pid, {"completed", "awaiting_calibration"}, timeout=15)
@@ -1299,10 +1340,7 @@ def test_resume_does_not_skip_unfinished_step(fake_llm, tmp_path, how):
         p = await w.get(pid)
         tag, after = (s["status"] for s in p["steps"])
         assert not (after == "done" and tag != "done"), _plan_brief(p)
-        if how == "pause_in_calibration":
-            assert p["status"] == "awaiting_calibration" and tag == "awaiting_calibration", _plan_brief(p)
-        else:
-            assert p["status"] == "completed" and tag == "done" and after == "done", _plan_brief(p)
+        assert p["status"] == "completed" and tag == "done" and after == "done", _plan_brief(p)
 
     _run_plan_scenario(tmp_path, body, axis=True, images=62 if how == "pause_in_calibration" else 4)
 
@@ -1964,14 +2002,14 @@ def test_reconcile_interrupted_plans_settles_paused_plan_with_running_step(fake_
 
             p_done = await db.get(AnalystPlan, pid_done)
             p_done.status = "paused"
-            p_done.pause_reason = "Paused by user."
+            p_done.pause_reason = "Pausing after the current step finishes."
             p_done.steps[0].status = "running"
             p_done.steps[0].job_id = job_done.id
             dataset_busy.acquire_plan_busy(w.ds, pid_done)
 
             p_intr = await db.get(AnalystPlan, pid_intr)
             p_intr.status = "paused"
-            p_intr.pause_reason = "Paused by user."
+            p_intr.pause_reason = "Pausing after the current step finishes."
             p_intr.steps[0].status = "running"
             p_intr.steps[0].job_id = job_intr.id
             await db.commit()
@@ -1983,12 +2021,14 @@ def test_reconcile_interrupted_plans_settles_paused_plan_with_running_step(fake_
         assert p1["status"] == "paused"
         assert p1["steps"][0]["status"] == "done"
         assert p1["current_step_index"] == 1
+        assert p1["pause_reason"] == "Paused by user after step 1 finished."
         assert not dataset_busy.has_plan_busy(w.ds, pid_done)
 
         p2 = await w.get(pid_intr)
         assert p2["status"] == "paused"
         assert p2["steps"][0]["status"] == "pending"
         assert p2["steps"][0]["job_id"] is None
+        assert p2["pause_reason"] == "Paused by user (interrupted step reset to pending)."
 
     _run_plan_scenario(tmp_path, body, vision=False)
 
@@ -2255,3 +2295,551 @@ def test_stale_paused_error_wakeup_on_busy_chat_skipped_after_resume(fake_llm, t
         assert not any("Plan paused on step" in (m.get("content") or "") for m in msgs)
 
     _run_plan_scenario(tmp_path, body, vision=False)
+
+
+# ── PR 3 Review Findings (1–12) & Decisions B, C, D ────────────────────────────
+
+
+def test_decision_b_vision_steps_require_images_privacy(fake_llm, tmp_path, monkeypatch):
+    """Decision B: `tag_attributes` and `visual_audit` require chat `images` privacy across
+    drafting, approval, between-step live checks, and resume drift checks."""
+    async def body(w: _PlanWorld):
+        no_images = {**ALL_ON, "images": False}
+
+        # 1. Draft validation refuses both vision step kinds when `images` is OFF.
+        async with w.env.Session() as db:
+            ds_row = await db.get(Dataset, w.ds)
+            chat_row = await db.get(Chat, w.chat)
+            res_tag = await analyst_plan_service.validate_and_dry_run_plan(
+                db,
+                ds_row,
+                chat_row,
+                {
+                    "title": "Tag without images",
+                    "goal": "g",
+                    "steps": [{"kind": "tag_attributes", "title": "Tag", "params": _TAG_MOOD}],
+                },
+                no_images,
+            )
+            assert res_tag.error and "images" in res_tag.error.lower()
+
+            res_aud = await analyst_plan_service.validate_and_dry_run_plan(
+                db,
+                ds_row,
+                chat_row,
+                {
+                    "title": "Audit without images",
+                    "goal": "g",
+                    "steps": [
+                        {"kind": "make_set", "title": "Pick", "params": {"take": 2}},
+                        {"kind": "visual_audit", "title": "Audit", "params": {"audit_goal": "sharp", "from_step": 0}},
+                    ],
+                },
+                no_images,
+            )
+            assert res_aud.error and "images" in res_aud.error.lower()
+
+        # 2. Approval refuses when chat `images` privacy is OFF.
+        await w.env.client.patch(f"{API}/chats/{w.chat}", json={"privacy": no_images})
+        pid = await w.plan(("tag_attributes", _TAG_MOOD))
+        r_app = await w.post(pid, "approve")
+        assert r_app.status_code == 409 and "images" in r_app.text.lower()
+
+        # 3. Between-step live privacy check pauses before a vision step if `images` turns OFF mid-plan.
+        await w.env.client.patch(f"{API}/chats/{w.chat}", json={"privacy": ALL_ON})
+        real_make_set = analyst_plan_service._exec_make_set
+
+        async def make_set_then_disable_images(db, plan, step):
+            out = await real_make_set(db, plan, step)
+            c = await db.get(Chat, w.chat)
+            c.privacy = dict(no_images)
+            return out
+
+        monkeypatch.setitem(analyst_plan_service._STEP_EXECUTORS, "make_set", make_set_then_disable_images)
+        pid2 = await w.plan(
+            ("make_set", {"take": 2}),
+            ("visual_audit", {"audit_goal": "Check", "from_step": 0, "batch_mode": "1x1"}),
+        )
+        assert (await w.post(pid2, "approve")).status_code == 200
+        await _wait_for_plan_status(w.env, w.chat, pid2, {"paused"})
+        await analyst_plan_service.drain_wakeups()
+        p2 = await w.get(pid2)
+        assert p2["status"] == "paused"
+        assert "images" in (p2["pause_reason"] or "").lower()
+        assert p2["steps"][1]["status"] == "pending"
+
+        # 4. Resume drift check refuses while `images` is OFF, and succeeds once re-enabled.
+        r_drift = await w.post(pid2, "resume")
+        assert r_drift.status_code == 409 and "images" in r_drift.text.lower()
+        assert any("images" in d.lower() for d in p2["drift_warnings"])
+
+        await w.env.client.patch(f"{API}/chats/{w.chat}", json={"privacy": ALL_ON})
+        fake_llm.replies += _keep_replies(2) + [Reply(text="Audit done.")]
+        r_ok = await w.post(pid2, "resume")
+        assert r_ok.status_code == 200, r_ok.text
+        aud_job = r_ok.json()["steps"][1]["job_id"]
+        await wait_for_job(w.env, aud_job, timeout=30)
+        await _wait_for_plan_status(w.env, w.chat, pid2, {"completed"})
+        await analyst_plan_service.drain_wakeups()
+        assert (await w.get(pid2))["status"] == "completed"
+
+    _run_plan_scenario(tmp_path, body, axis=True)
+
+
+def test_finding_1_cap_controls_in_all_resumable_states(fake_llm, tmp_path):
+    """Finding 1: resuming from `awaiting_calibration`, `paused`, and `paused_error` (with
+    `skip_failed_step=True`) when `tokens_used >= max_tokens_budget` returns 409 without a
+    cap bump and succeeds with `max_tokens_budget` or `clear_tokens_budget`."""
+    async def body(w: _PlanWorld):
+        # 1. `awaiting_calibration`: calibration finishes under cap (3000), slow summary pushes over cap.
+        pid_cal = await w.plan(("tag_attributes", {**_TAG_MOOD, "calibration_size": 3}))
+        fake_llm.replies += [
+            Reply(text=json.dumps({"mood": "bright"}), prompt_tokens=100, completion_tokens=20)
+            for _ in range(3)
+        ]
+        fake_llm.replies.append(
+            Reply(text="Calibration summary", prompt_tokens=3000, completion_tokens=500)
+        )
+        r_cal = await w.post(pid_cal, "approve", max_tokens_budget=2000)
+        assert r_cal.status_code == 200, r_cal.text
+        await wait_for_job(w.env, r_cal.json()["steps"][0]["job_id"], timeout=30)
+        await _wait_for_plan_status(w.env, w.chat, pid_cal, {"awaiting_calibration"})
+        await analyst_plan_service.drain_wakeups()
+
+        p_cal = await w.get(pid_cal)
+        assert p_cal["status"] == "awaiting_calibration"
+        assert p_cal["tokens_used"] >= p_cal["max_tokens_budget"]
+
+        # Plain promote fails with 409.
+        r_block = await w.post(pid_cal, "resume", promote_calibration=True)
+        assert r_block.status_code == 409 and "budget" in r_block.text.lower()
+
+        # Raising cap in the same request promotes cleanly.
+        fake_llm.replies += _mood_replies(60) + [Reply(text="All tagged.")]
+        r_prom = await w.post(pid_cal, "resume", promote_calibration=True, max_tokens_budget=50_000)
+        assert r_prom.status_code == 200, r_prom.text
+        await wait_for_job(w.env, r_prom.json()["steps"][0]["job_id"], timeout=60)
+        await _wait_for_plan_status(w.env, w.chat, pid_cal, {"completed"})
+        await analyst_plan_service.drain_wakeups()
+        assert (await w.get(pid_cal))["status"] == "completed"
+
+        # 2. `paused` at cap: plain resume 409s; raising cap succeeds.
+        pid_p = await w.plan(("make_set", {"take": 2}))
+        async with w.env.Session() as db:
+            pl = await db.get(AnalystPlan, pid_p)
+            pl.status = "paused"
+            pl.provider_id = w.prov
+            pl.model = "fake-vision"
+            pl.max_tokens_budget = 500
+            pl.privacy_snapshot = dict(ALL_ON)
+            await db.commit()
+        await chat_runner.record_llm_usage(
+            provider_id=w.prov,
+            tokens_in=400,
+            tokens_out=200,
+            estimated=False,
+            billed=False,
+            source="plan_job",
+            chat_id=w.chat,
+            plan_id=pid_p,
+        )
+        assert (await w.post(pid_p, "resume")).status_code == 409
+        fake_llm.replies.append(Reply(text="Done after pause cap bump."))
+        assert (await w.post(pid_p, "resume", max_tokens_budget=5000)).status_code == 200
+        await analyst_plan_service.drain_wakeups()
+        assert (await w.get(pid_p))["status"] == "completed"
+
+        # 3. `paused_error` at cap with `skip_failed_step=True`: plain skip 409s; clearing cap succeeds.
+        pid_e = await w.plan(
+            ("make_set", {"per": "content_group", "take": 1}),
+            ("make_set", {"take": 1}),
+        )
+        fake_llm.replies.append(Reply(text="Error summary", prompt_tokens=800, completion_tokens=100))
+        assert (await w.post(pid_e, "approve", max_tokens_budget=500)).status_code == 200
+        await _wait_for_plan_status(w.env, w.chat, pid_e, {"paused_error"})
+        await analyst_plan_service.drain_wakeups()
+        assert (await w.post(pid_e, "resume", skip_failed_step=True)).status_code == 409
+        fake_llm.replies.append(Reply(text="Skipped and completed."))
+        r_skip = await w.post(pid_e, "resume", skip_failed_step=True, clear_tokens_budget=True)
+        assert r_skip.status_code == 200, r_skip.text
+        await analyst_plan_service.drain_wakeups()
+        done_e = await w.get(pid_e)
+        assert done_e["status"] == "completed"
+        assert done_e["max_tokens_budget"] is None
+        assert [s["status"] for s in done_e["steps"]] == ["skipped", "done"]
+
+    _run_plan_scenario(tmp_path, body, images=62, axis=True)
+
+
+def test_finding_3_wakeup_pending_on_plan_and_chat_endpoints(fake_llm, tmp_path, monkeypatch):
+    """Finding 3: `wakeup_pending` is True on both `/plans/{id}` and `/chats/{id}` while an
+    async wakeup (even after `paused_error`) is in flight, and flips False once done."""
+    async def body(w: _PlanWorld):
+        started = asyncio.Event()
+        release = asyncio.Event()
+        real_stream = chat_runner.stream_chat
+
+        async def delayed_stream(*args, **kwargs):
+            started.set()
+            await release.wait()
+            return await real_stream(*args, **kwargs)
+
+        monkeypatch.setattr(chat_runner, "stream_chat", delayed_stream)
+        fake_llm.replies.append(Reply(text="Delayed error summary arrived."))
+        pid = await w.plan(("make_set", {"per": "content_group", "take": 1}))
+        assert (await w.post(pid, "approve")).status_code == 200
+        await asyncio.wait_for(started.wait(), timeout=5.0)
+
+        plan_now = await w.get(pid)
+        assert plan_now["status"] == "paused_error"
+        assert plan_now["wakeup_pending"] is True
+
+        chat_now = (await w.env.client.get(f"{API}/chats/{w.chat}")).json()
+        attached_plans = [p for m in chat_now["messages"] for p in (m.get("plans") or []) if p["id"] == pid]
+        assert len(attached_plans) == 1
+        assert attached_plans[0]["wakeup_pending"] is True
+
+        release.set()
+        await analyst_plan_service.drain_wakeups()
+
+        plan_done = await w.get(pid)
+        assert plan_done["wakeup_pending"] is False
+        chat_done = (await w.env.client.get(f"{API}/chats/{w.chat}")).json()
+        attached_after = [p for m in chat_done["messages"] for p in (m.get("plans") or []) if p["id"] == pid]
+        assert attached_after[0]["wakeup_pending"] is False
+        assert any("Delayed error summary arrived." in m["content"] for m in chat_done["messages"])
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_decision_c_audit_review_pause_overrides_sync_and_lock(fake_llm, tmp_path):
+    """Decision C / Finding 4: `visual_audit` with drops/flags pauses before `backfill_quota`;
+    overrides immediately update step `result_json` counts, govern whether backfill skips or
+    replaces images, lock once backfill completes/skips (409), and clear pause metadata on
+    resume or cancel."""
+    async def body(w: _PlanWorld):
+        # Case 1: 1 drop -> pauses for review -> override drop to keep -> Plan Card counts update
+        # immediately -> resume skips backfill carrying forward parent quota set -> overrides locked!
+        fake_llm.replies += [
+            Reply(text=json.dumps({"verdict": "drop", "reason": "Artifact"})),
+            Reply(text=json.dumps({"verdict": "keep", "reason": "Clean"})),
+            Reply(text="Review 1 drop before backfill."),
+            Reply(text="Completed with backfill skipped."),
+        ]
+        pid1 = await w.plan(
+            ("solve_quota", {"target_total": 2, "no_dedupe": True, "diversity_weight": 0.0}),
+            ("visual_audit", {"audit_goal": "Clean", "from_step": 0, "batch_mode": "1x1"}),
+            ("backfill_quota", {"from_step": 0, "audit_step": 1}),
+        )
+        r1 = await w.post(pid1, "approve")
+        assert r1.status_code == 200, r1.text
+        await wait_for_job(w.env, r1.json()["steps"][1]["job_id"], timeout=30)
+        p1 = await _wait_for_plan_status(w.env, w.chat, pid1, {"paused"})
+        await analyst_plan_service.drain_wakeups()
+
+        audit_id1 = p1["steps"][1]["result_json"]["audit_run_id"]
+        assert p1["summary_json"]["audit_review_run_id"] == audit_id1
+        assert p1["steps"][1]["result_json"]["drop_count"] == 1
+        assert p1["steps"][2]["status"] == "pending"
+
+        aud1 = (await w.env.client.get(f"{API}/datasets/{w.ds}/visual-audits/{audit_id1}")).json()
+        assert aud1["overrides_locked"] is False
+        dropped_id = next(r["image_id"] for r in aud1["results"] if r["effective_verdict"] == "drop")
+
+        ov1 = await w.env.client.post(
+            f"{API}/datasets/{w.ds}/visual-audits/{audit_id1}/override",
+            json={"image_id": dropped_id, "verdict": "keep"},
+        )
+        assert ov1.status_code == 200
+        assert ov1.json()["drop_count"] == 0 and ov1.json()["keep_count"] == 2
+
+        # Plan Card step result_json updated in the same transaction!
+        p1_synced = await w.get(pid1)
+        assert p1_synced["steps"][1]["result_json"]["drop_count"] == 0
+        assert p1_synced["steps"][1]["result_json"]["keep_count"] == 2
+
+        # Resume -> backfill sees 0 drops -> skipped carrying forward parent set_id!
+        assert (await w.post(pid1, "resume")).status_code == 200
+        await _wait_for_plan_status(w.env, w.chat, pid1, {"completed"})
+        await analyst_plan_service.drain_wakeups()
+        p1_done = await w.get(pid1)
+        assert p1_done["steps"][2]["status"] == "skipped"
+        assert p1_done["steps"][2]["result_json"]["set_id"] == p1_done["steps"][0]["result_json"]["set_id"]
+        assert "audit_review_run_id" not in (p1_done.get("summary_json") or {})
+
+        # Locked after skipped backfill too!
+        aud1_after = (await w.env.client.get(f"{API}/datasets/{w.ds}/visual-audits/{audit_id1}")).json()
+        assert aud1_after["overrides_locked"] is True
+        ov_locked = await w.env.client.post(
+            f"{API}/datasets/{w.ds}/visual-audits/{audit_id1}/override",
+            json={"image_id": dropped_id, "verdict": "drop"},
+        )
+        assert ov_locked.status_code == 409
+
+        # Case 2: flag_retag (0 drops) -> still pauses for review -> override flag_retag to drop
+        # -> resume replaces that image in backfill child set!
+        fake_llm.replies += [
+            Reply(text=json.dumps({"verdict": "flag_retag", "reason": "Borderline"})),
+            Reply(text=json.dumps({"verdict": "keep", "reason": "Sharp"})),
+            Reply(text="Review 1 flagged image."),
+            Reply(text="Backfilled flagged image."),
+        ]
+        pid2 = await w.plan(
+            ("solve_quota", {"target_total": 2, "no_dedupe": True, "diversity_weight": 0.0}),
+            ("visual_audit", {"audit_goal": "Clean", "from_step": 0, "batch_mode": "1x1"}),
+            ("backfill_quota", {"from_step": 0, "audit_step": 1}),
+        )
+        r2 = await w.post(pid2, "approve")
+        await wait_for_job(w.env, r2.json()["steps"][1]["job_id"], timeout=30)
+        p2 = await _wait_for_plan_status(w.env, w.chat, pid2, {"paused"})
+        await analyst_plan_service.drain_wakeups()
+        audit_id2 = p2["steps"][1]["result_json"]["audit_run_id"]
+        aud2 = (await w.env.client.get(f"{API}/datasets/{w.ds}/visual-audits/{audit_id2}")).json()
+        flagged_id = next(r["image_id"] for r in aud2["results"] if r["effective_verdict"] == "flag_retag")
+
+        ov2 = await w.env.client.post(
+            f"{API}/datasets/{w.ds}/visual-audits/{audit_id2}/override",
+            json={"image_id": flagged_id, "verdict": "drop"},
+        )
+        assert ov2.status_code == 200
+        assert (await w.get(pid2))["steps"][1]["result_json"]["drop_count"] == 1
+
+        assert (await w.post(pid2, "resume")).status_code == 200
+        await _wait_for_plan_status(w.env, w.chat, pid2, {"completed"})
+        await analyst_plan_service.drain_wakeups()
+        p2_done = await w.get(pid2)
+        assert p2_done["steps"][2]["status"] == "done"
+        assert p2_done["steps"][2]["result_json"]["dropped_count"] == 1
+        child_set_id = p2_done["steps"][2]["result_json"]["set_id"]
+        async with w.env.Session() as db:
+            kept_ids = list(
+                (
+                    await db.execute(
+                        select(ChatImageSetMember.image_id).where(
+                            ChatImageSetMember.set_id == child_set_id,
+                            ChatImageSetMember.part == "keep",
+                        )
+                    )
+                ).scalars().all()
+            )
+        assert flagged_id not in kept_ids and len(kept_ids) == 2
+
+        # Case 3: cancelling from audit_review clears audit_review_run_id.
+        fake_llm.replies += [
+            Reply(text=json.dumps({"verdict": "drop", "reason": "Bad"})),
+            Reply(text=json.dumps({"verdict": "keep", "reason": "Ok"})),
+            Reply(text="Review before cancel."),
+        ]
+        pid3 = await w.plan(
+            ("solve_quota", {"target_total": 2, "no_dedupe": True, "diversity_weight": 0.0}),
+            ("visual_audit", {"audit_goal": "Clean", "from_step": 0, "batch_mode": "1x1"}),
+            ("backfill_quota", {"from_step": 0, "audit_step": 1}),
+        )
+        r3 = await w.post(pid3, "approve")
+        await wait_for_job(w.env, r3.json()["steps"][1]["job_id"], timeout=30)
+        await _wait_for_plan_status(w.env, w.chat, pid3, {"paused"})
+        await analyst_plan_service.drain_wakeups()
+        c3 = await w.post(pid3, "cancel")
+        assert c3.status_code == 200
+        assert "audit_review_run_id" not in (c3.json().get("summary_json") or {})
+
+    _run_plan_scenario(tmp_path, body)
+
+
+def test_decision_d_pause_lets_step_finish_holds_busy_and_resume_reattaches(fake_llm, tmp_path):
+    """Decision D / Finding 6: Pause while a job runs retains `dataset_busy`, blocks a second
+    plan, settles step 0 without advancing to step 1, and releases `dataset_busy` once settled;
+    Resume while still finishing re-attaches cleanly (no 409); Cancel stops immediately."""
+    async def body(w: _PlanWorld):
+        # 1. Pause while step 0 (tag_attributes) is running with slow replies.
+        fake_llm.replies += _mood_replies(4, delay=0.12) + [Reply(text="Done after resume.")]
+        pid1 = await w.plan(("tag_attributes", _TAG_MOOD), ("make_set", {"take": 2}))
+        pid2 = await w.plan(("make_set", {"take": 1}))
+
+        app1 = await w.post(pid1, "approve")
+        assert app1.status_code == 200, app1.text
+        job1 = app1.json()["steps"][0]["job_id"]
+
+        # Pause while step 0 is running -> keeps dataset_busy & blocks pid2!
+        p_resp = await w.post(pid1, "pause")
+        assert p_resp.status_code == 200
+        assert p_resp.json()["status"] == "paused"
+        assert "current step finishes" in (p_resp.json()["pause_reason"] or "").lower()
+        assert dataset_busy.has_plan_busy(w.ds, pid1)
+
+        r_other = await w.post(pid2, "approve")
+        assert r_other.status_code == 409
+
+        # Wait for step 0's job to finish -> settles step 0 as done, stays paused, does NOT
+        # run step 1 (`make_set`), and NOW releases dataset_busy.
+        await wait_for_job(w.env, job1, timeout=30)
+        await asyncio.sleep(0.15)
+        p_settled = await w.get(pid1)
+        assert p_settled["status"] == "paused"
+        assert p_settled["steps"][0]["status"] == "done"
+        assert p_settled["steps"][1]["status"] == "pending"
+        assert "after step 1 finished" in (p_settled["pause_reason"] or "").lower()
+        assert not dataset_busy.has_plan_busy(w.ds, pid1)
+
+        # Resume runs step 1 and completes.
+        assert (await w.post(pid1, "resume")).status_code == 200
+        await _wait_for_plan_status(w.env, w.chat, pid1, {"completed"})
+        await analyst_plan_service.drain_wakeups()
+        assert (await w.get(pid1))["status"] == "completed"
+
+        # 2. Pause then immediately Resume while step 0 is still running -> re-attaches cleanly (200).
+        fake_llm.replies += _mood_replies(4, delay=0.12) + [Reply(text="Re-attached and finished.")]
+        pid3 = await w.plan(
+            ("tag_attributes", {**_TAG_MOOD, "overwrite_fresh": True}),
+            ("make_set", {"take": 1}),
+        )
+        app3 = await w.post(pid3, "approve")
+        job3 = app3.json()["steps"][0]["job_id"]
+        assert (await w.post(pid3, "pause")).status_code == 200
+        assert dataset_busy.has_plan_busy(w.ds, pid3)
+
+        reattach = await w.post(pid3, "resume")
+        assert reattach.status_code == 200, reattach.text
+        assert reattach.json()["status"] == "running"
+        assert reattach.json()["steps"][0]["job_id"] == job3
+        await wait_for_job(w.env, job3, timeout=30)
+        await _wait_for_plan_status(w.env, w.chat, pid3, {"completed"})
+        await analyst_plan_service.drain_wakeups()
+        assert (await w.get(pid3))["status"] == "completed"
+
+        # 3. Cancel stops the running job immediately and releases busy.
+        fake_llm.replies += _mood_replies(4, delay=0.25)
+        pid4 = await w.plan(
+            ("tag_attributes", {**_TAG_MOOD, "overwrite_fresh": True}),
+            ("make_set", {"take": 1}),
+        )
+        app4 = await w.post(pid4, "approve")
+        job4 = app4.json()["steps"][0]["job_id"]
+        c4 = await w.post(pid4, "cancel")
+        assert c4.status_code == 200
+        assert c4.json()["status"] == "cancelled"
+        assert not dataset_busy.has_plan_busy(w.ds, pid4)
+        j4_final = await wait_for_job(w.env, job4, timeout=30)
+        assert j4_final["status"] in ("cancelled", "completed")
+
+    _run_plan_scenario(tmp_path, body, axis=True)
+
+
+def test_finding_7_skip_failed_step_excludes_skipped_step_from_drift(fake_llm, tmp_path, monkeypatch):
+    """Finding 7: `resume_plan(..., skip_failed_step=True)` excludes the failed step being
+    skipped from `compute_plan_drift` so turning off Tier 1 in Settings does not block skipping
+    a failed Tier 1 step when only Tier 0 steps remain."""
+    async def boom(*_a, **_k):
+        raise RuntimeError("transient edit failure")
+
+    async def body(w: _PlanWorld):
+        monkeypatch.setattr(analyst_actions, "execute_plan_tier1_action", boom)
+        fake_llm.replies += [Reply(text="Step 0 failed."), Reply(text="Skipped and finished.")]
+        pid = await w.plan(
+            ("apply_action", _LABEL_ALL),
+            ("make_set", {"take": 2}),
+        )
+        assert (await w.post(pid, "approve", allow_tier1=True)).status_code == 200
+        await _wait_for_plan_status(w.env, w.chat, pid, {"paused_error"})
+        await analyst_plan_service.drain_wakeups()
+
+        # Turn Tier 1 OFF in Settings while the plan is in `paused_error`.
+        await w.settings(analyst_plan_allow_tier1=False)
+
+        # Retrying the failed Tier 1 step is still blocked by drift (409).
+        r_retry = await w.post(pid, "resume", skip_failed_step=False)
+        assert r_retry.status_code == 409 and "drift" in r_retry.text.lower()
+
+        # Skipping the failed Tier 1 step succeeds because no remaining step is Tier 1!
+        r_skip = await w.post(pid, "resume", skip_failed_step=True)
+        assert r_skip.status_code == 200, r_skip.text
+        await _wait_for_plan_status(w.env, w.chat, pid, {"completed"})
+        await analyst_plan_service.drain_wakeups()
+        done = await w.get(pid)
+        assert done["status"] == "completed"
+        assert [s["status"] for s in done["steps"]] == ["skipped", "done"]
+
+    _run_plan_scenario(tmp_path, body, vision=False)
+
+
+def test_finding_8_server_authored_step_details_on_plan_and_chat(fake_llm, tmp_path):
+    """Finding 8: `details` on serialized steps (both `/plans/{id}` and `/chats/{id}`) reflects
+    exact `params_json` (action, arg, arg2, scope, audit goal, quota constraints) rather than
+    the model's free-text `title`."""
+    async def body(w: _PlanWorld):
+        pid = await w.plan(
+            ("make_set", {"take": 3, "random": True}),
+            (
+                "solve_quota",
+                {
+                    "target_total": 2,
+                    "constraints": [{"axis": "mood", "value": "bright", "min_count": 1, "max_percent": 75}],
+                    "balance_axes": ["mood"],
+                    "from_step": 0,
+                },
+            ),
+            ("visual_audit", {"audit_goal": "Drop blurry watermarks", "from_step": 1, "batch_mode": "1x1"}),
+            ("apply_action", {"action": "replace_text", "arg": "cat", "arg2": "dog", "scope": "all"}),
+            ("apply_action", {"action": "set_threshold", "arg": "blur_threshold", "arg2": "120"}),
+        )
+        p_plan = await w.get(pid)
+        chat_detail = (await w.env.client.get(f"{API}/chats/{w.chat}")).json()
+        p_chat = next(p for m in chat_detail["messages"] for p in (m.get("plans") or []) if p["id"] == pid)
+
+        for src in (p_plan, p_chat):
+            d0 = "\n".join(src["steps"][0]["details"])
+            assert "take 3" in d0 and "random order" in d0
+            d1 = "\n".join(src["steps"][1]["details"])
+            assert "2 images" in d1 and "mood=bright" in d1 and ">= 1" in d1 and "<= 75%" in d1 and "Step 1" in d1
+            d2 = "\n".join(src["steps"][2]["details"])
+            assert "Drop blurry watermarks" in d2 and "Step 2" in d2 and "1x1" in d2
+            d3 = "\n".join(src["steps"][3]["details"])
+            assert "replace_text" in d3 and '"cat"' in d3 and '"dog"' in d3 and "entire dataset" in d3
+            d4 = "\n".join(src["steps"][4]["details"])
+            assert "set_threshold" in d4 and "blur_threshold" in d4 and "120" in d4
+
+    _run_plan_scenario(tmp_path, body, vision=False, axis=True)
+
+
+def test_finding_12_daily_billed_budget_resume_checks_upfront_and_preserves_plan_cap(fake_llm, tmp_path):
+    """Finding 12: when paused on the daily billed cap, resuming while the daily cap is still
+    exhausted returns 409 naming `Settings -> Analyst`; once raised, plain resume `{}` succeeds
+    and preserves `plan.max_tokens_budget`."""
+    async def body(w: _PlanWorld):
+        await _enable_vision_provider(w.env, w.prov, "fake-vision", billed=True)
+        await w.settings(analyst_daily_budget_tokens=1000)
+
+        pid = await w.plan(("tag_attributes", _TAG_MOOD))
+        # First call burns 1,200 tokens -> exceeds daily cap (1,000) while staying well under plan cap (50,000).
+        fake_llm.replies += [
+            Reply(text=json.dumps({"mood": "bright"}), prompt_tokens=1000, completion_tokens=200),
+            Reply(text=json.dumps({"mood": "dark"}), prompt_tokens=100, completion_tokens=20),
+            Reply(text=json.dumps({"mood": "bright"}), prompt_tokens=100, completion_tokens=20),
+            Reply(text=json.dumps({"mood": "dark"}), prompt_tokens=100, completion_tokens=20),
+            Reply(text="Finished after raising daily cap."),
+        ]
+        r = await w.post(pid, "approve", max_tokens_budget=50_000)
+        assert r.status_code == 200, r.text
+        await wait_for_job(w.env, r.json()["steps"][0]["job_id"], timeout=30)
+        pb = await _wait_for_plan_status(w.env, w.chat, pid, {"paused_budget"})
+        assert pb["status"] == "paused_budget"
+        assert pb["tokens_used"] < pb["max_tokens_budget"]
+
+        # Resuming while daily cap is still exhausted fails upfront with 409 naming Settings -> Analyst.
+        r_still_blocked = await w.post(pid, "resume")
+        assert r_still_blocked.status_code == 409
+        assert "Settings -> Analyst" in r_still_blocked.text
+
+        # Raise daily cap in Settings -> plain resume `{}` succeeds and preserves plan's own cap!
+        await w.settings(analyst_daily_budget_tokens=100_000)
+        r_ok = await w.post(pid, "resume")
+        assert r_ok.status_code == 200, r_ok.text
+        assert r_ok.json()["max_tokens_budget"] == 50_000
+        await wait_for_job(w.env, r_ok.json()["steps"][0]["job_id"], timeout=30)
+        await _wait_for_plan_status(w.env, w.chat, pid, {"completed"})
+        await analyst_plan_service.drain_wakeups()
+        done = await w.get(pid)
+        assert done["status"] == "completed"
+        assert done["max_tokens_budget"] == 50_000
+
+    _run_plan_scenario(tmp_path, body, axis=True)

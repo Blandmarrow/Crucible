@@ -177,15 +177,25 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
   const { data: detail } = useQuery({
     queryKey: chatKey(chat.id),
     queryFn: () => chatsApi.get(chat.id),
-    // While any plan in this chat is running or writing a wakeup summary, poll lightly
-    // so new assistant wakeup messages and emitted filter refs appear automatically.
+    // While any plan in this chat is running or writing a wakeup summary (including
+    // paused wakeups where `wakeup_pending` stays true), or a non-streamed partial reply
+    // is still settling, poll lightly so new assistant wakeup messages and emitted filter
+    // refs appear automatically.
     refetchInterval: (q) => {
       const msgs = q.state.data?.messages;
       if (!msgs) return false;
       const hasActivePlan = msgs.some((m) =>
-        (m.plans ?? []).some((p) => p.status === "running" || p.status === "waking"),
+        (m.plans ?? []).some(
+          (p) => p.status === "running" || p.status === "waking" || Boolean(p.wakeup_pending),
+        ),
       );
-      return hasActivePlan ? 2000 : false;
+      if (hasActivePlan) return 2000;
+      const last = msgs[msgs.length - 1];
+      const hasLiveStream = Boolean(useChatStore.getState().streams[chat.id]);
+      if (last?.role === "assistant" && last.status === "partial" && !hasLiveStream) {
+        return 2000;
+      }
+      return false;
     },
   });
   const refIndex = useChatRefIndex(datasetId, detail?.refs);
@@ -229,13 +239,19 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
   }, [preview?.dropped_filter, previewIsPlaceholder, attachedFilter, datasetId, clearAttachedFilter]);
 
   // A reply still being written when the chat opened (a reload, another tab): pick
-  // its stream back up. `resumeReply` does this once per reply.
+  // its stream back up. `resumeReply` does this once per reply. Skip while a plan
+  // wakeup is writing a non-streamed summary reply, which settles via polling instead.
+  const hasPendingPlanWakeup =
+    detail?.messages.some((m) =>
+      (m.plans ?? []).some((p) => p.status === "waking" || Boolean(p.wakeup_pending)),
+    ) ?? false;
   const lastMessage = detail?.messages[detail.messages.length - 1];
   useEffect(() => {
+    if (hasPendingPlanWakeup) return;
     if (lastMessage?.role === "assistant" && lastMessage.status === "partial") {
       resumeReply(qc, datasetId, chat.id, lastMessage.id);
     }
-  }, [qc, datasetId, chat.id, lastMessage?.id, lastMessage?.role, lastMessage?.status]);
+  }, [qc, datasetId, chat.id, lastMessage?.id, lastMessage?.role, lastMessage?.status, hasPendingPlanWakeup]);
 
   // Returned, so the mutation stays pending until the refetches land: the dialog shows
   // the pending choice until then, rather than flicking back to the old one.

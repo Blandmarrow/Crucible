@@ -559,6 +559,91 @@ _PLAN_PRESET_PAYLOADS: dict[str, dict] = {
             },
         ],
     },
+    "plan-make-set": {
+        "title": "Build 3-image fixed set",
+        "goal": "Pick 3 images into a fixed set for export.",
+        "steps": [
+            {
+                "kind": "make_set",
+                "title": "Pick 3 images",
+                "params": {"take": 3},
+            },
+        ],
+    },
+    "plan-caption-edit": {
+        "title": "Replace cat with dog in captions",
+        "goal": "Replace cat with dog across all captions.",
+        "steps": [
+            {
+                "kind": "apply_action",
+                "title": "Update captions",
+                "params": {
+                    "action": "replace_text",
+                    "arg": "cat",
+                    "arg2": "dog",
+                    "scope": "all",
+                },
+            },
+        ],
+    },
+    "plan-cal-cap": {
+        "title": "Calibrated subject tagging (slow-summary)",
+        "goal": "Create subject axis and tag all images with calibration and a slow high-token summary.",
+        "steps": [
+            {
+                "kind": "create_axes",
+                "title": "Create subject axis",
+                "params": {
+                    "axes": [
+                        {
+                            "key": "subject",
+                            "display_name": "Subject",
+                            "kind": "single",
+                            "allowed_values": [
+                                {"key": "character", "label": "Character", "desc": "Person or character portrait"},
+                                {"key": "scenery", "label": "Scenery", "desc": "Landscape or environment"},
+                            ],
+                            "rubric": "Classify by primary subject.",
+                        }
+                    ]
+                },
+            },
+            {
+                "kind": "tag_attributes",
+                "title": "Tag subject attribute",
+                "params": {"axes": ["subject"], "batch_mode": "1x1", "calibration_size": 3},
+            },
+        ],
+    },
+    "plan-slow-pause": {
+        "title": "Audit pause check (slow-summary)",
+        "goal": "Select 3 images, audit for red outliers, and pause before backfill with a slow summary.",
+        "steps": [
+            {
+                "kind": "solve_quota",
+                "title": "Select 3 images",
+                "params": {
+                    "target_total": 3,
+                    "no_dedupe": True,
+                    "diversity_weight": 0.0,
+                },
+            },
+            {
+                "kind": "visual_audit",
+                "title": "Audit selected images",
+                "params": {
+                    "from_step": 0,
+                    "audit_goal": "Drop red-tinted outlier frames (drop-red).",
+                    "batch_mode": "1x1",
+                },
+            },
+            {
+                "kind": "backfill_quota",
+                "title": "Backfill dropped quota slots",
+                "params": {"from_step": 0, "audit_step": 1},
+            },
+        ],
+    },
 }
 
 
@@ -621,6 +706,10 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "plan": _plan_guide_round0("plan"),
     "plan-tier1": _plan_guide_round0("plan-tier1"),
     "plan-audit": _plan_guide_round0("plan-audit"),
+    "plan-make-set": _plan_guide_round0("plan-make-set"),
+    "plan-caption-edit": _plan_guide_round0("plan-caption-edit"),
+    "plan-cal-cap": _plan_guide_round0("plan-cal-cap"),
+    "plan-slow-pause": _plan_guide_round0("plan-slow-pause"),
     "no-usage": lambda _b: Reply(usage=False),
     "cached": lambda _b: Reply(text=FAKE_REPLY, cached_tokens=12),
     "slow": lambda _b: Reply(text=FAKE_REPLY + " It arrives slowly, a few characters at a time.",
@@ -845,6 +934,24 @@ def _vision_classifier_answer(messages: list[dict]) -> Reply | None:
     return None
 
 
+def _plan_wakeup_answer(messages: list[dict], last_user_text: str) -> Reply | None:
+    """When an automated plan wakeup runs for a plan whose title/history includes
+    `slow-summary`, stream a delayed high-token summary so E2E tests can deterministically
+    exercise slow paused wakeups (Finding 3) and post-calibration cap exhaustion (Finding 1)."""
+    if "[Crucible Plan Update:" not in last_user_text:
+        return None
+    all_text = "\n".join(_text_of(m.get("content")) for m in messages).lower()
+    if "slow-summary" not in all_text:
+        return None
+    return Reply(
+        text="Slow plan summary arrived cleanly after pause.",
+        chunk_size=12,
+        chunk_delay=0.75,
+        prompt_tokens=3000,
+        completion_tokens=500,
+    )
+
+
 def _text_of(content) -> str:
     """The text of a message's `content`: a string, or the text parts of a list."""
     if isinstance(content, str):
@@ -1067,12 +1174,16 @@ class FakeLLM:
                 text += "\n\nI see: " + "; ".join(seen)
             return Reply(text=text)
         last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
-        found = _MARKER_RE.search(_text_of((last_user or {}).get("content")))
+        last_user_text = _text_of((last_user or {}).get("content"))
+        found = _MARKER_RE.search(last_user_text)
         if found is None:
             classifier = _vision_classifier_answer(messages)
             if classifier is not None:
                 return classifier
-            probe = _probe_call(body, _text_of((last_user or {}).get("content")))
+            wakeup_reply = _plan_wakeup_answer(messages, last_user_text)
+            if wakeup_reply is not None:
+                return wakeup_reply
+            probe = _probe_call(body, last_user_text)
             if probe is not None:
                 return probe
             seen = _vision_answer((last_user or {}).get("content"))

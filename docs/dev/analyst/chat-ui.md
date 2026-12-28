@@ -46,11 +46,16 @@ Query keys, from `api/chats.ts`:
   (`LogprobsCheck`) and a provider saved in Settings, since either can lift or add a check
   or look-for card's refusal, and neither is a job.
 - `planKey(chatId, planId)`, `["plan", chatId, planId]` (and `plansKey(chatId)` / `visualAuditKey(datasetId, auditRunId)` from `api/plans.ts`):
-  live enriched plan state (`tokens_used`, `tier1_setting_enabled`, `drift_warnings`) polled
-  every 1.5 s by `PlanCard` while `running`/`waking` and invalidated by `TopBar` on terminal
-  `visual_audit`, `attribute_tag`, `quality_score`, and `analyst_action` jobs. `ChatPage`
-  also polls `chatKey(chatId)` every 2 s while any plan is active so async wakeup summaries
-  appear without reloading. `MessageList` filters out `ChatAction` rows whose `id` is owned
+  live enriched plan state (`tokens_used`, `tier1_setting_enabled`, `drift_warnings`,
+  `wakeup_pending`, and server-authored step `details`) polled every 1.5 s by `PlanCard`
+  while `running`/`waking`, `wakeup_pending`, or any step is still `running`, and
+  invalidated by `TopBar` on terminal `visual_audit`, `attribute_tag`, `quality_score`, and
+  `analyst_action` jobs. When `wakeup_pending` flips from `true` to `false`, `PlanCard`
+  invalidates `chatKey`, `chatsKey`, and `chatPreviewKey`, and `ChatPage` also polls
+  `chatKey(chatId)` every 2 s while any plan is `running`/`waking`/`wakeup_pending` (or a
+  non-streamed `partial` assistant message is settling, skipping `resumeReply` while a plan
+  wakeup is pending) so completed, paused, calibration, and error wakeup summaries appear
+  without reloading. `MessageList` filters out `ChatAction` rows whose `id` is owned
   by a plan step (`step.chat_action_id`) so Tier 1 Undo lives inside `PlanCard` without
   duplicating an `ActionCard`.
 
@@ -219,9 +224,14 @@ that page's pane with the URL following. `frontend/e2e/chat-actions.spec.ts` doe
 for a finished action's "Versions".
 
 `frontend/e2e/chat-plan.spec.ts` exercises M13 Phase 4 Plan-and-Run Auto Mode end to end
-against `fake_llm.py` (`[[fake:plan]]`, `[[fake:plan-audit]]`, `[[fake:plan-tier1]]`): Tier 0
-curation + visual audit review/override + backfill, `paused_budget` cap extension + resume,
-and Settings → Analyst Tier 1 double opt-in + pre-plan snapshot + per-step Undo.
+against `fake_llm.py` (`[[fake:plan]]`, `[[fake:plan-audit]]`, `[[fake:plan-tier1]]`,
+`[[fake:plan-make-set]]`, `[[fake:plan-caption-edit]]`, `[[fake:plan-cal-cap]]`,
+`[[fake:plan-slow-pause]]`): Tier 0 curation + pre-backfill audit-review pause, stable-order
+override syncing Plan Card counts, backfill, post-backfill read-only lock, and Save as
+Label verification; `paused_budget` cap extension + resume; calibration + cap exhaustion +
+modal promote guard; `make_set` export; slow paused wakeup summaries arriving automatically;
+and Settings → Analyst Tier 1 draft step details, double opt-in, pre-plan snapshot, live
+caption refresh, and Undo `undo_summary`.
 
 `frontend/e2e/m12-review-small.spec.ts` holds the review's small journeys: the breadcrumb
 naming the page Analyst, a failed chat delete leaving the chat in place (the resumed reply is

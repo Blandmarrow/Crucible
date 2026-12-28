@@ -2,7 +2,7 @@
 
 Alongside answering questions, [Analyst Chat](analyst-chat.md) can propose changes: edits to notes, updates to dataset settings, finding dismissals, and batch actions. Every suggestion appears beneath the reply as a card.
 
-**Nothing changes until you click Accept or Confirm.** Every suggestion respects your [What gets sent](analyst-context.md#what-gets-sent) privacy settings—the analyst only suggests changes for data it is allowed to see. For multi-step curation workflows approved through a single Plan Card (with Tier 0 read-only steps and opt-in Tier 1 undoable edits), see [Plan-and-Run Auto Mode](analyst-chat.md#plan-and-run-auto-mode). For background on Health findings and notes, see [Dataset Analyst: Health and Notes](analyst.md).
+**Nothing changes until you click Accept or Confirm.** Every suggestion respects your [What gets sent](analyst-context.md#what-gets-sent) privacy settings—the analyst only suggests changes for data it is allowed to see. For multi-step curation workflows approved through a single Plan Card (with Tier 0 read-only steps and opt-in Tier 1 undoable edits), see [Plan-and-Run Auto Mode](analyst-plan-and-run.md). For background on Health findings and notes, see [Dataset Analyst: Health and Notes](analyst.md).
 
 ## Suggested notes
 
@@ -67,7 +67,7 @@ Before you confirm, each card previews:
 
 ### Snapshots, confirming, and undoing
 
-By default, **Take a snapshot before each action** is on in Settings → [Analyst](llm-providers.md#analyst), which requires versioning enabled ([Settings → Versioning](settings.md#versioning)). Turn that setting off to run actions without snapshots (and with versioning off). **Delete duplicates** always requires a snapshot, while folder moves, label edits, caption edits, custom content-group updates, quality threshold updates, and **Look for** never take one.
+By default, **Take a snapshot before each action** is on in Settings → [Analyst](llm-providers.md#analyst), which requires versioning enabled ([Settings → Versioning](settings.md#versioning)). Turn that setting off to run actions without snapshots (and with versioning off). **Delete duplicates** always requires a snapshot, while standalone folder moves, label edits, caption edits, custom content-group updates, quality threshold updates, and **Look for** never take one (inside a [Plan-and-Run](analyst-plan-and-run.md) plan, however, label, caption, and folder-move Tier 1 steps share one pre-plan snapshot before the first image edit when this setting and Versioning are on).
 
 Each card states whether a snapshot will be taken before you confirm. If the setting changes after the card appears, **Confirm** is blocked until you review the updated state.
 

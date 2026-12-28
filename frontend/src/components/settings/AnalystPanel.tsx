@@ -590,6 +590,7 @@ function PlanAutoMode() {
           id={`${uid}-plan-tier1`}
           type="checkbox"
           style={{ marginTop: 2 }}
+          aria-describedby={`${uid}-plan-tier1-help`}
           checked={tier1Checked}
           disabled={!thresholds || saveTier1.isPending}
           onChange={(e) => {
@@ -599,13 +600,17 @@ function PlanAutoMode() {
           }}
         />
         <span>
-          Allow plans to auto-run reversible edits (labels, folders, caption edits, thresholds).{" "}
-          <span style={{ color: "var(--fg-mute)" }}>
-            Each Plan Card still requires ticking a confirmation box before running, keeps per-step Undo,
-            and takes a pre-plan snapshot when Versioning is on.
-          </span>
+          Allow plans to auto-run reversible edits (labels, folders, caption edits, thresholds).
         </span>
       </label>
+      <p
+        id={`${uid}-plan-tier1-help`}
+        style={{ fontSize: 12, color: "var(--fg-mute)", margin: "4px 0 0 22px" }}
+      >
+        Each Plan Card still requires ticking a confirmation box before running, keeps per-step Undo,
+        and takes one pre-plan snapshot before the first image edit (excluding threshold-only plans)
+        when Versioning and &ldquo;Take a snapshot before each action&rdquo; are on.
+      </p>
     </section>
   );
 }

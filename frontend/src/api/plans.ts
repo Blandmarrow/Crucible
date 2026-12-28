@@ -42,6 +42,7 @@ export interface AnalystPlanStep {
   kind: PlanStepKind;
   tier: number;
   title: string;
+  details?: string[];
   status: PlanStepStatus;
   params_json: Record<string, unknown>;
   result_json: Record<string, unknown> | null;
@@ -76,6 +77,7 @@ export interface AnalystPlan {
   has_tier1_steps: boolean;
   tier1_setting_enabled: boolean | null;
   drift_warnings: string[];
+  wakeup_pending?: boolean;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -134,6 +136,8 @@ export interface VisualAuditRun {
   tokens_cached: number;
   pause_reason: string | null;
   error_msg: string | null;
+  overrides_locked?: boolean;
+  overrides_locked_reason?: string | null;
   created_at: string;
   finished_at: string | null;
   updated_at: string;

@@ -1438,7 +1438,16 @@ async def _finish(
             await s.commit()
             if run.staged_plan is not None:
                 await s.refresh(msg, ["plans"])
-            payload = ChatMessageOut.model_validate(msg).model_dump(mode="json")
+            out_msg = ChatMessageOut.model_validate(msg)
+            if out_msg.plans and getattr(msg, "plans", None):
+                from backend.services import analyst_plan_service
+
+                plans_by_id = {p.id: p for p in msg.plans}
+                for plan_out in out_msg.plans:
+                    orm_plan = plans_by_id.get(plan_out.id)
+                    if orm_plan is not None:
+                        analyst_plan_service.enrich_plan_out(orm_plan, plan_out)
+            payload = out_msg.model_dump(mode="json")
     run.final = ("error" if status == "error" else "done", payload)
     run.emit(*run.final)
 

@@ -744,3 +744,59 @@ def test_visual_audit_summary_dict_stays_within_1536_bytes(tmp_path):
                 )
 
     run(scenario())
+
+
+def test_visual_audit_list_results_stable_order_across_overrides(tmp_path):
+    """Finding 9: overriding an image's verdict must not move it to the end of the list."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("audit-ds")
+            ds_id = ds["id"]
+            prov = await _seed_vision_provider(env, billed=False, recommended_batch_mode="1x1")
+            ids, set_id = await _seed_images_and_set(env, ds_id, count=4)
+            sorted_ids = sorted(ids)
+
+            async with env.Session() as db:
+                row = VisualAuditRun(
+                    dataset_id=ds_id,
+                    source_set_id=set_id,
+                    source_set_part="keep",
+                    provider_id=prov.id,
+                    model="fake-vision",
+                    audit_goal="Check stability",
+                    batch_mode="1x1",
+                    status="completed",
+                    total_images=4,
+                    audited_images=4,
+                    keep_count=4,
+                )
+                db.add(row)
+                await db.flush()
+                for iid in ids:
+                    db.add(
+                        VisualAuditResult(
+                            audit_run_id=row.id,
+                            image_id=iid,
+                            status="ok",
+                            verdict="keep",
+                            reason="clean",
+                        )
+                    )
+                await db.commit()
+                run_id = row.id
+
+            before = (await env.client.get(f"/api/v1/datasets/{ds_id}/visual-audits/{run_id}")).json()
+            assert [r["image_id"] for r in before["results"]] == sorted_ids
+
+            ov = await env.client.post(
+                f"/api/v1/datasets/{ds_id}/visual-audits/{run_id}/override",
+                json={"image_id": sorted_ids[0], "verdict": "drop"},
+            )
+            assert ov.status_code == 200
+            assert [r["image_id"] for r in ov.json()["results"]] == sorted_ids
+
+            after = (await env.client.get(f"/api/v1/datasets/{ds_id}/visual-audits/{run_id}")).json()
+            assert [r["image_id"] for r in after["results"]] == sorted_ids
+            assert after["results"][0]["effective_verdict"] == "drop"
+
+    run(scenario())

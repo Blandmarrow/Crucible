@@ -23,6 +23,7 @@ The order images travel through the app:
 | 3 | Review and resolve duplicate groups found during scoring | [Duplicate Resolution](duplicates.md) |
 | 3 | Run automated dataset Health checks, keep Notes, and ask the AI analyst | [Dataset Analyst](analyst.md) |
 | 3 | Define dataset attributes, run calibrated vision batch tagging, and solve balanced quota sets | [Dataset Attributes & Quota Solver](analyst.md#dataset-attributes-and-quota-solver) |
+| 3 | Draft and run validated multi-step curation plans with calibration, visual audits, and fixed image sets | [Plan-and-Run Auto Mode](analyst-plan-and-run.md) |
 | 3 | Ask a vision model to find images matching a description | [Look for](look-for.md) |
 | 3 | Group images by visual content to inspect dataset balance | [Content groups](content-groups.md) |
 | 3 | Compare images side by side with linked zoom and export contact sheets | [Compare](compare.md) |
@@ -48,7 +49,7 @@ The order images travel through the app:
 | Score images | [scoring.md](scoring.md) · [reading-scores.md](reading-scores.md) · [style-similarity.md](style-similarity.md) · [duplicates.md](duplicates.md) |
 | Stats | [statistics.md](statistics.md) |
 | Health | [analyst.md](analyst.md) |
-| Analyst | [analyst-chat.md](analyst-chat.md) · [analyst-context.md](analyst-context.md) · [analyst-tools.md](analyst-tools.md) · [analyst-suggestions.md](analyst-suggestions.md) |
+| Analyst | [analyst-chat.md](analyst-chat.md) · [analyst-context.md](analyst-context.md) · [analyst-tools.md](analyst-tools.md) · [analyst-suggestions.md](analyst-suggestions.md) · [analyst-plan-and-run.md](analyst-plan-and-run.md) |
 | Bulk Edit | [editing.md](editing.md) · [detection.md](detection.md) |
 | Consolidate Tags | [tag-consolidation.md](tag-consolidation.md) |
 | Versions | [versioning.md](versioning.md) |

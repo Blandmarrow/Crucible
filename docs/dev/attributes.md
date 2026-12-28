@@ -342,8 +342,11 @@ using pure Python + NumPy (zero `scipy`; measured on CPU at ~78 ms for 200 picks
   `AttributesTab.tsx` (including delete-run confirmation), `AxisEditorModal` (per-row
   `keyTouched` slug tracking and `prune_removed`-gated 409 panel), 2-axis cross-tab
   click-through, `BatchTaggerModal` (showing `billed`/`remote`/`local` labels,
-  `provider.warning`, and gating Start on a current estimate), `CalibrationReviewModal`,
-  `ResumeTagRunModal` (confirmation with `resume-estimate` preview and per-run cap
+  `provider.warning`, and gating Start on a current estimate), `CalibrationReviewModal`
+  (accepting optional `onPromote` and `promoteBlockedReason` props so Plan-and-Run's
+  `PlanCard` promotes through the owning plan and disables Promote with an inline notice
+  when the plan's token cap is reached), `ResumeTagRunModal` (confirmation with
+  `resume-estimate` preview and per-run cap
   raise/clear for both Resume and Promote to full), and `QuotaSolverModal` (clearing stale
   results on input changes and surfacing stale-tag and cap-blocked notices). `GalleryPage`
   adds `AttributesFilterPopover` (hidden at 0 axes; `attrClauses`/`attrStale` persisted in

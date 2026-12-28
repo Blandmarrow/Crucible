@@ -97,7 +97,7 @@ SHARE_ALL = {c: True for c in ("numbers", "identity", "notes", "tags", "captions
 # batches' (the F4 review).
 IMAGE_CONVERSATIONS = frozenset({
     "view-sample", "view-finding", "attach-colours", "look-again", "clip-search",
-    "near-dupes-video", "ordered-browse",
+    "near-dupes-video", "ordered-browse", "plan-draft-quota", "plan-vram-order",
 })
 FINDING_REF = re.compile(r"\[\[finding:([a-z0-9_]+)\]\]")
 # Raw tool-call tags that leak into reply text when a server turns off tool parsing under

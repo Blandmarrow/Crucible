@@ -4,7 +4,7 @@ The **Health** page scans a dataset automatically—without calling an AI model�
 
 Beside the findings, a **Notes** panel stores your standing preferences, past decisions, and open tasks. Below the findings, the **Content** section groups images by visual similarity so you can inspect dataset balance (see [Content groups](content-groups.md)). Click **`? Guide`** in the header anytime for a quick overview of the page.
 
-The **Analyst** page pairs those findings and notes with an AI chat model you choose. The model helps prioritize fixes and suggests actions, but never changes your dataset on its own—every action runs only after you confirm it. See [Analyst Chat](analyst-chat.md). Health and Notes work independently without an LLM.
+The **Analyst** page pairs those findings and notes with an AI chat model you choose. The model helps prioritize fixes and proposes actions, but never changes your dataset on its own—standalone actions run only after you confirm them, and multi-step [Plan-and-Run](analyst-plan-and-run.md) plans run approved read-only steps and double-opt-in reversible edits only after you approve a Plan Card. See [Analyst Chat](analyst-chat.md). Health and Notes work independently without an LLM.
 
 Open **Health** or **Analyst** from the sidebar under a dataset, or open either in a split pane.
 
@@ -136,4 +136,4 @@ Switch to the **Attributes** tab on the **Health** page to define dataset-scoped
 
 ## The analyst chat
 
-For chat setup, model choices, privacy controls, and budgets, see [Analyst Chat](analyst-chat.md) and [What the Analyst Sees](analyst-context.md). For read-only lookups and reply links, see [Analyst Tools](analyst-tools.md); for proposed note edits, setting updates, and actions, see [Analyst Suggestions](analyst-suggestions.md).
+For chat setup, model choices, privacy controls, and budgets, see [Analyst Chat](analyst-chat.md) and [What the Analyst Sees](analyst-context.md). For read-only lookups and reply links, see [Analyst Tools](analyst-tools.md); for proposed note edits, setting updates, and actions, see [Analyst Suggestions](analyst-suggestions.md); for multi-step curation plans and fixed image sets, see [Plan-and-Run Auto Mode](analyst-plan-and-run.md).

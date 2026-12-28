@@ -16,12 +16,24 @@ rationale in [decisions.md](decisions.md).
 
 Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **Landed**.
 
-## Next session (updated 2026-12-28, M13 Phases 1–4 complete)
+## Next session (updated 2026-12-28)
 
-1. **UI placement pass (after M13 Phase 4):** confirm the proposed +1-sidebar-item layout
-   (Gallery + Health tab + Runs tab + `Training` item) before M14 lands.
-2. **M14 — LoRA Training Iteration Loop:** expand M14 into concrete tasks once the UI
-   placement pass settles ([analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14)).
+1. **M13 UI Placement Pass A (Shell, TopBar, Settings, Runs & Export):** refactor the
+   sidebar (flat `Datasets`, Dataset+Version card, 4 lifecycle groups with uniform dividers,
+   pinned bottom Utility Dock), add `Settings` toggles, wire `TopBar` breadcrumbs and
+   conditional `Plan paused` / urgent GPU pills, add `Runs → Analyst Plans` (`GET
+   /api/v1/datasets/{id}/plans`), and add `Export` Recent Exports provenance (`GET
+   /api/v1/datasets/{id}/exports`) —
+   [analyst-next-plan/ui-placement-plan.md](analyst-next-plan/ui-placement-plan.md).
+2. **M13 UI Placement Pass B (Gallery, ImageDetail, Health 3-tab scaling & Analyst):**
+   ship Gallery's zero-push inline Toolbar Set Pill + Popover, removable attribute chips and
+   1-line card tags, `ImageDetail` `AttributesPanel` upgrade, `Health` 3-tab scaling
+   (`Findings` | `Attributes` | `Content Groups`), and provider-agnostic `Analyst` GPU/plan
+   status polish —
+   [analyst-next-plan/ui-placement-plan.md](analyst-next-plan/ui-placement-plan.md).
+3. **M14 — LoRA Training Iteration Loop:** expand M14 into concrete implementation tasks
+   once Passes A and B land
+   ([analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14)).
 
 Earlier handoffs: [roadmap-archive/handoff-2026-12-28.md](roadmap-archive/handoff-2026-12-28.md).
 
@@ -31,16 +43,20 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-28.md](roadmap-archive/handof
 
 | Milestone | Goal | Design / Plan | Status |
 |---|---|---|---|
-| **M14 — LoRA Training Iteration Loop** | Track external LoRA runs (AI-Toolkit and other trainers — configs, linked Snapshots/Exports, checkpoint samples, notes) so the Analyst can guide `v1 → v2` dataset iteration | [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14) | Queued (deferred UI placement pass first) |
+| **M13 — UI Placement Pass (Passes A & B)** | Land the locked shell, TopBar, Runs/Export, and Gallery/ImageDetail/Health/Analyst placement pass ahead of M14 | [analyst-next-plan/ui-placement-plan.md](analyst-next-plan/ui-placement-plan.md) | Design locked (ready for Pass A) |
+| **M14 — LoRA Training Iteration Loop** | Track external LoRA runs (AI-Toolkit and other trainers — configs, linked Snapshots/Exports, checkpoint samples, notes) so the Analyst can guide `v1 → v2` dataset iteration | [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14) | Queued (after UI placement Passes A & B) |
 
-### M14 — LoRA Training Iteration Loop
+### M13 — UI Placement Pass (ahead of M14)
 
-Queued after M13 ([m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md));
-expanded into implementation checkboxes once the deferred UI placement pass settles
-([analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14)):
+Design locked 2026-12-28 in
+[analyst-next-plan/ui-placement-plan.md](analyst-next-plan/ui-placement-plan.md)
+(M13 Phases 1–4 archived in [m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md));
+M14 expands into implementation checkboxes once both passes land:
 
-- [ ] **UI placement pass (deferred from M13):** confirm the proposed +1-sidebar-item layout
-  (Gallery + Health tab + Runs tab + `Training` item) before M14 lands.
+- [ ] **Pass A — Shell, TopBar, Settings, Runs & Export**
+  ([ui-placement-plan.md](analyst-next-plan/ui-placement-plan.md#pass-a--shell-topbar-settings-runs--export))
+- [ ] **Pass B — Curation Surfaces (Gallery, ImageDetail, Health 3-tab scaling & Analyst)**
+  ([ui-placement-plan.md](analyst-next-plan/ui-placement-plan.md#pass-b--curation-surfaces-gallery-imagedetail-health-3-tab-scaling--analyst))
 
 ## Waiting
 

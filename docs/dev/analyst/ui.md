@@ -34,11 +34,13 @@ Query keys:
   pairing when adding a writer; a missing one leaves a Health pane beside the editing pane on
   old counts until "Check again". The Edit dialog invalidates it too, since the goal changes
   which findings apply.
-- **The card badge refreshes after the report, not with it.** Building the report is what
-  writes `health_summary`, so the report's one query function (`useHealthReport`, which the
-  Health page and the chat both call) refetches `["datasets"]` itself,
-  after the report arrives and only when its counts differ from the list's. Invalidating both
-  together raced: the list came back first, still old, and stayed fresh for 30 s.
+- **The card and sidebar badges refresh after the report, not with it.** Building the report is
+  what writes `health_summary`, so the report's one query function (`useHealthReport`, which
+  the Health page and the chat both call) independently checks both `["datasets"]` and
+  `["dataset", id]` after the report arrives and invalidates whichever cached summary differs
+  from `r.summary` (updating both the Datasets card badge and the Sidebar Health badge).
+  Invalidating alongside the report request raced: the dataset query came back first, still
+  old, and stayed fresh for 30 s.
 - `["dataset-notes", datasetId]` and `["app-notes"]`, the two note scopes (`datasetNotesKey`,
   `APP_NOTES_KEY` in `api/notes.ts`). A dataset-notes write also invalidates the report, since
   removing or restoring a dismissal note changes it.

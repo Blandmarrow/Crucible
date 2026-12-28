@@ -5,20 +5,102 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.database import get_db
 from backend.models.chat import Chat
 from backend.models.openai_provider import OpenAIProvider
-from backend.services import context_window, llm_limiter, logprobs_probe, tool_probe, vision_probe
+from backend.services import context_window, llm_limiter, llm_server, logprobs_probe, tool_probe, vision_probe
+from backend.services.threshold_service import get_thresholds
 from backend.schemas.openai_provider import (
     ContextWindowOut,
+    LocalServerRuntimeOut,
+    LocalSlotWaitOut,
     LogprobsProbeOut,
     OpenAIProviderCreate,
     OpenAIProviderOut,
     OpenAIProviderUpdate,
+    ProviderRuntimeStatusOut,
     ToolProbeOut,
     ToolProbeRequest,
+    UrgentGpuStatusOut,
     VisionProbeOut,
+    _is_remote,
     provider_is_billed,
 )
 
 router = APIRouter(prefix="/providers", tags=["providers"])
+
+
+@router.get("/runtime-status", response_model=ProviderRuntimeStatusOut)
+async def get_runtime_status(db: AsyncSession = Depends(get_db)):
+    """Live provider-agnostic local GPU handoff & slot-wait snapshot (zero remote probes)."""
+    thresholds = await get_thresholds(db)
+    handoff_on = bool(thresholds.llm_gpu_handoff)
+
+    result = await db.execute(select(OpenAIProvider).order_by(OpenAIProvider.created_at))
+    all_rows = result.scalars().all()
+    local_rows = [r for r in all_rows if not _is_remote(r.base_url)]
+    has_local = bool(local_rows)
+
+    server_snap = llm_server.get_runtime_snapshot()
+    slot_snap = llm_limiter.get_local_slot_snapshot()
+
+    tracked_by_root = {s["root_key"]: s for s in server_snap["servers"]}
+    servers_out: list[LocalServerRuntimeOut] = []
+    seen_roots: set[str] = set()
+
+    for row in local_rows:
+        root = llm_server.canonical_local_root(row.base_url)
+        if root in seen_roots:
+            continue
+        seen_roots.add(root)
+        st = tracked_by_root.get(root)
+        mode = st["mode"] if (handoff_on and st) else "full"
+        servers_out.append(
+            LocalServerRuntimeOut(
+                label=row.name,
+                base_url=row.base_url,
+                mode=mode,
+                reserve_mib=st["reserve_mib"] if (handoff_on and st) else None,
+                unloading_reason=st["unloading_reason"] if (handoff_on and st) else "",
+            )
+        )
+
+    if handoff_on:
+        for root, st in tracked_by_root.items():
+            if root in seen_roots:
+                continue
+            servers_out.append(
+                LocalServerRuntimeOut(
+                    label=st["label"] or "Local LLM",
+                    base_url=st["base_url"],
+                    mode=st["mode"],
+                    reserve_mib=st["reserve_mib"],
+                    unloading_reason=st["unloading_reason"],
+                )
+            )
+
+    exclusive_holds = list(server_snap["exclusive_holds"]) if handoff_on else []
+    gpu_claims = list(server_snap["gpu_claims"]) if handoff_on else []
+
+    urgent: UrgentGpuStatusOut | None = None
+    if handoff_on:
+        unloading_srv = next((s for s in servers_out if s.mode == "unloading"), None)
+        unloaded_srv = next((s for s in servers_out if s.mode == "unloaded"), None)
+        if unloading_srv is not None:
+            reason = (exclusive_holds[0] if exclusive_holds else None) or unloading_srv.unloading_reason or "GPU job"
+            urgent = UrgentGpuStatusOut(kind="gpu_busy", label=f"GPU busy · {reason}")
+        elif exclusive_holds and (unloaded_srv is not None or has_local):
+            urgent = UrgentGpuStatusOut(kind="gpu_busy", label=f"GPU busy · {exclusive_holds[0]}")
+
+    if urgent is None and (slot_snap["waiting_interactive"] > 0 or slot_snap["draining"]):
+        urgent = UrgentGpuStatusOut(kind="slot_wait", label="Waiting for LLM slot")
+
+    return ProviderRuntimeStatusOut(
+        handoff_enabled=handoff_on,
+        has_local_providers=has_local,
+        exclusive_holds=exclusive_holds,
+        gpu_claims=gpu_claims,
+        servers=servers_out,
+        local_slot_wait=LocalSlotWaitOut(**slot_snap),
+        urgent_status=urgent,
+    )
 
 
 @router.get("/", response_model=list[OpenAIProviderOut])

@@ -21,8 +21,9 @@ test('opening the inline rename releases the video preview', async ({ page, requ
 
   await page.goto('/file-browser')
   // The browser opens on datasets_dir, so the dataset's own folder is a row here.
-  // Single-click navigates into a directory; only files select.
-  await page.getByText(folder, { exact: true }).click()
+  // Single-click navigates into a directory; only files select. Scoped to `main`
+  // so the Global sidebar's Recent Datasets list (which also names the dataset) is skipped.
+  await page.locator('main').getByText(folder, { exact: true }).click()
   await page.getByText('videos', { exact: true }).click()
   // `.first()` because the preview panel repeats the name once the row is
   // selected, and the list is rendered ahead of the panel.

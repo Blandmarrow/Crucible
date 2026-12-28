@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, Suspense } from "react";
-import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from "react-router";
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate, useParams } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "react-hot-toast";
 
@@ -106,6 +106,17 @@ function FirstPaneUrl() {
   return null;
 }
 
+/** Remounts routed pages that seed per-dataset state at mount (matching
+ *  `PageRenderer.tsx`) when `:datasetId` changes in place. */
+function DatasetKeyedRoute({ Component }: { Component: React.ComponentType }) {
+  const { datasetId } = useParams<{ datasetId: string }>();
+  return (
+    <ErrorBoundary key={datasetId}>
+      <Component />
+    </ErrorBoundary>
+  );
+}
+
 function MainContent() {
   const { enabled, layout } = usePaneStore();
   const location = useLocation();
@@ -125,7 +136,7 @@ function MainContent() {
         <Route path="/" element={<Navigate to="/datasets" replace />} />
         <Route path="/datasets" element={<ErrorBoundary><DatasetsPage /></ErrorBoundary>} />
         <Route path="/booru" element={<ErrorBoundary><BooruPage /></ErrorBoundary>} />
-        <Route path="/datasets/:datasetId/gallery" element={<ErrorBoundary><GalleryPage /></ErrorBoundary>} />
+        <Route path="/datasets/:datasetId/gallery" element={<DatasetKeyedRoute Component={GalleryPage} />} />
         <Route path="/datasets/:datasetId/image/:imageId" element={<ErrorBoundary><ImageDetailPage /></ErrorBoundary>} />
         <Route path="/datasets/:datasetId/video/:videoId" element={<ErrorBoundary><VideoDetailPage /></ErrorBoundary>} />
         <Route path="/datasets/:datasetId/captioning" element={<ErrorBoundary><CaptioningPage /></ErrorBoundary>} />
@@ -135,8 +146,8 @@ function MainContent() {
         <Route path="/datasets/:datasetId/chat" element={<ErrorBoundary><ChatPage /></ErrorBoundary>} />
         <Route path="/datasets/:datasetId/export" element={<ErrorBoundary><ExportPage /></ErrorBoundary>} />
         <Route path="/datasets/:datasetId/bulk-edit" element={<ErrorBoundary><BulkEditPage /></ErrorBoundary>} />
-        <Route path="/datasets/:datasetId/consolidate" element={<ErrorBoundary><TagConsolidatePage /></ErrorBoundary>} />
-        <Route path="/datasets/:datasetId/versions" element={<ErrorBoundary><VersionsPage /></ErrorBoundary>} />
+        <Route path="/datasets/:datasetId/consolidate" element={<DatasetKeyedRoute Component={TagConsolidatePage} />} />
+        <Route path="/datasets/:datasetId/versions" element={<DatasetKeyedRoute Component={VersionsPage} />} />
         <Route path="/datasets/:datasetId/comfy" element={<ErrorBoundary><ComfyPage /></ErrorBoundary>} />
         <Route path="/datasets/:datasetId/runs" element={<ErrorBoundary><RunsPage /></ErrorBoundary>} />
         <Route path="/file-browser" element={<ErrorBoundary><FileBrowserPage /></ErrorBoundary>} />
@@ -159,7 +170,7 @@ function AppShell() {
       <RouteSyncer />
       <FirstPaneUrl />
       <FileDropGuard />
-      <div style={{ "--sidebar-w": "240px", display: "grid", gridTemplateColumns: "var(--sidebar-w) 1fr", height: "100vh", overflow: "hidden" } as any}>
+      <div style={{ "--sidebar-w": "240px", display: "grid", gridTemplateColumns: "var(--sidebar-w) 1fr", gridTemplateRows: "minmax(0, 1fr)", height: "100vh", overflow: "hidden" } as any}>
         <Sidebar />
         <div style={{ display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, overflow: "hidden" }}>
           <TopBar onOpenShortcuts={() => setShortcutsOpen(true)} />

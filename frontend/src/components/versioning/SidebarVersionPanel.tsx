@@ -12,6 +12,8 @@ interface Props {
   branches: Branch[];
   activeBranch: Branch;
   currentBranchId: string | undefined;
+  /** When embedded as Row 2 inside Sidebar's Dataset + Version card, omits outer border/margin. */
+  embedded?: boolean;
 }
 
 function relativeDate(iso: string): string {
@@ -23,7 +25,7 @@ function relativeDate(iso: string): string {
   return `${Math.floor(days / 365)}y ago`;
 }
 
-export default function SidebarVersionPanel({ datasetId, branches, activeBranch, currentBranchId }: Props) {
+export default function SidebarVersionPanel({ datasetId, branches, activeBranch, currentBranchId, embedded = false }: Props) {
   const [expanded, setExpanded] = useState(false);
   const [restoreTarget, setRestoreTarget] = useState<Version | null>(null);
   const qc = useQueryClient();
@@ -55,7 +57,10 @@ export default function SidebarVersionPanel({ datasetId, branches, activeBranch,
 
   return (
     <>
-      <div style={{
+      <div style={embedded ? {
+        borderTop: "1px solid var(--line)",
+        overflow: "hidden",
+      } : {
         margin: "2px 0 6px",
         borderRadius: "var(--r)",
         border: "1px solid var(--line)",

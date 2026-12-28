@@ -1,15 +1,19 @@
 import { create } from "zustand";
 import {
+  GALLERY_CARD_ATTRIBUTES_KEY,
   GALLERY_CHECKBOX_SIZE_KEY,
   GALLERY_LICENSE_BADGE_KEY,
   GALLERY_STYLE_METER_KEY,
   LABEL_HOTKEYS_KEY,
+  SIDEBAR_SHOW_BOORU_KEY,
   SYNONYMS_ENABLED_KEY,
   clampGalleryCheckboxSize,
+  getGalleryCardAttributes,
   getGalleryCheckboxSize,
   getGalleryLicenseBadge,
   getGalleryStyleMeter,
   getLabelHotkeysEnabled,
+  getSidebarShowBooru,
   getSynonymsEnabled,
 } from "../constants/storage";
 
@@ -36,6 +40,12 @@ interface UiPrefsStore {
    *  `enabled`, so switching it off stops the fetch, not just the render. */
   galleryStyleMeter: boolean;
   setGalleryStyleMeter: (on: boolean) => void;
+  /** Whether gallery cards show a compact 1-line attribute summary (when axes exist). On by default. */
+  galleryCardAttributes: boolean;
+  setGalleryCardAttributes: (on: boolean) => void;
+  /** Whether Booru Browser appears in the sidebar bottom Utility Dock (4 slots vs 3). On by default. */
+  showBooruInSidebar: boolean;
+  setShowBooruInSidebar: (on: boolean) => void;
   /** Whether single-key label hotkeys are live in the image detail view. On by
    *  default. In the store rather than read from localStorage at render time so
    *  toggling it in Settings reaches an already-mounted detail pane in split
@@ -65,6 +75,16 @@ export const useUiPrefsStore = create<UiPrefsStore>((set) => ({
   setGalleryStyleMeter: (on) => {
     localStorage.setItem(GALLERY_STYLE_METER_KEY, String(on));
     set({ galleryStyleMeter: on });
+  },
+  galleryCardAttributes: getGalleryCardAttributes(),
+  setGalleryCardAttributes: (on) => {
+    localStorage.setItem(GALLERY_CARD_ATTRIBUTES_KEY, String(on));
+    set({ galleryCardAttributes: on });
+  },
+  showBooruInSidebar: getSidebarShowBooru(),
+  setShowBooruInSidebar: (on) => {
+    localStorage.setItem(SIDEBAR_SHOW_BOORU_KEY, String(on));
+    set({ showBooruInSidebar: on });
   },
   labelHotkeysEnabled: getLabelHotkeysEnabled(),
   setLabelHotkeysEnabled: (on) => {

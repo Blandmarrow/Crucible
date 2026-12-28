@@ -218,6 +218,31 @@ def has_exclusive_hold() -> bool:
         return bool(_exclusive_holds)
 
 
+def get_runtime_snapshot() -> dict:
+    """In-memory snapshot of tracked local LLM server states and active GPU holds/claims.
+
+    Pure O(1) lock read with zero network or DB I/O. Used by `/providers/runtime-status`
+    for TopBar urgent contention pills and Settings → LLM Providers live status.
+    """
+    with _state_lock:
+        servers = [
+            {
+                "root_key": key,
+                "label": st.label,
+                "base_url": st.base_url,
+                "mode": st.mode,
+                "reserve_mib": st.reserve_mib,
+                "unloading_reason": st.unloading_reason,
+            }
+            for key, st in _server_states.items()
+        ]
+        return {
+            "servers": servers,
+            "exclusive_holds": list(_exclusive_holds.values()),
+            "gpu_claims": list(_gpu_claims.values()),
+        }
+
+
 @contextlib.asynccontextmanager
 async def exclusive_gpu_hold(reason: str) -> AsyncIterator[None]:
     """Hold an exclusive GPU claim for the duration of an async job (e.g. ComfyUI)."""

@@ -1603,3 +1603,129 @@ async def preview_export(
     if export_masks:
         preview["images_without_detections"] = without_detections
     return preview
+
+
+_MAX_SIDECAR_BYTES = 1_048_576
+
+
+def _inspect_sidecars_sync(items: list[tuple[str, str]]) -> dict[str, str]:
+    """Check `.crucible-export.json` sidecar presence/freshness for `(export_id, output_dir)`.
+
+    Returns `"ok"`, `"stale"`, or `"missing"` per export ID. Runs off the event loop in an
+    executor; any filesystem, size-limit, or JSON error yields `"missing"` and never raises.
+    """
+    out: dict[str, str] = {}
+    for export_id, output_dir in items:
+        if not output_dir:
+            out[export_id] = "missing"
+            continue
+        try:
+            sidecar_path = Path(output_dir) / EXPORT_SIDECAR_FILENAME
+            if not sidecar_path.is_file() or sidecar_path.stat().st_size > _MAX_SIDECAR_BYTES:
+                out[export_id] = "missing"
+                continue
+            doc = json.loads(sidecar_path.read_text(encoding="utf-8"))
+            if not isinstance(doc, dict):
+                out[export_id] = "missing"
+                continue
+            if doc.get("export_id") != export_id:
+                # Folder was overwritten by a later export — this older record's sidecar is gone.
+                out[export_id] = "missing"
+            elif doc.get("stale") is True:
+                out[export_id] = "stale"
+            else:
+                out[export_id] = "ok"
+        except Exception:
+            out[export_id] = "missing"
+    return out
+
+
+async def list_dataset_exports(
+    db: AsyncSession,
+    dataset_id: str,
+    *,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    """Return recent durable `DatasetExport` rows for `dataset_id`, newest first.
+
+    Batch-loads linked snapshot names and image set labels, and inspects
+    `.crucible-export.json` sidecars in a thread executor without returning the
+    potentially huge `image_ids` array.
+    """
+    # Select only scalar columns so listing never hydrates potentially huge `image_ids`
+    # or `config_json` blobs from SQLite.
+    rows = list(
+        (
+            await db.execute(
+                select(
+                    DatasetExport.id,
+                    DatasetExport.dataset_id,
+                    DatasetExport.version_id,
+                    DatasetExport.version_dirty,
+                    DatasetExport.image_set_id,
+                    DatasetExport.image_set_part,
+                    DatasetExport.job_id,
+                    DatasetExport.export_kind,
+                    DatasetExport.output_dir,
+                    DatasetExport.image_count,
+                    DatasetExport.created_at,
+                )
+                .where(DatasetExport.dataset_id == dataset_id)
+                .order_by(DatasetExport.created_at.desc())
+                .limit(limit)
+            )
+        ).all()
+    )
+    if not rows:
+        return []
+
+    version_ids = {r.version_id for r in rows if r.version_id}
+    versions_by_id: dict[str, DatasetVersion] = {}
+    if version_ids:
+        vrows = (
+            await db.execute(select(DatasetVersion).where(DatasetVersion.id.in_(version_ids)))
+        ).scalars().all()
+        versions_by_id = {v.id: v for v in vrows}
+
+    set_ids = {r.image_set_id for r in rows if r.image_set_id}
+    sets_by_id: dict[str, ChatImageSet] = {}
+    if set_ids:
+        srows = (
+            await db.execute(select(ChatImageSet).where(ChatImageSet.id.in_(set_ids)))
+        ).scalars().all()
+        sets_by_id = {s.id: s for s in srows}
+
+    loop = asyncio.get_running_loop()
+    sidecar_map = await loop.run_in_executor(
+        None, _inspect_sidecars_sync, [(r.id, r.output_dir) for r in rows]
+    )
+
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        ver = versions_by_id.get(r.version_id) if r.version_id else None
+        set_row = sets_by_id.get(r.image_set_id) if r.image_set_id else None
+        set_label: str | None = None
+        if r.image_set_id:
+            if set_row is not None:
+                set_label = image_set_service.describe_set(set_row, r.image_set_part)
+            else:
+                set_label = image_set_service.describe_set_brief(None, r.image_set_part)
+        out.append(
+            {
+                "id": r.id,
+                "dataset_id": r.dataset_id,
+                "version_id": r.version_id,
+                "version_name": ver.name if ver is not None else None,
+                "version_dirty": r.version_dirty,
+                "image_set_id": r.image_set_id,
+                "image_set_label": set_label,
+                "image_set_part": r.image_set_part,
+                "job_id": r.job_id,
+                "export_kind": r.export_kind,
+                "output_dir": r.output_dir,
+                "image_count": r.image_count,
+                "created_at": r.created_at,
+                "sidecar_status": sidecar_map.get(r.id, "missing"),
+            }
+        )
+    return out

@@ -9,6 +9,7 @@ This file covers OpenAI-compatible provider configuration: the `/providers` CRUD
 | Endpoint | Behaviour |
 |---|---|
 | `GET /` | List all providers ordered by `created_at` |
+| `GET /runtime-status` | Provider-agnostic live snapshot of local GPU handoff (`llm_server.get_runtime_snapshot()`) and interactive LLM slot waits (`llm_limiter.get_local_slot_snapshot()`) across local providers — zero remote probes. Returns `ProviderRuntimeStatusOut` (`handoff_enabled`, `has_local_providers`, `exclusive_holds`, `gpu_claims`, `servers`, `local_slot_wait`, and optional `urgent_status` for TopBar's `gpu_busy` / `slot_wait` pill) |
 | `POST /` | Create provider; 409 on duplicate name. Builds the row as `OpenAIProvider(**body.model_dump())` — the old explicit field list silently dropped `max_tokens`, and would have dropped `timeout_s` too |
 | `PATCH /{id}` | Update any fields; `exclude_none=True` so omitted fields are not cleared |
 | `DELETE /{id}` | Hard delete |
@@ -46,7 +47,7 @@ Unified local GPU handoff for Strata (`/v1/status`, `/v1/vram`, `/v1/unload?wait
 
 ## Settings UI
 
-Settings page → "LLM Providers" tab. Add/edit/delete providers. `Max tokens`, `Timeout` and `Max concurrent requests` are `NumberField`s, not sliders: a `type="range"` cannot express "no upper bound", and its `max={16384}` *was* the ceiling users hit. Each field's bounds live in the `clamp` callback it passes — including `max_tokens`' `2 ** 31 - 1`, which mirrors the schema's `le` rather than adding a `max` attribute. The "Default model" field uses `ModelPicker` (preset dropdown for well-known cloud APIs; fetch button for local servers). Provider mutations also invalidate `["captioning-models"]` so CaptioningPage model list updates immediately. Below the providers sits an **Ollama** panel with one field, `ollama_max_concurrent` (Ollama has no provider row; `docs/dev/settings.md`), saved on its own button through the thresholds mutation.
+Settings page → "LLM Providers" tab. Add/edit/delete providers. `Max tokens`, `Timeout` and `Max concurrent requests` are `NumberField`s, not sliders: a `type="range"` cannot express "no upper bound", and its `max={16384}` *was* the ceiling users hit. Each field's bounds live in the `clamp` callback it passes — including `max_tokens`' `2 ** 31 - 1`, which mirrors the schema's `le` rather than adding a `max` attribute. The "Default model" field uses `ModelPicker` (preset dropdown for well-known cloud APIs; fetch button for local servers). Provider mutations also invalidate `["captioning-models"]` so CaptioningPage model list updates immediately. Below the providers sits an **Ollama** panel with one field, `ollama_max_concurrent` (Ollama has no provider row; `docs/dev/settings.md`), saved on its own button through the thresholds mutation, followed by the **Local GPU Handoff** panel with its live runtime status badge (`PROVIDER_RUNTIME_KEY`, `docs/dev/settings.md` § LLM Providers tab).
 
 ## `ModelPicker` component
 

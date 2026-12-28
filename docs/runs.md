@@ -2,7 +2,10 @@
 
 An automated run takes a ComfyUI plan all the way to a training-ready export automatically. It fills every short folder in the plan's blueprint (the structured folder-and-prompt plan), generates the images, scores them, captions them, and exports the dataset one stage after another. A run can also repeat in passes—generating and filtering images against a quality bar until every folder holds enough passing images (see [Repeating a run](repeating-runs.md)).
 
-Open **Runs** from any dataset's sidebar. Click **`? Guide`** in the page header for a quick overview. A run requires an existing ComfyUI plan with a workflow, a pinned prompt (★), and either queued rows or a blueprint. See [ComfyUI Generation](comfyui.md) and [ComfyUI Blueprints](comfy-structured.md).
+Open **Runs** from any dataset's sidebar (under **Automate**). Click **`? Guide`** in the page header for a quick overview. The page has two tabs:
+
+- **ComfyUI Runs** — Configure, follow, and review automated ComfyUI generation-to-export pipelines (requires an existing ComfyUI plan with a workflow, a pinned prompt ★, and either queued rows or a blueprint; see [ComfyUI Generation](comfyui.md) and [ComfyUI Blueprints](comfy-structured.md)).
+- **Analyst Plans** — Dataset-wide list of active, paused, completed, and canceled [Plan-and-Run](analyst-plan-and-run.md) curation plans across all Analyst chat threads, showing status, step progress, provider/model, token usage vs. cap, clickable emitted Image Set pills, and **Open in Chat** / **Resume / Review** actions.
 
 For caption and export form options, dry runs, and saved recipes, see [Setting up a run](run-setup.md). For repeating passes and safety limits, see [Repeating a run](repeating-runs.md).
 
@@ -59,7 +62,7 @@ While a run is active, the page displays each stage's status (`pending`, `runnin
 
 ### Paused runs and locked actions
 
-A paused run has no active job, so Crucible highlights it in two places: an amber dot on its plan in the ComfyUI plan list, and a **Run paused** chip in the top bar that links straight to **Runs** from any page. Crucible pauses every active run when the server restarts, so check for that chip after a restart.
+A paused run has no active job, so Crucible highlights it in two places: an amber dot on its plan in the ComfyUI plan list, and a **Run paused** (or **N runs paused**) chip in the top bar. When paused runs belong to one dataset, the chip links straight to that dataset's **Runs → ComfyUI Runs** tab from any page; when paused runs span multiple datasets, clicking **N runs paused** opens a picker listing each paused run with its dataset name so none are hidden. Crucible pauses every active run when the server restarts, so check for that chip after a restart.
 
 Only one run can be active or paused per dataset at a time. While a run on a plan is running or paused, its **Apply** and **Top up** buttons are blocked so nothing modifies rows between passes. The ComfyUI page grays out other blocked actions with a tooltip explaining why: deleting the plan, **Add row**, **Paste prompts…**, **Import .txt…**, deleting rows, **Add to plan** in the library, and copying or moving rows into the plan.
 

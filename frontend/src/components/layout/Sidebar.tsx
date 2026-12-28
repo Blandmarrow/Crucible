@@ -1,16 +1,31 @@
-import { NavLink, useMatch } from "react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { NavLink, useMatch, useNavigate } from "react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ChevronDown, ChevronRight, PanelRight } from "lucide-react";
 import { datasetsApi } from "../../api/datasets";
 import { versioningApi } from "../../api/versioning";
+import { runsApi, isLiveRun, PAUSED_RUNS_KEY } from "../../api/runs";
+import { ACTIVE_PLANS_KEY, ACTIVE_PLAN_STATUS_QUERY, plansApi } from "../../api/plans";
 import { useGpuStats } from "../../hooks/useGpuStats";
 import { useCpuRamStats } from "../../hooks/useCpuRamStats";
 import SidebarVersionPanel from "../versioning/SidebarVersionPanel";
 import CrucibleMark from "../common/CrucibleMark";
 import { releaseNotesUrl, useAppVersion } from "../../hooks/useAppVersion";
 import { useErrorConsoleStore } from "../../store/errorConsoleStore";
-import { PanelRight } from "lucide-react";
+import { useChatStore } from "../../store/chatStore";
+import { useJobStore } from "../../store/jobStore";
+import { useUiPrefsStore } from "../../store/uiPrefsStore";
 import { useOpenChatBeside } from "../../hooks/useOpenChatBeside";
-import { isTextEntryTarget } from "../../utils/keyboard";
+import { usePopover } from "../../hooks/usePopover";
+import { isInOverlay, isTextEntryTarget } from "../../utils/keyboard";
+import {
+  RECENT_DATASETS_MAX,
+  SIDEBAR_AUTOMATE_COLLAPSED_KEY,
+  getRecentDatasetIds,
+  getSidebarAutomateCollapsed,
+  recordRecentDatasetId,
+} from "../../constants/storage";
+import type { Dataset } from "../../types";
 
 /* ── SVG icons matching the design spec ── */
 const IcoDatasets = () => (
@@ -21,7 +36,7 @@ const IcoDatasets = () => (
   </svg>
 );
 const IcoBooru = () => (
-  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
     <path d="M2.5 4.5l5.5-2 5.5 2v7l-5.5 2-5.5-2v-7z"/>
     <path d="M2.5 4.5L8 6.5l5.5-2"/>
     <path d="M8 6.5v7"/>
@@ -100,19 +115,19 @@ const IcoRuns = () => (
   </svg>
 );
 const IcoFileBrowser = () => (
-  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
     <path d="M2.5 4.5h4l1.5 1.5h5.5v8h-11v-9.5z"/>
     <path d="M2.5 7h11"/>
   </svg>
 );
 const IcoSettings = () => (
-  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
     <circle cx="8" cy="8" r="2.2"/>
     <path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9"/>
   </svg>
 );
 const IcoLogs = () => (
-  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
     <rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/>
     <path d="M5 5.5h6M5 8h6M5 10.5h4"/>
   </svg>
@@ -136,6 +151,12 @@ const IcoGpu = () => (
   </svg>
 );
 
+const SWITCHABLE_SUBPAGES = new Set([
+  "gallery", "quality", "stats", "health", "chat",
+  "captioning", "bulk-edit", "consolidate",
+  "comfy", "runs", "versions", "export",
+]);
+
 /* ── Hardware meter row ── */
 function MeterRow({ icon, label, value, pct }: {
   icon: React.ReactNode;
@@ -144,14 +165,19 @@ function MeterRow({ icon, label, value, pct }: {
   pct: number | null;
 }) {
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 23 }}>
       {icon}
-      <div style={{ flex: 1 }}>
+      <div style={{ flex: 1, minWidth: 0 }}>
         {value != null ? (
           <>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11 }}>
-              <span style={{ color: "var(--fg-mute)" }}>{label}</span>
-              <span className="mono" style={{ color: "var(--fg-dim)" }}>{value}</span>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 11 }}>
+              <span
+                title={label}
+                style={{ color: "var(--fg-mute)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}
+              >
+                {label}
+              </span>
+              <span className="mono" style={{ color: "var(--fg-dim)", flexShrink: 0 }}>{value}</span>
             </div>
             <div style={{ height: 3, background: "var(--surface-3)", borderRadius: 2, overflow: "hidden", marginTop: 4 }}>
               <div style={{
@@ -175,21 +201,28 @@ function NavItem({
   label,
   tail,
   tailColor,
+  pulseDot,
+  rightPad,
+  testId,
 }: {
   to: string;
   icon: React.ReactNode;
   label: string;
   tail?: React.ReactNode;
   tailColor?: string;
+  pulseDot?: boolean;
+  rightPad?: number;
+  testId?: string;
 }) {
   return (
     <NavLink
       to={to}
+      data-testid={testId}
       style={({ isActive }) => ({
         display: "flex",
         alignItems: "center",
         gap: 10,
-        padding: "7px 10px",
+        padding: rightPad ? `7px ${rightPad}px 7px 10px` : "7px 10px",
         borderRadius: "var(--r)",
         color: isActive ? "var(--fg)" : "var(--fg-mute)",
         background: isActive ? "var(--surface-3)" : "transparent",
@@ -218,14 +251,25 @@ function NavItem({
       }}
     >
       <span style={{ opacity: 0.85, flexShrink: 0 }}>{icon}</span>
-      <span style={{ flex: 1 }}>{label}</span>
-      {tail && (
-        <span style={{
-          fontSize: 11, color: tailColor ?? "var(--fg-dim)",
-          background: "var(--surface-2)", padding: "1px 6px",
-          borderRadius: 3, border: "1px solid var(--line)",
-          fontFamily: "Geist Mono, monospace",
-        }}>
+      <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label}</span>
+      {pulseDot && (
+        <span
+          className="sidebar-pulse-dot"
+          data-testid="sidebar-analyst-active-dot"
+          aria-label="Active"
+          title="Analyst stream or plan running"
+        />
+      )}
+      {tail !== undefined && (
+        <span
+          aria-hidden="true"
+          style={{
+            fontSize: 11, color: tailColor ?? "var(--fg-dim)",
+            background: "var(--surface-2)", padding: "1px 6px",
+            borderRadius: 3, border: "1px solid var(--line)",
+            fontFamily: "Geist Mono, monospace", flexShrink: 0,
+          }}
+        >
           {tail}
         </span>
       )}
@@ -233,14 +277,160 @@ function NavItem({
   );
 }
 
+/* ── Dataset switcher row (Row 1 of Dataset + Version card) ── */
+function DatasetSwitcherRow({
+  datasetId,
+  activeName,
+  datasets,
+  currentSegment,
+}: {
+  datasetId: string;
+  activeName: string;
+  datasets: Dataset[];
+  currentSegment: string;
+}) {
+  const navigate = useNavigate();
+  const { open, setOpen, anchorRef, triggerRef } = usePopover<HTMLDivElement>();
+  const targetSubpage = SWITCHABLE_SUBPAGES.has(currentSegment) ? currentSegment : "gallery";
+
+  function handleSelect(nextId: string) {
+    setOpen(false);
+    if (nextId !== datasetId) {
+      navigate(`/datasets/${nextId}/${targetSubpage}`);
+    }
+  }
+
+  return (
+    <div ref={anchorRef} style={{ position: "relative" }}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="sidebar-switcher-btn"
+        aria-label="Switch dataset"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        data-testid="sidebar-dataset-switcher"
+        title={`Switch dataset (${activeName})`}
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (open && e.key === "ArrowDown") {
+            e.preventDefault();
+            e.stopPropagation();
+            anchorRef.current?.querySelector<HTMLElement>(".sidebar-switcher-item")?.focus();
+          }
+        }}
+      >
+        <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {activeName}
+        </span>
+        <ChevronDown
+          size={13}
+          style={{
+            flexShrink: 0, color: "var(--fg-dim)",
+            transform: open ? "rotate(180deg)" : "none",
+            transition: "transform .15s",
+          }}
+        />
+      </button>
+
+      {open && (
+        <div
+          role="dialog"
+          aria-label="Switch dataset"
+          className="sidebar-switcher-popover"
+          data-testid="sidebar-dataset-switcher-popover"
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+            const items = Array.from(
+              e.currentTarget.querySelectorAll<HTMLElement>(".sidebar-switcher-item"),
+            );
+            if (items.length === 0) return;
+            const active = document.activeElement as HTMLElement | null;
+            const idx = active ? items.indexOf(active) : -1;
+            e.preventDefault();
+            e.stopPropagation();
+            let next = 0;
+            if (e.key === "ArrowDown") next = idx >= 0 ? (idx + 1) % items.length : 0;
+            else if (e.key === "ArrowUp") next = idx >= 0 ? (idx - 1 + items.length) % items.length : items.length - 1;
+            else if (e.key === "End") next = items.length - 1;
+            items[next]?.focus();
+          }}
+        >
+          {datasets.map((ds) => {
+            const isCurrent = ds.id === datasetId;
+            return (
+              <button
+                key={ds.id}
+                type="button"
+                className={`sidebar-switcher-item${isCurrent ? " active" : ""}`}
+                aria-current={isCurrent ? "true" : undefined}
+                onClick={() => handleSelect(ds.id)}
+              >
+                <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {ds.name}
+                </span>
+                <span className="mono" style={{ fontSize: 10.5, color: "var(--fg-dim)", flexShrink: 0 }}>
+                  {ds.image_count.toLocaleString()}
+                </span>
+              </button>
+            );
+          })}
+          <div style={{ borderTop: "1px solid var(--line)", marginTop: 2, paddingTop: 2 }}>
+            <NavLink
+              to="/datasets"
+              className="sidebar-switcher-item"
+              style={{ color: "var(--accent-text)", justifyContent: "space-between" }}
+              onClick={() => setOpen(false)}
+            >
+              <span>All datasets</span>
+              <span aria-hidden="true">→</span>
+            </NavLink>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Sidebar() {
   const match = useMatch("/datasets/:datasetId/*");
   const datasetId = match?.params?.datasetId;
+  const rest = match?.params?.["*"] ?? "";
+  const currentSegment = rest.split("/")[0] || "gallery";
+
+  const qc = useQueryClient();
   const gpu = useGpuStats();
   const cpuRam = useCpuRamStats();
   const errorCount = useErrorConsoleStore((s) => s.errors.length);
   const appVersion = useAppVersion();
   const openChatBeside = useOpenChatBeside();
+  const showBooruInSidebar = useUiPrefsStore((s) => s.showBooruInSidebar);
+
+  const [automateCollapsed, setAutomateCollapsed] = useState<boolean>(getSidebarAutomateCollapsed);
+  const [recentIds, setRecentIds] = useState<string[]>(getRecentDatasetIds);
+
+  useEffect(() => {
+    if (!datasetId) return;
+    setRecentIds(recordRecentDatasetId(datasetId));
+  }, [datasetId]);
+
+  function toggleAutomate() {
+    setAutomateCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_AUTOMATE_COLLAPSED_KEY, String(next));
+      } catch { /* ignore */ }
+      return next;
+    });
+  }
+
+  // Shared ["datasets"] cache: powers the Datasets count badge, Global RECENT DATASETS,
+  // and the Dataset switcher popover without redundant fetches.
+  const { data: datasets, isFetched: datasetsFetched } = useQuery({
+    queryKey: ["datasets"],
+    queryFn: datasetsApi.list,
+    staleTime: 30_000,
+  });
 
   const { data: dataset } = useQuery({
     queryKey: ["dataset", datasetId],
@@ -256,18 +446,121 @@ export default function Sidebar() {
     staleTime: 30_000,
   });
 
-  const activeBranch = branches.find((b) => b.id === dataset?.current_branch_id) ?? branches[0];
+  // Shared caches with TopBar / RunsPage for live status indicators.
+  const { data: activePlans = [] } = useQuery({
+    queryKey: ACTIVE_PLANS_KEY,
+    queryFn: () => plansApi.listAll(ACTIVE_PLAN_STATUS_QUERY),
+    staleTime: 10_000,
+  });
+  const { data: pausedRuns = [] } = useQuery({
+    queryKey: PAUSED_RUNS_KEY,
+    queryFn: () => runsApi.list(undefined, "paused"),
+    staleTime: 10_000,
+  });
+  const { data: datasetRuns = [] } = useQuery({
+    queryKey: ["runs", datasetId],
+    queryFn: () => runsApi.list(datasetId!),
+    enabled: !!datasetId,
+    staleTime: 30_000,
+    refetchInterval: (q) => ((q.state.data ?? []).some((r) => r.status === "running") ? 2_000 : false),
+  });
 
+  // Mirror RunsPage: refetch this dataset's runs whenever one of its jobs starts, ends,
+  // or changes status (statuses only, so progress ticks do not refetch).
+  const datasetJobsKey = useJobStore((s) => {
+    if (!datasetId) return "";
+    let key = "";
+    for (const j of s.activeJobs.values()) {
+      if (j.dataset_id === datasetId) key += `${j.job_id}:${j.status};`;
+    }
+    return key;
+  });
+  useEffect(() => {
+    if (datasetId && datasetJobsKey) {
+      qc.invalidateQueries({ queryKey: ["runs", datasetId] });
+    }
+  }, [datasetJobsKey, datasetId, qc]);
+
+  // Mirror RunsPage: when a run pauses, resumes, or cancels while RunsPage is unmounted,
+  // refresh TopBar's paused-runs pill without waiting for PAUSED_RUNS_KEY's staleTime.
+  const pausedDatasetRunsKey = datasetRuns
+    .filter((r) => r.status === "paused")
+    .map((r) => r.id)
+    .join(",");
+  const prevPausedRunsKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevPausedRunsKeyRef.current !== null && prevPausedRunsKeyRef.current !== pausedDatasetRunsKey) {
+      qc.invalidateQueries({ queryKey: PAUSED_RUNS_KEY });
+    }
+    prevPausedRunsKeyRef.current = pausedDatasetRunsKey;
+  }, [pausedDatasetRunsKey, qc]);
+
+  const hasActiveStreamForDataset = useChatStore((s) =>
+    !!datasetId && Object.values(s.streams).some((st) => st.datasetId === datasetId && st.phase !== "ended"),
+  );
+
+  const activeBranch = branches.find((b) => b.id === dataset?.current_branch_id) ?? branches[0];
   const imgCount = dataset?.image_count;
+  const healthSummary = dataset?.health_summary ?? null;
+  const healthOpenCount = healthSummary ? (healthSummary.error + healthSummary.warn) : 0;
+  const healthTailColor = healthSummary && healthSummary.error > 0 ? "var(--bad)" : "var(--warn)";
+
+  // Plans & ComfyUI runs active/paused for the active dataset.
+  const dsPlans = useMemo(
+    () => (datasetId ? activePlans.filter((p) => p.dataset_id === datasetId) : []),
+    [activePlans, datasetId],
+  );
+  const dsRunningPlan = dsPlans.some((p) => p.status === "running" || p.status === "waking");
+  const dsPausedPlans = dsPlans.filter(
+    (p) => p.status === "paused" || p.status === "awaiting_calibration" || p.status === "paused_budget" || p.status === "paused_error",
+  );
+  const dsLiveRuns = useMemo(() => {
+    if (!datasetId) return [];
+    const byId = new Map<string, { status: string }>();
+    for (const r of datasetRuns) if (isLiveRun(r)) byId.set(r.id, r);
+    for (const r of pausedRuns) if (r.dataset_id === datasetId) byId.set(r.id, r);
+    return [...byId.values()];
+  }, [datasetId, datasetRuns, pausedRuns]);
+
+  const runsActiveOrPausedCount = dsLiveRuns.length + dsPlans.length;
+  const runsHasPaused = dsPausedPlans.length > 0 || dsLiveRuns.some((r) => r.status === "paused");
+  const runsHasRunning = dsRunningPlan || dsLiveRuns.some((r) => r.status === "running");
+  const analystActive = hasActiveStreamForDataset || dsRunningPlan;
+
+  // Global view RECENT DATASETS: MRU-opened IDs intersected with live datasets, filled
+  // up to 6 with most recently updated live datasets.
+  const recentDatasets = useMemo(() => {
+    const list = datasets ?? [];
+    if (list.length === 0) return [];
+    const byId = new Map(list.map((d) => [d.id, d]));
+    const picked: Dataset[] = [];
+    const seen = new Set<string>();
+    for (const id of recentIds) {
+      const ds = byId.get(id);
+      if (ds && !seen.has(ds.id)) {
+        picked.push(ds);
+        seen.add(ds.id);
+      }
+      if (picked.length >= RECENT_DATASETS_MAX) return picked;
+    }
+    const restByUpdated = [...list]
+      .filter((d) => !seen.has(d.id))
+      .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
+    for (const ds of restByUpdated) {
+      picked.push(ds);
+      if (picked.length >= RECENT_DATASETS_MAX) break;
+    }
+    return picked;
+  }, [datasets, recentIds]);
 
   return (
     <aside style={{
       background: "var(--surface-1)",
       borderRight: "1px solid var(--line)",
       display: "flex", flexDirection: "column",
-      height: "100%", minWidth: 0,
+      height: "100%", minWidth: 0, minHeight: 0, overflow: "hidden",
     }}>
-      {/* Brand */}
+      {/* Brand (49px, exact 5x5 CrucibleMark + stacked Crucible / v{appVersion}) */}
       <div style={{
         padding: "14px 16px", display: "flex", alignItems: "center", gap: 10,
         borderBottom: "1px solid var(--line)", height: 49, flexShrink: 0,
@@ -277,9 +570,6 @@ export default function Sidebar() {
         </div>
         <div>
           <div style={{ fontWeight: 600, letterSpacing: "-0.01em", fontSize: 14 }}>Crucible</div>
-          {/* The running version, linked to its release notes (decision 19). This
-              line used to read a fixed "local"; until the version loads it keeps
-              its height so the brand block does not shift. */}
           <div style={{ color: "var(--fg-dim)", fontSize: 11, marginTop: 1, letterSpacing: ".02em", fontFamily: "Geist Mono, monospace", minHeight: 14 }}>
             {appVersion && (
               <a
@@ -299,11 +589,11 @@ export default function Sidebar() {
         </div>
       </div>
 
-      {/* Nav */}
+      {/* Primary navigation: fixed top Datasets landmark + scrollable middle + pinned bottom Utility Dock */}
       <nav
         aria-label="Primary navigation"
         onKeyDown={(e) => {
-          if (e.ctrlKey || e.metaKey || e.altKey || isTextEntryTarget(e)) return;
+          if (e.ctrlKey || e.metaKey || e.altKey || isTextEntryTarget(e) || isInOverlay(e)) return;
           if (e.key === "ArrowRight") {
             const pane = document.querySelector<HTMLElement>('[data-testid="pane-leaf"][data-active="true"]');
             const root = pane ?? document.querySelector<HTMLElement>("main");
@@ -339,7 +629,9 @@ export default function Sidebar() {
             return;
           }
           if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
-          const links = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("a[href]"));
+          const links = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("a[href]")).filter(
+            (el) => !el.closest('[role="dialog"]'),
+          );
           if (links.length === 0) return;
           const active = document.activeElement as HTMLElement | null;
           const idx = active ? links.indexOf(active) : -1;
@@ -353,70 +645,195 @@ export default function Sidebar() {
           links[nextIdx]?.focus();
           links[nextIdx]?.scrollIntoView({ block: "nearest" });
         }}
-        style={{ padding: "10px 8px 10px 10px", display: "flex", flexDirection: "column", gap: 1, flex: 1, overflowY: "auto" }}
+        style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}
       >
-        <NavItem to="/datasets" icon={<IcoDatasets />} label="Datasets" />
-        <NavItem to="/booru" icon={<IcoBooru />} label="Booru Browser" />
-        <NavItem to="/file-browser" icon={<IcoFileBrowser />} label="File Browser" />
-        <NavItem to="/settings" icon={<IcoSettings />} label="Settings" />
-        <NavItem
-          to="/logs"
-          icon={<IcoLogs />}
-          label="Logs"
-          tail={errorCount > 0 ? errorCount : undefined}
-          tailColor={errorCount > 0 ? "var(--bad)" : undefined}
-        />
+        {/* Top landmark (identical Y across Global and Dataset views) */}
+        <div style={{ padding: "8px 8px 4px 10px", flexShrink: 0 }}>
+          <NavItem
+            to="/datasets"
+            icon={<IcoDatasets />}
+            label="Datasets"
+            tail={datasetsFetched && datasets ? datasets.length.toLocaleString() : undefined}
+            testId="sidebar-datasets-link"
+          />
+        </div>
 
-        {datasetId && (
-          <>
-            <div style={{
-              padding: "14px 8px 4px", fontSize: 10, letterSpacing: ".12em",
-              textTransform: "uppercase", color: "var(--fg-dim)",
-            }}>
-              Active dataset
-            </div>
+        {/* Scrollable body: Global RECENT DATASETS vs Dataset Switcher + 4 lifecycle groups */}
+        <div style={{ padding: "0 8px 10px 10px", display: "flex", flexDirection: "column", gap: 1, flex: 1, overflowY: "auto", minHeight: 0 }}>
+          {!datasetId ? (
+            recentDatasets.length > 0 && (
+              <div data-testid="sidebar-recent-datasets">
+                <div className="sidebar-group-h" style={{ marginTop: 6 }}>
+                  Recent datasets
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                  {recentDatasets.map((ds) => (
+                    <NavItem
+                      key={ds.id}
+                      to={`/datasets/${ds.id}/gallery`}
+                      icon={<IcoGallery />}
+                      label={ds.name}
+                      tail={ds.image_count.toLocaleString()}
+                      testId={`sidebar-recent-${ds.id}`}
+                    />
+                  ))}
+                </div>
+              </div>
+            )
+          ) : (
+            <>
+              {/* Compact Dataset + Version switcher card */}
+              <div className="sidebar-card" data-testid="sidebar-dataset-card">
+                <DatasetSwitcherRow
+                  datasetId={datasetId}
+                  activeName={dataset?.name ?? "…"}
+                  datasets={datasets ?? []}
+                  currentSegment={currentSegment}
+                />
+                {activeBranch && (
+                  <SidebarVersionPanel
+                    key={datasetId}
+                    datasetId={datasetId}
+                    branches={branches}
+                    activeBranch={activeBranch}
+                    currentBranchId={dataset?.current_branch_id ?? undefined}
+                    embedded
+                  />
+                )}
+              </div>
 
-            {activeBranch && (
-              <SidebarVersionPanel
-                datasetId={datasetId}
-                branches={branches}
-                activeBranch={activeBranch}
-                currentBranchId={dataset?.current_branch_id ?? undefined}
+              {/* Group 1: CURATE */}
+              <div className="sidebar-group-h" data-testid="sidebar-group-curate">Curate</div>
+              <NavItem
+                to={`/datasets/${datasetId}/gallery`}
+                icon={<IcoGallery />}
+                label="Gallery"
+                tail={imgCount != null ? imgCount.toLocaleString() : undefined}
               />
-            )}
+              <NavItem to={`/datasets/${datasetId}/quality`} icon={<IcoQuality />} label="Score images" />
+              <NavItem to={`/datasets/${datasetId}/stats`} icon={<IcoStats />} label="Stats" />
+              <NavItem
+                to={`/datasets/${datasetId}/health`}
+                icon={<IcoHealth />}
+                label="Health"
+                tail={healthOpenCount > 0 ? healthOpenCount.toLocaleString() : undefined}
+                tailColor={healthOpenCount > 0 ? healthTailColor : undefined}
+                testId="sidebar-health-link"
+              />
+              <div style={{ position: "relative" }}>
+                <NavItem
+                  to={`/datasets/${datasetId}/chat`}
+                  icon={<IcoChat />}
+                  label="Analyst"
+                  pulseDot={analystActive}
+                  rightPad={34}
+                />
+                <button
+                  className="icon-btn"
+                  aria-label="Open the analyst beside this page"
+                  title="Open the analyst beside this page"
+                  onClick={() => openChatBeside(datasetId)}
+                  style={{ position: "absolute", right: 4, top: "50%", transform: "translateY(-50%)", width: 26, height: 26 }}
+                >
+                  <PanelRight size={14} />
+                </button>
+              </div>
 
-            <NavItem
-              to={`/datasets/${datasetId}/gallery`}
-              icon={<IcoGallery />}
-              label="Gallery"
-              tail={imgCount != null ? imgCount.toLocaleString() : undefined}
-            />
-            <NavItem to={`/datasets/${datasetId}/captioning`} icon={<IcoCaptioning />} label="Captioning" />
-            <NavItem to={`/datasets/${datasetId}/quality`} icon={<IcoQuality />} label="Score images" />
-            <NavItem to={`/datasets/${datasetId}/stats`} icon={<IcoStats />} label="Stats" />
-            <NavItem to={`/datasets/${datasetId}/health`} icon={<IcoHealth />} label="Health" />
-            <div style={{ position: "relative" }}>
-              <NavItem to={`/datasets/${datasetId}/chat`} icon={<IcoChat />} label="Analyst" />
-              {/* The chat beside whatever page is open, kept there while the left pane
-                  follows the sidebar (docs/dev/analyst/chat-ui.md § Open beside). */}
+              {/* Group 2: REFINE */}
+              <div className="sidebar-group-h" data-testid="sidebar-group-refine">Refine</div>
+              <NavItem to={`/datasets/${datasetId}/captioning`} icon={<IcoCaptioning />} label="Captioning" />
+              <NavItem to={`/datasets/${datasetId}/bulk-edit`} icon={<IcoBulkEdit />} label="Bulk Edit" />
+              <NavItem to={`/datasets/${datasetId}/consolidate`} icon={<IcoConsolidate />} label="Consolidate Tags" />
+
+              {/* Group 3: AUTOMATE (collapsible, persisted in localStorage) */}
               <button
-                className="icon-btn"
-                aria-label="Open the analyst beside this page"
-                title="Open the analyst beside this page"
-                onClick={() => openChatBeside(datasetId)}
-                style={{ position: "absolute", right: 4, top: "50%", transform: "translateY(-50%)", width: 26, height: 26 }}
+                type="button"
+                className="sidebar-group-h sidebar-group-btn"
+                aria-expanded={!automateCollapsed}
+                data-testid="sidebar-group-automate"
+                onClick={toggleAutomate}
               >
-                <PanelRight size={14} />
+                <span style={{ flex: 1 }}>Automate</span>
+                {automateCollapsed && (runsHasRunning || runsHasPaused) && (
+                  <span
+                    className={runsHasPaused ? "sidebar-warn-dot" : "sidebar-pulse-dot"}
+                    data-testid="sidebar-automate-collapsed-dot"
+                    title={runsHasPaused ? "Active or paused runs/plans" : "Runs or plans running"}
+                  />
+                )}
+                {automateCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
               </button>
-            </div>
-            <NavItem to={`/datasets/${datasetId}/bulk-edit`} icon={<IcoBulkEdit />} label="Bulk Edit" />
-            <NavItem to={`/datasets/${datasetId}/consolidate`} icon={<IcoConsolidate />} label="Consolidate Tags" />
-            <NavItem to={`/datasets/${datasetId}/versions`} icon={<IcoVersions />} label="Versions" />
-            <NavItem to={`/datasets/${datasetId}/comfy`} icon={<IcoComfy />} label="ComfyUI" />
-            <NavItem to={`/datasets/${datasetId}/runs`} icon={<IcoRuns />} label="Runs" />
-            <NavItem to={`/datasets/${datasetId}/export`} icon={<IcoExport />} label="Export" />
-          </>
-        )}
+              {!automateCollapsed && (
+                <>
+                  <NavItem to={`/datasets/${datasetId}/comfy`} icon={<IcoComfy />} label="ComfyUI" />
+                  <NavItem
+                    to={`/datasets/${datasetId}/runs`}
+                    icon={<IcoRuns />}
+                    label="Runs"
+                    tail={runsActiveOrPausedCount > 0 ? runsActiveOrPausedCount.toLocaleString() : undefined}
+                    tailColor={runsHasPaused ? "var(--warn)" : runsHasRunning ? "var(--accent-text)" : undefined}
+                    testId="sidebar-runs-link"
+                  />
+                </>
+              )}
+
+              {/* Group 4: SHIP & ITERATE (Training lands below Export in M14) */}
+              <div className="sidebar-group-h" data-testid="sidebar-group-ship">Ship &amp; Iterate</div>
+              <NavItem to={`/datasets/${datasetId}/versions`} icon={<IcoVersions />} label="Versions" />
+              <NavItem to={`/datasets/${datasetId}/export`} icon={<IcoExport />} label="Export" />
+            </>
+          )}
+        </div>
+
+        {/* Consistent pinned bottom Utility Dock (identical on Global and Dataset views) */}
+        <div
+          className={showBooruInSidebar ? "sidebar-dock cols-4" : "sidebar-dock cols-3"}
+          data-testid="sidebar-utility-dock"
+        >
+          {showBooruInSidebar && (
+            <NavLink
+              to="/booru"
+              aria-label="Booru Browser"
+              title="Booru Browser"
+              className={({ isActive }) => `sidebar-dock-item${isActive ? " active" : ""}`}
+              data-testid="dock-booru"
+            >
+              <IcoBooru />
+              <span>Booru</span>
+            </NavLink>
+          )}
+          <NavLink
+            to="/file-browser"
+            aria-label="File Browser"
+            title="File Browser"
+            className={({ isActive }) => `sidebar-dock-item${isActive ? " active" : ""}`}
+            data-testid="dock-files"
+          >
+            <IcoFileBrowser />
+            <span>Files</span>
+          </NavLink>
+          <NavLink
+            to="/logs"
+            aria-label={errorCount > 0 ? `Logs (${errorCount} errors)` : "Logs"}
+            title={errorCount > 0 ? `Logs (${errorCount} error${errorCount === 1 ? "" : "s"})` : "Logs"}
+            className={({ isActive }) => `sidebar-dock-item${isActive ? " active" : ""}`}
+            data-testid="dock-logs"
+          >
+            <IcoLogs />
+            <span>Logs</span>
+            {errorCount > 0 && <span className="sidebar-dock-dot" data-testid="sidebar-logs-error-dot" />}
+          </NavLink>
+          <NavLink
+            to="/settings"
+            aria-label="Settings"
+            title="Settings"
+            className={({ isActive }) => `sidebar-dock-item${isActive ? " active" : ""}`}
+            data-testid="dock-settings"
+          >
+            <IcoSettings />
+            <span>Settings</span>
+          </NavLink>
+        </div>
       </nav>
 
       {/* Hardware stats footer */}

@@ -14,7 +14,7 @@ Three export formats are supported, all sharing the same filtering and processin
 
 ### Filtering images
 
-- **Fixed image set** — When you arrive via **Export this Set** on an active set chip in the [Gallery](gallery.md#filtering-and-pinning) (from Analyst Chat [fixed image sets](analyst-plan-and-run.md#live-filters-vs-fixed-image-sets) or the [Quota solver](analyst.md#dataset-attributes-and-quota-solver)), a fixed-set banner at the top of the filter panel locks the export to that set (and part, such as keeps or runner-ups). Other filters below narrow it further; click **Clear set** to remove the lock and export from the whole dataset again.
+- **Fixed image set** — When you arrive via **Export this Set** on an active set chip in the [Gallery](gallery.md#filtering-and-pinning) (from Analyst Chat [fixed image sets](analyst-plan-and-run.md#live-filters-vs-fixed-image-sets) or the [Quota solver](analyst.md#dataset-attributes-and-quota-solver)), an emerald scope banner above the builder locks the export to that set (and part, such as **Keep**, **Runner-ups**, or **Extra copies**). Other filters below narrow it further; click **Switch to full dataset** to remove the lock and export from the whole dataset again.
 - **Dataset attributes** — Shown inline when the dataset defines [attribute axes](analyst.md#dataset-attributes-and-quota-solver). Filter by staleness (**Any**, **Stale only**, or **Fresh only**) and per-axis value rules; Export rejects unknown axis or value keys up front so a deleted axis can never silently ship excluded images.
 - **Minimum aesthetic score** — require images to meet or exceed a chosen aesthetic score (`Aesthetic ≥`).
 - **Has caption** — export captioned images only.
@@ -68,6 +68,7 @@ Completed exports that include at least one image (including captions-only runs)
 - **Location** — inside the concept folder for Kohya (`{repeats}_{concept}/`) and AI Toolkit (`{concept}/`), and at the export root for Plain folder. Keeping it inside the concept folder lets multiple exports share one parent directory without overwriting each other's metadata.
 - **Contents** — internal IDs only (export, dataset, snapshot, and fixed image set if used), export kind, image count, captions-only / loss-mask flags, whether the dataset changed since its latest snapshot, and a UTC timestamp. It never writes host paths, dataset names, or scraped metadata.
 - **Interrupted overwrites and removal** — if a re-export into the same folder is canceled or fails after writing files, any existing `.crucible-export.json` is marked stale rather than replaced until a clean export finishes. You can safely delete `.crucible-export.json` if you do not need Crucible to recognize the export later.
+- **Recent exports panel** — The collapsible **Recent exports** card at the bottom of the right column lists your latest recorded exports for the dataset, showing each export's short ID, timestamp, format, image count, linked snapshot (with **clean** or **dirty** status), linked fixed image set (if any), and `.crucible-export.json` sidecar status (**sidecar ok**, **sidecar stale**, or **sidecar missing**).
 
 ## Loss masks (masked training loss)
 

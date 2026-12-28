@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { usePaneDatasetId } from "../hooks/usePaneDatasetId";
+import { usePaneContext } from "../contexts/PaneContext";
+import { firstLeafId, usePaneStore } from "../store/paneStore";
 import { useJobSSE } from "../hooks/useSSE";
 import { useJobStore } from "../store/jobStore";
 import { comfyApi } from "../api/comfy";
 import { providersApi } from "../api/providers";
 import { runsApi, isLiveRun, PAUSED_RUNS_KEY, HEAD_STAGES, RUN_STAGES, RUN_STAGE_LABELS } from "../api/runs";
 import type { Run, RunPlanReport, RunRecipe, RunStage, RunStageKey, RunStartBody, StageStatus } from "../api/runs";
+import { datasetPlansKey, plansApi } from "../api/plans";
+import AnalystPlansTab from "../components/runs/AnalystPlansTab";
 import RecipeBar from "../components/runs/RecipeBar";
 import ExtendRunDialog from "../components/runs/ExtendRunDialog";
 import { captionBackend } from "../constants/captionModels";
@@ -37,7 +42,36 @@ import PageGuide from "../components/common/PageGuide";
  */
 export default function RunsPage() {
   const datasetId = usePaneDatasetId();
+  const paneCtx = usePaneContext();
+  const firstId = usePaneStore((s) => firstLeafId(s.layout));
+  const isRoutedOrFirstPane = !paneCtx || paneCtx.paneId === firstId;
   const qc = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState<"comfy" | "plans">(() =>
+    isRoutedOrFirstPane && searchParams.get("tab") === "plans" ? "plans" : "comfy",
+  );
+
+  // Honor `?tab=plans` deep links on the routed / first pane only (never leak Pane 1's
+  // URL query into secondary split panes, and never let secondary panes mutate the URL).
+  const queryTab = isRoutedOrFirstPane ? searchParams.get("tab") : null;
+  useEffect(() => {
+    if (!isRoutedOrFirstPane) return;
+    if (queryTab === "plans") {
+      setActiveTab("plans");
+    } else if (queryTab === "comfy") {
+      setActiveTab("comfy");
+    }
+  }, [queryTab, isRoutedOrFirstPane]);
+
+  function selectTab(next: "comfy" | "plans") {
+    setActiveTab(next);
+    if (isRoutedOrFirstPane && searchParams.has("tab")) {
+      const copy = new URLSearchParams(searchParams);
+      if (next === "plans") copy.set("tab", "plans");
+      else copy.delete("tab");
+      setSearchParams(copy, { replace: true });
+    }
+  }
 
   const { data: runs = [], isFetched } = useQuery({
     queryKey: ["runs", datasetId],
@@ -47,6 +81,21 @@ export default function RunsPage() {
     // event alone can arrive before the run row moves. Poll while one is running.
     refetchInterval: (q) => ((q.state.data ?? []).some((r) => r.status === "running") ? 1500 : false),
   });
+
+  const { data: datasetPlans = [] } = useQuery({
+    queryKey: datasetPlansKey(datasetId ?? ""),
+    queryFn: () => plansApi.listForDataset(datasetId!),
+    enabled: !!datasetId,
+    staleTime: 15_000,
+  });
+  const livePlanCount = datasetPlans.filter((p) =>
+    p.status === "running" ||
+    p.status === "waking" ||
+    p.status === "paused" ||
+    p.status === "awaiting_calibration" ||
+    p.status === "paused_budget" ||
+    p.status === "paused_error",
+  ).length;
 
   // The poll only runs while this list's last fetch held a running run, so a run started
   // or stepped anywhere else (another tab or device, the API, another pane) stayed
@@ -62,7 +111,10 @@ export default function RunsPage() {
     return key;
   });
   useEffect(() => {
-    if (datasetId && datasetJobsKey) qc.invalidateQueries({ queryKey: ["runs", datasetId] });
+    if (datasetId && datasetJobsKey) {
+      qc.invalidateQueries({ queryKey: ["runs", datasetId] });
+      qc.invalidateQueries({ queryKey: datasetPlansKey(datasetId) });
+    }
   }, [datasetJobsKey, datasetId, qc]);
 
   // A pause, resume or cancel here moves the TopBar's paused-run chip.
@@ -79,40 +131,75 @@ export default function RunsPage() {
 
   return (
     <div style={{ padding: "24px 28px", overflowY: "auto", flex: 1 }}>
-      <div className="page-h" style={{ marginBottom: 20 }}>
+      <div className="page-h" style={{ marginBottom: 14 }}>
         <div>
           <h1>Runs</h1>
-          <p>Automate generation, quality scoring, captioning, and export in one pipeline.</p>
+          <p>Automated ComfyUI pipelines and multi-step Analyst curation plans.</p>
         </div>
         <div className="phactions">
           <PageGuide page="runs" />
         </div>
       </div>
 
+      <div className="tabs" role="tablist" aria-label="Runs views" style={{ maxWidth: 980 }}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "comfy"}
+          className={`tab${activeTab === "comfy" ? " active" : ""}`}
+          data-testid="runs-tab-comfy"
+          onClick={() => selectTab("comfy")}
+        >
+          ComfyUI Runs
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "plans"}
+          className={`tab${activeTab === "plans" ? " active" : ""}`}
+          data-testid="runs-tab-plans"
+          onClick={() => selectTab("plans")}
+          style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+        >
+          <span>Analyst Plans</span>
+          {livePlanCount > 0 && (
+            <span className="badge warn" style={{ fontSize: 10, padding: "0 5px" }}>
+              {livePlanCount}
+            </span>
+          )}
+        </button>
+      </div>
+
       <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 980 }}>
-        {datasetId && isFetched && (active
-          ? <ActiveRun run={active} datasetId={datasetId} />
-          : (
-            // The form reads the remembered one in its state initializers, so it waits
-            // for it (docs/dev/app-stored-data.md), after any write still on its way.
-            <ServerStateGate
-              queryKey={["app-data", "run-form"]}
-              load={async () => {
-                await serverWritesSettled(RUN_FORM_PATH);
-                return appDataApi.getRunForm();
-              }}
-              label="your saved run form"
-            >
-              {(saved) => (
-                <StartRunForm datasetId={datasetId} saved={saved}
-                  onStarted={() => qc.invalidateQueries({ queryKey: ["runs", datasetId] })}
-                  loadRequest={loadRequest} onLoaded={() => setLoadRequest(null)} />
-              )}
-            </ServerStateGate>
-          ))}
-        {datasetId && history.length > 0 && (
-          <RunHistory runs={history} datasetId={datasetId}
-            onUse={active ? undefined : (r) => setLoadRequest({ recipe: r.recipe, label: `the run "${r.name}"`, nonce: Date.now() })} />
+        {activeTab === "comfy" ? (
+          <>
+            {datasetId && isFetched && (active
+              ? <ActiveRun run={active} datasetId={datasetId} />
+              : (
+                // The form reads the remembered one in its state initializers, so it waits
+                // for it (docs/dev/app-stored-data.md), after any write still on its way.
+                <ServerStateGate
+                  queryKey={["app-data", "run-form"]}
+                  load={async () => {
+                    await serverWritesSettled(RUN_FORM_PATH);
+                    return appDataApi.getRunForm();
+                  }}
+                  label="your saved run form"
+                >
+                  {(saved) => (
+                    <StartRunForm datasetId={datasetId} saved={saved}
+                      onStarted={() => qc.invalidateQueries({ queryKey: ["runs", datasetId] })}
+                      loadRequest={loadRequest} onLoaded={() => setLoadRequest(null)} />
+                  )}
+                </ServerStateGate>
+              ))}
+            {datasetId && history.length > 0 && (
+              <RunHistory runs={history} datasetId={datasetId}
+                onUse={active ? undefined : (r) => setLoadRequest({ recipe: r.recipe, label: `the run "${r.name}"`, nonce: Date.now() })} />
+            )}
+          </>
+        ) : (
+          datasetId && <AnalystPlansTab datasetId={datasetId} />
         )}
       </div>
     </div>

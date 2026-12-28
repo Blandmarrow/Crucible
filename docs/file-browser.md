@@ -2,7 +2,7 @@
 
 A built-in three-panel file explorer for browsing local folders, previewing images and videos, organizing files and folders while keeping dataset records in sync, and importing folders straight into a dataset. For other ingest methods (uploading, import dialog, rescanning), see [Datasets](datasets.md).
 
-Available from the **File Browser** sidebar item. Click **`? Guide`** in the top right for a quick summary.
+Available from **Files** in the sidebar dock. Click **`? Guide`** in the top right for a quick summary.
 
 ## Layout
 

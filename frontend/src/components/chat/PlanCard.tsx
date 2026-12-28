@@ -29,6 +29,8 @@ import {
   type Action,
 } from "../../api/chats";
 import {
+  ACTIVE_PLANS_KEY,
+  datasetPlansKey,
   planKey,
   plansApi,
   type AnalystPlan,
@@ -258,6 +260,8 @@ export default function PlanCard({
       qc.invalidateQueries({ queryKey: chatKey(chatId) });
       qc.invalidateQueries({ queryKey: chatsKey(datasetId) });
       qc.invalidateQueries({ queryKey: chatPreviewKey(chatId) });
+      qc.invalidateQueries({ queryKey: ACTIVE_PLANS_KEY });
+      qc.invalidateQueries({ queryKey: datasetPlansKey(datasetId) });
     }
 
     for (const s of plan.steps) {
@@ -311,6 +315,8 @@ export default function PlanCard({
       qc.invalidateQueries({ queryKey: planKey(chatId, plan.id) }),
       qc.invalidateQueries({ queryKey: chatKey(chatId) }),
       qc.invalidateQueries({ queryKey: chatPreviewKey(chatId) }),
+      qc.invalidateQueries({ queryKey: ACTIVE_PLANS_KEY }),
+      qc.invalidateQueries({ queryKey: datasetPlansKey(datasetId) }),
     ]);
 
   const approve = useMutation({

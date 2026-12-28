@@ -64,6 +64,16 @@ Whenever a completed or paused plan produces one or more fixed image sets (`solv
 - **Save as Label**: Creates or adds to a global [label](labels.md) covering every image in the set.
 - **Export this Set**: Opens [Export](export.md#filtering-images) pre-locked to that exact set (including plain `make_set` sets as well as quota keeps or near-duplicate extras).
 
+## Monitoring plans in Runs and the top bar
+
+You do not need to stay on a chat thread to follow a running or paused plan:
+
+- **Runs → Analyst Plans**: Open **Runs** in the sidebar's **Automate** group and switch to the **Analyst Plans** tab to monitor every plan created for the current dataset across all chats. Each row shows the plan's status badge, step progress (`done / total` and current step), chat name, provider/model, token usage, pause or error reason, and clickable chips for any emitted image sets (opening directly in the Gallery). Use **Pause** or **Cancel** from the row, or click **Resume / Review** (or **Open in Chat**) to jump straight back to that plan's chat thread.
+- **Top bar plan pills**: While a plan is active or awaiting review anywhere in Crucible, the top bar shows a live status pill:
+  - A single **Plan running · Step X/Y** or **Plan paused · {reason}** pill opens that plan's chat directly.
+  - When multiple plans are paused in the same dataset, **N plans paused** opens that dataset's **Runs → Analyst Plans** tab.
+  - When paused plans span multiple datasets, clicking **N plans paused** opens a picker listing each paused plan with its dataset name, title, and pause reason so none are hidden, letting you jump straight to any plan's chat.
+
 ## Live filters vs. fixed image sets
 
 Clickable `[[filter:N]]` chips in chat replies and Plan Cards come in two kinds:

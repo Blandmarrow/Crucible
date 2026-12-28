@@ -1,8 +1,20 @@
 # Workspace
 
-The application shell: in-app help guides, dialogs, background jobs and the top bar, hardware meters, split view, logs, and booru tag lookup. Starting, restarting, and shutting down the server — and managing database backups — are covered in [Server](server.md); the local filesystem explorer in [File Browser](file-browser.md).
+The application shell: sidebar navigation, in-app help guides, dialogs, background jobs and the top bar, hardware meters, split view, logs, and booru tag lookup. Starting, restarting, and shutting down the server — and managing database backups — are covered in [Server](server.md); the local filesystem explorer in [File Browser](file-browser.md).
 
-Available from: page headers, the top bar, the bottom of the sidebar, and the **Logs** and **Booru Browser** sidebar items; dialogs and Split View work on every page.
+Available from: page headers, the top bar, the sidebar, and the pinned bottom Utility Dock (**Booru**, **Files**, **Logs**, **Settings**); dialogs and Split View work on every page.
+
+## Sidebar navigation
+
+The sidebar adapts between **Global** pages (`/datasets`, `/booru`, `/file-browser`, `/logs`, `/settings`, `/compare`) and **Dataset** pages while keeping the top **Datasets** link (with count) and the pinned bottom **Utility Dock** in the exact same screen positions:
+
+- **Global view** — Shows **Datasets** followed by **Recent datasets** (up to 6 most recently opened or updated datasets) for one-click jumps to a dataset's Gallery.
+- **Dataset view** — Shows a compact **Dataset + Version switcher card** (switch datasets while staying on the same sub-page, or expand the version row to pick a branch or restore a recent snapshot) followed by four grouped sections:
+  - **Curate**: Gallery (image count), Score images, Stats, Health (open error + warning count), and Analyst (with an open-beside button and an active dot while streaming or running a plan).
+  - **Refine**: Captioning, Bulk Edit, Consolidate Tags.
+  - **Automate** *(collapsible; shows an active or paused dot when collapsed with live work)*: ComfyUI, Runs (badge when runs or Analyst plans are active/paused).
+  - **Ship & Iterate**: Versions, Export.
+- **Pinned Utility Dock** — Sits directly above the hardware meters on every screen with four slots (**Booru**, **Files**, **Logs** with a red error dot when JS errors are logged, and **Settings**). Turn off **Show Booru Browser in sidebar** in **Settings → UI Behavior** to collapse it to three slots.
 
 ## In-app help and guides
 
@@ -29,7 +41,8 @@ The center of the top bar shows live job status:
 - **Queued jobs** — An `N queued` badge with a chip per waiting job, each with its own **×** to remove it. Beyond three jobs, the rest collapse into **+N more** (hover over it to see their names).
 - **Cancel all** — Cancels every queued job and the currently running job.
 - **Uploading files** — Drag-and-drop uploads display a separate pill with a file count that turns amber if any file fails, staying visible if you navigate away mid-upload.
-- **Ready** — Shown when no jobs are active.
+- **Paused runs, Analyst Plan & GPU status pills** — Appear only when needed: an amber **Run paused** / **N runs paused** pill for paused [automated ComfyUI runs](runs.md#paused-runs-and-locked-actions) (links to **Runs** for one dataset, or opens a dataset picker when paused runs span datasets); an amber **Plan paused · {reason}** pill (opens that plan's chat) or **N plans paused** pill (opens **Runs → Analyst Plans** for one dataset, or a dataset picker across datasets) when an [Analyst plan](analyst-plan-and-run.md) awaits calibration, audit review, budget, or error handling; a subtle **Plan running · Step X/Y** pill while executing; and a provider-agnostic **GPU busy · {job}** or **Waiting for LLM slot** pill only during active local GPU handoff contention or slot waits (completely hidden when idle or using remote APIs).
+- **Ready** — Shown when no jobs, active plans, or GPU waits are active.
 - **Keyboard shortcuts** — Click the keyboard icon on the right (or press `?` anywhere outside a text field) to open the [Keyboard Shortcuts](keyboard-shortcuts.md) reference.
 
 Jobs run one at a time in submission order, so queuing several runs back to back is the standard workflow.
@@ -71,12 +84,12 @@ Open the global **Logs** page from the sidebar to view two tabs:
 
 - Captures JavaScript runtime errors (`window.onerror`), unhandled promise rejections (`unhandledrejection`), and React render errors (ErrorBoundary).
 - Each entry shows timestamp, type badge (`error` / `rejection` / `render`), message, source file/line, and a collapsible stack trace.
-- Click **Copy Errors** to copy all entries as plain text, or **Clear** to remove them and reset the sidebar badge.
-- **Persistent overlay** — A bottom panel opens automatically whenever a new JavaScript error occurs so you can inspect it without switching pages. Close it with **×**; the sidebar badge remains until you clear the errors.
+- Click **Copy Errors** to copy all entries as plain text, or **Clear** to remove them and clear the red dot on **Logs** in the sidebar Utility Dock.
+- **Persistent overlay** — A bottom panel opens automatically whenever a new JavaScript error occurs so you can inspect it without switching pages. Close it with **×**; the red dot on **Logs** in the sidebar Utility Dock remains until you clear the errors.
 
 ## Booru Tag Lookup
 
-Open **Booru Browser** in the sidebar (page heading **Booru tags**) to search image boards for canonical tag names and post counts:
+Open **Booru** in the sidebar dock (page heading **Booru tags**) to search image boards for canonical tag names and post counts:
 
 - Searches **Safebooru** (SFW) or **Gelbooru** (requires an API key and user ID in **Settings → API Keys** or `.env`). Safebooru shares Danbooru's tag list and queries `danbooru.donmai.us` because Safebooru blocks automated requests.
 - Reports connection or HTTP errors (such as `HTTP 403`) directly instead of showing an empty list.

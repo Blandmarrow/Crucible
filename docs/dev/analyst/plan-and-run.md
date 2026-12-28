@@ -46,10 +46,17 @@ reconciliation are [../backend-infrastructure.md](../backend-infrastructure.md).
 - `backend/services/analyst_context.py`: `format_tool_digest` for `propose_plan` (facts
   only, never raw arguments) and `_plans_section` (`## Active / recent plans`).
 - `backend/routers/analyst_plans.py`, `backend/schemas/analyst_plan.py`, and
-  `backend/routers/chats.py`: REST routes under `/api/v1/chats/{chat_id}/plans` and
+  `backend/routers/chats.py`: REST routes under `/api/v1/chats/{chat_id}/plans`,
+  `/api/v1/datasets/{dataset_id}/plans`, `/api/v1/plans` (global status-filtered list for
+  `TopBar`, enriching `chat_title`, `provider_name`, and `dataset_name`), and
   `/api/v1/datasets/{dataset_id}/visual-audits` (populating `overrides_locked` /
   `overrides_locked_reason`), plus `_serialize_message` in `routers/chats.py` calling
   `enrich_plan_out` so embedded plans carry `wakeup_pending` and server-authored `details`.
+- `frontend/src/pages/RunsPage.tsx` and `frontend/src/components/runs/AnalystPlansTab.tsx`:
+  two underline `.tabs` (**ComfyUI Runs** | **Analyst Plans**, with `?tab=plans` deep-link
+  on routed/first pane) listing all dataset plans across chats with status badges, step
+  progress, token usage, clickable emitted Image Set chips, and **Open in Chat** /
+  **Resume / Review** actions.
 - `frontend/src/api/plans.ts`, `frontend/src/components/chat/PlanCard.tsx`, and
   `frontend/src/components/chat/VisualAuditReviewModal.tsx`: Plan Card UI (draft review
   with server-authored step `details`, optional per-plan cap override, double-opt-in Tier 1
@@ -64,7 +71,9 @@ reconciliation are [../backend-infrastructure.md](../backend-infrastructure.md).
   controls for `analyst_plan_budget_tokens` and `analyst_plan_allow_tier1`.
 - `frontend/src/components/layout/TopBar.tsx` and `frontend/src/pages/ChatPage.tsx`:
   terminal `visual_audit` / `attribute_tag` / `quality_score` / `analyst_action` SSE
-  invalidations for `["plan"]`, `["visual-audit", ds]`, `["chat"]`, and `["chat-preview"]`,
+  invalidations for `["plan"]`, `["plans"]`, `["visual-audit", ds]`, `["chat"]`, and
+  `["chat-preview"]` (plus `jobStatusKey` invalidating `ACTIVE_PLANS_KEY` and `PlanCard`
+  invalidating `ACTIVE_PLANS_KEY` + `datasetPlansKey(datasetId)` on status/step changes),
   plus active plan and `wakeup_pending` polling in `PlanCard` (1.5 s) and `ChatPage` (2 s,
   skipping `resumeReply` while a non-streamed plan wakeup is pending) so async wakeups
   appear without reloading.

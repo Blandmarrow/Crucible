@@ -36,6 +36,10 @@ export const GALLERY_DEFAULT_CAPTION_KEY = "gallery-default-caption"; // "all" |
 export const GALLERY_DEFAULT_QUALITY_KEY = "gallery-default-quality"; // "" | "is_blurry" | "is_noisy" | "is_uniform" | "has_watermark" | "is_duplicate" | "gate_rejected"
 export const GALLERY_LICENSE_BADGE_KEY   = "gallery-license-badge";   // "true" | "false" (off by default)
 export const GALLERY_STYLE_METER_KEY     = "gallery-style-meter";     // "true" | "false" (ON by default — read with !== "false")
+export const GALLERY_CARD_ATTRIBUTES_KEY = "gallery-card-attributes"; // "true" | "false" (ON by default — read with !== "false")
+export const SIDEBAR_SHOW_BOORU_KEY      = "sidebar-show-booru";      // "true" | "false" (ON by default — read with !== "false")
+export const SIDEBAR_AUTOMATE_COLLAPSED_KEY = "sidebar-automate-collapsed"; // "true" | "false" (expanded by default)
+export const RECENT_DATASETS_KEY         = "recent-datasets";         // JSON string[] of up to 6 MRU-opened dataset IDs
 export const LABEL_HOTKEYS_KEY           = "label-hotkeys-enabled";   // "true" | "false" (ON by default — read with !== "false")
 export const SYNONYMS_ENABLED_KEY        = "synonyms-enabled";        // "true" | "false" (off by default — the dictionary is a download)
 
@@ -141,4 +145,42 @@ export function getLabelHotkeysEnabled(): boolean {
  *  Off by default: turning it on downloads the WordNet dictionary once. */
 export function getSynonymsEnabled(): boolean {
   return localStorage.getItem(SYNONYMS_ENABLED_KEY) === "true";
+}
+
+/** Whether Booru Browser appears in the sidebar Utility Dock (4 slots vs 3). On by default. */
+export function getSidebarShowBooru(): boolean {
+  return localStorage.getItem(SIDEBAR_SHOW_BOORU_KEY) !== "false";
+}
+
+/** Whether gallery cards show a compact 1-line attribute summary when axes exist. On by default. */
+export function getGalleryCardAttributes(): boolean {
+  return localStorage.getItem(GALLERY_CARD_ATTRIBUTES_KEY) !== "false";
+}
+
+/** Whether the sidebar AUTOMATE section is collapsed. Expanded by default. */
+export function getSidebarAutomateCollapsed(): boolean {
+  return localStorage.getItem(SIDEBAR_AUTOMATE_COLLAPSED_KEY) === "true";
+}
+
+export const RECENT_DATASETS_MAX = 6;
+
+export function getRecentDatasetIds(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_DATASETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x): x is string => typeof x === "string" && x.length > 0).slice(0, RECENT_DATASETS_MAX);
+  } catch {
+    return [];
+  }
+}
+
+export function recordRecentDatasetId(datasetId: string): string[] {
+  const prev = getRecentDatasetIds();
+  const next = [datasetId, ...prev.filter((id) => id !== datasetId)].slice(0, RECENT_DATASETS_MAX);
+  try {
+    localStorage.setItem(RECENT_DATASETS_KEY, JSON.stringify(next));
+  } catch { /* ignore storage quota errors */ }
+  return next;
 }

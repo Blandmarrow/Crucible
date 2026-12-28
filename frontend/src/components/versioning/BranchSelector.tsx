@@ -180,8 +180,8 @@ export default function BranchSelector({ datasetId, branches, activeBranchId, cu
     try {
       const result = await versioningApi.checkoutBranch(datasetId, branchId, preRestoreSnapshot);
       setCheckoutJobId(result.job_id);
-    } catch {
-      toast.error("Checkout failed");
+    } catch (err) {
+      toast.error(apiErrorDetail(err, "Checkout failed"));
       setPendingBranchId(null);
     }
   }
@@ -214,8 +214,8 @@ export default function BranchSelector({ datasetId, branches, activeBranchId, cu
       }
       setShowNew(false);
       setNewName("");
-    } catch {
-      toast.error("Failed to create branch");
+    } catch (err) {
+      toast.error(apiErrorDetail(err, "Failed to create branch"));
     }
   }
 

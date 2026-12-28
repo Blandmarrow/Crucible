@@ -503,3 +503,244 @@ def test_visual_audit_fatal_auth_after_partial_progress_and_retry_error_mapping(
             assert retry_r.status_code == 409
 
     run(scenario())
+
+
+def test_visual_audit_resume_completes_when_only_missing_file_remains(fake_llm, tmp_path):
+    from pathlib import Path
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("audit-ds")
+            ds_id = ds["id"]
+            prov = await _seed_vision_provider(env, billed=True, recommended_batch_mode="1x1")
+            img_ids, set_id = await _seed_images_and_set(env, ds_id, count=3)
+
+            async with env.Session() as db:
+                Path((await db.get(Image, img_ids[2])).file_path).unlink()
+
+            fake_llm.replies += [
+                Reply(text=json.dumps({"verdict": "keep", "reason": "ok 1"}), prompt_tokens=280, completion_tokens=20),
+                Reply(text=json.dumps({"verdict": "keep", "reason": "ok 2"}), prompt_tokens=280, completion_tokens=20),
+            ]
+            async with env.Session() as db:
+                started = await visual_audit_service.start_run(
+                    db,
+                    ds_id,
+                    provider_id=prov.id,
+                    model="fake-vision",
+                    audit_goal="Quality",
+                    source_set_id=set_id,
+                    batch_mode="1x1",
+                    max_tokens_budget=500,
+                )
+            await wait_for_job(env, started["job_id"])
+
+            async with env.Session() as db:
+                run_row = await db.get(VisualAuditRun, started["run_id"])
+                assert run_row is not None and run_row.status == "paused_budget"
+                assert run_row.audited_images == 2
+                resumed = await visual_audit_service.resume_run(
+                    db, run_row, clear_tokens_budget=True
+                )
+            final_job = await wait_for_job(env, resumed["job_id"])
+            assert final_job["status"] == "completed"
+
+            async with env.Session() as db:
+                run_row = await db.get(VisualAuditRun, started["run_id"])
+                assert run_row is not None
+                assert (run_row.status, run_row.audited_images, run_row.failed_images) == (
+                    "completed",
+                    2,
+                    1,
+                )
+
+    run(scenario())
+
+
+def test_visual_audit_missing_files_do_not_trip_breaker_but_bad_json_does(fake_llm, tmp_path):
+    from pathlib import Path
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("audit-ds")
+            ds_id = ds["id"]
+            prov = await _seed_vision_provider(env, billed=False, recommended_batch_mode="1x1")
+            img_ids, set_id = await _seed_images_and_set(env, ds_id, count=8)
+
+            # 5 consecutive missing files must NOT trip MAX_CONSECUTIVE_ERRORS.
+            async with env.Session() as db:
+                for iid in img_ids[1:6]:
+                    Path((await db.get(Image, iid)).file_path).unlink()
+
+            fake_llm.replies += [
+                Reply(text=json.dumps({"verdict": "keep", "reason": "ok"}), prompt_tokens=200, completion_tokens=20)
+                for _ in range(3)
+            ]
+            async with env.Session() as db:
+                started = await visual_audit_service.start_run(
+                    db,
+                    ds_id,
+                    provider_id=prov.id,
+                    model="fake-vision",
+                    audit_goal="Quality",
+                    source_set_id=set_id,
+                    batch_mode="1x1",
+                )
+            final_job = await wait_for_job(env, started["job_id"])
+            assert final_job["status"] == "completed"
+
+            async with env.Session() as db:
+                run_row = await db.get(VisualAuditRun, started["run_id"])
+                assert run_row is not None
+                assert (run_row.status, run_row.audited_images, run_row.failed_images) == (
+                    "completed",
+                    3,
+                    5,
+                )
+
+            # Contrast: 5 consecutive invalid-JSON model replies MUST still trip the breaker.
+            ds2 = await env.create_dataset("audit-bad-json")
+            ds2_dir = env.datasets_dir / "audit-bad-json" / "images"
+            bad_ids: list[str] = []
+            async with env.Session() as db:
+                for i in range(6):
+                    p = ds2_dir / f"bad_{i}.png"
+                    _make_png(p)
+                    img = Image(
+                        dataset_id=ds2["id"],
+                        filename=f"bad_{i}.png",
+                        file_path=str(p),
+                        width=64,
+                        height=64,
+                    )
+                    db.add(img)
+                    await db.flush()
+                    bad_ids.append(img.id)
+                await db.commit()
+
+            # Each 1x1 call may retry once on json_schema failure; give plenty of bad JSON replies.
+            fake_llm.replies += [Reply(text="not json at all") for _ in range(20)]
+            async with env.Session() as db:
+                started2 = await visual_audit_service.start_run(
+                    db,
+                    ds2["id"],
+                    provider_id=prov.id,
+                    model="fake-vision",
+                    audit_goal="Quality",
+                    image_ids=bad_ids,
+                    batch_mode="1x1",
+                )
+            final_job2 = await wait_for_job(env, started2["job_id"])
+            assert final_job2["status"] == "failed"
+            async with env.Session() as db:
+                run_row2 = await db.get(VisualAuditRun, started2["run_id"])
+                assert run_row2 is not None and run_row2.status == "paused_error"
+                assert "consecutive" in (run_row2.pause_reason or "").lower()
+
+    run(scenario())
+
+
+def test_visual_audit_eligibility_errors_raise_visual_audit_error(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("audit-ds")
+            ds_id = ds["id"]
+            prov = await _seed_vision_provider(
+                env, billed=False, recommended_batch_mode="1x1", send_images=False
+            )
+            _ids, set_id = await _seed_images_and_set(env, ds_id, count=1)
+
+            async with env.Session() as db:
+                with pytest.raises(visual_audit_service.VisualAuditError) as exc1:
+                    await visual_audit_service.start_run(
+                        db,
+                        ds_id,
+                        provider_id="missing-provider",
+                        model="fake-vision",
+                        audit_goal="g",
+                        source_set_id=set_id,
+                    )
+                assert exc1.value.status_code == 404
+
+                with pytest.raises(visual_audit_service.VisualAuditError) as exc2:
+                    await visual_audit_service.estimate_audit_run(
+                        db,
+                        ds_id,
+                        provider_id=prov.id,
+                        model="fake-vision",
+                        audit_goal="g",
+                        source_set_id=set_id,
+                    )
+                assert exc2.value.status_code == 409
+
+                run_row = VisualAuditRun(
+                    dataset_id=ds_id,
+                    source_set_id=set_id,
+                    source_set_part="keep",
+                    provider_id=prov.id,
+                    model="fake-vision",
+                    audit_goal="g",
+                    batch_mode="1x1",
+                    status="paused_error",
+                    total_images=1,
+                )
+                db.add(run_row)
+                await db.commit()
+                with pytest.raises(visual_audit_service.VisualAuditError) as exc3:
+                    await visual_audit_service.resume_run(db, run_row)
+                assert exc3.value.status_code == 409
+
+    run(scenario())
+
+
+def test_visual_audit_summary_dict_stays_within_1536_bytes(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("audit-ds")
+            ds_id = ds["id"]
+            prov = await _seed_vision_provider(env, billed=False, recommended_batch_mode="1x1")
+            ids, set_id = await _seed_images_and_set(env, ds_id, count=20)
+
+            async with env.Session() as db:
+                row = VisualAuditRun(
+                    dataset_id=ds_id,
+                    source_set_id=set_id,
+                    source_set_part="keep",
+                    provider_id=prov.id,
+                    model="fake-vision",
+                    audit_goal="g",
+                    batch_mode="1x1",
+                    status="completed",
+                    total_images=20,
+                    audited_images=20,
+                    drop_count=10,
+                    flag_retag_count=10,
+                )
+                db.add(row)
+                await db.flush()
+                for n, iid in enumerate(ids):
+                    # Include quotes and non-ASCII to stress JSON escaping expansion too.
+                    db.add(
+                        VisualAuditResult(
+                            audit_run_id=row.id,
+                            image_id=iid,
+                            status="ok",
+                            verdict="drop" if n % 2 else "flag_retag",
+                            reason='blurry "frame" — ' + ("é" * 160),
+                        )
+                    )
+                await db.commit()
+
+                summary = await visual_audit_service.audit_summary_dict(db, row.id)
+                encoded = json.dumps(summary).encode("utf-8")
+                assert len(encoded) <= visual_audit_service.MAX_SUMMARY_BYTES
+                # Even an explicitly larger max_reasons stays capped at <= 1.5 KB.
+                summary_wide = await visual_audit_service.audit_summary_dict(
+                    db, row.id, max_reasons=20
+                )
+                assert (
+                    len(json.dumps(summary_wide).encode("utf-8"))
+                    <= visual_audit_service.MAX_SUMMARY_BYTES
+                )
+
+    run(scenario())

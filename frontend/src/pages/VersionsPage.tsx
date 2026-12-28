@@ -199,7 +199,9 @@ export default function VersionsPage() {
         });
       });
     },
-    onError: () => { toast.error("Failed to update pin"); },
+    onError: (err: unknown) => {
+      toast.error(apiErrorDetail(err, "Failed to update pin"));
+    },
   });
 
   if (!datasetId) return null;

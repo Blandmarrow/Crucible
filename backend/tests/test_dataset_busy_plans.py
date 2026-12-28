@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from backend.models import (
     AnalystPlan,
     AnalystPlanStep,
+    AttributeTagRun,
     BackgroundJob,
     Chat,
     VisualAuditRun,
@@ -539,5 +540,115 @@ def test_advance_plan_respects_paused_budget_child_run(tmp_path):
                 assert plan_row is not None
                 assert plan_row.status == "paused_budget"
                 assert plan_row.steps[0].status == "pending"
+
+    run(scenario())
+
+
+def test_reconcile_interrupted_plans_preserves_calibration_and_paused_budget(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("reconcile-cal-budget")
+            ds_id = ds["id"]
+            async with env.Session() as db:
+                chat = Chat(dataset_id=ds_id, title="c")
+                db.add(chat)
+                await db.flush()
+
+                # Plan 1: calibration completed during shutdown grace -> awaiting_calibration
+                p_cal = AnalystPlan(
+                    chat_id=chat.id,
+                    dataset_id=ds_id,
+                    title="Cal Plan",
+                    status="running",
+                    privacy_snapshot={},
+                    axes_rubric_hashes={},
+                )
+                tag_run = AttributeTagRun(
+                    dataset_id=ds_id,
+                    model="fake-vision",
+                    mode="calibration",
+                    status="calibration_ready",
+                )
+                # Plan 2: visual audit hit budget during shutdown grace -> paused_budget
+                p_bud = AnalystPlan(
+                    chat_id=chat.id,
+                    dataset_id=ds_id,
+                    title="Budget Plan",
+                    status="running",
+                    privacy_snapshot={},
+                    axes_rubric_hashes={},
+                )
+                audit_run = VisualAuditRun(
+                    dataset_id=ds_id,
+                    model="fake-vision",
+                    audit_goal="Check",
+                    status="paused_budget",
+                    pause_reason="Plan token cap reached.",
+                    total_images=10,
+                )
+                db.add_all([p_cal, tag_run, p_bud, audit_run])
+                await db.flush()
+
+                j_cal = BackgroundJob(
+                    job_type="attribute_tag",
+                    dataset_id=ds_id,
+                    status="completed",
+                    finished_at=datetime.utcnow(),
+                    config={"tag_run_id": tag_run.id, "analyst_plan_id": p_cal.id},
+                )
+                j_bud = BackgroundJob(
+                    job_type="visual_audit",
+                    dataset_id=ds_id,
+                    status="completed",
+                    finished_at=datetime.utcnow(),
+                    config={"audit_run_id": audit_run.id, "analyst_plan_id": p_bud.id},
+                )
+                db.add_all([j_cal, j_bud])
+                await db.flush()
+
+                db.add_all([
+                    AnalystPlanStep(
+                        plan_id=p_cal.id,
+                        step_index=0,
+                        kind="tag_attributes",
+                        title="Calibrate",
+                        status="running",
+                        params_json={},
+                        job_id=j_cal.id,
+                    ),
+                    AnalystPlanStep(
+                        plan_id=p_bud.id,
+                        step_index=0,
+                        kind="visual_audit",
+                        title="Audit",
+                        status="running",
+                        params_json={},
+                        job_id=j_bud.id,
+                    ),
+                ])
+                await db.commit()
+                p_cal_id, j_cal_id = p_cal.id, j_cal.id
+                p_bud_id, j_bud_id = p_bud.id, j_bud.id
+
+            dataset_busy.acquire_plan_busy(ds_id, p_cal_id)
+            dataset_busy.acquire_plan_busy(ds_id, p_bud_id)
+            async with env.Session() as db:
+                count = await analyst_plan_service.reconcile_interrupted_plans(db)
+            assert count == 2
+            assert not dataset_busy.has_plan_busy(ds_id)
+
+            async with env.Session() as db:
+                cal_row = await db.get(AnalystPlan, p_cal_id)
+                assert cal_row is not None
+                assert cal_row.status == "awaiting_calibration"
+                assert cal_row.steps[0].status == "awaiting_calibration"
+                assert cal_row.steps[0].job_id == j_cal_id
+
+                bud_row = await db.get(AnalystPlan, p_bud_id)
+                assert bud_row is not None
+                assert bud_row.status == "paused_budget"
+                assert "Plan token cap" in (bud_row.pause_reason or "")
+                assert bud_row.steps[0].status == "pending"
+                assert bud_row.steps[0].job_id == j_bud_id
 
     run(scenario())

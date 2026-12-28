@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import toast from "react-hot-toast";
+import { apiErrorDetail } from "../../utils/apiError";
 import { versioningApi } from "../../api/versioning";
 import { useJobSSE } from "../../hooks/useSSE";
 import { useModalBehavior } from "../../hooks/useModalBehavior";
@@ -46,8 +47,8 @@ export default function RestoreConfirmModal({ datasetId, version, onClose, onSuc
         pre_restore_snapshot: preRestore,
       });
       setJobId(result.job_id);
-    } catch {
-      toast.error("Failed to start restore");
+    } catch (err) {
+      toast.error(apiErrorDetail(err, "Failed to start restore"));
       setLoading(false);
     }
   }

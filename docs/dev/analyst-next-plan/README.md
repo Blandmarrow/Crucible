@@ -198,5 +198,6 @@ when each phase starts:
    and in-flight wait behavior (verify against local Strata before Phase 2)~~ — **verified
    in Phase 2** against Strata 0.2.28 (`docs/dev/comfyui/gpu-handoff.md` § Verified Strata
    contract).
-3. Formal Decision record for optional Tier 1 auto-execution in Plan-and-Run (Phase 4).
+3. ~~Formal Decision record for optional Tier 1 auto-execution in Plan-and-Run (Phase 4)~~
+   — **settled by [decision 27](../decisions/27-analyst-plan-and-run.md)**.
 4. Final AI-Toolkit sample filename variants and optional CSV loss schema (Phase 5).

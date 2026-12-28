@@ -183,13 +183,17 @@ async def advance_plan(plan_id: str, finished_job_id: str) -> None:
 
 async def reconcile_interrupted_plans(db: AsyncSession) -> int:
     """On startup (right after `mark_interrupted_jobs` and leaf run reconcilers), move any
-    `AnalystPlan` left `running` or `waking` to `paused` and reconcile its interrupted
-    running step.
+    `AnalystPlan` left `running` or `waking` to `paused` (or `awaiting_calibration` /
+    `paused_budget` if its child run finished in that state during shutdown grace) and
+    reconcile its interrupted running step.
 
-    Mirrors `run_service.reconcile_interrupted_runs`: if a child job actually finished
-    `completed` during shutdown grace AND its child run (if any) also completed cleanly,
-    that step is marked `done`; otherwise any interrupted `running` step resets to
-    `pending` so resuming retries/resumes it cleanly. Even if the final step completed
+    Mirrors `run_service.reconcile_interrupted_runs` and `advance_plan`: if a child job
+    actually finished `completed` during shutdown grace AND its child run (if any) also
+    completed cleanly, that step is marked `done`; if a calibration finished
+    `calibration_ready`, both plan and step become `awaiting_calibration` keeping the job
+    link; if the child run paused on budget (`paused_budget`), the plan becomes
+    `paused_budget` keeping the job link; otherwise any interrupted `running` step resets
+    to `pending` so resuming retries/resumes it cleanly. Even if the final step completed
     during shutdown grace, the plan pauses so Resume can deliver its completion summary.
     """
     rows = list(
@@ -205,30 +209,49 @@ async def reconcile_interrupted_plans(db: AsyncSession) -> int:
     to_release: list[tuple[str, str]] = []
     for plan in rows:
         to_release.append((plan.dataset_id, plan.id))
+        awaiting_calibration = False
+        paused_budget_reason: str | None = None
         for step in plan.steps:
             if step.status != "running":
                 continue
             child = await db.get(BackgroundJob, step.job_id) if step.job_id else None
-            child_completed = False
             if child is not None and child.status == "completed":
-                child_status, _ = await _child_run_status(db, child)
+                child_status, child_msg = await _child_run_status(db, child)
                 if child_status in (None, "completed"):
-                    child_completed = True
-            if child_completed and child is not None:
-                step.status = "done"
-                step.finished_at = child.finished_at or now
-                plan.current_step_index = max(plan.current_step_index, step.step_index + 1)
-            else:
-                step.status = "pending"
-                step.job_id = None
-                step.started_at = None
-                step.finished_at = None
-                step.error_msg = None
-        plan.status = "paused"
-        if plan.current_step_index >= len(plan.steps):
-            plan.pause_reason = "Final step completed during shutdown. Resume to wrap up."
+                    step.status = "done"
+                    step.finished_at = child.finished_at or now
+                    plan.current_step_index = max(plan.current_step_index, step.step_index + 1)
+                    continue
+                if child_status == "calibration_ready":
+                    step.status = "awaiting_calibration"
+                    step.finished_at = None
+                    awaiting_calibration = True
+                    continue
+                if child_status == "paused_budget":
+                    step.status = "pending"
+                    step.finished_at = None
+                    paused_budget_reason = (child_msg or "Token budget reached.")[:500]
+                    continue
+            step.status = "pending"
+            step.job_id = None
+            step.started_at = None
+            step.finished_at = None
+            step.error_msg = None
+
+        if awaiting_calibration:
+            plan.status = "awaiting_calibration"
+            plan.pause_reason = (
+                "Calibration finished — review the disagreement matrix and approve full tagging."
+            )
+        elif paused_budget_reason is not None:
+            plan.status = "paused_budget"
+            plan.pause_reason = paused_budget_reason
         else:
-            plan.pause_reason = "Interrupted by server shutdown or restart. Resume to continue."
+            plan.status = "paused"
+            if plan.current_step_index >= len(plan.steps):
+                plan.pause_reason = "Final step completed during shutdown. Resume to wrap up."
+            else:
+                plan.pause_reason = "Interrupted by server shutdown or restart. Resume to continue."
     await db.commit()
     for ds_id, pid in to_release:
         release_plan_busy(ds_id, pid)

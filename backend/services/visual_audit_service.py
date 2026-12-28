@@ -18,10 +18,12 @@ import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+import json
 import logging
 from pathlib import Path
 from typing import Any
 
+from fastapi import HTTPException
 import openai
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -67,6 +69,8 @@ BACKOFF_MAX_S = 30.0
 MAX_CONSECUTIVE_ERRORS = 5
 PER_ITEM_OUT_TOKENS = 48
 MIN_COMPLETION_CAP = 128
+MAX_SUMMARY_BYTES = 1536
+_SUMMARY_REASON_CHARS = 80
 
 _resuming_runs: set[str] = set()
 
@@ -77,6 +81,16 @@ class VisualAuditError(ValueError):
     def __init__(self, message: str, status_code: int = 400) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+
+async def _check_eligible(
+    db: AsyncSession, provider_id: str, model: str
+) -> OpenAIProvider:
+    """Wrap `attribute_tagger.check_eligible` so callers only catch `VisualAuditError`."""
+    try:
+        return await attribute_tagger.check_eligible(db, provider_id, model)
+    except HTTPException as exc:
+        raise VisualAuditError(str(exc.detail), exc.status_code) from exc
 
 
 def resolve_audit_batch_mode(
@@ -467,7 +481,7 @@ async def estimate_audit_run(
 ) -> dict[str, Any]:
     if await db.get(Dataset, dataset_id) is None:
         raise VisualAuditError("Dataset not found.", 404)
-    prov = await attribute_tagger.check_eligible(db, provider_id, model)
+    prov = await _check_eligible(db, provider_id, model)
     clean_model = (model or "").strip()
     arm = resolve_audit_batch_mode(batch_mode, prov, clean_model)
     ids = await _load_target_image_ids(
@@ -528,7 +542,7 @@ async def start_run(
         raise VisualAuditError("Provide either source_set_id or image_ids, not both.", 400)
     if await db.get(Dataset, dataset_id) is None:
         raise VisualAuditError("Dataset not found.", 404)
-    prov = await attribute_tagger.check_eligible(db, provider_id, model)
+    prov = await _check_eligible(db, provider_id, model)
     clean_model = (model or "").strip()
     arm = resolve_audit_batch_mode(batch_mode, prov, clean_model)
     ids = await _load_target_image_ids(
@@ -593,7 +607,7 @@ async def resume_run(
 
     _resuming_runs.add(run.id)
     try:
-        prov = await attribute_tagger.check_eligible(db, run.provider_id, run.model)
+        prov = await _check_eligible(db, run.provider_id, run.model)
         clean_model = (run.model or "").strip()
         if batch_mode is not None:
             run.batch_mode = resolve_audit_batch_mode(batch_mode, prov, clean_model)
@@ -1046,11 +1060,14 @@ async def _execute_audit_waves(
             valid_pairs.append((iid, str(safe)))
 
         resolved: dict[str, tuple[dict[str, str], bool]] = {}
+        # Maps image_id -> (error_message, is_local_file_error). Local file failures
+        # (out-of-tree, missing on disk, unreadable/corrupt) are recorded per item without
+        # tripping the provider/model consecutive-error circuit breaker.
         item_errors: dict[str, tuple[str, bool]] = {}
         for iid in out_of_tree:
-            item_errors[iid] = (OUT_OF_TREE_SEND_MSG, False)
+            item_errors[iid] = (OUT_OF_TREE_SEND_MSG, True)
         for iid in missing_files:
-            item_errors[iid] = ("Image file is missing on disk.", False)
+            item_errors[iid] = ("Image file is missing on disk.", True)
 
         fallback_count = 0
         batch_fatal = False
@@ -1080,7 +1097,7 @@ async def _execute_audit_waves(
                 try:
                     url = await loop.run_in_executor(None, _encode_image_for_audit, fpath, single_px)
                 except Exception as exc:
-                    item_errors[iid] = (f"Could not encode image: {exc}", False)
+                    item_errors[iid] = (f"Could not encode image: {exc}", True)
                     continue
                 sys_p, usr_p = vision_batching.build_prompt(
                     rubric, None, task="visual_audit", arm="1x1"
@@ -1097,13 +1114,13 @@ async def _execute_audit_waves(
                 if outcome.fatal_error:
                     batch_fatal = True
                     fatal_error = outcome.error
-                    item_errors[iid] = (outcome.error or "Auth error", True)
+                    item_errors[iid] = (outcome.error or "Auth error", False)
                     break
                 if parsed.get("valid") and "_single" in (parsed.get("cells") or {}):
                     resolved[iid] = (parsed["cells"]["_single"], False)
                 else:
                     err = parsed.get("error") or outcome.error or "Invalid audit JSON."
-                    item_errors[iid] = (str(err)[:300], outcome.skip_fallback)
+                    item_errors[iid] = (str(err)[:300], False)
         else:
             # multi_part N×1 batch + per-cell 1x1 fallback on parse/OOV/400/413/422
             labels = vision_batching.grid_cell_labels(1, len(valid_pairs))
@@ -1146,7 +1163,7 @@ async def _execute_audit_waves(
                         batch_fatal = True
                         fatal_error = outcome.error
                         for iid, _ in valid_pairs:
-                            item_errors[iid] = (outcome.error or "Auth error", True)
+                            item_errors[iid] = (outcome.error or "Auth error", False)
                         missing_labels = []
                     else:
                         cells = parsed.get("cells") or {}
@@ -1161,7 +1178,7 @@ async def _execute_audit_waves(
                             err = outcome.error or parsed.get("error") or "Server error"
                             for lbl in missing_labels:
                                 iid, _ = label_to_pair[lbl]
-                                item_errors[iid] = (str(err)[:300], True)
+                                item_errors[iid] = (str(err)[:300], False)
                             missing_labels = []
 
             for lbl in missing_labels:
@@ -1172,7 +1189,7 @@ async def _execute_audit_waves(
                 try:
                     url = await loop.run_in_executor(None, _encode_image_for_audit, fpath, single_px)
                 except Exception as exc:
-                    item_errors[iid] = (f"Could not encode image: {exc}", False)
+                    item_errors[iid] = (f"Could not encode image: {exc}", True)
                     continue
                 sys_p, usr_p = vision_batching.build_prompt(
                     rubric, None, task="visual_audit", arm="1x1"
@@ -1189,14 +1206,14 @@ async def _execute_audit_waves(
                 if outcome1.fatal_error:
                     batch_fatal = True
                     fatal_error = outcome1.error
-                    item_errors[iid] = (outcome1.error or "Auth error", True)
+                    item_errors[iid] = (outcome1.error or "Auth error", False)
                     break
                 if parsed1.get("valid") and "_single" in (parsed1.get("cells") or {}):
                     resolved[iid] = (parsed1["cells"]["_single"], True)
                     fallback_count += 1
                 else:
                     err1 = parsed1.get("error") or outcome1.error or "Fallback audit failed."
-                    item_errors[iid] = (str(err1)[:300], outcome1.skip_fallback)
+                    item_errors[iid] = (str(err1)[:300], False)
 
         return {
             "live_skipped": live_skipped,
@@ -1294,7 +1311,7 @@ async def _execute_audit_waves(
                         audited_this_job += 1
                         done_count += 1
 
-                    for iid, (err_txt, _skip_fb) in res["item_errors"].items():
+                    for iid, (err_txt, _is_local) in res["item_errors"].items():
                         existing_row = await s.get(VisualAuditResult, (audit_run_id, iid))
                         if existing_row is None:
                             s.add(VisualAuditResult(
@@ -1313,10 +1330,15 @@ async def _execute_audit_waves(
                         if len(failed_details) < 50:
                             failed_details.append({"image_id": iid, "error": err_txt[:300]})
 
-                    # Count consecutive_errors per batch (not per item), matching attribute_tagger.
+                    # Count consecutive_errors per batch (not per item), matching attribute_tagger,
+                    # and ignore local file errors (missing, out-of-tree, corrupt) so unreadable
+                    # files cannot trip the provider/model circuit breaker.
+                    has_model_error = any(
+                        not is_local for _, is_local in res["item_errors"].values()
+                    )
                     if res["resolved"]:
                         consecutive_errors = 0
-                    elif res["item_errors"]:
+                    elif has_model_error:
                         consecutive_errors += 1
 
                     if res["batch_fatal"]:
@@ -1391,7 +1413,9 @@ async def _execute_audit_waves(
                 run_live.status = "paused_budget"
                 run_live.pause_reason = (halt_reason or "Token budget reached.")[:500]
                 run_live.error_msg = None
-            elif paused_reason == "error" or (audited_this_job == 0 and failed_this_job > 0):
+            elif paused_reason == "error" or (
+                run_live.audited_images == 0 and failed_this_job > 0
+            ):
                 run_live.status = "paused_error"
                 msg = (
                     halt_reason
@@ -1512,9 +1536,9 @@ async def dropped_image_ids(db: AsyncSession, audit_run_id: str) -> list[str]:
 
 
 async def audit_summary_dict(
-    db: AsyncSession, audit_run_id: str, *, max_reasons: int = 8
+    db: AsyncSession, audit_run_id: str, *, max_reasons: int = 4
 ) -> dict[str, Any]:
-    """Compact summary dict (`<= 1.5 KB`) suitable for plan step results and wakeups."""
+    """Compact summary dict (`<= 1.5 KB` JSON) suitable for plan step results and wakeups."""
     run = await db.get(VisualAuditRun, audit_run_id)
     if run is None:
         return {}
@@ -1535,10 +1559,14 @@ async def audit_summary_dict(
     for r in rows:
         eff = _effective_verdict(r)
         if eff == "drop" and len(dropped_samples) < max_reasons:
-            dropped_samples.append({"image_id": r.image_id, "reason": (r.reason or "")[:120]})
+            dropped_samples.append(
+                {"image_id": r.image_id, "reason": (r.reason or "")[:_SUMMARY_REASON_CHARS]}
+            )
         elif eff == "flag_retag" and len(retag_samples) < max_reasons:
-            retag_samples.append({"image_id": r.image_id, "reason": (r.reason or "")[:120]})
-    return {
+            retag_samples.append(
+                {"image_id": r.image_id, "reason": (r.reason or "")[:_SUMMARY_REASON_CHARS]}
+            )
+    summary: dict[str, Any] = {
         "audit_run_id": run.id,
         "status": run.status,
         "total_images": run.total_images,
@@ -1551,3 +1579,11 @@ async def audit_summary_dict(
         "dropped_samples": dropped_samples,
         "retag_samples": retag_samples,
     }
+    while len(json.dumps(summary).encode("utf-8")) > MAX_SUMMARY_BYTES and (
+        dropped_samples or retag_samples
+    ):
+        if len(retag_samples) >= len(dropped_samples):
+            retag_samples.pop()
+        else:
+            dropped_samples.pop()
+    return summary

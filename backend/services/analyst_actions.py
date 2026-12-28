@@ -4017,8 +4017,9 @@ def _is_this_jobs(action_id: int, job_id: str) -> tuple:
 
 def _job(action_id: int, title: str, *, snapshot: bool = True):
     """The `analyst_action` job: inside `busy`, the snapshot (when confirm planned one)
-    and then the ids, so the scope is what the snapshot saw; then, with `busy` released (it is not reentrant),
-    the action, through a service that checks `busy` for itself.
+    and then the ids, so the scope is what the snapshot saw; then, with `busy` released
+    (holds stack, but `ensure_not_busy` still refuses inside a non-plan hold), the action,
+    through a service that checks `busy` for itself.
 
     A failure before the action ran (a snapshot with a hole, a locked file) fails it
     with nothing done. A refusal from the service the action calls (an `HTTPException`)
@@ -4169,9 +4170,9 @@ async def _attempt(action_id: int, title: str, job_id: str, snapshot: bool) -> O
                            "ask again.")
         if len(ids) > _cap():
             raise _Refused(f"{len(ids)} images is more than one action can take ({_cap()}). Nothing was done.")
-        # `busy` is released before the action: it is not reentrant, and the service the
-        # action calls may check it. Every other holder is a job on this same worker, so
-        # nothing can take it in between.
+        # `busy` is released before the action: holds stack, but `ensure_not_busy` still
+        # refuses inside a non-plan hold and the service the action calls checks it. If an
+        # unrelated active plan holds the dataset, that check refuses the action cleanly.
         return await action.execute(s, dataset_id, action._x(f), ids, choice, action_id=action_id,
                                     confirmed=confirmed)
 

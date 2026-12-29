@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from backend.schemas.openai_provider import VisionProbeEntry
 from backend.utils import ALLOWED_FLAG_KEYS
 
 
@@ -84,6 +85,7 @@ class CheckModelOut(BaseModel):
 
     model: str
     ok: bool
+    vision_ok: bool | None = None
     thinking: Literal["off", "on"] | None = None
     checked_at: str
     detail: str
@@ -102,7 +104,9 @@ class CheckProviderOut(BaseModel):
     is_billed: bool
     # The image's long side as sent: the measured side, or the provider's smaller cap.
     side: int
+    max_image_px: int = 1024
     warning: str | None = None
+    vision_probe: dict[str, VisionProbeEntry] = Field(default_factory=dict)
     models: list[CheckModelOut]
 
 

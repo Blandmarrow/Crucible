@@ -62,6 +62,8 @@ from backend.schemas.openai_provider import (
     logprobs_ok,
     provider_is_billed,
     provider_sends_images,
+    vision_entries,
+    vision_verdict,
 )
 from backend.services import chat_runner, llm_limiter, llm_server, yes_no_call, yes_no_image
 from backend.services.yes_no_image import RETRY_CAP_FACTOR
@@ -107,6 +109,13 @@ def eligibility_error(row: OpenAIProvider, model: str) -> str | None:
     if not logprobs_ok(row, model):
         return (f"{model} has not passed the logprobs check on this provider. Run Check "
                 "logprobs for it in the Captioning page's Check captions panel.")
+    verdict = vision_verdict(row, model)
+    if verdict is None:
+        return (f"{model} has not passed Crucible's vision check on this provider. "
+                "Run Check vision for it in Settings → LLM Providers.")
+    if verdict is False:
+        return (f"{model} failed Crucible's vision check on this provider. "
+                "Choose a model that passed Check vision.")
     return None
 
 
@@ -160,16 +169,27 @@ async def check_options(db: AsyncSession) -> CheckOptionsOut:
             continue
         host = urlparse(row.base_url).hostname or row.base_url
         remote, billed, side = _is_remote(row.base_url), provider_is_billed(row), image_side(row)
+        v_entries = vision_entries(row)
         models = [
-            CheckModelOut(model=m, ok=e.ok, thinking=e.thinking, checked_at=e.checked_at,
-                          detail=e.detail, measured=e.ok and is_measured(m, e.thinking, side))
+            CheckModelOut(
+                model=m,
+                ok=e.ok,
+                vision_ok=vision_verdict(row, m),
+                thinking=e.thinking,
+                checked_at=e.checked_at,
+                detail=e.detail,
+                measured=e.ok and is_measured(m, e.thinking, side),
+            )
             for m, e in logprobs_entries(row).items()
         ]
-        models.sort(key=lambda m: (not m.ok, not m.measured, m.model.lower()))
+        models.sort(key=lambda m: (not (m.ok and m.vision_ok is True), not m.ok, not m.measured, m.model.lower()))
         providers.append(CheckProviderOut(
             id=row.id, name=row.name, host=host, default_model=row.default_model or "",
             is_remote=remote, is_billed=billed, side=side,
-            warning=provider_warning(remote, billed, host), models=models,
+            max_image_px=int(row.max_image_px or 1024),
+            warning=provider_warning(remote, billed, host),
+            vision_probe=v_entries,
+            models=models,
         ))
     return CheckOptionsOut(providers=providers, images_off=images_off)
 

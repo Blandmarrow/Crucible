@@ -30,13 +30,15 @@ async function setup(request: APIRequestContext, red: number, blue: number) {
   return { ds, providerId }
 }
 
-/** Captioning page: pass the logprobs check, which also remembers the choice the dialog uses. */
+/** Captioning page: pass logprobs + vision checks, which also remembers the choice the dialog uses. */
 async function passLogprobs(page: Page, datasetId: string) {
   await page.goto(`/datasets/${datasetId}/captioning`)
   await page.getByRole('tab', { name: 'Check captions' }).click()
   const panel = page.getByTestId('check-captions')
   await panel.getByRole('button', { name: 'Check logprobs' }).click()
   await expect(panel.getByTestId('logprobs-check-verdict')).toHaveText('returns logprobs')
+  await panel.getByRole('button', { name: 'Check vision' }).click()
+  await expect(panel.getByTestId('vision-check-verdict')).toHaveText('sees images')
   await panel.getByRole('button', { name: /fake-vision/ }).first().click()
 }
 

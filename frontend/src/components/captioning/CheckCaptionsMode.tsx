@@ -6,7 +6,7 @@ import { jobsApi } from "../../api/jobs";
 import { useJobSSE } from "../../hooks/useSSE";
 import { usePaneNavigate } from "../../hooks/usePaneNavigate";
 import { useJobStore } from "../../store/jobStore";
-import { useCheckChoice } from "../../hooks/useCheckChoice";
+import { missingChecksMessage, useCheckChoice } from "../../hooks/useCheckChoice";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { apiErrorDetail } from "../../utils/apiError";
 import { encodeFilterLink } from "../../utils/filterLink";
@@ -215,7 +215,7 @@ export default function CheckCaptionsMode({ datasetId, selectedIds, filters, fol
   const noProvider = !!options && providers.length === 0;
   const startBlocked = noProvider ? "No provider can receive images."
     : !model ? "Pick a model first."
-    : !ready ? "Run Check logprobs for this model first."
+    : !ready ? missingChecksMessage(checkChoice, "run")
     : scopeBlocked;
   const scopeLabel = scopeOptions.find((o) => o.key === scope)!.label;
 

@@ -29,7 +29,8 @@ def _yes(p=0.9):
         {"token": "yes", "logprob": math.log(p)}, {"token": "no", "logprob": math.log(1 - p)}]}]
 
 
-async def _provider(env, *, send_images=None, probe="off", max_concurrent=1, max_image_px=None, name="p") -> str:
+async def _provider(env, *, send_images=None, probe="off", vision_ok: bool | None = True,
+                    max_concurrent=1, max_image_px=None, name="p") -> str:
     body = {"name": name, "base_url": "http://localhost:9/v1", "api_key": "sk-test",
             "default_model": MODEL, "max_concurrent": max_concurrent}
     if send_images is not None:
@@ -40,15 +41,19 @@ async def _provider(env, *, send_images=None, probe="off", max_concurrent=1, max
     assert r.status_code == 201, r.text
     pid = r.json()["id"]
     if probe is not None:
-        await _set_probe(env, pid, ok=True, thinking=probe)
+        await _set_probe(env, pid, ok=True, thinking=probe, vision_ok=vision_ok)
     return pid
 
 
-async def _set_probe(env, pid, *, ok=True, thinking="off"):
+async def _set_probe(env, pid, *, ok=True, thinking="off", vision_ok: bool | None = True):
     async with env.Session() as db:
         row = await db.get(OpenAIProvider, pid)
         row.logprobs_probe = {MODEL: {"ok": ok, "checked_at": "2026-12-07T00:00:00+00:00",
                                       "detail": "test", "thinking": thinking}}
+        row.vision_probe = (
+            {MODEL: {"ok": vision_ok, "checked_at": "2026-12-07T00:00:00+00:00", "detail": "test"}}
+            if vision_ok is not None else {}
+        )
         await db.commit()
 
 

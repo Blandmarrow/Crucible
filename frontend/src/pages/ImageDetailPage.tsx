@@ -1620,7 +1620,7 @@ export default function ImageDetailPage() {
         dataset_id: v.datasetId,
         image_ids: [v.imageId],
         model: resolveModelId(aiModel, aiProviderModel),
-        style: aiStyle,
+        style: aiModel.startsWith("wd14:") ? "tags" : aiStyle,
         overwrite: true,
         custom_prompt: aiCustomPrompt,
         ...(aiTargetWidth && aiTargetHeight ? { target_width: aiTargetWidth, target_height: aiTargetHeight } : {}),
@@ -2947,7 +2947,7 @@ export default function ImageDetailPage() {
                       <p className="text-xs text-fg-dim pt-1">Tagger</p>
                       {wd14Models.map(m => {
                         const isSelected = aiModel === m.id;
-                        const select = () => { setAiModel(m.id); setAiStyle("detailed"); setAiProviderModel(""); };
+                        const select = () => { setAiModel(m.id); setAiStyle("tags"); setAiProviderModel(""); };
                         return (
                           <div
                             key={m.id}

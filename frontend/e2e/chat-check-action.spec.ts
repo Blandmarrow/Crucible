@@ -33,6 +33,8 @@ test('analyst chat: a confirmed check action writes verdicts, and restores', asy
   try {
     const probe = await request.post(`/api/v1/providers/${providerId}/probe-logprobs`, { data: { model: 'fake-chat' } })
     expect(probe.status(), await probe.text()).toBe(200)
+    const vprobe = await request.post(`/api/v1/providers/${providerId}/probe-vision`, { data: { model: 'fake-chat' } })
+    expect(vprobe.status(), await vprobe.text()).toBe(200)
 
     const ds = await createDatasetViaApi(request, name)
     for (const n of ['a1.png', 'a2.png']) await uploadViaApi(request, ds.id, n)

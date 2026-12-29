@@ -1,15 +1,44 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { captioningApi, type CheckModel, type CheckOptions, type CheckProvider } from "../api/captioning";
+import type { VisionProbe } from "../api/providers";
 import { CAPTION_CHECK_CHOICE_KEY } from "../constants/storage";
 import { loadPersisted, savePersisted } from "../utils/persistentState";
 
 export interface CheckChoice { providerId: string; model: string }
 
-/** The model a provider starts on: a passed, measured one, else any passed one, else its
- *  default model. `models` comes sorted that way from the server. */
+/** The model a provider starts on: a passed (both logprobs & vision), measured one,
+ *  else any fully passed one, else a logprobs-passed one, else its default model.
+ *  `models` comes sorted that way from the server. */
 export function startModel(p: CheckProvider): string {
-  return p.models.find((m) => m.ok)?.model ?? p.default_model;
+  return (
+    p.models.find((m) => m.ok && m.vision_ok === true)?.model
+    ?? p.models.find((m) => m.ok)?.model
+    ?? p.default_model
+  );
+}
+
+/** Consistent wording for which check(s) still need to pass before running. */
+export function missingChecksMessage(
+  choice: Pick<CheckChoiceState, "logprobsOk" | "visionOk">,
+  form: "run" | "banner",
+): string {
+  if (form === "banner") {
+    if (!choice.logprobsOk && !choice.visionOk) {
+      return "This model has not passed the logprobs and vision checks. Press Change to run them.";
+    }
+    if (!choice.logprobsOk) {
+      return "This model has not passed the logprobs check. Press Change to run it.";
+    }
+    return "This model has not passed the vision check. Press Change to run it.";
+  }
+  if (!choice.logprobsOk && !choice.visionOk) {
+    return "Run Check logprobs and Check vision for this model first.";
+  }
+  if (!choice.logprobsOk) {
+    return "Run Check logprobs for this model first.";
+  }
+  return "Run Check vision for this model first.";
 }
 
 /** Fired on `window` when one instance saves a pick, so the others load it. */
@@ -32,7 +61,10 @@ export interface CheckChoiceState {
   modelInput: string;
   model: string;
   verdict: CheckModel | undefined;
-  /** A provider and model are chosen and the model passed the logprobs check. */
+  visionVerdict: VisionProbe | undefined;
+  logprobsOk: boolean;
+  visionOk: boolean;
+  /** A provider and model are chosen and the model passed both logprobs and vision checks. */
   ready: boolean;
   /** True when a choice was saved in this browser and still names an eligible provider. */
   remembered: boolean;
@@ -82,9 +114,12 @@ export function useCheckChoice(): CheckChoiceState {
 
   const model = modelInput.trim();
   const verdict = provider?.models.find((m) => m.model === model);
-  const ready = !!provider && !!model && verdict?.ok === true;
+  const visionVerdict = model ? provider?.vision_probe?.[model] : undefined;
+  const logprobsOk = verdict?.ok === true;
+  const visionOk = visionVerdict?.ok === true || verdict?.vision_ok === true;
+  const ready = !!provider && !!model && logprobsOk && visionOk;
   return {
-    options, providers, provider, modelInput, model, verdict, ready,
+    options, providers, provider, modelInput, model, verdict, visionVerdict, logprobsOk, visionOk, ready,
     remembered: !!rememberedProvider && !!choice.model, choose, pickProvider,
   };
 }

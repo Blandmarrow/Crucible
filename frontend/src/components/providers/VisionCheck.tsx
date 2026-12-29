@@ -44,8 +44,9 @@ export default function VisionCheck({ providerId, model, verdict, compact, maxIm
         mutationKey={["probe-vision", providerId, model]}
         mutationFn={() => providersApi.probeVision(providerId, model)}
         // A new verdict changes whether a chat on this provider and model may send images,
-        // updates the per-image token estimate in the preview, and changes eligible tagger models.
-        invalidates={[["providers"], ["chat-preview"], ["attributes"]]}
+        // updates the per-image token estimate in the preview, and changes eligible tagger,
+        // caption-check, look-for, and analyst action models.
+        invalidates={[["providers"], ["chat-preview"], ["attributes"], ["caption-check-options"], ["chat-action-preview"]]}
       />
       {regime && (
         <div

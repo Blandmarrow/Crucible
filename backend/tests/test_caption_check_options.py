@@ -19,11 +19,17 @@ async def _provider(env, name, base_url, **body) -> str:
     return r.json()["id"]
 
 
-async def _probe(env, pid, entries: dict):
+async def _probe(env, pid, entries: dict, *, vision: bool = True):
     async with env.Session() as db:
-        (await db.get(OpenAIProvider, pid)).logprobs_probe = {
+        row = await db.get(OpenAIProvider, pid)
+        row.logprobs_probe = {
             model: {"ok": ok, "checked_at": "2026-12-08T00:00:00+00:00", "detail": "d", "thinking": thinking}
             for model, (ok, thinking) in entries.items()}
+        if vision:
+            row.vision_probe = {
+                model: {"ok": True, "checked_at": "2026-12-08T00:00:00+00:00", "detail": "d"}
+                for model, (ok, _thinking) in entries.items() if ok
+            }
         await db.commit()
 
 

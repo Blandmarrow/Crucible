@@ -16,6 +16,7 @@ that writes it into the content before a marker naming the answer's channel.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 
 SYSTEM = "You answer with exactly one word, yes or no, and nothing else."
@@ -101,21 +102,28 @@ def _marker_cut(text: str) -> tuple[int, bool] | None:
     return i + len(m), "<|message|>" in text[:i]
 
 
+_THINK_OPEN_RE = re.compile(r"<think(?:ing)?>", re.IGNORECASE)
+_THINK_CLOSE_RE = re.compile(r"</think(?:ing)?>", re.IGNORECASE)
+
+
 def answer_after_thinking(text: str) -> str | None:
     """The answer in a reply's text, past any thinking the server wrote inline: after the
-    last `</think>` or the last channel marker, by the cut `read_yes_no` uses. None while
-    the thinking is still open (a `<think>` never closed, or a channel opened with no
-    answer channel after it), which is a reply cut off mid-thought, not an answer."""
+    last `</think>` / `</thinking>` (case-insensitive) or the last channel marker, by the
+    cut `read_yes_no` uses. None while the thinking is still open (a `<think>`/`<thinking>`
+    never closed, or a channel opened with no answer channel after it), which is a reply
+    cut off mid-thought, not an answer."""
     start = 0
-    close = text.rfind("</think>")
-    if close != -1:
-        start = close + len("</think>")
-    elif "<think>" in text:
+    last_close = None
+    for m in _THINK_CLOSE_RE.finditer(text):
+        last_close = m
+    if last_close is not None:
+        start = last_close.end()
+    if _THINK_OPEN_RE.search(text, start):
         return None
     cut = _marker_cut(text)
     if cut is not None:
         start = max(start, cut[0])
-    elif "<|channel|>" in text[start:] or "<|message|>" in text[start:]:
+    elif "<|channel|>" in text or "<|message|>" in text:
         return None
     return text[start:].strip()
 

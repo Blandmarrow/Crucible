@@ -291,6 +291,11 @@ async def _run_job(job_id: str, run_id: str, items: list[tuple[str, str]]) -> No
         provider_name = row.name
         thinking = caption_check.needs_thinking(row, model)
         side = caption_check.image_side(row)
+        live_config = caption_check.config_label(model, thinking, side)[:255]
+        if run.config != live_config:
+            run.config = live_config
+            await s.commit()
+    current_config = live_config
 
     await llm_server.prepare_gpu_for_local_llm(cfg.base_url)
     client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, cfg.timeout_s)
@@ -384,6 +389,13 @@ async def _run_job(job_id: str, run_id: str, items: list[tuple[str, str]]) -> No
                     logodds = out[1].reading.logodds
                     answer = answer_of(logodds)
                     await _write(session, img_id, answer, logodds)
+                    if out[1].thought:
+                        observed_config = caption_check.config_label(model, True, side)[:255]
+                        if observed_config != current_config:
+                            await session.execute(
+                                update(LookForRun).where(LookForRun.id == run_id).values(config=observed_config)
+                            )
+                            current_config = observed_config
                     tally["asked"] += 1
                     tally[answer] += 1
                 await session.execute(

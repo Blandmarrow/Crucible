@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from dataclasses import dataclass
 import logging
 
 from PIL import Image
@@ -72,15 +73,24 @@ def make_client(base_url: str, api_key: str, timeout_s: float):
     return AsyncOpenAI(base_url=base_url, api_key=api_key or "no-key", timeout=timeout_s, max_retries=0)
 
 
-def _caption_text(resp, model_name: str) -> str:
-    """The caption text out of a chat completion, with the two diagnoses a bare
-    string cannot carry logged on the way."""
+@dataclass(frozen=True)
+class CaptionResult:
+    """Structured output from an OpenAI-compatible caption call (PM-005 safe)."""
+
+    text: str
+    truncated: bool = False
+
+
+def _caption_text(resp, model_name: str) -> CaptionResult:
+    """The caption text out of a chat completion, with truncation metadata and
+    the two diagnoses a bare string cannot carry logged on the way."""
     if not resp.choices:
         logger.warning("Provider returned no choices (choices=%r); returning empty caption", resp.choices)
-        return ""
+        return CaptionResult("")
     choice = resp.choices[0]
     text = (choice.message.content or "").strip()
     finish_reason = getattr(choice, "finish_reason", None)
+    truncated = finish_reason == "length"
     if not text:
         # The router counts this as a failure; what it cannot see from a bare ""
         # is *why*. A reasoning model that spends its whole budget thinking comes
@@ -93,13 +103,13 @@ def _caption_text(resp, model_name: str) -> str:
             "raise Max tokens in Settings → LLM Providers.",
             model_name, finish_reason, "present" if has_reasoning else "absent",
         )
-    elif finish_reason == "length":
+    elif truncated:
         logger.warning(
             "Model '%s' hit its token limit mid-caption (finish_reason='length'); the caption "
             "is truncated. Raise Max tokens in Settings → LLM Providers.",
             model_name,
         )
-    return text
+    return CaptionResult(text=text, truncated=truncated)
 
 
 async def caption_image(
@@ -115,7 +125,7 @@ async def caption_image(
     target_h: int | None = None,
     timeout_s: float = 300.0,
     client=None,
-) -> str:
+) -> CaptionResult:
     """Caption one image. `client` is the job's shared client from `make_client`;
     without one, a client is built for this call and closed after it.
 
@@ -128,7 +138,7 @@ async def caption_image(
     if own_client:
         client = make_client(base_url, api_key, timeout_s)
         if client is None:
-            return ""
+            return CaptionResult("")
     try:
         b64 = await asyncio.get_running_loop().run_in_executor(
             None, _encode_image, image_path, max_px, target_w, target_h

@@ -391,21 +391,26 @@ def test_visual_audit_resolve_sizing_has_no_1024_clamp():
 
 
 def test_visual_audit_1x1_fallback_override_and_sent_image_px(fake_llm, tmp_path, monkeypatch):
-    recorded_px: list[int] = []
-    real_encode = openai_compat_captioner.encode_data_url
+    recorded: list[tuple[int, bool]] = []
+    real_encode = vision_batching.encode_multi_part_urls
 
-    def spy_encode(path: str, max_px: int = 1024) -> str:
-        recorded_px.append(max_px)
-        return real_encode(path, max_px)
+    def spy_encode(
+        paths,
+        *,
+        max_px: int = vision_batching.DEFAULT_CELL_PX,
+        lossless: bool = False,
+    ) -> list[str]:
+        for _ in paths:
+            recorded.append((max_px, lossless))
+        return real_encode(paths, max_px=max_px, lossless=lossless)
 
-    monkeypatch.setattr(openai_compat_captioner, "encode_data_url", spy_encode)
-    monkeypatch.setattr(vision_batching, "encode_data_url", spy_encode)
+    monkeypatch.setattr(vision_batching, "encode_multi_part_urls", spy_encode)
 
     async def scenario():
         async with api_env(tmp_path) as env:
             ds_id, pid, _ax_id, ids = await _seed_tagger_env(env, max_image_px=1536, count=2)
 
-            # 1) 1x1 visual audit sends at 1536 (no 1024 clamp) and exposes sent_image_px=1536.
+            # 1) 1x1 visual audit sends lossless PNG at 1536 (no 1024 clamp) and exposes sent_image_px=1536.
             fake_llm.replies.extend([
                 Reply(text=json.dumps({"verdict": "keep", "reason": "sharp"})),
                 Reply(text=json.dumps({"verdict": "keep", "reason": "sharp"})),
@@ -422,15 +427,15 @@ def test_visual_audit_1x1_fallback_override_and_sent_image_px(fake_llm, tmp_path
                 )
             job1 = await wait_for_job(env, res_1x1["job_id"])
             assert job1["status"] == "completed", job1
-            assert recorded_px == [1536, 1536]
+            assert recorded == [(1536, True), (1536, True)]
             audit_out = (
                 await env.client.get(f"{API}/datasets/{ds_id}/visual-audits/{res_1x1['run_id']}")
             ).json()
             assert audit_out["sent_image_px"] == 1536
             assert audit_out["image_px"] is None
 
-            # 2) multi_part visual audit with fallback: batch sends at 512, fallback sends at 1536.
-            recorded_px.clear()
+            # 2) multi_part visual audit with fallback: batch sends lossless PNG at 512, fallback sends at 1536.
+            recorded.clear()
             fake_llm.replies.extend([
                 Reply(text="bad json"),
                 Reply(text="still bad json"),
@@ -449,14 +454,14 @@ def test_visual_audit_1x1_fallback_override_and_sent_image_px(fake_llm, tmp_path
                 )
             job2 = await wait_for_job(env, res_mp["job_id"])
             assert job2["status"] == "completed", job2
-            assert recorded_px == [512, 512, 1536, 1536]
+            assert recorded == [(512, True), (512, True), (1536, True), (1536, True)]
             mp_out = (
                 await env.client.get(f"{API}/datasets/{ds_id}/visual-audits/{res_mp['run_id']}")
             ).json()
             assert mp_out["sent_image_px"] == 512
 
-            # 3) image_px override persists across pause & resume_run.
-            recorded_px.clear()
+            # 3) image_px override persists across pause & resume_run (still lossless PNG).
+            recorded.clear()
             fake_llm.replies.append(Reply(text=json.dumps({"verdict": "keep", "reason": "ok"})))
             async with env.Session() as db:
                 img_set = ChatImageSet(
@@ -485,9 +490,9 @@ def test_visual_audit_1x1_fallback_override_and_sent_image_px(fake_llm, tmp_path
                 )
             job3 = await wait_for_job(env, res_ov["job_id"])
             assert job3["status"] == "completed", job3
-            assert recorded_px == [768]
+            assert recorded == [(768, True)]
 
-            recorded_px.clear()
+            recorded.clear()
             fake_llm.replies.append(Reply(text=json.dumps({"verdict": "keep", "reason": "ok"})))
             async with env.Session() as db:
                 run_row = await db.get(VisualAuditRun, res_ov["run_id"])
@@ -497,7 +502,7 @@ def test_visual_audit_1x1_fallback_override_and_sent_image_px(fake_llm, tmp_path
                 )
             job4 = await wait_for_job(env, res_resumed["job_id"])
             assert job4["status"] == "completed", job4
-            assert recorded_px == [768]
+            assert recorded == [(768, True)]
             ov_out = (
                 await env.client.get(f"{API}/datasets/{ds_id}/visual-audits/{res_ov['run_id']}")
             ).json()

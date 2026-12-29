@@ -6,7 +6,7 @@ what to do. This file is the family's entry point; the tables below route from a
 the file in `docs/dev/analyst/` that owns it. The rulings behind each phase are decision 21's amendments; the design plan was retired once
 every phase had landed. The `GET /images/` filters a finding links
 through are `docs/dev/image-filters.md`; the Stats cache and index pin the report reuses are
-`docs/dev/statistics.md`; the snapshot row it records on is `docs/dev/versioning/storage.md`. How a user reads the pages is `docs/analyst.md` (health and notes), `docs/caption-check.md` (caption check), `docs/attributes.md` (dataset attributes and quota solver), and `docs/analyst-chat.md` (the chat, with what it sends in `docs/analyst-context.md`, read-only lookup tools in `docs/analyst-tools.md`, suggested notes/actions in `docs/analyst-suggestions.md`, and multi-step plans plus fixed image sets in `docs/analyst-plan-and-run.md`).
+`docs/dev/statistics.md`; the snapshot row it records on is `docs/dev/versioning/storage.md`. How a user reads the pages is `docs/analyst.md` (health and notes), `docs/caption-check.md` (caption check), `docs/attributes.md` (dataset attributes and quota solver), and `docs/analyst-chat.md` (the chat, with what it sends in `docs/analyst-context.md`, read-only lookup tools in `docs/analyst-tools.md`, suggested notes/settings/action cards in `docs/analyst-suggestions.md`, standalone batch actions in `docs/analyst-actions.md`, and multi-step plans plus fixed image sets in `docs/analyst-plan-and-run.md`).
 
 ## The family
 

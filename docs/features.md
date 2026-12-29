@@ -49,7 +49,7 @@ The order images travel through the app:
 | Score images | [scoring.md](scoring.md) · [reading-scores.md](reading-scores.md) · [style-similarity.md](style-similarity.md) · [duplicates.md](duplicates.md) |
 | Stats | [statistics.md](statistics.md) |
 | Health | [analyst.md](analyst.md) · [attributes.md](attributes.md) · [content-groups.md](content-groups.md) |
-| Analyst | [analyst-chat.md](analyst-chat.md) · [analyst-context.md](analyst-context.md) · [analyst-tools.md](analyst-tools.md) · [analyst-suggestions.md](analyst-suggestions.md) · [analyst-plan-and-run.md](analyst-plan-and-run.md) |
+| Analyst | [analyst-chat.md](analyst-chat.md) · [analyst-context.md](analyst-context.md) · [analyst-tools.md](analyst-tools.md) · [analyst-suggestions.md](analyst-suggestions.md) · [analyst-actions.md](analyst-actions.md) · [analyst-plan-and-run.md](analyst-plan-and-run.md) |
 | Bulk Edit | [editing.md](editing.md) · [detection.md](detection.md) |
 | Consolidate Tags | [tag-consolidation.md](tag-consolidation.md) |
 | Versions | [versioning.md](versioning.md) |

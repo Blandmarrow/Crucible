@@ -61,12 +61,12 @@ Executed splits, and what each one taught, are recorded newest first in
 [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md). Executing a split
 deletes its entry below and adds a paragraph to the top of that record.
 
-## docs/analyst-suggestions.md
+## docs/dev/roadmap-archive/splits-executed.md
 
-- **Moves:** § Available actions (~1,350 words, the per-action catalogue inside § Suggested actions)
-- **New file:** docs/analyst-actions.md (mirrors `docs/dev/analyst/action-kinds.md` + `docs/dev/analyst/action-image-jobs.md`)
-- **Why here:** `docs/analyst-suggestions.md` reached 2,506 / 2,500 words; moving the 15-action catalogue leaves notes, settings/dismissals, card anatomy, and confirm/snapshot/Undo rules around ~1,150 words (~46%) and the action reference around ~1,400 words (~56%), both under 60% of the 2,500-word user budget
-- **Watch for:** `docs/analyst-chat.md`, `docs/analyst-plan-and-run.md`, `docs/analyst.md`, `docs/captioning.md`, `docs/llm-providers.md`, `docs/look-for.md`, and `docs/versioning.md` link to `#suggested-actions` (which can stay as a brief pointer section in `analyst-suggestions.md` or repoint to `analyst-actions.md`); add the new doc to `README.md` and `docs/features.md`
+- **Moves:** § November 2026 (351 words) and the older half of § December 2026 (~1,600+ words, chronological cutoff around mid-December)
+- **New file:** docs/dev/roadmap-archive/splits-executed-2026-12.md (matching the existing `splits-executed-2026-11.md` archive roll-over)
+- **Why here:** Adding the 2026-12-29 `docs/analyst-suggestions.md` split record pushed `splits-executed.md` to 3,579 / 3,500 words; rolling older entries into a dated archive file keeps the living log well under 60% of budget with room for upcoming splits
+- **Watch for:** Update the archive-history link in the intro of `docs/dev/roadmap-archive/splits-executed.md` (which currently points only to `splits-executed-2026-11.md`); no Documentation Map row is needed because `roadmap-archive/` is indexed from `docs/dev/roadmap.md`
 
 ## docs/dev/gallery/filters.md
 

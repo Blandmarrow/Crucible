@@ -2,7 +2,7 @@
 
 Find images showing a visual detail that captions do not mention—such as a watermark, a sword, or a red cape. A vision model looks at each image and answers *"Does this image show: …?"* with yes or no.
 
-Open **Look for…** from the Gallery toolbar, or confirm a search suggested by [Analyst Chat](analyst-suggestions.md#suggested-actions). The search covers your current selection; if nothing is selected, it covers everything matching the active Gallery filters and current folder (or the entire dataset if no filters are active). Filters matching more than 20,000 images are rejected—narrow your filter first.
+Open **Look for…** from the Gallery toolbar, or confirm a search suggested by [Analyst Chat](analyst-actions.md#available-actions). The search covers your current selection; if nothing is selected, it covers everything matching the active Gallery filters and current folder (or the entire dataset if no filters are active). Filters matching more than 20,000 images are rejected—narrow your filter first.
 
 ## Before you start
 

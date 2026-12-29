@@ -1227,3 +1227,80 @@ def test_preview_and_send_match_with_tool_digest_and_feedback(fake_llm, tmp_path
             assert chat_data["messages"][-1]["context_manifest"]["total_chars"] == prev["manifest"]["total_chars"]
 
     run(scenario())
+
+
+def test_format_tool_digest_and_invalid_refs_for_user_docs(fake_llm, tmp_path):
+    """`search_docs` and `read_doc` digests parse only Crucible's own facts header (never
+    `c.arguments`), and `_record_ref_state` flags invalid `[[doc:...]]` citations in prose
+    while leaving valid ones and suggestion-block text alone."""
+    calls = [
+        ChatToolCall(
+            message_id=1, round=0, call_id="d1", name="search_docs",
+            arguments=json.dumps({"query": "SECRET_QUERY_ARG"}),
+            status="ok",
+            result_text=(
+                "Result of search_docs\n"
+                "- Docs search: 3 matches.\n"
+                "- [[doc:captioning#delimiter-mode]] — AI Captioning · Delimiter mode: ..."
+            ),
+            categories=[], chars=120,
+        ),
+        ChatToolCall(
+            message_id=1, round=0, call_id="d2", name="search_docs",
+            arguments=json.dumps({"query": "SECRET_ZERO_ARG"}),
+            status="ok",
+            result_text="Result of search_docs\n- Docs search: 0 matches.\n- No documentation sections matched.",
+            categories=[], chars=90,
+        ),
+        ChatToolCall(
+            message_id=1, round=0, call_id="d3", name="read_doc",
+            arguments=json.dumps({"doc": "SECRET_DOC_ARG", "section": "SECRET_SEC_ARG"}),
+            status="ok",
+            result_text="Result of read_doc\n- Doc: [[doc:captioning#delimiter-mode]] — AI Captioning · Delimiter mode\n- body",
+            categories=[], chars=100,
+        ),
+        ChatToolCall(
+            message_id=1, round=0, call_id="d4", name="read_doc",
+            arguments=json.dumps({"doc": "SECRET_OUTLINE_ARG"}),
+            status="ok",
+            result_text="Result of read_doc\n- Doc outline: [[doc:captioning]] — AI Captioning\n- # AI Captioning",
+            categories=[], chars=100,
+        ),
+    ]
+    digest = format_tool_digest(calls)
+    assert digest is not None
+    assert "search_docs (3 matches)" in digest
+    assert "search_docs (0 matches)" in digest
+    assert "read_doc (captioning#delimiter-mode)" in digest
+    assert "read_doc (captioning, outline)" in digest
+    for secret in ("SECRET_QUERY_ARG", "SECRET_ZERO_ARG", "SECRET_DOC_ARG", "SECRET_SEC_ARG", "SECRET_OUTLINE_ARG"):
+        assert secret not in digest
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, prov, chat_id = await _setup(env)
+            r_probe = await env.client.post(f"{API}/providers/{prov['id']}/probe-tools", json={})
+            assert r_probe.status_code == 200 and r_probe.json()["ok"] is True
+
+            fake_llm.replies.append(Reply(text=(
+                "Valid refs: [[doc:captioning]] and [[doc:captioning#delimiter-mode]]. "
+                "Bad refs: [[doc:no-such-page]] and [[doc:captioning#no-such-anchor]].\n\n"
+                "```crucible-notes\n"
+                "add open_item: ignore [[doc:inside-suggestion-block]]\n"
+                "```"
+            )))
+            r1, ev1 = await _send(env, chat_id, "Tell me about docs.")
+            assert r1.status_code == 200
+            final1 = ev1[-1][1]
+            assert final1["invalid_refs"] == ["doc:no-such-page", "doc:captioning#no-such-anchor"]
+
+            # Next turn's preview carries the Crucible feedback note naming those bad doc refs.
+            prev = (await env.client.post(
+                f"{API}/chats/{chat_id}/preview-context",
+                json={"draft": "Thanks"},
+            )).json()
+            assert "[[doc:no-such-page]]" in prev["messages"][-1]["content"]
+            assert "[[doc:captioning#no-such-anchor]]" in prev["messages"][-1]["content"]
+            assert "inside-suggestion-block" not in prev["messages"][-1]["content"]
+
+    run(scenario())

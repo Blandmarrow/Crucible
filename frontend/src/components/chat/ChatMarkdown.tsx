@@ -1,7 +1,9 @@
 import { memo, useMemo } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { BookOpen } from "lucide-react";
 import type { RefsCeiling } from "../../api/chats";
+import { useUserDocsIndex, type UserDocSection, type UserDocSummary } from "../../api/docs";
 import type { Finding } from "../../api/health";
 import { SEVERITY_CLASS } from "../health/severity";
 import { useChatRefs } from "./chatRefIndex";
@@ -14,6 +16,21 @@ const FINDING_HREF = "#crucible-finding-";
 const NUMBER_REF = /\[\[(image|filter):(\d{1,7})\]\]/g;
 const IMAGE_HREF = "#crucible-image-";
 const FILTER_HREF = "#crucible-filter-";
+/** `[[doc:slug]]` or `[[doc:slug#anchor]]`: built-in Crucible user guides. */
+const DOC_REF = /\[\[doc:([a-z0-9-]+)(?:#([a-z0-9-]+))?\]\]/g;
+const DOC_HREF = "#crucible-doc-";
+
+function resolveDocRef(
+  docsIndex: Map<string, UserDocSummary>,
+  slug: string,
+  anchor?: string,
+): { doc: UserDocSummary; section?: UserDocSection } | null {
+  const doc = docsIndex.get(slug);
+  if (!doc) return null;
+  if (!anchor) return { doc };
+  const section = doc.sections.find((s) => s.anchor === anchor);
+  return section ? { doc, section } : null;
+}
 
 /** A reply's text as markdown. Raw HTML is never rendered (react-markdown escapes it
  *  unless a raw plugin is added, and none is), and an image is never loaded: a reply
@@ -23,13 +40,16 @@ const FILTER_HREF = "#crucible-filter-";
  *  one. `[[image:N]]` and `[[filter:N]]` work the same way, against the numbers the
  *  chat gave out (`ChatRefsProvider`), bounded by `refsCeiling` (the highest number
  *  issued when this reply finished) so a made-up number never binds retroactively
- *  once a later turn issues it. See docs/dev/analyst/chat-ui.md § Rendering a reply. */
+ *  once a later turn issues it. `[[doc:slug]]` and `[[doc:slug#anchor]]` become
+ *  clickable guide chips only when they match the indexed `docs/*.md` allowlist.
+ *  See docs/dev/analyst/chat-ui.md § Rendering a reply. */
 function ChatMarkdown({ text, findings, refsCeiling }: {
   text: string;
   findings: Map<string, Finding>;
   refsCeiling?: RefsCeiling | null;
 }) {
   const refs = useChatRefs();
+  const docsIndex = useUserDocsIndex();
   const source = useMemo(
     () => text
       .replace(FINDING_REF, (whole, id: string) => (findings.has(id) ? `[${id}](${FINDING_HREF}${id})` : whole))
@@ -39,8 +59,14 @@ function ChatMarkdown({ text, findings, refsCeiling }: {
         const allowed = refsCeiling == null || num <= (isImg ? refsCeiling.image : refsCeiling.filter);
         const known = allowed && (isImg ? refs?.images.has(num) : refs?.filters.has(num));
         return known ? `[${kind} ${n}](${isImg ? IMAGE_HREF : FILTER_HREF}${n})` : whole;
+      })
+      .replace(DOC_REF, (whole, slug: string, anchor: string | undefined) => {
+        const hit = resolveDocRef(docsIndex, slug, anchor);
+        if (!hit) return whole;
+        const key = anchor ? `${slug}/${anchor}` : slug;
+        return `[${slug}](${DOC_HREF}${key})`;
       }),
-    [text, findings, refs, refsCeiling],
+    [text, findings, refs, refsCeiling, docsIndex],
   );
 
   const components = useMemo<Components>(() => ({
@@ -62,6 +88,15 @@ function ChatMarkdown({ text, findings, refsCeiling }: {
         const filter = allowed ? refs?.filters.get(num) : undefined;
         return filter && refs ? <FilterRefChip filter={filter} datasetId={refs.datasetId} /> : <>{children}</>;
       }
+      if (href?.startsWith(DOC_HREF)) {
+        const rest = href.slice(DOC_HREF.length);
+        const slash = rest.indexOf("/");
+        const slug = slash >= 0 ? rest.slice(0, slash) : rest;
+        const anchor = slash >= 0 ? rest.slice(slash + 1) : undefined;
+        const hit = resolveDocRef(docsIndex, slug, anchor);
+        if (hit) return <DocRefChip doc={hit.doc} section={hit.section} onOpen={refs?.onOpenDoc} />;
+        return <>{children}</>;
+      }
       return <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
     },
     img: ({ alt, src }) => (
@@ -69,7 +104,7 @@ function ChatMarkdown({ text, findings, refsCeiling }: {
         [image not loaded{alt ? `: ${alt}` : ""}]
       </span>
     ),
-  }), [findings, refs, refsCeiling]);
+  }), [findings, refs, refsCeiling, docsIndex]);
 
   return (
     <div className="chat-md">
@@ -90,5 +125,29 @@ function FindingChip({ finding: f }: { finding: Finding }) {
     >
       {f.title} · {f.count.toLocaleString()}
     </span>
+  );
+}
+
+function DocRefChip({
+  doc,
+  section,
+  onOpen,
+}: {
+  doc: UserDocSummary;
+  section?: UserDocSection;
+  onOpen?: (slug: string, anchor?: string) => void;
+}) {
+  const label = section ? `${doc.title} · ${section.heading}` : doc.title;
+  return (
+    <button
+      type="button"
+      className="badge chat-ref"
+      data-testid={section ? `doc-ref-${doc.slug}--${section.anchor}` : `doc-ref-${doc.slug}`}
+      title={`Open guide: ${label}`}
+      onClick={() => onOpen?.(doc.slug, section?.anchor)}
+    >
+      <BookOpen size={12} aria-hidden="true" style={{ color: "var(--accent-text)", flexShrink: 0 }} />
+      {label}
+    </button>
   );
 }

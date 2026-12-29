@@ -40,7 +40,9 @@ What it models:
   `[[fake:check-action]]`, `[[fake:label-action]]`, `[[fake:look-for-action]]`
   (`look_for "red" all`), `[[fake:caption-edit]]`
   (`replace_text "cat" "dog" all`), `[[fake:content-groups]]`,
-  `[[fake:content-groups-phrases]]`, `[[fake:tool]]`, `[[fake:refs]]` (calls `sample_captions` and
+  `[[fake:content-groups-phrases]]`, `[[fake:tool]]`, `[[fake:docs]]` (calls `search_docs`
+  and `read_doc`, then cites `[[doc:captioning#delimiter-mode]]` and `[[doc:no-such-page]]`),
+  `[[fake:refs]]` (calls `sample_captions` and
   `count_images`, whose answer quotes their numbered images and filter), `[[fake:view]]`
   (calls `view_images` with `{}`), `[[fake:search-visual]]` (calls `search_visual` with
   example image 1 at balanced strictness), `[[fake:near-dupes]]` (calls
@@ -354,6 +356,21 @@ def _view_tool(body: dict) -> Reply:
     if "view_images" not in offered:
         return Reply(text="[[fake:view]] needs a request that offers view_images.")
     return Reply(text="", tool_calls=[ToolCall("view_images", "{}")], finish_reason="tool_calls")
+
+
+def _docs_tools(body: dict) -> Reply:
+    """Call `search_docs` and `read_doc` in round 1 for the user-documentation lookup flow."""
+    offered = {(t.get("function") or {}).get("name") for t in body.get("tools") or [] if isinstance(t, dict)}
+    if "search_docs" not in offered or "read_doc" not in offered:
+        return Reply(text="[[fake:docs]] needs a request that offers search_docs and read_doc.")
+    return Reply(
+        text="",
+        tool_calls=[
+            ToolCall("search_docs", json.dumps({"query": "delimiter mode"})),
+            ToolCall("read_doc", json.dumps({"doc": "captioning", "section": "delimiter-mode"})),
+        ],
+        finish_reason="tool_calls",
+    )
 
 
 def _search_visual_tool(body: dict) -> Reply:
@@ -707,6 +724,7 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "content-groups": lambda _b: Reply(text=CONTENT_GROUPS_TEXT),
     "content-groups-phrases": lambda _b: Reply(text=CONTENT_GROUPS_PHRASES_TEXT),
     "tool": _first_tool,
+    "docs": _docs_tools,
     "refs": _ref_tools,
     "view": _view_tool,
     "search-visual": _search_visual_tool,
@@ -1055,6 +1073,16 @@ class FakeLLM:
             # Multi-round `[[fake:narrow-filter]]`: after breakdown(by='look_for') returns
             # `noes: [[filter:N]]`, narrow that filter with subfolder + two scores.
             last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+            if "[[fake:docs]]" in _text_of((last_user or {}).get("content")):
+                return Reply(
+                    text=(
+                        "Delimiter mode controls how a new caption combines with an existing one: "
+                        "**Overwrite** replaces it completely, **Append** adds after (`existing + delimiter + new`), "
+                        "and **Prepend** adds before (`new + delimiter + existing`). "
+                        "See [[doc:captioning#delimiter-mode]] for full details, and note that "
+                        "[[doc:no-such-page]] is not a real manual page."
+                    )
+                )
             if "[[fake:visual-set]]" in _text_of((last_user or {}).get("content")):
                 joined = "\n".join(answers)
                 m_f = re.search(r"->\s*\[\[filter:(\d+)\]\]", joined)

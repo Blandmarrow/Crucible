@@ -180,6 +180,16 @@ function describeCall(name: string, raw: string): string {
         : quoted(a.topic);
       return topic ? `Read the ${topic} guide` : "Read a guide";
     }
+    case "search_docs": {
+      const q = quoted(a.query);
+      return q ? `Searched the docs for “${q}”` : "Searched the docs";
+    }
+    case "read_doc": {
+      const doc = quoted(a.doc);
+      const section = quoted(a.section);
+      if (doc && section) return `Read the ${doc} docs (${section})`;
+      return doc ? `Read the ${doc} docs` : "Read the docs";
+    }
     default:
       return `Called ${quoted(name) ?? "a tool"}`;
   }

@@ -1,0 +1,312 @@
+"""Unit and REST API tests for Crucible's user-documentation indexer & section reader."""
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+from backend.services import analyst_context, analyst_tools, user_docs_service
+from backend.tests.conftest import API, api_env, needs_symlinks, run
+
+_MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+
+
+def test_index_loads_top_level_docs_only_and_excludes_dev():
+    index = user_docs_service.get_index()
+    assert len(index.docs) >= 40
+    assert "captioning" in index.docs
+    assert "gallery" in index.docs
+    assert "export" in index.docs
+    # Never includes docs/dev/ files or nested subdirectories.
+    for slug in index.docs:
+        assert "/" not in slug and "\\" not in slug
+        assert not slug.startswith("dev")
+    for dev_only in ("tool-registry", "tool-catalog", "postmortems", "chat-ui"):
+        assert dev_only not in index.docs
+
+
+def test_every_internal_markdown_anchor_link_resolves_across_all_docs():
+    """Verify anchor parity: every `[...](file.md#anchor)` and `[...](#anchor)` across
+    top-level `docs/*.md` resolves to a real indexed anchor."""
+    docs_dir = user_docs_service.DOCS_DIR
+    checked = 0
+    broken: list[tuple[str, str]] = []
+
+    for md_file in sorted(docs_dir.glob("*.md")):
+        text = md_file.read_text(encoding="utf-8")
+        for m in _MD_LINK_RE.finditer(text):
+            href = m.group(1).strip()
+            if "#" not in href or href.startswith(("http://", "https://", "../")):
+                continue
+            target_file, anchor = href.split("#", 1)
+            target_slug = Path(target_file).stem.lower() if target_file else md_file.stem.lower()
+            checked += 1
+            if user_docs_service.resolve_doc_ref(target_slug, anchor) is None:
+                broken.append((md_file.name, href))
+
+    assert checked >= 100
+    assert broken == [], f"Unresolved internal doc anchor links: {broken}"
+
+
+def test_fenced_code_blocks_are_not_parsed_as_headings_and_cache_reloads(tmp_path):
+    doc_path = tmp_path / "sample-guide.md"
+    doc_path.write_text(
+        "# Sample Guide\n\n"
+        "Intro paragraph.\n\n"
+        "## Real Section\n\n"
+        "```bash\n"
+        "## Not A Heading\n"
+        "### Also Not A Heading\n"
+        "```\n\n"
+        "~~~\n"
+        "## Tilde Fence Comment\n"
+        "~~~\n\n"
+        "### Real Subsection\n\n"
+        "Body here.\n",
+        encoding="utf-8",
+    )
+    # Also create a nested dev/ directory that must never be indexed.
+    dev_dir = tmp_path / "dev"
+    dev_dir.mkdir()
+    (dev_dir / "internal.md").write_text("# Internal Dev Doc\n\nSecret dev notes.\n", encoding="utf-8")
+
+    idx1 = user_docs_service.get_index(tmp_path)
+    assert list(idx1.docs) == ["sample-guide"]
+    entry = idx1.docs["sample-guide"]
+    assert [s.anchor for s in entry.sections] == ["real-section", "real-subsection"]
+    assert entry.sections[1].parent_anchor == "real-section"
+
+    # Cache hit on unchanged fingerprint returns the exact same object.
+    assert user_docs_service.get_index(tmp_path) is idx1
+
+    # Editing the file changes mtime/size fingerprint and automatically invalidates cache.
+    doc_path.write_text(
+        "# Sample Guide Updated\n\n"
+        "## Real Section\n\n"
+        "Updated body.\n\n"
+        "## Added Section\n\n"
+        "New content.\n",
+        encoding="utf-8",
+    )
+    st = doc_path.stat()
+    os.utime(doc_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    idx2 = user_docs_service.get_index(tmp_path)
+    assert idx2 is not idx1
+    assert idx2.docs["sample-guide"].title == "Sample Guide Updated"
+    assert [s.anchor for s in idx2.docs["sample-guide"].sections] == ["real-section", "added-section"]
+
+
+def test_duplicate_headings_deduplicate_with_github_suffixes(tmp_path):
+    (tmp_path / "dupes.md").write_text(
+        "# Dupes\n\n"
+        "## Options\n\nFirst options.\n\n"
+        "### Options\n\nSecond options.\n\n"
+        "### Options\n\nThird options.\n",
+        encoding="utf-8",
+    )
+    idx = user_docs_service.get_index(tmp_path)
+    anchors = [s.anchor for s in idx.docs["dupes"].sections]
+    assert anchors == ["options", "options-1", "options-2"]
+
+
+def test_path_traversal_and_invalid_slugs_are_rejected():
+    bad_slugs = (
+        "../CLAUDE",
+        "..\\CLAUDE",
+        "dev/analyst",
+        "dev/tool-registry",
+        "captioning/../../secret",
+        "/etc/passwd",
+        "no-such-page",
+        "",
+        "Captioning",  # uppercase invalid in strict slug lookup
+    )
+    for bad in bad_slugs:
+        assert user_docs_service.resolve_doc_ref(bad) is None, bad
+        assert user_docs_service.get_doc(bad) is None, bad
+    assert user_docs_service.resolve_doc_ref("captioning", "no-such-anchor") is None
+    assert user_docs_service.resolve_doc_ref("captioning", "delimiter-mode") is not None
+
+
+def test_search_docs_ranks_relevant_sections_high():
+    cases = (
+        ("captioning", {"captioning"}),
+        ("delimiter mode", {"captioning"}),
+        ("AI Toolkit", {"export"}),
+        ("video frame extraction", {"video-extraction"}),
+    )
+    for query, expected_slugs in cases:
+        hits = user_docs_service.search_docs(query, limit=6)
+        assert hits, f"Expected hits for {query!r}"
+        top_slugs = {h.doc_slug for h in hits[:3]}
+        assert top_slugs & expected_slugs, (query, [(h.ref, h.score) for h in hits])
+
+    delim_hits = user_docs_service.search_docs("delimiter mode", limit=4)
+    assert delim_hits[0].ref == "[[doc:captioning#delimiter-mode]]"
+    assert delim_hits[0].excerpt
+    assert user_docs_service.search_docs("   ???   ") == []
+
+
+def test_read_doc_full_short_outline_long_bundled_parent_and_pagination(tmp_path):
+    # 1. Short doc returns full markdown directly when section is omitted.
+    (tmp_path / "short.md").write_text(
+        "# Short Guide\n\nBrief intro.\n\n## Only Section\n\nShort body.\n",
+        encoding="utf-8",
+    )
+    r_short = user_docs_service.read_doc("short", docs_dir=tmp_path)
+    assert r_short.ok and r_short.mode == "full" and r_short.ref == "[[doc:short]]"
+    assert "Short body." in r_short.content
+
+    # 2. Long doc returns outline when section is omitted, and normalizes docs/.../.md.
+    r_long = user_docs_service.read_doc("docs/captioning.md")
+    assert r_long.ok and r_long.mode == "outline" and r_long.doc_slug == "captioning"
+    assert "delimiter-mode — Delimiter mode" in r_long.content
+
+    # 3. Exact section by anchor, heading, and unique substring.
+    r_sec = user_docs_service.read_doc("captioning", section="#delimiter-mode")
+    assert r_sec.ok and r_sec.mode == "section" and r_sec.anchor == "delimiter-mode"
+    assert "Overwrite" in r_sec.content and "Append" in r_sec.content
+    r_by_head = user_docs_service.read_doc("captioning", section="Delimiter mode")
+    assert r_by_head.ok and r_by_head.anchor == "delimiter-mode"
+
+    # 4. Parent ## with ### children bundles together when fitting, or lists children when tight.
+    (tmp_path / "nested.md").write_text(
+        "# Nested Guide\n\n"
+        "## Parent Topic\n\nParent intro.\n\n"
+        "### Child One\n\n" + ("alpha " * 80) + "\n\n"
+        "### Child Two\n\n" + ("beta " * 80) + "\n",
+        encoding="utf-8",
+    )
+    r_bundled = user_docs_service.read_doc("nested", section="parent-topic", max_chars=4500, docs_dir=tmp_path)
+    assert r_bundled.ok and "### Child One" in r_bundled.content and "### Child Two" in r_bundled.content
+    r_split = user_docs_service.read_doc("nested", section="parent-topic", max_chars=600, docs_dir=tmp_path)
+    assert r_split.ok and "Subsections" in r_split.content
+    assert "child-one" in r_split.content and "child-two" in r_split.content
+
+    # 5. Clean pagination on a long section with tight max_chars (1500), never splitting a code fence.
+    para = "Paragraph line explaining an important feature in detail. " * 6
+    (tmp_path / "long-sec.md").write_text(
+        "# Long Sec\n\n"
+        "## Big Section\n\n"
+        f"{para}\n\n"
+        "```python\n"
+        "def fenced():\n"
+        "    return 'kept together'\n"
+        "```\n\n"
+        f"{para}\n\n"
+        f"{para}\n\n"
+        f"{para}\n\n"
+        f"{para}\n",
+        encoding="utf-8",
+    )
+    p1 = user_docs_service.read_doc("long-sec", section="big-section", page=1, max_chars=1500, docs_dir=tmp_path)
+    assert p1.ok and p1.total_pages >= 2 and len(p1.content) <= 1500
+    assert 'page=2) for more.' in p1.content
+    assert p1.content.count("```") % 2 == 0
+    p2 = user_docs_service.read_doc("long-sec", section="big-section", page=2, max_chars=1500, docs_dir=tmp_path)
+    assert p2.ok and p2.page == 2 and len(p2.content) <= 1500
+    assert p2.content.count("```") % 2 == 0
+    p_oob = user_docs_service.read_doc("long-sec", section="big-section", page=99, max_chars=1500, docs_dir=tmp_path)
+    assert not p_oob.ok and "out of range" in (p_oob.error or "")
+
+    # 6. Unknown doc suggests close slug matches.
+    r_bad = user_docs_service.read_doc("captionin")
+    assert not r_bad.ok and "captioning" in r_bad.suggestions
+
+
+def test_docs_rest_api_list_get_and_404(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            r_list = await env.client.get(f"{API}/docs")
+            assert r_list.status_code == 200, r_list.text
+            payload = r_list.json()
+            assert "docs" in payload and len(payload["docs"]) >= 40
+            cap = next(d for d in payload["docs"] if d["slug"] == "captioning")
+            assert cap["title"] == "AI Captioning"
+            assert any(s["anchor"] == "delimiter-mode" and s["level"] == 2 for s in cap["sections"])
+
+            r_get = await env.client.get(f"{API}/docs/captioning")
+            assert r_get.status_code == 200, r_get.text
+            detail = r_get.json()
+            assert detail["slug"] == "captioning"
+            assert detail["title"] == "AI Captioning"
+            assert "## Delimiter mode" in detail["markdown"]
+            assert any(s["anchor"] == "delimiter-mode" for s in detail["sections"])
+
+            for bad in ("no-such-page", "%2e%2e", "..%2FCLAUDE", "dev/tool-registry", "dev%2Ftool-registry", "captioning/extra"):
+                r_bad = await env.client.get(f"{API}/docs/{bad}")
+                assert r_bad.status_code == 404, (bad, r_bad.status_code)
+
+    run(scenario())
+
+
+def test_missing_docs_dir_returns_empty_cleanly(tmp_path):
+    missing = tmp_path / "does-not-exist"
+    idx = user_docs_service.get_index(missing)
+    assert idx.docs == {}
+    assert user_docs_service.search_docs("captioning", docs_dir=missing) == []
+    res = user_docs_service.read_doc("captioning", docs_dir=missing)
+    assert not res.ok and res.mode == "error"
+    assert user_docs_service.resolve_doc_ref("captioning", docs_dir=missing) is None
+    assert user_docs_service.list_docs(docs_dir=missing) == []
+    assert user_docs_service.get_doc("captioning", docs_dir=missing) is None
+
+
+@needs_symlinks
+def test_symlinks_escaping_docs_dir_or_into_dev_are_rejected(tmp_path):
+    docs_dir = tmp_path / "docs"
+    dev_dir = docs_dir / "dev"
+    docs_dir.mkdir()
+    dev_dir.mkdir()
+
+    (docs_dir / "real.md").write_text("# Real Guide\n\n## Intro\n\nVisible.\n", encoding="utf-8")
+    outside = tmp_path / "secret.md"
+    outside.write_text("# Secret\n\nOutside docs.\n", encoding="utf-8")
+    dev_file = dev_dir / "internal.md"
+    dev_file.write_text("# Dev Note\n\nInternal only.\n", encoding="utf-8")
+
+    (docs_dir / "escape-outside.md").symlink_to(outside)
+    (docs_dir / "escape-dev.md").symlink_to(dev_file)
+
+    idx = user_docs_service.get_index(docs_dir)
+    assert list(idx.docs) == ["real"]
+    assert user_docs_service.resolve_doc_ref("escape-outside", docs_dir=docs_dir) is None
+    assert user_docs_service.resolve_doc_ref("escape-dev", docs_dir=docs_dir) is None
+
+
+def test_read_doc_fits_tool_result_min_chars_for_every_real_doc_and_section():
+    """At the tightest runtime cap (`TOOL_RESULT_MIN_CHARS = 1500`), every real doc outline
+    and every section fits inside `render_tool_result` with `cut == 0`."""
+    min_cap = analyst_context.TOOL_RESULT_MIN_CHARS
+    budget = analyst_context.tool_result_budget("Result of read_doc", min_cap)
+    privacy = {c: False for c in analyst_context.PRIVACY_CATEGORIES}
+    ctx = analyst_tools.ToolCtx(privacy=privacy, chat_id="tight-docs", max_chars=min_cap)
+
+    async def scenario():
+        index = user_docs_service.get_index()
+        assert len(index.docs) >= 40
+        for slug, entry in index.docs.items():
+            # 1. Whole-doc / outline read
+            out = await analyst_tools._read_doc(None, None, analyst_tools.ReadDocArgs(doc=slug), ctx)
+            assert out.error is None, (slug, out.error)
+            rendered = analyst_context.render_tool_result(
+                "Result of read_doc", out.items, privacy, max_chars=min_cap,
+            )
+            assert rendered.cut == 0, (slug, "outline", rendered.cut, rendered.chars)
+            assert rendered.categories == []
+            assert len(out.items[1].text) <= budget
+
+            # 2. Every section (page 1)
+            for sec in entry.sections:
+                sec_out = await analyst_tools._read_doc(
+                    None, None, analyst_tools.ReadDocArgs(doc=slug, section=sec.anchor), ctx,
+                )
+                assert sec_out.error is None, (slug, sec.anchor, sec_out.error)
+                sec_rendered = analyst_context.render_tool_result(
+                    "Result of read_doc", sec_out.items, privacy, max_chars=min_cap,
+                )
+                assert sec_rendered.cut == 0, (slug, sec.anchor, sec_rendered.cut, sec_rendered.chars)
+                assert sec_rendered.categories == []
+                assert len(sec_out.items[1].text) <= budget
+
+    run(scenario())

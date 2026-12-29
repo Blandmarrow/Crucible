@@ -13,10 +13,12 @@ is `docs/analyst-chat.md`, and what it sends `docs/analyst-context.md`.
 
 | File | What |
 |---|---|
-| `frontend/src/pages/ChatPage.tsx` | The page: collapsible chat list (`@container (max-width: 560px)` behind the header **Chats** toggle `chat-threads-toggle`), a chat's header (title, provider, model, "What gets sent", delete), `ChatStatusStrip`, the empty state, and the `ContentGroupsModal` mounted for `ActionList`'s `onEditContentGroups` |
+| `frontend/src/pages/ChatPage.tsx` | The page: collapsible chat list (`@container (max-width: 560px)` behind the header **Chats** toggle `chat-threads-toggle`), a chat's header (title, provider, model, "What gets sent", delete), `ChatStatusStrip`, the empty state, `ContentGroupsModal` for `ActionList`'s `onEditContentGroups`, and `DocViewerModal` (`openDoc` state wired through `useChatRefIndex`'s `onOpenDoc`) |
 | `frontend/src/components/chat/ChatStatusStrip.tsx` | Zero-noise status bar below `.chat-header` (returns `null` only when neither a local GPU state nor an active/paused plan is shown): on local providers, polls `PROVIDER_RUNTIME_KEY` for degraded handoff states (`SHRUNK`/`UNLOADING`/`UNLOADED`), `urgent_status`, stream `waitingReason`, or scoped `409` (`X-Crucible-Error-Code: gpu_busy`) `chatStore.gpuBusyNotice` (auto-clearing once `PROVIDER_RUNTIME_KEY` confirms no GPU hold remains); for **any** provider (local or remote), polls `planKey(chatId, trackedPlanId)` via `plansApi.get` for live `tokens_used` and displays a compact token budget meter for an active/paused plan |
 | `frontend/src/components/chat/MessageList.tsx` | The stored messages with the live reply laid over them, a reply's ending and cost, the related-findings strip |
-| `frontend/src/components/chat/ChatMarkdown.tsx` | A reply's text as markdown, with finding references as chips |
+| `frontend/src/components/chat/ChatMarkdown.tsx` | A reply's text as markdown, with finding, image, filter, and user-doc (`DocRefChip`) reference chips |
+| `frontend/src/components/chat/DocViewerModal.tsx` | In-app viewer for Crucible's built-in `docs/*.md` guides (`ModalShell` with `closeOnBackdrop`, safe `react-markdown`/`remark-gfm`, line-matched deterministic `h2`/`h3` IDs, auto-scroll + brief highlight, section `<select>`, Back history, in-modal `.md`/`#anchor` links) |
+| `frontend/src/api/docs.ts` | User-doc REST client (`docsApi.list`/`get`), `USER_DOCS_KEY`/`userDocKey`, and `useUserDocsIndex()` (`staleTime: Infinity`) |
 | `frontend/src/components/chat/ProposalList.tsx` | A reply's suggested notes: [proposals.md](proposals.md) § The page |
 | `frontend/src/components/chat/ActionList.tsx` | A reply's suggested actions: [action-card.md](action-card.md) § The card |
 | `frontend/src/components/chat/PlanCard.tsx` | A reply's Plan-and-Run card (approval, Tier 1 opt-in, live progress, calibration/audit review, pause/resume, emitted sets, Undo): [plan-and-run.md](plan-and-run.md) |
@@ -59,6 +61,11 @@ Query keys, from `api/chats.ts`:
   without reloading. `MessageList` filters out `ChatAction` rows whose `id` is owned
   by a plan step (`step.chat_action_id`) so Tier 1 Undo lives inside `PlanCard` without
   duplicating an `ActionCard`.
+
+- `USER_DOCS_KEY`, `["user-docs"]`, and `userDocKey(slug)`, `["user-doc", slug]` (from
+  `api/docs.ts`): `useUserDocsIndex()` loads the allowlisted `docs/*.md` summary list with
+  `staleTime: Infinity` for O(1) `DocRefChip` validation; `DocViewerModal` fetches individual
+  docs via `userDocKey(slug)` (`staleTime: 5 * 60_000`).
 
 The findings come from the Health page's own query (`useHealthReport`, [ui.md](ui.md)), so a
 chat beside a Health pane shares one report.
@@ -156,6 +163,21 @@ an exact version (the user's ruling of 2026-11-18). Four rules:
     than the link chip (`docs/dev/gallery/state.md` § The `?filter=` deep link).
   - `chatStore` invalidates the chat on each `tool_result` as well as at the end, so a
     number is known before the text that cites it streams in.
+- **A user-doc reference is a chip only for an allowlisted `docs/*.md` page or section.**
+  `[[doc:slug]]` and `[[doc:slug#anchor]]` (`DOC_REF` in `ChatMarkdown.tsx`, matching
+  `chat_runner.DOC_REF_RE`) are checked against `useUserDocsIndex()` and turned into
+  `#crucible-doc-<slug>[/<anchor>]` links rendered as `DocRefChip`
+  (`data-testid="doc-ref-<slug>[--<anchor>]"` with a `BookOpen` icon and Crucible's own
+  `<title>` or `<title> · <heading>` text). Unknown slugs or anchors stay plain text (and
+  backend `invalid_refs` surfaces them under the reply). Clicking a chip calls
+  `ChatRefIndex.onOpenDoc` (`chatRefIndex.ts`), opening `DocViewerModal` from `ChatView`.
+  `DocViewerModal` renders inside `ModalShell` (`closeOnBackdrop`) with safe
+  `react-markdown` + `remark-gfm` (no `rehype-raw`, images replaced with `[image not loaded]`),
+  maps `##`/`###` line numbers to `doc.sections` anchors (with GitHub-slug fallback) so IDs
+  stay deterministic under duplicate headings, smooth-scrolls and briefly highlights the
+  target anchor, provides a section-jump `<select>` and Back history stack, intercepts
+  relative `.md` and `#anchor` links in place, and opens external `http(s)` links in a new
+  tab (`noreferrer noopener`).
 
 The **Related findings** strip under a reply is `related_findings` (`sending.md` § Finding
 references and the strip) mapped through the current report, as compact `FindingCard`s.
@@ -181,9 +203,13 @@ repeats across rounds. Its summary says in words what was looked up ("Read capti
 images" for `search_visual`, "Searched for near-duplicates (CLIP ≥ N)" for
 `find_near_duplicates`, "Built an image set (…)" / "Combined filters into an image set"
 for `make_set`, "Solved a balanced quota set (target N)" / "Solved a balanced quota set"
-for `solve_quota`, "Drafting a curation plan" for `propose_plan`, and "Read the dataset
-attributes & quotas guide" / "Read the plan-and-run guide" for `get_guide(topic="attributes" | "plan")`, from the tool's name and arguments; an unknown tool shows its name). A
-failed call says so. Opened, it shows the exact `result_text` sent to the model and the
+for `solve_quota`, "Drafting a curation plan" for `propose_plan`, "Read the dataset
+attributes & quotas guide" / "Read the plan-and-run guide" for `get_guide(topic="attributes" | "plan")`,
+"Searched the docs for “…”" / "Searched the docs" for `search_docs`, and "Read the `<doc>` docs (`<section>`)" /
+"Read the `<doc>` docs" for `read_doc`, from the tool's name and arguments; an unknown tool shows its name). A
+failed call says so.
+
+Opened, each call shows the exact `result_text` sent to the model and the
 categories it carried, so the transparency of "What gets sent" reaches the tools. The
 model's arguments are shown as text, quoted and cut to 60 characters, never trusted.
 A `view_images` call (batch F3) also shows the images whose pixels went, from its
@@ -200,6 +226,9 @@ take over.
 
 "What gets sent" says which tools the chat may call (the manifest's `tools_offered`), or
 why it has none: the chat's model has not passed the check, or the privacy allows none.
+When `search_docs` or `read_doc` is offered, `ContextDialog` notes beside the list that doc
+lookup tools read only Crucible's built-in manual and carry no dataset data (since they stay
+enabled even when every dataset privacy toggle is off).
 With none offered it also shows `ToolCheck` for the chat's own model (its `model`, else the
 provider's default), since Settings → Analyst checks only each provider's default model
 ([chat-settings.md](chat-settings.md) § Settings → Analyst).
@@ -210,7 +239,11 @@ provider's default), since Settings → Analyst checks only each provider's defa
 provider (the fake calls the probe's tool itself); a chat sends `[[fake:tool]]`, and the
 reply shows the `list_snapshots` call, opening to its exact result; the two requests went
 out with the tools and then the tool's answer; "What gets sent" lists the tools, and turning
-Numbers off drops the ones that read it; a reload keeps the stored call. `chat.spec.ts`
+Numbers off drops the ones that read it while keeping `search_docs` and `read_doc`; a reload
+keeps the stored call. A separate `[[fake:docs]]` test covers `search_docs` and `read_doc`
+tool summaries, valid `DocRefChip` vs. plain-text unknown ref (`[[doc:no-such-page]]`),
+opening `DocViewerModal` at `#delimiter-mode` with its section `<select>`, in-modal relative
+link navigation (`Caption models`), Back history, and Close. `chat.spec.ts`
 checks an unchecked model from "What gets sent" and sees the tools appear. Not covered: a
 call still running, a failed call's styling, the `budget` notice, and "Checking…" across
 leaving the tab.

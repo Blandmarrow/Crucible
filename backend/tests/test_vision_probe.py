@@ -483,6 +483,7 @@ def test_probe_falls_back_to_256px_when_large_image_rejected_or_overflows(fake_l
             assert r1.status_code == 200, r1.text
             out1 = r1.json()
             assert out1["ok"] is True and out1["image_tokens"] is None and out1["max_image_px"] is None
+            assert out1["probe_px"] == 256 and out1["capped_by_probe"] is True and out1["failed_px"] == 4096
             assert "at 256 px" in out1["detail"] and "4,096 px" in out1["detail"]
             assert _sent_image_size(fake_llm.requests[-2]["json"]) == (4096, 4096)
             assert _sent_image_size(fake_llm.requests[-1]["json"]) == (256, 256)
@@ -499,6 +500,7 @@ def test_probe_falls_back_to_256px_when_large_image_rejected_or_overflows(fake_l
             assert r2.status_code == 200, r2.text
             out2 = r2.json()
             assert out2["ok"] is True and out2["image_tokens"] is None and out2["max_image_px"] is None
+            assert out2["probe_px"] == 256 and out2["capped_by_probe"] is True and out2["failed_px"] == 4096
             assert vision_verdict(await _row(env, p["id"]), "fresh-model") is True
 
             # 3. When BOTH 4096 px and the 256 px retry overflow (`context`), returns 502 and

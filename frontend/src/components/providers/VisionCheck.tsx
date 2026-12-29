@@ -68,6 +68,17 @@ export default function VisionCheck({ providerId, model, verdict, compact, maxIm
           )}
         </div>
       )}
+      {verdict?.ok && verdict.capped_by_probe && (
+        <div
+          style={{ fontSize: 11.5, color: "var(--warn)", marginTop: 4 }}
+          data-testid="vision-check-capped-warning"
+        >
+          Vision only passed at {(verdict.probe_px ?? 256).toLocaleString()} px
+          {(verdict.failed_px ?? maxImagePx) != null
+            ? ` (${(verdict.failed_px ?? maxImagePx)!.toLocaleString()} px failed)`
+            : ""}. Lower Max image size and re-check so jobs do not send oversized images.
+        </div>
+      )}
       {staleResolution && (
         <div style={{ fontSize: 11.5, color: "var(--fg-dim)", marginTop: 4 }} data-testid="vision-check-stale-px">
           Max image size changed ({verdict!.max_image_px!.toLocaleString()} → {maxImagePx!.toLocaleString()} px).

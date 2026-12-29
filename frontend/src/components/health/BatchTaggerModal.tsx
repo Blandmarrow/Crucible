@@ -12,6 +12,11 @@ import {
   type TagRunMode,
 } from "../../api/attributes";
 import ModalShell from "../common/ModalShell";
+import {
+  BATCH_MODE_LABELS,
+  VISION_REGIME_LABELS,
+  VISION_REGIME_TOOLTIPS,
+} from "../providers/probeVerdicts";
 import { apiErrorDetail } from "../../utils/apiError";
 
 interface Props {
@@ -312,13 +317,31 @@ export default function BatchTaggerModal({
 
           {activeModelObj?.vision_regime && (
             <div style={{ fontSize: 11.5, color: "var(--fg-dim)", display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-              <span className="badge info" style={{ fontSize: 10.5 }}>{activeModelObj.vision_regime}</span>
+              <span
+                className="badge info"
+                style={{
+                  fontSize: 10.5,
+                  cursor: VISION_REGIME_TOOLTIPS[activeModelObj.vision_regime] ? "help" : undefined,
+                }}
+                title={VISION_REGIME_TOOLTIPS[activeModelObj.vision_regime]}
+              >
+                {VISION_REGIME_LABELS[activeModelObj.vision_regime] ?? activeModelObj.vision_regime}
+              </span>
               {activeModelObj.recommended_batch_mode && (
-                <span>Auto batching: <strong>{activeModelObj.recommended_batch_mode}</strong></span>
+                <span>
+                  Auto batching:{" "}
+                  <strong>
+                    {BATCH_MODE_LABELS[activeModelObj.recommended_batch_mode] ?? activeModelObj.recommended_batch_mode}
+                  </strong>
+                </span>
               )}
               {activeModelObj.image_tokens_512 != null && activeModelObj.image_tokens != null && (
-                <span className="mono" style={{ color: "var(--fg-mute)" }}>
-                  ({activeModelObj.image_tokens_512} → {activeModelObj.image_tokens} tok)
+                <span
+                  className="mono"
+                  style={{ color: "var(--fg-mute)", cursor: "help" }}
+                  title="Image tokens measured by Check vision at 512 px vs. the provider's max image size"
+                >
+                  ({activeModelObj.image_tokens_512.toLocaleString()} → {activeModelObj.image_tokens.toLocaleString()} tok)
                 </span>
               )}
             </div>
@@ -479,7 +502,8 @@ export default function BatchTaggerModal({
                   <span style={{ color: "var(--fg-mute)" }}>{estimate.images_already_fresh.toLocaleString()} already fresh</span>
                 </span>
                 <span className="mono">
-                  {estimate.estimated_batches.toLocaleString()} calls ({estimate.resolved_batch_mode}
+                  {estimate.estimated_batches.toLocaleString()} calls (
+                  {BATCH_MODE_LABELS[estimate.resolved_batch_mode] ?? estimate.resolved_batch_mode}
                   {formatSentResolution(estimate) ? ` · ${formatSentResolution(estimate)}` : ""})
                 </span>
               </div>

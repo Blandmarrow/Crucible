@@ -61,6 +61,7 @@ from backend.services import (
     attribute_service,
     attribute_tagger,
     chat_runner,
+    image_filters,
     image_set_service,
     label_service,
     make_set_service,
@@ -590,6 +591,16 @@ async def _axes_rubric_snapshot(db: AsyncSession, dataset_id: str) -> dict[str, 
     return {a.key: (a.rubric_hash or "") for a in axes}
 
 
+async def _count_filter_spec(
+    db: AsyncSession, dataset_id: str, spec: dict[str, Any]
+) -> int:
+    """Count images in `dataset_id` matching a resolved filter spec."""
+    clean = {k: v for k, v in spec.items() if k != "dataset_id"}
+    fparams = ImageFilterParams(dataset_id=dataset_id, **clean)
+    stmt = image_filters._apply_image_filters(select(func.count()).select_from(Image), fparams)
+    return int(await db.scalar(stmt) or 0)
+
+
 async def validate_and_dry_run_plan(
     db: AsyncSession,
     ds: Dataset,
@@ -660,7 +671,38 @@ async def validate_and_dry_run_plan(
     has_vision = False
     step_kinds_by_idx: dict[int, str] = {}
     step_est_size: dict[int, int] = {}
+    filter_specs_cache: dict[int, dict[str, Any]] = {}
+    filter_counts_cache: dict[int, int] = {}
     total_est_tokens = 0
+
+    async def _get_filter_count(fnum: int) -> int:
+        if fnum not in filter_counts_cache:
+            filter_counts_cache[fnum] = await _count_filter_spec(db, ds.id, filter_specs_cache[fnum])
+        return filter_counts_cache[fnum]
+
+    async def _eval_make_set_filter_combo(
+        all_nums: list[int], any_nums: list[int], none_nums: list[int]
+    ) -> int:
+        if not all_nums and not any_nums and not none_nums:
+            return total_images
+        if len(all_nums) == 1 and not any_nums and not none_nums:
+            return await _get_filter_count(all_nums[0])
+        if len(any_nums) == 1 and not all_nums and not none_nums:
+            return await _get_filter_count(any_nums[0])
+        ms_res = await make_set_service.build_make_set(
+            db,
+            ds.id,
+            all_of_specs=[filter_specs_cache[n] for n in all_nums],
+            any_of_specs=[filter_specs_cache[n] for n in any_nums],
+            none_of_specs=[filter_specs_cache[n] for n in none_nums],
+            rank_by=[],
+            random_order=False,
+            take=None,
+            take_percent=None,
+            per=None,
+            seed="dry-run",
+        )
+        return ms_res.after_combine_count
 
     for idx, raw_st in enumerate(raw_steps):
         if not isinstance(raw_st, dict):
@@ -775,21 +817,25 @@ async def validate_and_dry_run_plan(
                     error=f"Step {idx + 1} ({kind}): cannot resolve numbered filters without a chat."
                 )
             for fld, fnum in referenced_filters:
-                spec = await analyst_refs.resolve_filter(db, chat.id, fnum)
-                if spec is None:
-                    return PlanValidationResult(
-                        error=f"Step {idx + 1} ({kind}): [[filter:{fnum}]] ({fld}) was not found in this chat."
-                    )
-                filter_priv = await image_set_service.spec_query_privacy_categories(db, ds.id, spec)
-                missing_fpriv = sorted(c for c in filter_priv if not privacy.get(c))
-                if missing_fpriv:
-                    return PlanValidationResult(
-                        error=(
-                            f"Step {idx + 1} ({kind}): [[filter:{fnum}]] needs privacy categor"
-                            f"{'ies' if len(missing_fpriv) > 1 else 'y'} {', '.join(missing_fpriv)}, "
-                            "which this chat does not share."
+                if fnum in filter_specs_cache:
+                    spec = filter_specs_cache[fnum]
+                else:
+                    spec = await analyst_refs.resolve_filter(db, chat.id, fnum)
+                    if spec is None:
+                        return PlanValidationResult(
+                            error=f"Step {idx + 1} ({kind}): [[filter:{fnum}]] ({fld}) was not found in this chat."
                         )
-                    )
+                    filter_priv = await image_set_service.spec_query_privacy_categories(db, ds.id, spec)
+                    missing_fpriv = sorted(c for c in filter_priv if not privacy.get(c))
+                    if missing_fpriv:
+                        return PlanValidationResult(
+                            error=(
+                                f"Step {idx + 1} ({kind}): [[filter:{fnum}]] needs privacy categor"
+                                f"{'ies' if len(missing_fpriv) > 1 else 'y'} {', '.join(missing_fpriv)}, "
+                                "which this chat does not share."
+                            )
+                        )
+                    filter_specs_cache[fnum] = spec
 
         # Kind-specific validation & dry-run estimates.
         tier = 0
@@ -797,6 +843,8 @@ async def validate_and_dry_run_plan(
         est_tokens = 0
         if "from_step" in params and params["from_step"] in step_est_size:
             est_images = step_est_size[params["from_step"]]
+        elif "filter_number" in params:
+            est_images = await _get_filter_count(int(params["filter_number"]))
 
         if kind == "create_axes":
             clean_axes: list[dict[str, Any]] = []
@@ -936,7 +984,7 @@ async def validate_and_dry_run_plan(
                 quota_solver._normalize_rank_by(rank_pairs_q)
             except ValueError as exc:
                 return PlanValidationResult(error=f"Step {idx + 1} (solve_quota): {exc}")
-            est_images = min(est_images, int(params["target_total"])) if est_images else int(params["target_total"])
+            est_images = min(est_images, int(params["target_total"]))
 
         elif kind == "visual_audit":
             est_tokens = _estimate_vision_step_tokens(
@@ -964,8 +1012,33 @@ async def validate_and_dry_run_plan(
                     )
                 except ValueError as exc:
                     return PlanValidationResult(error=f"Step {idx + 1} (make_set): {exc}")
-            if "take" in params:
-                est_images = min(est_images, int(params["take"])) if est_images else int(params["take"])
+            all_fnums = [int(n) for n in (params.get("all_of") or ())]
+            any_fnums = [int(n) for n in (params.get("any_of") or ())]
+            none_fnums = [int(n) for n in (params.get("none_of") or ())]
+            all_sidxs = [int(i) for i in (params.get("all_of_steps") or ())]
+            if "from_step" in params:
+                all_sidxs.append(int(params["from_step"]))
+            any_sidxs = [int(i) for i in (params.get("any_of_steps") or ())]
+            if any_sidxs:
+                base_pool = await _eval_make_set_filter_combo(all_fnums, [], none_fnums)
+                any_steps_cap = sum(step_est_size.get(s, total_images) for s in any_sidxs)
+                if any_fnums:
+                    any_f_pool = await _eval_make_set_filter_combo([], any_fnums, [])
+                    any_cap = min(total_images, any_f_pool + any_steps_cap)
+                else:
+                    any_cap = min(total_images, any_steps_cap)
+                est_images = min(base_pool, any_cap)
+            else:
+                est_images = await _eval_make_set_filter_combo(all_fnums, any_fnums, none_fnums)
+            for sidx in all_sidxs:
+                if sidx in step_est_size:
+                    est_images = min(est_images, step_est_size[sidx])
+            if params.get("per") is None:
+                est_images = make_set_service._slice_count(
+                    est_images,
+                    int(params["take"]) if "take" in params else None,
+                    float(params["take_percent"]) if "take_percent" in params else None,
+                )
 
         elif kind == "apply_action":
             act_name = params["action"]

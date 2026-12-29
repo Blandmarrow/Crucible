@@ -162,6 +162,8 @@ class _AuditCaller:
         self.job_id = job_id
         self.plan_id = plan_id
         self.source = "plan_job" if plan_id else "batch_job"
+        raw_max_tokens = getattr(cfg, "max_tokens", None)
+        self.ceiling = max(1, int(raw_max_tokens) if raw_max_tokens is not None else 1)
         self.body_off = False
         self.schema_rejected = False
         self.adaptive_concurrency = llm_limiter.clamp(cfg.max_concurrent)
@@ -328,7 +330,7 @@ class _AuditCaller:
         cap: int,
         est_in_tokens: int,
     ) -> tuple[dict[str, Any], _CallOutcome]:
-        used_cap = cap
+        used_cap = min(max(1, cap), self.ceiling)
         outcome = await self._raw_request(
             messages, used_cap, response_format=None, est_in_tokens=est_in_tokens
         )
@@ -336,12 +338,14 @@ class _AuditCaller:
             return {"valid": False, "error": outcome.error, "cells": {}, "cell_errors": {}}, outcome
 
         if outcome.finish_reason == "length":
-            used_cap = cap * RETRY_CAP_FACTOR
-            outcome = await self._raw_request(
-                messages, used_cap, response_format=None, est_in_tokens=est_in_tokens
-            )
-            if outcome.error:
-                return {"valid": False, "error": outcome.error, "cells": {}, "cell_errors": {}}, outcome
+            next_cap = min(used_cap * RETRY_CAP_FACTOR, self.ceiling)
+            if next_cap > used_cap:
+                used_cap = next_cap
+                outcome = await self._raw_request(
+                    messages, used_cap, response_format=None, est_in_tokens=est_in_tokens
+                )
+                if outcome.error:
+                    return {"valid": False, "error": outcome.error, "cells": {}, "cell_errors": {}}, outcome
 
         parsed = vision_batching.parse_structured_response(
             outcome.content, rubric, cell_keys, task="visual_audit"
@@ -358,16 +362,18 @@ class _AuditCaller:
         if outcome2.rejected_schema or outcome2.error:
             return parsed, outcome
         if outcome2.finish_reason == "length":
-            outcome2 = await self._raw_request(
-                messages,
-                used_cap * RETRY_CAP_FACTOR,
-                response_format=schema_fmt,
-                est_in_tokens=est_in_tokens,
-            )
-            if outcome2.fatal_error or (outcome2.skip_fallback and not outcome2.rejected_schema):
-                return parsed, outcome2
-            if outcome2.error:
-                return parsed, outcome
+            next_cap = min(used_cap * RETRY_CAP_FACTOR, self.ceiling)
+            if next_cap > used_cap:
+                outcome2 = await self._raw_request(
+                    messages,
+                    next_cap,
+                    response_format=schema_fmt,
+                    est_in_tokens=est_in_tokens,
+                )
+                if outcome2.fatal_error or (outcome2.skip_fallback and not outcome2.rejected_schema):
+                    return parsed, outcome2
+                if outcome2.error:
+                    return parsed, outcome
 
         parsed2 = vision_batching.parse_structured_response(
             outcome2.content, rubric, cell_keys, task="visual_audit"
@@ -1213,10 +1219,11 @@ async def _execute_audit_waves(
                     rubric, None, task="visual_audit", arm="1x1"
                 )
                 msgs = vision_batching.build_messages([url], None, sys_p, usr_p, arm="1x1")
+                cap = min(MIN_COMPLETION_CAP, caller.ceiling)
                 est_in = chat_runner.estimate_tokens(len(sys_p) + len(usr_p)) + tok_single
                 try:
                     parsed, outcome = await caller.call_and_parse(
-                        msgs, rubric, None, cap=MIN_COMPLETION_CAP, est_in_tokens=est_in
+                        msgs, rubric, None, cap=cap, est_in_tokens=est_in
                     )
                 except llm_limiter.SlotSkipped:
                     cancelled = True
@@ -1259,7 +1266,10 @@ async def _execute_audit_waves(
                 msgs = vision_batching.build_messages(
                     urls, labels, sys_p, usr_p, arm="multi_part"
                 )
-                cap = max(MIN_COMPLETION_CAP, PER_ITEM_OUT_TOKENS * len(valid_pairs) + 64)
+                cap = min(
+                    max(MIN_COMPLETION_CAP, PER_ITEM_OUT_TOKENS * len(valid_pairs) + 64),
+                    caller.ceiling,
+                )
                 est_in = chat_runner.estimate_tokens(len(sys_p) + len(usr_p)) + tok_cell * len(valid_pairs)
                 try:
                     parsed, outcome = await caller.call_and_parse(
@@ -1305,10 +1315,11 @@ async def _execute_audit_waves(
                     rubric, None, task="visual_audit", arm="1x1"
                 )
                 msgs = vision_batching.build_messages([url], None, sys_p, usr_p, arm="1x1")
+                fb_cap = min(MIN_COMPLETION_CAP, caller.ceiling)
                 est_in = chat_runner.estimate_tokens(len(sys_p) + len(usr_p)) + tok_single
                 try:
                     parsed1, outcome1 = await caller.call_and_parse(
-                        msgs, rubric, None, cap=MIN_COMPLETION_CAP, est_in_tokens=est_in
+                        msgs, rubric, None, cap=fb_cap, est_in_tokens=est_in
                     )
                 except llm_limiter.SlotSkipped:
                     cancelled = True

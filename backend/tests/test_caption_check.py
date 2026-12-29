@@ -269,7 +269,8 @@ def test_a_model_that_thinks_gets_room_and_no_thinking_off_fields(fake_llm, tmp_
             ds, ids = await _dataset(env, ["one"])
             await _check(env, ds, pid)
             req = _chat(fake_llm)[0]
-            assert req["max_tokens"] == yes_no_logprobs.CAP_THINKING and "chat_template_kwargs" not in req
+            # Clamped to provider.max_tokens (default 2048) rather than overshooting to CAP_THINKING (4096).
+            assert req["max_tokens"] == min(yes_no_logprobs.CAP_THINKING, 2048) and "chat_template_kwargs" not in req
             assert (await _rows(env, ids))[0].caption_match_model == f"{MODEL} · thinking on · 1024px"
     run(scenario())
 

@@ -66,7 +66,7 @@ from backend.schemas.openai_provider import (
     vision_verdict,
 )
 from backend.services import chat_runner, llm_limiter, llm_server, yes_no_call, yes_no_image
-from backend.services.yes_no_image import RETRY_CAP_FACTOR
+from backend.services.yes_no_image import RETRY_CAP_FACTOR  # noqa: F401 (re-exported for tests)
 from backend.services.image_scope import flag_exclusions
 from backend.utils import (
     OUT_OF_TREE_SEND_MSG,
@@ -391,7 +391,6 @@ async def _run_check(job_id: str, dataset_id: str, provider_id: str, model: str,
         cfg, model, client=client, stop=stop, thinking=probe_thinking,
         record_usage=True, usage_source="batch_job", job_id=job_id,
     )
-    cap = asker.cap
     tally = {"checked": 0, "yes": 0, "no": 0, "skipped": 0, "changed": 0, "calls": 0,
              "cut_off": 0, "rate_limited": 0, "timed_out": 0, "out_of_tree": 0}
     failed_count = 0
@@ -527,7 +526,7 @@ async def _run_check(job_id: str, dataset_id: str, provider_id: str, model: str,
             job_row.result_data = {
                 **tally,
                 "failed_count": failed_count,
-                "failure_summary": failure_headline(tally, provider_name, cfg.timeout_s, cap * RETRY_CAP_FACTOR),
+                "failure_summary": failure_headline(tally, provider_name, cfg.timeout_s, asker.retry_cap),
                 "failed": failed,
             }
             await session.commit()

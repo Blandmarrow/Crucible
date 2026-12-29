@@ -8,8 +8,9 @@ What it adds over a single call, both measured with the caption check (ruling 10
   thinking-off fields is asked again without them, and only if that plain request goes
   through is the job's whole run sent plain from then on: a 400 about one image would
   otherwise turn the fields off for every image.
-- **A cut-off answer is asked once more** at `RETRY_CAP_FACTOR` times the cap; still cut
-  off, it is a failure with the tally `cut_off`.
+- **A cut-off answer is asked once more** at `RETRY_CAP_FACTOR` times the cap, clamped to
+  the provider's `max_tokens` ceiling (Decision 28); if already at the ceiling or still cut
+  off after retry, it is a failure with the tally `cut_off`.
 
 `yes_no_call.ask` is reached by module attribute, so a test's patch of it applies here.
 `calls` counts the requests actually sent (a stop before the slot is not one).
@@ -57,13 +58,17 @@ class ImageAsker:
         self.record_usage = record_usage
         self.usage_source = usage_source
         self.job_id = job_id
-        self.cap = yes_no_logprobs.CAP_THINKING if thinking else yes_no_logprobs.CAP_OFF
+        self.ceiling = max(1, int(cfg.max_tokens))
+        self.cap = min(
+            yes_no_logprobs.CAP_THINKING if thinking else yes_no_logprobs.CAP_OFF,
+            self.ceiling,
+        )
         self.body_off = False
         self.calls = 0
 
     @property
     def retry_cap(self) -> int:
-        return self.cap * RETRY_CAP_FACTOR
+        return min(self.cap * RETRY_CAP_FACTOR, self.ceiling)
 
     async def _counted(self, url: str, text: str, extra: dict | None, cap: int, question: str | None):
         sent = True
@@ -99,11 +104,26 @@ class ImageAsker:
         choice = await self._ask(url, text, self.cap, question)
         reading = yes_no_logprobs.read_yes_no(choice)
         if reading.finish == "length":
+            if self.retry_cap <= self.cap:
+                return Answer(
+                    None,
+                    tally="cut_off",
+                    reason=(
+                        f"The answer was cut off at the provider's {self.ceiling}-token limit. "
+                        "Raise Max tokens in Settings → LLM Providers."
+                    ),
+                )
             choice = await self._ask(url, text, self.retry_cap, question)
             reading = yes_no_logprobs.read_yes_no(choice)
             if reading.finish == "length":
-                return Answer(None, tally="cut_off",
-                              reason=f"The answer was still cut off at {self.retry_cap} tokens.")
+                return Answer(
+                    None,
+                    tally="cut_off",
+                    reason=(
+                        f"The answer was still cut off at {self.retry_cap} tokens. "
+                        "Raise Max tokens in Settings → LLM Providers."
+                    ),
+                )
         if reading.logodds is None:
             if not getattr(getattr(choice, "logprobs", None), "content", None):
                 reason = "The reply carried no logprobs to read."

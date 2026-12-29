@@ -21,11 +21,11 @@ from backend.utils import caption_hash
 
 MODEL = "fake-chat"
 LINE = "check_captions [[finding:captions_unchecked]]"
-FAKE_CHAT = "fake-chat · thinking off · 768px"
-GEMMA = "gemma-4-31b-it · thinking off · 768px"
+FAKE_CHAT = "fake-chat · thinking off · 1024px"
+GEMMA = "gemma-4-31b-it · thinking off · 1024px"
 # The split and its notes count a model at an image side, thinking on or off together.
-FAKE_CHAT_SIDE = "fake-chat · 768px"
-GEMMA_SIDE = "gemma-4-31b-it · 768px"
+FAKE_CHAT_SIDE = "fake-chat · 1024px"
+GEMMA_SIDE = "gemma-4-31b-it · 1024px"
 
 
 async def _checked(env, *, b_caption: str = "[[fake:no]] a blue car") -> tuple[dict, dict, str]:
@@ -189,7 +189,7 @@ def test_the_card_falls_back_to_the_measured_model_then_to_nothing(fake_llm, tmp
             p = await _preview(env, chat_id, a["id"])
             assert _choice(p)["default"] is None
             assert list(_options(p)) == [f"{remote}:alpha"]
-            assert _options(p)[f"{remote}:alpha"]["note"] == "Writes verdicts as alpha · thinking on · 768px."
+            assert _options(p)[f"{remote}:alpha"]["note"] == "Writes verdicts as alpha · thinking on · 1024px."
 
     run(scenario())
 
@@ -203,7 +203,7 @@ def test_the_card_prefers_a_local_provider_and_reads_a_verdict_by_model(fake_llm
             ds, prov, chat_id = await _checked(env)
             paid = await _remote(env, {MODEL: (True, "off")}, name="a-paid")  # sorts before "pNone"
             await _upload(env, ds["id"], ["c.png", "d.png"])
-            thought = "fake-chat · thinking on · 768px"
+            thought = "fake-chat · thinking on · 1024px"
             await _patch(env, ds["id"], {"c.png": _verdict(thought, "c"), "d.png": _verdict(GEMMA, "d")})
             (a,) = await _propose(env, fake_llm, chat_id, LINE)
             p = await _preview(env, chat_id, a["id"])

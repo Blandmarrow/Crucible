@@ -123,6 +123,8 @@ export interface VisualAuditRun {
   model: string;
   audit_goal: string;
   batch_mode: string;
+  image_px?: number | null;
+  sent_image_px?: number | null;
   status: string;
   max_tokens_budget: number | null;
   last_job_id: string | null;

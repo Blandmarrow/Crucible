@@ -90,6 +90,7 @@ VECTOR_BYTES = 768 * 2  # 768 float16 values (CLIP ViT-L/14)
 DEFAULT_CALIBRATION_SIZE = 30
 MIN_CALIBRATION_SIZE = 1
 MAX_CALIBRATION_SIZE = 200
+MIN_IMAGE_PX = 128
 
 DEFAULT_MAX_TOKENS_PER_ITEM = 128
 MIN_BATCH_OUTPUT_CAP = 256
@@ -766,6 +767,51 @@ def _pack_by_axes_signature(
     return _pack_tier(untried) + _pack_tier(prev_failed)
 
 
+def _parse_config_image_px(cfg: dict[str, Any] | None) -> int | None:
+    if not isinstance(cfg, dict):
+        return None
+    raw = cfg.get("image_px")
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= MIN_IMAGE_PX:
+        return raw
+    return None
+
+
+def _validate_image_px(image_px: int | None) -> int | None:
+    if image_px is None:
+        return None
+    if isinstance(image_px, bool) or not isinstance(image_px, int) or image_px < MIN_IMAGE_PX:
+        raise HTTPException(400, f"image_px must be an integer >= {MIN_IMAGE_PX}.")
+    return image_px
+
+
+def resolve_image_sizing(
+    provider: OpenAIProvider | None,
+    resolved_arm: str,
+    image_px: int | None = None,
+) -> tuple[int, int, int, int]:
+    """Return `(single_px, cell_px, sheet_px, effective_image_px)` clamped to `provider.max_image_px`.
+
+    `1x1` mode, `1x1` per-cell fallback, and 1-image tail batches use `single_px`
+    (following `provider.max_image_px` directly unless overridden via `image_px`).
+    Multi-image modes retain their defaults (`512` per cell for `4x1`, `1024` sheet
+    for `2x2`/`3x3`) unless overridden, always clamped to `provider.max_image_px`.
+    """
+    prov_max_px = max(
+        1,
+        int(getattr(provider, "max_image_px", None) or analyst_images.DEFAULT_IMAGE_PX),
+    )
+    single_px = min(image_px, prov_max_px) if image_px else prov_max_px
+    cell_px = min(image_px or vision_batching.DEFAULT_CELL_PX, prov_max_px)
+    sheet_px = min(image_px or vision_batching.DEFAULT_SHEET_PX, prov_max_px)
+    if resolved_arm == "1x1":
+        effective_px = single_px
+    elif resolved_arm == "multi_part":
+        effective_px = cell_px
+    else:
+        effective_px = sheet_px
+    return single_px, cell_px, sheet_px, effective_px
+
+
 def _estimate_batches_and_tokens(
     provider: OpenAIProvider,
     clean_model: str,
@@ -774,13 +820,15 @@ def _estimate_batches_and_tokens(
     needed_map: dict[str, list[dict[str, Any]]],
     *,
     include_uncertain: bool,
+    image_px: int | None = None,
 ) -> tuple[int, int, int]:
     """Return `(estimated_batches, estimated_tokens_in, estimated_tokens_out)`."""
     batches = _pack_by_axes_signature(effective_rows, needed_map, resolved_arm)
-    prov_max_px = int(provider.max_image_px or analyst_images.DEFAULT_IMAGE_PX)
-    cell_px = min(vision_batching.DEFAULT_CELL_PX, prov_max_px)
-    sheet_px = min(vision_batching.DEFAULT_SHEET_PX, prov_max_px)
+    single_px, cell_px, sheet_px, _effective_px = resolve_image_sizing(
+        provider, resolved_arm, image_px
+    )
 
+    tok_single = _provider_image_tokens_at(provider, clean_model, single_px)
     tok_cell = _provider_image_tokens_at(provider, clean_model, cell_px)
     tok_sheet = _provider_image_tokens_at(provider, clean_model, sheet_px)
 
@@ -793,7 +841,7 @@ def _estimate_batches_and_tokens(
             sys_p, usr_p = vision_batching.build_prompt(
                 rubric, None, include_uncertain=include_uncertain, arm="1x1"
             )
-            img_toks = tok_cell
+            img_toks = tok_single
         elif resolved_arm == "multi_part":
             labels = vision_batching.grid_cell_labels(1, n_cells)
             sys_p, usr_p = vision_batching.build_prompt(
@@ -826,12 +874,14 @@ async def estimate_tag_run(
     overwrite_manual: bool = False,
     overwrite_fresh: bool = False,
     include_uncertain: bool = False,
+    image_px: int | None = None,
     max_tokens_budget: int | None = None,
     image_ids: Sequence[str] | None = None,
     scope_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Unified pre-run estimator for both calibration and full tagging runs."""
     await _require_dataset(db, dataset_id)
+    clean_image_px = _validate_image_px(image_px)
     clean_model = (model or "").strip()
     provider = await check_eligible(db, provider_id, clean_model)
     axes = await _resolve_axes(db, dataset_id, axis_ids)
@@ -841,6 +891,10 @@ async def estimate_tag_run(
         resolved_arm = vision_batching.resolve_batch_mode(batch_mode, provider, clean_model)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+    single_px, cell_px, sheet_px, effective_px = resolve_image_sizing(
+        provider, resolved_arm, clean_image_px
+    )
 
     scope_rows = await _resolve_scope_rows(
         db, dataset_id, image_ids=image_ids, scope_spec=scope_spec, include_clip=False
@@ -874,6 +928,7 @@ async def estimate_tag_run(
         effective_rows,
         needed_map,
         include_uncertain=include_uncertain,
+        image_px=clean_image_px,
     )
 
     est_total = est_in + est_out
@@ -894,6 +949,11 @@ async def estimate_tag_run(
         "mode": mode,
         "requested_batch_mode": batch_mode,
         "resolved_batch_mode": resolved_arm,
+        "image_px": clean_image_px,
+        "effective_image_px": effective_px,
+        "single_px": single_px,
+        "cell_px": cell_px,
+        "sheet_px": sheet_px,
         "vision_regime": vision_regime,
         "recommended_batch_mode": recommended_batch_mode,
         "total_in_scope": total_in_scope,
@@ -1443,6 +1503,7 @@ async def start_run(
     overwrite_manual: bool = False,
     overwrite_fresh: bool = False,
     include_uncertain: bool = False,
+    image_px: int | None = None,
     max_tokens_budget: int | None = None,
     image_ids: Sequence[str] | None = None,
     scope_spec: dict[str, Any] | None = None,
@@ -1452,6 +1513,7 @@ async def start_run(
 ) -> dict[str, Any]:
     """Create an `AttributeTagRun` and queue its first background job (calibration or full)."""
     await _require_dataset(db, dataset_id)
+    clean_image_px = _validate_image_px(image_px)
     clean_model = (model or "").strip()
     provider = await check_eligible(db, provider_id, clean_model)
     axes = await _resolve_axes(db, dataset_id, axis_ids)
@@ -1533,6 +1595,7 @@ async def start_run(
         target_rows=target_rows,
         needed_map=needed_map,
         include_uncertain=include_uncertain,
+        image_px=clean_image_px,
         label=label,
         extra_config={
             **(extra_config or {}),
@@ -1633,10 +1696,12 @@ async def estimate_resume_run(
     max_tokens_budget: int | None = None,
     clear_tokens_budget: bool = False,
     batch_mode: str | None = None,
+    image_px: int | None = None,
 ) -> dict[str, Any]:
     """Pre-resume / pre-promote estimator for an existing `AttributeTagRun`."""
     from backend.services.caption_setup import provider_warning
 
+    clean_image_px = _validate_image_px(image_px)
     if run.id in _resuming_runs:
         raise HTTPException(409, "This tag run is already being resumed.")
 
@@ -1653,6 +1718,12 @@ async def estimate_resume_run(
 
     clean_model = (run.model or "").strip()
     effective_include_uncertain = bool(last_job_cfg.get("include_uncertain", False))
+    effective_image_px_override = (
+        clean_image_px if clean_image_px is not None else _parse_config_image_px(last_job_cfg)
+    )
+    single_px, cell_px, sheet_px, effective_px = resolve_image_sizing(
+        provider, resolved_arm, effective_image_px_override
+    )
     promoting_to_full = run.status == "calibration_ready"
     effective_mode = "full" if promoting_to_full else run.mode
 
@@ -1710,6 +1781,7 @@ async def estimate_resume_run(
         effective_rows,
         needed_map,
         include_uncertain=effective_include_uncertain,
+        image_px=effective_image_px_override,
     )
     est_total = est_in + est_out
 
@@ -1749,6 +1821,11 @@ async def estimate_resume_run(
         "mode": effective_mode,
         "requested_batch_mode": requested_batch_mode,
         "resolved_batch_mode": resolved_arm,
+        "image_px": effective_image_px_override,
+        "effective_image_px": effective_px,
+        "single_px": single_px,
+        "cell_px": cell_px,
+        "sheet_px": sheet_px,
         "vision_regime": vision_regime,
         "recommended_batch_mode": recommended_batch_mode,
         "total_in_scope": total_in_scope,
@@ -1785,6 +1862,7 @@ async def resume_run(
     clear_tokens_budget: bool = False,
     batch_mode: str | None = None,
     include_uncertain: bool | None = None,
+    image_px: int | None = None,
     label: str | None = None,
     label_prefix: str = "",
     allow_promote: bool = True,
@@ -1792,6 +1870,7 @@ async def resume_run(
     plan_id: str | None = None,
 ) -> dict[str, Any]:
     """Resume a paused/cancelled/failed run, or promote `calibration_ready` to full tagging."""
+    clean_image_px = _validate_image_px(image_px)
     if clear_tokens_budget and max_tokens_budget is not None:
         raise HTTPException(400, "Cannot specify both max_tokens_budget and clear_tokens_budget.")
     if run.id in _resuming_runs:
@@ -1813,6 +1892,9 @@ async def resume_run(
             include_uncertain
             if include_uncertain is not None
             else bool(last_job_cfg.get("include_uncertain", False))
+        )
+        effective_image_px = (
+            clean_image_px if clean_image_px is not None else _parse_config_image_px(last_job_cfg)
         )
         if label is not None:
             effective_label = label.strip() or None
@@ -1931,6 +2013,7 @@ async def resume_run(
             target_rows=target_rows,
             needed_map=needed_map,
             include_uncertain=effective_include_uncertain,
+            image_px=effective_image_px,
             label=effective_label,
             label_prefix=label_prefix,
             extra_config=extra_config,
@@ -1947,6 +2030,7 @@ async def _enqueue_run_job(
     target_rows: list[dict[str, Any]],
     needed_map: dict[str, list[dict[str, Any]]],
     include_uncertain: bool,
+    image_px: int | None = None,
     label: str | None = None,
     label_prefix: str = "",
     extra_config: dict[str, Any] | None = None,
@@ -1967,6 +2051,7 @@ async def _enqueue_run_job(
         "tag_run_id": run.id,
         "phase": phase,
         "include_uncertain": include_uncertain,
+        **({"image_px": image_px} if image_px is not None else {}),
         **({"custom_label": clean_label} if clean_label else {}),
         **(extra_config or {}),
     }
@@ -1997,7 +2082,12 @@ async def _enqueue_run_job(
 
     async def _run(job_id: str) -> None:
         await _run_tag_job(
-            job_id, run_id, items_payload, include_uncertain=include_uncertain, plan_id=eff_plan_id
+            job_id,
+            run_id,
+            items_payload,
+            include_uncertain=include_uncertain,
+            image_px=image_px,
+            plan_id=eff_plan_id,
         )
 
     await job_queue.enqueue(job, _run)
@@ -2024,6 +2114,7 @@ async def _run_tag_job(
     items_payload: list[dict[str, Any]],
     *,
     include_uncertain: bool = False,
+    image_px: int | None = None,
     plan_id: str | None = None,
 ) -> None:
     from backend.database import AsyncSessionLocal
@@ -2067,9 +2158,16 @@ async def _run_tag_job(
         overwrite_manual = bool(run.overwrite_manual)
         overwrite_fresh = bool(run.overwrite_fresh)
         axes_by_id = {ax["id"]: ax for ax in (run.axes_snapshot or [])}
-        prov_max_px = int(prov.max_image_px or analyst_images.DEFAULT_IMAGE_PX)
-        cell_px = min(vision_batching.DEFAULT_CELL_PX, prov_max_px)
-        sheet_px = min(vision_batching.DEFAULT_SHEET_PX, prov_max_px)
+        effective_override_px = image_px
+        if effective_override_px is None:
+            job_row_init = await s.get(BackgroundJob, job_id)
+            effective_override_px = _parse_config_image_px(
+                job_row_init.config if job_row_init is not None else None
+            )
+        single_px, cell_px, sheet_px, effective_px = resolve_image_sizing(
+            prov, resolved_arm, effective_override_px
+        )
+        tok_single = _provider_image_tokens_at(prov, model, single_px)
         tok_cell = _provider_image_tokens_at(prov, model, cell_px)
         tok_sheet = _provider_image_tokens_at(prov, model, sheet_px)
         plan_has_cap = False
@@ -2244,10 +2342,10 @@ async def _run_tag_job(
                 if effective_arm == "1x1":
                     urls = [
                         await loop.run_in_executor(
-                            None, openai_compat_captioner.encode_data_url, valid_items[0][1], cell_px
+                            None, openai_compat_captioner.encode_data_url, valid_items[0][1], single_px
                         )
                     ]
-                    est_img_toks = tok_cell
+                    est_img_toks = tok_single
                 elif effective_arm == "multi_part":
                     cell_keys = vision_batching.grid_cell_labels(1, n_valid)
                     urls = await loop.run_in_executor(
@@ -2337,14 +2435,14 @@ async def _run_tag_job(
                                     break
                                 try:
                                     fb_url = await loop.run_in_executor(
-                                        None, openai_compat_captioner.encode_data_url, fb_path, cell_px
+                                        None, openai_compat_captioner.encode_data_url, fb_path, single_px
                                     )
                                 except Exception as exc:  # noqa: BLE001
                                     item_errors[fb_it["id"]] = (f"Could not read image: {exc}", True)
                                     fallback_count += 1
                                     continue
                                 fb_msgs = vision_batching.build_messages([fb_url], None, fb_sys, fb_usr, arm="1x1")
-                                fb_est_in = tok_cell + chat_runner.estimate_tokens(len(fb_sys) + len(fb_usr))
+                                fb_est_in = tok_single + chat_runner.estimate_tokens(len(fb_sys) + len(fb_usr))
                                 try:
                                     fb_parsed, fb_out = await caller.call_and_parse(
                                         fb_msgs, rubric, None,
@@ -2570,6 +2668,7 @@ async def _run_tag_job(
                 "tag_run_id": tag_run_id,
                 "run_status": final_run_status,
                 "resolved_batch_mode": resolved_arm,
+                "effective_image_px": effective_px,
                 "tagged": tagged_this_job,
                 "failed_count": failed_this_job,
                 "skipped": skipped_this_job,
@@ -2875,6 +2974,7 @@ async def runs_out(db: AsyncSession, runs: Sequence[AttributeTagRun]) -> list[di
             "overwrite_manual": bool(r.overwrite_manual),
             "overwrite_fresh": bool(r.overwrite_fresh),
             "include_uncertain": bool(jcfg.get("include_uncertain", False)),
+            "image_px": _parse_config_image_px(jcfg),
             "calibration_size": int(r.calibration_size),
             "max_tokens_budget": r.max_tokens_budget,
             "last_job_id": r.last_job_id,

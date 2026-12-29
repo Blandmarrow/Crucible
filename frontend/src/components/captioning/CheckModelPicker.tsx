@@ -32,7 +32,9 @@ export default function CheckModelPicker({ choice }: { choice: CheckChoiceState 
                     onClick={() => choose({ providerId: provider.id, model: m.model })}
                     title={
                       m.measured
-                        ? "Recommended and verified settings"
+                        ? provider.side > 768
+                          ? `Recommended (measured at 768 px; sending ${provider.side} px)`
+                          : "Recommended and verified settings"
                         : "Passed the logprobs and vision checks"
                     }>
                     {m.model}{m.measured ? " · recommended" : ""}
@@ -58,7 +60,9 @@ export default function CheckModelPicker({ choice }: { choice: CheckChoiceState 
           )}
           {verdict?.measured && (
             <p style={{ margin: 0, color: "var(--good)" }}>
-              Recommended settings: thinking off, images at {provider.side} px.
+              {provider.side > 768
+                ? `Recommended settings: thinking off. Measured at 768 px; sending ${provider.side} px.`
+                : `Recommended settings: thinking off, images at ${provider.side} px.`}
             </p>
           )}
           {provider.warning && <p style={{ margin: 0, color: "var(--warn)" }}>{provider.warning}</p>}

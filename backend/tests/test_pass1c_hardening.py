@@ -334,7 +334,7 @@ def test_look_for_refreshes_config_on_run_the_rest_and_observed_thought(fake_llm
             for i in range(3):
                 await upload_image(env, ds["id"], f"i{i}.png", png_bytes((220, 20, 20)))
 
-            # Trial of 1 image at default 768px / thinking off.
+            # Trial of 1 image at default 1024px / thinking off.
             r = await env.client.post(
                 f"{API}/look-for/runs",
                 json={
@@ -349,7 +349,7 @@ def test_look_for_refreshes_config_on_run_the_rest_and_observed_thought(fake_llm
             run_id = r.json()["run_id"]
             await wait_for_job(env, r.json()["job_id"])
             out = (await env.client.get(f"{API}/look-for/runs/{run_id}")).json()
-            assert out["config"] == "fake-vision · thinking off · 768px"
+            assert out["config"] == "fake-vision · thinking off · 1024px"
 
             # Lower max_image_px to 512 before "Run the rest", and have the fake LLM think inline
             # on the next answer so observed `answer.thought` flips config to thinking on.

@@ -135,7 +135,7 @@ def test_verdicts_and_logodds_come_from_the_answers(fake_llm, tmp_path):
             assert no_row.caption_match_verdict == "no" and no_row.caption_match_logodds < 0
             for row in (yes_row, no_row):
                 assert row.caption_match_hash == caption_hash(row.caption_text) == row.caption_hash
-                assert row.caption_match_model == f"{MODEL} · thinking off · 768px"
+                assert row.caption_match_model == f"{MODEL} · thinking off · 1024px"
                 assert row.caption_match_at is not None
             data = job["result_data"]
             assert (data["checked"], data["yes"], data["no"], data["calls"], data["failed_count"]) == (2, 1, 1, 2, 0)
@@ -143,8 +143,8 @@ def test_verdicts_and_logodds_come_from_the_answers(fake_llm, tmp_path):
             reqs = _chat(fake_llm)
             assert all(r["logprobs"] is True and r["max_tokens"] == yes_no_logprobs.CAP_OFF for r in reqs)
             assert all(r["chat_template_kwargs"] == {"enable_thinking": False} for r in reqs)
-            # The measured side: the long side shrinks to 768, the aspect kept.
-            assert _image_size(reqs[0]) == (768, 432)
+            # Follows provider.max_image_px (default 1024): long side shrinks to 1024, aspect kept.
+            assert _image_size(reqs[0]) == (1024, 576)
     run(scenario())
 
 
@@ -270,7 +270,7 @@ def test_a_model_that_thinks_gets_room_and_no_thinking_off_fields(fake_llm, tmp_
             await _check(env, ds, pid)
             req = _chat(fake_llm)[0]
             assert req["max_tokens"] == yes_no_logprobs.CAP_THINKING and "chat_template_kwargs" not in req
-            assert (await _rows(env, ids))[0].caption_match_model == f"{MODEL} · thinking on · 768px"
+            assert (await _rows(env, ids))[0].caption_match_model == f"{MODEL} · thinking on · 1024px"
     run(scenario())
 
 

@@ -148,6 +148,7 @@ class AttributeTagEstimateRequest(BaseModel):
     overwrite_manual: bool = False
     overwrite_fresh: bool = False
     include_uncertain: bool = False
+    image_px: int | None = Field(default=None, ge=128, le=2**31 - 1)
     max_tokens_budget: int | None = Field(default=None, ge=1, le=2**31 - 1)
     image_ids: list[str] | None = None
     scope_spec: dict[str, Any] | None = None
@@ -160,6 +161,11 @@ class AttributeTagEstimateOut(BaseModel):
     mode: TagRunModeLiteral
     requested_batch_mode: str
     resolved_batch_mode: str
+    image_px: int | None = None
+    effective_image_px: int = 512
+    single_px: int = 1024
+    cell_px: int = 512
+    sheet_px: int = 1024
     vision_regime: str | None = None
     recommended_batch_mode: str | None = None
     total_in_scope: int
@@ -195,6 +201,7 @@ class AttributeTagResumeRequest(BaseModel):
     clear_tokens_budget: bool = False
     batch_mode: BatchModeLiteral | None = None
     include_uncertain: bool | None = None
+    image_px: int | None = Field(default=None, ge=128, le=2**31 - 1)
     label: str | None = Field(default=None, max_length=200)
 
 
@@ -202,6 +209,7 @@ class AttributeTagResumeEstimateRequest(BaseModel):
     max_tokens_budget: int | None = Field(default=None, ge=1, le=2**31 - 1)
     clear_tokens_budget: bool = False
     batch_mode: BatchModeLiteral | None = None
+    image_px: int | None = Field(default=None, ge=128, le=2**31 - 1)
 
 
 class AttributeTagResumeEstimateOut(AttributeTagEstimateOut):
@@ -228,6 +236,7 @@ class AttributeTagRunOut(BaseModel):
     overwrite_manual: bool
     overwrite_fresh: bool
     include_uncertain: bool = False
+    image_px: int | None = None
     calibration_size: int
     max_tokens_budget: int | None = None
     last_job_id: str | None = None

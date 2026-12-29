@@ -65,7 +65,7 @@ def test_the_options_list_only_providers_that_send_images(tmp_path):
             assert o["warning"] == ("Sends the images to api.example.com, off this machine, "
                                     "and each image is a paid call.")
             assert o["models"] == []
-            assert lo["warning"] is None and lo["side"] == MEASURED_SIDE and lo["default_model"] == "m"
+            assert lo["warning"] is None and lo["side"] == 1024 and lo["default_model"] == "m"
             # Passed first, measured first among them, then by name; a failure is still listed.
             assert [(m["model"], m["ok"], m["measured"]) for m in lo["models"]] == [
                 ("gemma-4-31b-it", True, True), ("alpha", True, False), ("zeta", False, False)]

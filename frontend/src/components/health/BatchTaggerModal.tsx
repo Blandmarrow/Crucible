@@ -60,6 +60,7 @@ export default function BatchTaggerModal({
   const [overwriteManual, setOverwriteManual] = useState(false);
   const [overwriteFresh, setOverwriteFresh] = useState(false);
   const [includeUncertain, setIncludeUncertain] = useState(false);
+  const [imagePxInput, setImagePxInput] = useState("");
   const [maxBudget, setMaxBudget] = useState("");
   const [estimate, setEstimate] = useState<AttributeTagEstimateOut | null>(null);
   const [estError, setEstError] = useState<string | null>(null);
@@ -88,6 +89,31 @@ export default function BatchTaggerModal({
   const activeProvider = providers.find((p) => p.id === providerId);
   const eligibleModels = (activeProvider?.models ?? []).filter((m) => m.ok);
   const activeModelObj = eligibleModels.find((m) => m.model === model);
+  const provMaxPx = Math.max(128, activeProvider?.max_image_px ?? 1024);
+
+  const trimmedImagePx = imagePxInput.trim();
+  const parsedImagePx = trimmedImagePx !== "" ? Number(trimmedImagePx) : null;
+  const validImagePx =
+    parsedImagePx !== null &&
+    Number.isInteger(parsedImagePx) &&
+    parsedImagePx >= 128 &&
+    parsedImagePx <= provMaxPx
+      ? parsedImagePx
+      : null;
+  const invalidImagePx = trimmedImagePx !== "" && validImagePx === null;
+
+  const effective1x1Px = validImagePx != null ? Math.min(validImagePx, provMaxPx) : provMaxPx;
+  const effectiveCellPx = Math.min(validImagePx ?? 512, provMaxPx);
+  const effectiveSheetPx = Math.min(validImagePx ?? 1024, provMaxPx);
+
+  const formatSentResolution = (est: AttributeTagEstimateOut): string | null => {
+    if (est.effective_image_px == null) return null;
+    if (est.resolved_batch_mode === "multi_part") return `4 × ${est.effective_image_px} px`;
+    if (est.resolved_batch_mode === "sheet_2x2" || est.resolved_batch_mode === "sheet_3x3") {
+      return `${est.effective_image_px} px sheet`;
+    }
+    return `${est.effective_image_px} px`;
+  };
 
   const trimmedBudget = maxBudget.trim();
   const parsedBudget = trimmedBudget !== "" ? Number(trimmedBudget) : null;
@@ -109,6 +135,7 @@ export default function BatchTaggerModal({
         overwrite_manual: overwriteManual,
         overwrite_fresh: overwriteFresh,
         include_uncertain: includeUncertain,
+        image_px: validImagePx,
         max_tokens_budget: validBudget,
         scope_spec: activeScopeSpec ?? undefined,
       });
@@ -132,7 +159,7 @@ export default function BatchTaggerModal({
     const seq = estSeqRef.current;
     setEstimate(null);
     setEstError(null);
-    if (!providerId || !model || selectedAxes.length === 0 || invalidBudget) {
+    if (!providerId || !model || selectedAxes.length === 0 || invalidBudget || invalidImagePx) {
       return;
     }
     const t = setTimeout(() => {
@@ -140,7 +167,7 @@ export default function BatchTaggerModal({
     }, 200);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [providerId, model, selectedAxes, mode, batchMode, calibrationSize, overwriteManual, overwriteFresh, includeUncertain, validBudget, invalidBudget, activeScopeSpec]);
+  }, [providerId, model, selectedAxes, mode, batchMode, calibrationSize, overwriteManual, overwriteFresh, includeUncertain, validImagePx, invalidImagePx, validBudget, invalidBudget, activeScopeSpec]);
 
   const startMutation = useMutation({
     mutationFn: () =>
@@ -154,6 +181,7 @@ export default function BatchTaggerModal({
         overwrite_manual: overwriteManual,
         overwrite_fresh: overwriteFresh,
         include_uncertain: includeUncertain,
+        image_px: validImagePx,
         max_tokens_budget: validBudget,
         scope_spec: activeScopeSpec ?? undefined,
       }),
@@ -363,11 +391,52 @@ export default function BatchTaggerModal({
                 data-testid="tagger-batch-mode"
               >
                 <option value="auto">Auto (recommended for model)</option>
-                <option value="1x1">1×1 (single image per call)</option>
-                <option value="multi_part">4×1 multi-part (4 separate 512px images)</option>
-                <option value="sheet_2x2">2×2 contact sheet</option>
-                <option value="sheet_3x3">3×3 contact sheet (manual only)</option>
+                <option value="1x1">1×1 (single image, {effective1x1Px} px)</option>
+                <option value="multi_part">4×1 multi-part (4 × {effectiveCellPx} px)</option>
+                <option value="sheet_2x2">2×2 contact sheet ({effectiveSheetPx} px sheet)</option>
+                <option value="sheet_3x3">3×3 contact sheet ({effectiveSheetPx} px sheet, manual only)</option>
               </select>
+            </label>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <label className="label" style={{ marginBottom: 0 }}>
+              Optional resolution override (px)
+              <input
+                type="number"
+                className="input"
+                min={128}
+                max={provMaxPx}
+                placeholder={`Mode default (max ${provMaxPx} px)`}
+                value={imagePxInput}
+                onChange={(e) => setImagePxInput(e.target.value)}
+                style={{ marginTop: 4 }}
+                data-testid="tagger-image-px-input"
+              />
+              {invalidImagePx && (
+                <div style={{ fontSize: 11.5, color: "var(--bad)", marginTop: 4 }} data-testid="tagger-image-px-error">
+                  Enter an integer between 128 and {provMaxPx} px, or leave blank.
+                </div>
+              )}
+            </label>
+
+            <label className="label" style={{ marginBottom: 0 }}>
+              Optional per-run token cap
+              <input
+                type="number"
+                className="input"
+                min={1}
+                placeholder="Leave blank for no per-run cap"
+                value={maxBudget}
+                onChange={(e) => setMaxBudget(e.target.value)}
+                style={{ marginTop: 4 }}
+                data-testid="tagger-budget-input"
+              />
+              {invalidBudget && (
+                <div style={{ fontSize: 11.5, color: "var(--bad)", marginTop: 4 }} data-testid="tagger-budget-error">
+                  Enter a positive token count, or leave blank.
+                </div>
+              )}
             </label>
           </div>
 
@@ -386,32 +455,13 @@ export default function BatchTaggerModal({
             </label>
           </div>
 
-          <label className="label" style={{ marginBottom: 0 }}>
-            Optional per-run token cap
-            <input
-              type="number"
-              className="input"
-              min={1}
-              placeholder="Leave blank for no per-run cap"
-              value={maxBudget}
-              onChange={(e) => setMaxBudget(e.target.value)}
-              style={{ marginTop: 4, maxWidth: 240 }}
-              data-testid="tagger-budget-input"
-            />
-          </label>
-          {invalidBudget && (
-            <div style={{ fontSize: 11.5, color: "var(--bad)" }} data-testid="tagger-budget-error">
-              Enter a positive token count, or leave blank.
-            </div>
-          )}
-
           {/* Pre-run estimator summary */}
           {estError && (
             <div className="card" style={{ padding: 10, borderColor: "var(--bad)", color: "var(--bad)", fontSize: 12 }}>
               {estError}
             </div>
           )}
-          {!estError && !invalidBudget && !estimate && providerId && model && selectedAxes.length > 0 && (
+          {!estError && !invalidBudget && !invalidImagePx && !estimate && providerId && model && selectedAxes.length > 0 && (
             <div style={{ fontSize: 12, color: "var(--fg-mute)" }}>
               Estimating calls and token usage…
             </div>
@@ -429,7 +479,8 @@ export default function BatchTaggerModal({
                   <span style={{ color: "var(--fg-mute)" }}>{estimate.images_already_fresh.toLocaleString()} already fresh</span>
                 </span>
                 <span className="mono">
-                  {estimate.estimated_batches.toLocaleString()} calls ({estimate.resolved_batch_mode})
+                  {estimate.estimated_batches.toLocaleString()} calls ({estimate.resolved_batch_mode}
+                  {formatSentResolution(estimate) ? ` · ${formatSentResolution(estimate)}` : ""})
                 </span>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, color: "var(--fg-dim)" }}>
@@ -474,6 +525,7 @@ export default function BatchTaggerModal({
             !estimate ||
             Boolean(estError) ||
             invalidBudget ||
+            invalidImagePx ||
             !providerId ||
             !model ||
             selectedAxes.length === 0 ||

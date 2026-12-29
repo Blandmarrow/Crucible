@@ -111,7 +111,7 @@ export default function CaptionCheckButton({ datasetId, imageId, hasCaption, dir
       disabled={dirty || starting || !choice.options}
       title={dirty ? "Save the caption first"
         : choice.remembered && choice.ready && choice.provider
-          ? `Ask ${choice.provider.name} · ${choice.model} whether this caption describes the image`
+          ? `Ask ${choice.provider.name} · ${choice.model} (${choice.provider.side} px) whether this caption describes the image`
           : "Pick a model for the caption check on the Captioning page"}
       onClick={run}
     >

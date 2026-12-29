@@ -272,19 +272,13 @@ export default function SettingsPage() {
     },
   });
 
-  function handleSave() {
+  function handleSaveQuality() {
     if (!thresholds) return;
     const changed: Partial<Thresholds> = {};
     for (const field of FIELDS) {
       if (form[field.key] !== thresholds[field.key]) {
         (changed as Record<string, unknown>)[field.key] = form[field.key];
       }
-    }
-    if (form.versioning_mode !== thresholds.versioning_mode) {
-      changed.versioning_mode = form.versioning_mode;
-    }
-    if (form.auto_rescan_on_open !== thresholds.auto_rescan_on_open) {
-      changed.auto_rescan_on_open = form.auto_rescan_on_open;
     }
     if (form.auto_unload_after_scoring !== thresholds.auto_unload_after_scoring) {
       changed.auto_unload_after_scoring = form.auto_unload_after_scoring;
@@ -296,16 +290,41 @@ export default function SettingsPage() {
     mutation.mutate(changed);
   }
 
-  function handleReset() {
-    setForm(DEFAULTS);
+  function handleResetQuality() {
+    setForm((prev) => {
+      const next: Record<string, unknown> = {
+        ...prev,
+        auto_unload_after_scoring: DEFAULTS.auto_unload_after_scoring,
+      };
+      for (const field of FIELDS) {
+        next[field.key] = DEFAULTS[field.key];
+      }
+      return next as unknown as Thresholds;
+    });
   }
 
-  const isChanged =
+  const isQualityChanged = Boolean(
     thresholds &&
-    (FIELDS.some((f) => form[f.key] !== thresholds[f.key]) ||
-      form.versioning_mode !== thresholds.versioning_mode ||
-      form.auto_rescan_on_open !== thresholds.auto_rescan_on_open ||
-      form.auto_unload_after_scoring !== thresholds.auto_unload_after_scoring);
+      (FIELDS.some((f) => form[f.key] !== thresholds[f.key]) ||
+        form.auto_unload_after_scoring !== thresholds.auto_unload_after_scoring),
+  );
+
+  function handleSaveVersioning() {
+    if (!thresholds) return;
+    if (form.versioning_mode === thresholds.versioning_mode) {
+      toast("No changes to save");
+      return;
+    }
+    mutation.mutate({ versioning_mode: form.versioning_mode });
+  }
+
+  function handleResetVersioning() {
+    setForm((prev) => ({ ...prev, versioning_mode: DEFAULTS.versioning_mode }));
+  }
+
+  const isVersioningChanged = Boolean(
+    thresholds && form.versioning_mode !== thresholds.versioning_mode,
+  );
 
   type SettingsTab = "gallery" | "captioning" | "labels" | "ui" | "quality" | "versioning" | "providers" | "analyst" | "comfyui" | "secrets";
   const VALID_TABS: readonly SettingsTab[] = ["gallery", "captioning", "labels", "ui", "quality", "versioning", "providers", "analyst", "comfyui", "secrets"];
@@ -1280,12 +1299,12 @@ export default function SettingsPage() {
                 <div style={{ display: "flex", gap: 8 }}>
                   <button
                     className="btn primary"
-                    onClick={handleSave}
-                    disabled={mutation.isPending || !isChanged}
+                    onClick={handleSaveQuality}
+                    disabled={mutation.isPending || !isQualityChanged}
                   >
                     {mutation.isPending ? "Saving…" : "Save"}
                   </button>
-                  <button className="btn ghost" onClick={handleReset}>
+                  <button className="btn ghost" onClick={handleResetQuality}>
                     Reset to defaults
                   </button>
                 </div>
@@ -1341,12 +1360,12 @@ export default function SettingsPage() {
                 <div style={{ display: "flex", gap: 8 }}>
                   <button
                     className="btn primary"
-                    onClick={handleSave}
-                    disabled={mutation.isPending || !isChanged}
+                    onClick={handleSaveVersioning}
+                    disabled={mutation.isPending || !isVersioningChanged}
                   >
                     {mutation.isPending ? "Saving…" : "Save"}
                   </button>
-                  <button className="btn ghost" onClick={handleReset}>
+                  <button className="btn ghost" onClick={handleResetVersioning}>
                     Reset to defaults
                   </button>
                 </div>

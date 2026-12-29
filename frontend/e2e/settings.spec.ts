@@ -156,3 +156,91 @@ test('Local GPU Handoff toggle on LLM Providers persists and defaults CLIP on CP
     })
   }
 })
+
+// Resetting or saving on Quality Thresholds or Versioning only touches that tab's
+// fields: auto_rescan_on_open and unsaved edits on the other tab stay intact (N16).
+test('tab-scoped Reset and Save on Quality Thresholds and Versioning preserve other tabs', async ({ page, request }) => {
+  const before = await (await request.get('/api/v1/settings/thresholds')).json()
+  try {
+    const seed = await request.patch('/api/v1/settings/thresholds', {
+      data: {
+        blur_threshold: 150,
+        auto_unload_after_scoring: false,
+        versioning_mode: 'manual',
+        auto_rescan_on_open: true,
+      },
+    })
+    expect(seed.status()).toBe(200)
+
+    await page.goto('/settings')
+
+    // Make an unsaved edit on Versioning, then reset & save on Quality Thresholds.
+    await page.getByRole('button', { name: 'Versioning', exact: true }).click()
+    await page.getByRole('radio', { name: /^Automatic/ }).check()
+
+    await page.getByRole('button', { name: 'Quality Thresholds', exact: true }).click()
+    await expect(page.getByLabel('Blur threshold')).toHaveValue('150')
+    await page.getByRole('button', { name: 'Reset to defaults' }).click()
+    await expect(page.getByLabel('Blur threshold')).toHaveValue('100')
+    await expect(page.getByLabel('Unload scoring models when a run finishes')).toBeChecked()
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(page.getByText('Thresholds saved')).toBeVisible()
+
+    // Quality defaults saved, while Versioning on the server and auto_rescan_on_open stayed untouched.
+    await expect.poll(async () => {
+      const t = await (await request.get('/api/v1/settings/thresholds')).json()
+      return {
+        blur: t.blur_threshold,
+        autoUnload: t.auto_unload_after_scoring,
+        versioning: t.versioning_mode,
+        autoRescan: t.auto_rescan_on_open,
+      }
+    }).toEqual({
+      blur: 100,
+      autoUnload: true,
+      versioning: 'manual',
+      autoRescan: true,
+    })
+
+    // Unsaved Versioning edit survived Quality reset+save; make an unsaved Quality edit,
+    // then reset & save on Versioning and verify Quality + auto_rescan_on_open stay intact.
+    await page.getByLabel('Blur threshold').fill('175')
+    await page.getByRole('button', { name: 'Versioning', exact: true }).click()
+    await expect(page.getByRole('radio', { name: /^Automatic/ })).toBeChecked()
+    await page.getByRole('button', { name: 'Reset to defaults' }).click()
+    await expect(page.getByRole('radio', { name: /^Off/ })).toBeChecked()
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+
+    await expect.poll(async () => {
+      const t = await (await request.get('/api/v1/settings/thresholds')).json()
+      return {
+        blur: t.blur_threshold,
+        versioning: t.versioning_mode,
+        autoRescan: t.auto_rescan_on_open,
+      }
+    }).toEqual({
+      blur: 100,
+      versioning: 'off',
+      autoRescan: true,
+    })
+
+    await page.getByRole('button', { name: 'Quality Thresholds', exact: true }).click()
+    await expect(page.getByLabel('Blur threshold')).toHaveValue('175')
+  } finally {
+    await request.patch('/api/v1/settings/thresholds', {
+      data: {
+        blur_threshold: before.blur_threshold,
+        noise_threshold: before.noise_threshold,
+        uniformity_threshold: before.uniformity_threshold,
+        duplicate_threshold: before.duplicate_threshold,
+        watermark_threshold: before.watermark_threshold,
+        nsfw_threshold: before.nsfw_threshold,
+        gdino_threshold: before.gdino_threshold,
+        sam3_threshold: before.sam3_threshold,
+        auto_unload_after_scoring: before.auto_unload_after_scoring,
+        versioning_mode: before.versioning_mode,
+        auto_rescan_on_open: before.auto_rescan_on_open,
+      },
+    })
+  }
+})

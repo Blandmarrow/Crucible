@@ -2905,3 +2905,193 @@ def test_finding_12_daily_billed_budget_resume_checks_upfront_and_preserves_plan
         assert done["max_tokens_budget"] == 50_000
 
     _run_plan_scenario(tmp_path, body, axis=True)
+
+
+def test_dry_run_estimates_honor_filter_number_and_make_set_filters(tmp_path):
+    """Dry-run image/token estimates and calibration warnings must reflect `filter_number`
+    and filtered `make_set` steps rather than defaulting to whole-dataset `total_images`."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, prov, chat_id = await _setup(env, probe=False, captions=False, privacy=ALL_ON)
+            await _enable_vision_provider(env, prov, "fake-vision", billed=True)
+
+            # `_setup(..., captions=False)` creates 2 uncaptioned images; add 68 more so
+            # the dataset has 70 total (> CALIBRATION_AUTO_THRESHOLD=60): 10 captioned, 60 uncaptioned.
+            async with env.Session() as db:
+                for i in range(68):
+                    db.add(Image(
+                        dataset_id=ds["id"],
+                        filename=f"f_{i:03d}.png",
+                        file_path=f"/fake/f_{i:03d}.png",
+                        subfolder="sub_a" if i < 65 else "sub_b",
+                        width=512,
+                        height=512,
+                        caption_text=f"caption {i}" if i < 10 else "",
+                        clip_embedding=_vec(i + 1),
+                    ))
+                await db.commit()
+
+                await attribute_service.create_axis(
+                    db,
+                    ds["id"],
+                    key="mood",
+                    display_name="Mood",
+                    kind="single",
+                    allowed_values=[{"key": "bright"}, {"key": "dark"}],
+                )
+                f_captioned = await analyst_refs.number_filter(db, chat_id, {"captioned": True})
+                f_uncaptioned = await analyst_refs.number_filter(db, chat_id, {"captioned": False})
+                f_sub_a = await analyst_refs.number_filter(db, chat_id, {"subfolder": "sub_a"})
+                f_empty = await analyst_refs.number_filter(db, chat_id, {"search": "no_match_xyz"})
+                await db.commit()
+
+                ds_row = await db.get(Dataset, ds["id"])
+                chat_row = await db.get(Chat, chat_id)
+                prov_row = await db.get(OpenAIProvider, prov["id"])
+                assert ds_row is not None and chat_row is not None and prov_row is not None
+
+                # 1. `tag_attributes` scoped to 10 captioned images via `filter_number`:
+                #    estimates 10 images (not 70) and does NOT trigger >60 calibration warning.
+                res_filtered = await analyst_plan_service.validate_and_dry_run_plan(
+                    db,
+                    ds_row,
+                    chat_row,
+                    {
+                        "title": "Tag captioned only",
+                        "goal": "Tag only captioned images",
+                        "steps": [
+                            {
+                                "kind": "tag_attributes",
+                                "title": "Tag mood on captioned",
+                                "params": {"axes": ["mood"], "filter_number": f_captioned},
+                            },
+                            {
+                                "kind": "visual_audit",
+                                "title": "Audit captioned",
+                                "params": {
+                                    "audit_goal": "Check quality",
+                                    "filter_number": f_captioned,
+                                    "batch_mode": "1x1",
+                                },
+                            },
+                        ],
+                    },
+                    ALL_ON,
+                )
+                assert res_filtered.error is None and res_filtered.draft is not None
+                st_tag = res_filtered.draft["steps"][0]
+                st_aud = res_filtered.draft["steps"][1]
+                assert st_tag["estimate"]["images"] == 10
+                assert st_aud["estimate"]["images"] == 10
+                expected_tag_toks = analyst_plan_service._estimate_vision_step_tokens(
+                    prov_row, "fake-vision", 10, n_axes=1, task="attributes", batch_mode="auto"
+                )
+                expected_aud_toks = analyst_plan_service._estimate_vision_step_tokens(
+                    prov_row, "fake-vision", 10, n_axes=1, task="visual_audit", batch_mode="1x1"
+                )
+                assert st_tag["estimate"]["tokens"] == expected_tag_toks
+                assert st_aud["estimate"]["tokens"] == expected_aud_toks
+                assert res_filtered.draft["estimated_tokens"] == expected_tag_toks + expected_aud_toks
+                assert not any("calibration first" in w for w in res_filtered.warnings)
+
+                # Compare against unscoped plan (70 images) — must warn about calibration and estimate 70.
+                res_all = await analyst_plan_service.validate_and_dry_run_plan(
+                    db,
+                    ds_row,
+                    chat_row,
+                    {
+                        "title": "Tag all",
+                        "goal": "Tag whole dataset",
+                        "steps": [
+                            {"kind": "tag_attributes", "title": "Tag mood all", "params": {"axes": ["mood"]}},
+                        ],
+                    },
+                    ALL_ON,
+                )
+                assert res_all.error is None and res_all.draft is not None
+                assert res_all.draft["steps"][0]["estimate"]["images"] == 70
+                assert any("targets ~70 images" in w for w in res_all.warnings)
+
+                # Filtered >60 subset (65 of 70): calibration warning quotes 65, not 70.
+                res_65 = await analyst_plan_service.validate_and_dry_run_plan(
+                    db,
+                    ds_row,
+                    chat_row,
+                    {
+                        "title": "Tag sub_a",
+                        "goal": "Tag subfolder A",
+                        "steps": [
+                            {
+                                "kind": "tag_attributes",
+                                "title": "Tag mood sub_a",
+                                "params": {"axes": ["mood"], "filter_number": f_sub_a},
+                            },
+                        ],
+                    },
+                    ALL_ON,
+                )
+                assert res_65.error is None and res_65.draft is not None
+                assert res_65.draft["steps"][0]["estimate"]["images"] == 65
+                assert any("targets ~65 images" in w for w in res_65.warnings)
+
+                # 2. `make_set` with `all_of` / `none_of` / `take_percent` propagates filtered
+                #    counts to downstream `tag_attributes(from_step=...)`, and empty filters
+                #    estimate 0 on `solve_quota` / `apply_action`.
+                res_chain = await analyst_plan_service.validate_and_dry_run_plan(
+                    db,
+                    ds_row,
+                    chat_row,
+                    {
+                        "title": "Filtered set chain",
+                        "goal": "Chain make_set filters into tagger and quota",
+                        "steps": [
+                            {
+                                "kind": "make_set",
+                                "title": "Captioned only",
+                                "params": {"all_of": [f_captioned]},
+                            },
+                            {
+                                "kind": "tag_attributes",
+                                "title": "Tag set",
+                                "params": {"axes": ["mood"], "from_step": 0},
+                            },
+                            {
+                                "kind": "make_set",
+                                "title": "Half of uncaptioned",
+                                "params": {"none_of": [f_captioned], "take_percent": 50.0},
+                            },
+                            {
+                                "kind": "make_set",
+                                "title": "Per-folder slice preserves pool bound",
+                                "params": {"all_of": [f_uncaptioned], "take": 2, "per": "folder"},
+                            },
+                            {
+                                "kind": "solve_quota",
+                                "title": "Empty quota",
+                                "params": {
+                                    "target_total": 25,
+                                    "filter_number": f_empty,
+                                    "no_dedupe": True,
+                                    "diversity_weight": 0.0,
+                                },
+                            },
+                            {
+                                "kind": "apply_action",
+                                "title": "Label captioned",
+                                "params": {
+                                    "action": "add_label",
+                                    "arg": "captioned-ok",
+                                    "filter_number": f_captioned,
+                                },
+                            },
+                        ],
+                    },
+                    ALL_ON,
+                )
+                assert res_chain.error is None and res_chain.draft is not None
+                est_counts = [s["estimate"]["images"] for s in res_chain.draft["steps"]]
+                assert est_counts == [10, 10, 30, 60, 0, 10]
+                assert res_chain.draft["steps"][1]["estimate"]["tokens"] == expected_tag_toks
+                assert not any("calibration first" in w for w in res_chain.warnings)
+
+    run(scenario())

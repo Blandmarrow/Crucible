@@ -108,6 +108,8 @@ test('check mode: each option\'s request, and "Answered no" counting only the no
     const panel = page.getByTestId('check-captions')
     await panel.getByRole('button', { name: 'Check logprobs' }).click()
     await expect(panel.getByTestId('logprobs-check-verdict')).toHaveText('returns logprobs')
+    await panel.getByRole('button', { name: 'Check vision' }).click()
+    await expect(panel.getByTestId('vision-check-verdict')).toHaveText('sees images')
     await panel.getByRole('button', { name: /fake-vision/ }).first().click()
 
     const count = panel.getByTestId('check-captions-count')

@@ -1,6 +1,6 @@
 import client from "./client";
 import type { ModelInfo, OllamaModel, Wd14ModelInfo } from "../types";
-import type { ProviderOut } from "./providers";
+import type { ProviderOut, VisionProbe } from "./providers";
 
 /** `GET /captioning/models`. `local_models` is filtered to captioners backend-side —
  * the registry's scorers, detectors and embedders never appear here. */
@@ -106,6 +106,7 @@ export interface CaptionPreview {
 export interface CheckModel {
   model: string;
   ok: boolean;
+  vision_ok: boolean | null;
   thinking: "off" | "on" | null;
   checked_at: string;
   detail: string;
@@ -123,7 +124,9 @@ export interface CheckProvider {
   is_billed: boolean;
   /** The image's long side as sent. */
   side: number;
+  max_image_px: number;
   warning: string | null;
+  vision_probe: Record<string, VisionProbe>;
   models: CheckModel[];
 }
 

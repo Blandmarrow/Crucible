@@ -1484,9 +1484,10 @@ def _check_preview_filter(s: Scope) -> dict:
 
 
 async def _check_options(db: AsyncSession) -> tuple[list[_CheckOption], int]:
-    """The card's options, one per provider and passed model, in the panel's order; and
-    how many providers were left out for not sending images. `check_options` lists failed
-    and unprobed models too, for the panel to show; only a passed one can run."""
+    """The card's options, one per provider and passed model (both logprobs and vision),
+    in the panel's order; and how many providers were left out for not sending images.
+    `check_options` lists failed and unprobed models too, for the panel to show; only a
+    model passing both checks can run."""
     from backend.services.caption_check import check_options, config_label
 
     out = await check_options(db)
@@ -1494,9 +1495,10 @@ async def _check_options(db: AsyncSession) -> tuple[list[_CheckOption], int]:
         _CheckOption(
             value=f"{p.id}:{m.model}", label=f"{p.name} · {m.model}", provider_id=p.id, model=m.model,
             config=config_label(m.model, m.thinking == "on", p.side), measured=m.measured,
-            warning=p.warning, local=not (p.is_remote or p.is_billed), pin=(p.id, p.host, p.is_remote, p.is_billed, p.side, m.model, m.thinking),
+            warning=p.warning, local=not (p.is_remote or p.is_billed),
+            pin=(p.id, p.host, p.is_remote, p.is_billed, p.side, m.model, m.thinking, m.vision_ok),
         )
-        for p in out.providers for m in p.models if m.ok
+        for p in out.providers for m in p.models if m.ok and m.vision_ok is True
     ]
     return options, out.images_off
 
@@ -1579,25 +1581,32 @@ async def _check_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
 
 
 async def _no_check_option_refusal(db: AsyncSession, lead: str) -> list[str]:
-    """Why a caption check or a look-for has no model to run on, naming the step that is
-    actually missing: Send images only when no provider sends them, else the logprobs check
-    on the providers that do. A provider that sends images by default (a local one) is not
-    told to turn it on."""
+    """Why a caption check or a look-for has no model to run on, naming the step(s)
+    actually missing: Send images only when no provider sends them, Check vision when
+    a model already passed logprobs, else Check logprobs and Check vision. A provider
+    that sends images by default (a local one) is not told to turn it on."""
     from backend.services.caption_check import check_options
 
     out = await check_options(db)
-    if any(m.ok for p in out.providers for m in p.models):
+    if any(m.ok and m.vision_ok is True for p in out.providers for m in p.models):
         return []
     if not out.providers:
         why = (f" ({_plural(out.images_off, 'provider')} {'has' if out.images_off == 1 else 'have'} "
                "Send images off.)" if out.images_off else "")
         return [f"{lead}: turn on Send images for one in Settings → LLM Providers, then pass Check logprobs "
-                "for a model in the Captioning page's Check captions panel." + why]
+                "and Check vision for a model in the Captioning page's Check captions panel." + why]
     names = ", ".join(p.name for p in out.providers)
+    lp_ok_models = [m for p in out.providers for m in p.models if m.ok]
+    if lp_ok_models:
+        vision_failed = sum(1 for m in lp_ok_models if m.vision_ok is False)
+        tried = (f" ({_plural(vision_failed, 'model')} tried Check vision and failed.)"
+                 if vision_failed else "")
+        return [f"{lead}: no logprobs-ready model has passed Check vision. Run Check vision for a model "
+                f"on {names} in Settings → LLM Providers or the Captioning page's Check captions panel." + tried]
     failed = sum(len(p.models) for p in out.providers)
     tried = (f" ({_plural(failed, 'model')} tried it and failed.)" if failed else "")
-    return [f"{lead}: no model has passed Check logprobs. Run it for a model on {names} in the Captioning "
-            "page's Check captions panel." + tried]
+    return [f"{lead}: no model has passed Check logprobs and Check vision. Run them for a model on {names} "
+            "in the Captioning page's Check captions panel." + tried]
 
 
 async def _check_refusals(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
@@ -1618,7 +1627,7 @@ async def _check_execute(
     # The providers' pin only: a scoped action's confirmed detail also carries its
     # `scope_key`, which `_attempt` has already checked.
     if (await _check_detail(db, dataset_id, s))["options_key"] != confirmed.get("options_key"):
-        return Outcome("failed", error="A provider's settings or a model's logprobs check changed after you "
+        return Outcome("failed", error="A provider's settings or a model's logprobs or vision check changed after you "
                                        "confirmed, so this is no longer what the card showed. Nothing was "
                                        "checked; ask again.")
     options = {o.value: o for o in (await _check_options(db))[0]}
@@ -2024,7 +2033,7 @@ async def _look_for_execute(db: AsyncSession, dataset_id: str, s: Scope, ids: li
     # The providers' pin only: a scoped action's confirmed detail also carries its
     # `scope_key`, which confirm has already checked.
     if (await _look_for_detail(db, dataset_id, s))["options_key"] != confirmed.get("options_key"):
-        return Outcome("failed", error="A provider's settings or a model's logprobs check changed after you "
+        return Outcome("failed", error="A provider's settings or a model's logprobs or vision check changed after you "
                                        "confirmed, so this is no longer what the card showed. Nothing was asked; "
                                        "ask again.")
     picked = {o.value: o for o in (await _check_options(db))[0]}.get(choice.get("model") or "")

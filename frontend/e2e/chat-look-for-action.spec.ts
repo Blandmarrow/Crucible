@@ -17,10 +17,13 @@ test('analyst chat: a look-for card runs, then opens its matches', async ({ page
   expect(r.status(), await r.text()).toBeLessThan(300)
   const providerId: string = (await r.json()).id
   try {
-    // The card offers only a model that passed the logprobs check.
+    // The card offers only a model that passed both logprobs and vision checks.
     const probe = await request.post(`/api/v1/providers/${providerId}/probe-logprobs`, { data: {} })
     expect(probe.status(), await probe.text()).toBe(200)
     expect((await probe.json()).ok).toBe(true)
+    const vprobe = await request.post(`/api/v1/providers/${providerId}/probe-vision`, { data: {} })
+    expect(vprobe.status(), await vprobe.text()).toBe(200)
+    expect((await vprobe.json()).ok).toBe(true)
 
     const ds = await createDatasetViaApi(request, name)
     for (const [file, rgb] of [['r1.png', [220, 20, 20]], ['r2.png', [220, 20, 20]], ['b1.png', [20, 20, 220]]] as const) {

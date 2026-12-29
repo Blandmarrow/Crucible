@@ -298,9 +298,10 @@ test('analyst step 5: combined look-for no + folder + two scores opens in galler
     })
     expect(ren.status(), await ren.text()).toBe(200)
 
-    // Probe tools + logprobs and run a Look For "red" over all 3 images (1 yes, 2 no).
+    // Probe tools + logprobs + vision and run a Look For "red" over all 3 images (1 yes, 2 no).
     expect((await request.post(`/api/v1/providers/${providerId}/probe-tools`, { data: {} })).status()).toBe(200)
     expect((await request.post(`/api/v1/providers/${providerId}/probe-logprobs`, { data: {} })).status()).toBe(200)
+    expect((await request.post(`/api/v1/providers/${providerId}/probe-vision`, { data: {} })).status()).toBe(200)
     const start = await request.post('/api/v1/look-for/runs', {
       data: { dataset_id: ds.id, phrase: 'red', provider_id: providerId, model: 'fake-chat', trial_size: 0 },
     })

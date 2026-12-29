@@ -45,33 +45,37 @@ def image_file(tmp_path):
 
 def test_empty_reply_logs_the_warning_and_returns_nothing(caplog):
     with caplog.at_level(logging.WARNING, logger=mod.logger.name):
-        assert mod._caption_text(_resp("   ", finish="length", reasoning_content="thinking"), "m") == ""
+        res = mod._caption_text(_resp("   ", finish="length", reasoning_content="thinking"), "m")
+        assert res == mod.CaptionResult("", truncated=True)
     assert "returned an empty caption" in caplog.text
     assert "reasoning_content=present" in caplog.text
 
 
 def test_no_choices_returns_nothing(caplog):
     with caplog.at_level(logging.WARNING, logger=mod.logger.name):
-        assert mod._caption_text(SimpleNamespace(choices=[]), "m") == ""
+        res = mod._caption_text(SimpleNamespace(choices=[]), "m")
+        assert res == mod.CaptionResult("", truncated=False)
     assert "no choices" in caplog.text
 
 
 def test_a_truncated_reply_is_kept_and_warned_about(caplog):
     with caplog.at_level(logging.WARNING, logger=mod.logger.name):
-        assert mod._caption_text(_resp(" a half caption ", finish="length"), "m") == "a half caption"
+        res = mod._caption_text(_resp(" a half caption ", finish="length"), "m")
+        assert res == mod.CaptionResult("a half caption", truncated=True)
     assert "hit its token limit" in caplog.text
 
 
 def test_a_clean_reply_logs_nothing(caplog):
     with caplog.at_level(logging.WARNING, logger=mod.logger.name):
-        assert mod._caption_text(_resp("fine"), "m") == "fine"
+        res = mod._caption_text(_resp("fine"), "m")
+        assert res == mod.CaptionResult("fine", truncated=False)
     assert caplog.text == ""
 
 
 def test_no_client_and_no_sdk_returns_empty(monkeypatch, image_file):
     monkeypatch.setattr(mod, "make_client", lambda *a, **k: None)
     out = asyncio.run(mod.caption_image(image_file, base_url="http://x/v1", api_key="", model_name="m"))
-    assert out == ""
+    assert out == mod.CaptionResult("", truncated=False)
 
 
 def test_an_injected_client_is_used_and_left_open(image_file):
@@ -79,7 +83,7 @@ def test_an_injected_client_is_used_and_left_open(image_file):
     out = asyncio.run(mod.caption_image(
         image_file, base_url="http://unused/v1", api_key="k", model_name="vl-model",
         custom_prompt="describe it", max_tokens=77, client=client))
-    assert out == "a caption"
+    assert out == mod.CaptionResult("a caption", truncated=False)
     assert client.closed == 0                      # the job owns it, not the call
     (call,) = client.calls
     assert call["model"] == "vl-model" and call["max_tokens"] == 77
@@ -91,7 +95,7 @@ def test_an_injected_client_is_used_and_left_open(image_file):
 def test_a_client_the_call_built_is_closed_by_it(monkeypatch, image_file):
     client = _Client(_resp("x"))
     monkeypatch.setattr(mod, "make_client", lambda *a, **k: client)
-    assert asyncio.run(mod.caption_image(image_file, base_url="u", api_key="", model_name="m")) == "x"
+    assert asyncio.run(mod.caption_image(image_file, base_url="u", api_key="", model_name="m")) == mod.CaptionResult("x", truncated=False)
     assert client.closed == 1
 
 

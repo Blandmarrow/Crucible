@@ -42,6 +42,10 @@ test('analyst chat: score, check_captions, and move_to_rejects run on a [[filter
         data: { model: 'fake-chat' },
       })
       expect(probeLogprobs.status(), await probeLogprobs.text()).toBe(200)
+      const probeVision = await request.post(`/api/v1/providers/${providerId}/probe-vision`, {
+        data: { model: 'fake-chat' },
+      })
+      expect(probeVision.status(), await probeVision.text()).toBe(200)
 
       const ds = await createDatasetViaApi(request, name)
       await uploadViaApi(request, ds.id, 'b1.png', 'batch1')

@@ -37,8 +37,16 @@ permissions:
   contents: read
 
 jobs:
-  e2e-smoke:
+  # Sharded across 4 runners so each shard gets its own isolated backend/DB and
+  # fake servers (`playwright.config.ts` keeps `workers: 1` within a shard because
+  # specs share global settings/app-data tables on one backend).
+  e2e-smoke-shard:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -72,13 +80,30 @@ jobs:
       - name: Install Playwright chromium + OS deps
         working-directory: frontend
         run: npx playwright install --with-deps chromium
-      - name: Run E2E smoke suite
+      - name: Run E2E smoke suite (shard ${{ matrix.shard }}/4)
         working-directory: frontend
-        run: npx playwright test
+        run: npx playwright test --shard=${{ matrix.shard }}/4
       - name: Upload Playwright report
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
+          name: playwright-report-shard-${{ matrix.shard }}
           path: frontend/playwright-report/
           retention-days: 7
+
+  # Preserves the single `e2e-smoke` check name across all 4 shards so any
+  # branch-protection rule or status check lookup has one gate to require.
+  e2e-smoke:
+    needs: [e2e-smoke-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify all E2E shards passed
+        env:
+          SHARD_RESULT: ${{ needs.e2e-smoke-shard.result }}
+        run: |
+          if [ "$SHARD_RESULT" != "success" ]; then
+            echo "e2e-smoke-shard result was '$SHARD_RESULT' (expected 'success')"
+            exit 1
+          fi

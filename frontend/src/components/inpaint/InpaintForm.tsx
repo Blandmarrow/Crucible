@@ -178,7 +178,8 @@ export default function InpaintForm({ datasetId, imageIds, selectionDatasetIds, 
         Removes selected detected regions using LaMa inpainting (downloads a 196 MB model on first use).
         <HelpTip label="How watermark removal works" title="LaMa inpainting">
           Run object detection (for example for watermark) first. Inpainting paints over the
-          selected detection masks and clears those detections afterward.
+          selected detection masks; in Replace original mode it also clears those detections
+          afterward, while New file leaves the original untouched.
         </HelpTip>
       </p>
 

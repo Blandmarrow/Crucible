@@ -229,9 +229,12 @@ export default function VersionsPage() {
             Enable it in Settings to start tracking snapshots, restore points, and branches for your datasets.
           </div>
         </div>
-        <button className="btn primary" onClick={() => navigate("/settings")}>
-          → Go to Settings
-        </button>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <button className="btn primary" onClick={() => navigate("/settings")}>
+            → Go to Settings
+          </button>
+          <PageGuide page="versions" />
+        </div>
       </div>
     );
   }

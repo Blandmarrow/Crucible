@@ -135,12 +135,13 @@ def _report(label: str, old: dict, new: dict, idx: list[int], thresholds: list[f
 
 def main() -> int:
     from backend.config import settings
+    from backend.services import threshold_service
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     ap.add_argument("--sample", type=int, default=300)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--db", default=settings.database_url.split(":///", 1)[1])
-    ap.add_argument("--threshold", type=float, default=settings.watermark_threshold)
+    ap.add_argument("--threshold", type=float, default=threshold_service.DEFAULTS["watermark_threshold"])
     args = ap.parse_args()
 
     weights_path = settings.models_cache_dir / "laion_aesthetic_sac_logos_ava1_l14.pth"

@@ -41,12 +41,14 @@ interface Props {
 
 function resultToast(result: Record<string, unknown>) {
   const done = Number(result.inpainted ?? 0);
+  const oomDownscaled = Number(result.oom_downscaled ?? 0);
   const noDet = Number(result.skipped_no_detection ?? 0);
   // Separate from `skipped_no_detection` on purpose: this one is a stray file on
   // disk under the name the PNG fallback wants, nothing to do with detection.
   const nameTaken = Number(result.skipped_name_taken ?? 0);
   const failed = Number(result.failed ?? 0);
   const parts = [`Removed watermarks from ${done} image${done !== 1 ? "s" : ""}`];
+  if (oomDownscaled > 0) parts.push(`${oomDownscaled} downscaled to 768 px due to low VRAM`);
   if (noDet > 0) parts.push(`${noDet} skipped (no detections)`);
   if (nameTaken > 0) parts.push(`${nameTaken} skipped (name already taken)`);
   if (failed > 0) parts.push(`${failed} failed`);
@@ -55,8 +57,11 @@ function resultToast(result: Record<string, unknown>) {
   const msg = parts.join(", ");
   // Why it failed outlives the live message only here (UpscaleForm's convention).
   const summary = typeof result.failure_summary === "string" ? result.failure_summary : null;
-  if (failed > 0) toast(summary ? `${msg}. ${summary}` : msg, { icon: "⚠️", duration: 10000 });
-  else toast.success(msg);
+  if (failed > 0 || oomDownscaled > 0) {
+    toast(failed > 0 && summary ? `${msg}. ${summary}` : msg, { icon: "⚠️", duration: 10000 });
+  } else {
+    toast.success(msg);
+  }
 }
 
 export default function InpaintForm({ datasetId, imageIds, selectionDatasetIds, subfolder, qualityFlags, availableLabels, disabled, onSuccess, onCancel, onRunningChange }: Props) {

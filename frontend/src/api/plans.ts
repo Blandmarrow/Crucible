@@ -93,6 +93,7 @@ export interface PlanApproveRequest {
   max_tokens_budget?: number | null;
   provider_id?: string | null;
   model?: string | null;
+  visual_audit_lossless_images?: boolean;
 }
 
 export interface PlanResumeRequest {
@@ -100,6 +101,7 @@ export interface PlanResumeRequest {
   clear_tokens_budget?: boolean;
   skip_failed_step?: boolean;
   promote_calibration?: boolean;
+  visual_audit_lossless_images?: boolean;
 }
 
 export interface VisualAuditResult {
@@ -125,6 +127,7 @@ export interface VisualAuditRun {
   batch_mode: string;
   image_px?: number | null;
   sent_image_px?: number | null;
+  lossless_images?: boolean;
   status: string;
   max_tokens_budget: number | null;
   last_job_id: string | null;

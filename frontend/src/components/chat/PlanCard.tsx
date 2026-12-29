@@ -309,6 +309,13 @@ export default function PlanCard({
   const [draftCapInput, setDraftCapInput] = useState<string>(
     plan.max_tokens_budget ? String(plan.max_tokens_budget) : "",
   );
+  const visualAuditSteps = plan.steps.filter((s) => s.kind === "visual_audit");
+  const hasVisualAudit = visualAuditSteps.length > 0;
+  const [auditLossless, setAuditLossless] = useState<boolean>(() => {
+    const first = visualAuditSteps[0];
+    const val = asRecord(first?.params_json)?.lossless_images;
+    return typeof val === "boolean" ? val : true;
+  });
   // Budget-pause extension input
   const suggestedBump = Math.max(
     (plan.tokens_used || 0) + 100_000,
@@ -494,6 +501,7 @@ export default function PlanCard({
     approve.mutate({
       allow_tier1: hasTier1 ? tier1Checked : false,
       ...(cap !== undefined ? { max_tokens_budget: cap } : {}),
+      ...(hasVisualAudit ? { visual_audit_lossless_images: auditLossless } : {}),
     });
   };
 
@@ -706,6 +714,35 @@ export default function PlanCard({
                 data-testid="plan-draft-budget-input"
               />
             </div>
+
+            {hasVisualAudit && (
+              <label
+                htmlFor={`${uid}-audit-lossless`}
+                style={{
+                  display: "flex",
+                  gap: 6,
+                  alignItems: "flex-start",
+                  fontSize: 12,
+                  cursor: "pointer",
+                }}
+                data-testid="plan-audit-lossless-toggle"
+              >
+                <input
+                  id={`${uid}-audit-lossless`}
+                  type="checkbox"
+                  style={{ marginTop: 2 }}
+                  checked={auditLossless}
+                  disabled={busy}
+                  onChange={(e) => setAuditLossless(e.target.checked)}
+                  data-testid="plan-audit-lossless-checkbox"
+                />
+                <span>
+                  <strong>Visual audit: lossless PNG</strong> — sends lossless PNG by default so
+                  compression-artifact checks see real pixels; uncheck to use lower-quality JPEG
+                  (q=90).
+                </span>
+              </label>
+            )}
 
             {hasTier1 && (
               <div data-testid="plan-tier1-optin">

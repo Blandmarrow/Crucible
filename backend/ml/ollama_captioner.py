@@ -35,8 +35,9 @@ def _resize_for_ollama(
 ) -> str:
     img = preprocess_for_caption(path, target_w, target_h)
     try:
-        if max(img.width, img.height) > max_px:
-            ratio = max_px / max(img.width, img.height)
+        max_side = max(1, int(max_px))
+        if max(img.width, img.height) > max_side:
+            ratio = max_side / max(img.width, img.height)
             resized = img.resize(
                 (max(1, int(img.width * ratio)), max(1, int(img.height * ratio))),
                 Image.Resampling.LANCZOS,

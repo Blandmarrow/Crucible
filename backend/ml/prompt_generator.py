@@ -21,6 +21,8 @@ from backend.services import llm_limiter
 
 logger = logging.getLogger(__name__)
 
+_MAX_EXISTING_CONTEXT = 40
+
 _SYSTEM = (
     "You generate image-generation prompts (for Stable Diffusion / ComfyUI). "
     "Return EXACTLY {count} prompts as a JSON array of strings — no markdown, no "
@@ -299,9 +301,15 @@ async def generate_prompts(
 
     user = f"Generate {batch_size} prompts.\n\nRequest: {instruction.strip()}"
     if existing:
-        joined = "\n".join(f"- {e}" for e in existing[-40:])
+        shown = existing[-_MAX_EXISTING_CONTEXT:]
+        joined = "\n".join(f"- {e}" for e in shown)
+        cap_note = (
+            f" (Showing the {len(shown)} most recent of {len(existing)} existing prompts.)"
+            if len(existing) > _MAX_EXISTING_CONTEXT
+            else ""
+        )
         user += (
-            "\n\nThese prompts ALREADY EXIST. Match their general style and format, but make "
+            f"\n\nThese prompts ALREADY EXIST.{cap_note} Match their general style and format, but make "
             f"the new prompts clearly different from all of them in subject, setting, and "
             f"composition:\n{joined}"
         )

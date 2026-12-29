@@ -378,7 +378,19 @@ def size_budgets(
     )
     if not window or window <= 0:
         if not billed:
-            return default_sizing(**limits)
+            if local_cap >= HISTORY_MAX_CHARS and (
+                not tools_offered or local_cap >= TOOL_TURN_MAX_CHARS
+            ):
+                return default_sizing(**limits)
+            history = min(HISTORY_MAX_CHARS, local_cap)
+            if tools_offered:
+                turn = max(min(TOOL_TURN_MAX_CHARS, local_cap), TOOL_TURN_MIN_CHARS)
+                res = max(turn // 4, TOOL_RESULT_MIN_CHARS)
+            else:
+                turn = TOOL_TURN_MAX_CHARS
+                res = TOOL_RESULT_MAX_CHARS
+            source = "local ceiling" if local_cap < HISTORY_MAX_CHARS else "default"
+            return Sizing(history, turn, res, source, **limits)
         if not tools_offered:
             return Sizing(billed_cap, TOOL_TURN_MAX_CHARS, TOOL_RESULT_MAX_CHARS, "billed cap", **limits)
         return Sizing(billed_cap, billed_cap, max(billed_cap // 4, TOOL_RESULT_MIN_CHARS), "billed cap", **limits)

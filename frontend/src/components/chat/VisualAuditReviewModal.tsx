@@ -109,6 +109,19 @@ export default function VisualAuditReviewModal({ datasetId, auditRunId, onClose 
                       : run.batch_mode}
               </span>
             )}
+            {run && (
+              <span
+                className="badge"
+                data-testid="audit-encoding-badge"
+                title={
+                  run.lossless_images !== false
+                    ? "Sent as lossless PNG so compression-artifact checks inspect real pixels"
+                    : "Sent as lower-quality JPEG (q=90) for smaller payloads"
+                }
+              >
+                {run.lossless_images !== false ? "PNG (lossless)" : "JPEG (q=90)"}
+              </span>
+            )}
             {run && run.fallback_cells > 0 && (
               <span
                 style={{ fontSize: 11.5, color: "var(--fg-dim)" }}

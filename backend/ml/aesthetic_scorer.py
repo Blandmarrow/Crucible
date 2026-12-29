@@ -244,9 +244,6 @@ WATERMARK_PROMPTS = [
     "an image with text overlay, watermark, or logo",
     "a clean image without any text or watermark",
 ]
-def _watermark_threshold() -> float:
-    from backend.config import settings
-    return settings.watermark_threshold
 
 
 def _precompute_watermark_text_features(model_entry: dict) -> torch.Tensor:

@@ -364,9 +364,37 @@ def build_contact_sheet(
             im.close()
 
 
-def encode_multi_part_urls(paths: Sequence[str], *, max_px: int = DEFAULT_CELL_PX) -> list[str]:
-    """Encode each path in `paths` as a JPEG data URL downscaled to `max_px`."""
-    return [encode_data_url(p, max_px) for p in paths]
+def encode_multi_part_urls(
+    paths: Sequence[str],
+    *,
+    max_px: int = DEFAULT_CELL_PX,
+    lossless: bool = False,
+) -> list[str]:
+    """Encode each path in `paths` as a data URL downscaled to `max_px`.
+
+    When `lossless=True`, opens via `open_rgb`, thumbnails with `LANCZOS`, and encodes
+    as lossless PNG (`compress_level=1`) so artifact-sensitive checks inspect real pixels.
+    When `lossless=False`, delegates to `encode_data_url` (JPEG q=90).
+    """
+    if not lossless:
+        return [encode_data_url(p, max_px) for p in paths]
+    max_side = max(1, int(max_px))
+    urls: list[str] = []
+    for p in paths:
+        im = open_rgb(p)
+        try:
+            if max(im.width, im.height) > max_side:
+                ratio = max_side / max(im.width, im.height)
+                im.thumbnail(
+                    (max(1, int(im.width * ratio)), max(1, int(im.height * ratio))),
+                    Image.Resampling.LANCZOS,
+                )
+            buf = io.BytesIO()
+            im.save(buf, format="PNG", compress_level=1)
+        finally:
+            im.close()
+        urls.append("data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii"))
+    return urls
 
 
 # ── Rubric normalization, prompts & strict JSON Schema builders ────────────────

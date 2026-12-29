@@ -16,8 +16,8 @@ interface Props {
 /**
  * The image detail view's label block: what is attached, and a picker to change it.
  *
- * Mounted with `key={image.id}` by the page, like `ProvenancePanel`, so the
- * picker never leaks a pending choice across an arrow-key navigation.
+ * Mounted with ``key={`labels-${image.id}`}`` by the page, like `ProvenancePanel`,
+ * so the picker never leaks a pending choice across an arrow-key navigation.
  *
  * There is no free-text input here on purpose — the vocabulary is managed in
  * Settings, so this panel only ever offers labels that already exist.
@@ -47,13 +47,13 @@ export default function LabelsPanel({ imageId, labelIds, open, onToggleOpen }: P
         data-testid="image-labels-toggle"
         className="flex items-center gap-1.5 w-full text-left text-xs font-medium text-fg uppercase tracking-wide hover:text-fg-strong transition-colors"
       >
-        <Tags size={12} className="text-accent-text shrink-0" />
+        <Tags size={12} aria-hidden="true" className="text-accent-text shrink-0" />
         <span>Labels</span>
         {attached.length > 0 && (
           <span className="font-normal normal-case text-fg-mute">({attached.length})</span>
         )}
         <span className="ml-auto shrink-0">
-          {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          {isOpen ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
         </span>
       </button>
 

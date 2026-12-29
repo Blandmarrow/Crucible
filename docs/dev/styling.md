@@ -26,6 +26,7 @@ Tailwind CSS v3 with two themes, dark (the default) and light (§ Two themes bel
 | `.gallery-set-pill`, `.gallery-set-popover` | Inline emerald Toolbar Set Pill + anchored Set Scope Popover (`SetScopePill.tsx`) with zero vertical grid shift |
 | `.clip-est-dashed` | Dashed border styling distinguishing probabilistic CLIP-estimated filters and Health Content Groups from structured attributes |
 | `.health-panel-scroll`, `.matrix-wrap`, `.matrix-table`, `.matrix-cell-good/warn/bad` | Bounded scroll panels and sticky-header 2D cross-axis coverage matrix on Health's Attributes and Content Groups tabs |
+| `.health-findings-wrap`, `.health-notes-rail`, `.note-pill`, `.note-row`, `.note-row-actions` | Sticky bounded-height Notes rail (`--health-view-h`, `@container (max-width: 919px)` stack), section pills, 3-line clamped note rows, and hover/focus-reveal row controls on Health's Findings tab |
 | `.chat-status-strip`, `.chat-threads-toggle`, `.plan-phase-divider` | Conditional Analyst status strip, `@container (max-width: 560px)` narrow split-pane thread drawer, and non-numbered GPU handoff divider on `PlanCard` |
 | `.icon-btn` | 30×30 ghost icon button |
 | `.sel-bar` | Sticky bottom pill bar for selection actions |

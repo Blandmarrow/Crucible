@@ -122,7 +122,7 @@ export default function AttributesPanel({ datasetId, imageId, attributes, open, 
         data-testid="image-attributes-toggle"
         className="flex items-center gap-1.5 w-full text-left text-xs font-medium text-fg uppercase tracking-wide hover:text-fg-strong transition-colors"
       >
-        <SlidersHorizontal size={12} className="text-accent-text shrink-0" />
+        <SlidersHorizontal size={12} aria-hidden="true" className="text-accent-text shrink-0" />
         <span>Attributes</span>
         <span
           className="badge normal-case font-normal"
@@ -131,8 +131,18 @@ export default function AttributesPanel({ datasetId, imageId, attributes, open, 
         >
           {taggedAxesCount} / {axes.length} tagged
         </span>
+        {!isOpen && allStaleEntries.length > 0 && (
+          <span
+            className="badge warn normal-case font-normal"
+            data-testid="image-attr-header-stale"
+            style={{ fontSize: 10, padding: "1px 5px" }}
+            title={staleReasonMessage(allStaleEntries)}
+          >
+            <AlertTriangle size={10} aria-hidden="true" /> Stale
+          </span>
+        )}
         <span className="ml-auto shrink-0">
-          {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          {isOpen ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
         </span>
       </button>
 

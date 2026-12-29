@@ -136,7 +136,7 @@ the Dismissed list removes the dismissal note, which is what un-dismissing is.
 
 ## The notes rail
 
-`NotesRail` sits beside the findings in a sticky, bounded-height card (`.health-notes-rail` inside `.health-findings-wrap`, collapsing to a non-sticky 540 px max-height card under 920 px container width) so long note lists scroll internally instead of stretching the whole page. It shows one scope at a time, behind "This dataset" and "About me" tabs (the WAI tablist pattern: arrows move and select), with `NotesEditor` keyed on the tab so a half-typed note never carries across. The "used / limit characters" line and its bar stay pinned above the scrolling list (`.health-notes-meter-wrap`); the rail reads the same notes query, so it costs no request. Its text is unchanged because `notes-limits.spec.ts` asserts it.
+`NotesRail` sits beside the findings in a sticky, bounded-height card (`.health-notes-rail` inside `.health-findings-wrap`, collapsing to a non-sticky 540 px max-height card under 919 px container width) so long note lists scroll internally instead of stretching the whole page. `HealthBody` owns its own bounded scroller (`height: 100%; minHeight: 0`, as `CaptioningPage` does so `<main>` does not steal scroll outside pane mode) and writes `--health-view-h` via a `ResizeObserver` so the rail fits both single-pane and split-pane heights, falling back to outer-rail scrolling on very short viewports. It shows one scope at a time, behind "This dataset" and "About me" tabs (the WAI tablist pattern: arrows move and select), with `NotesEditor` keyed on the tab so a half-typed note never carries across. The "used / limit characters" line and its bar stay pinned above the scrolling list (`.health-notes-meter-wrap`); the rail reads the same notes query, so it costs no request. Its text is unchanged because `notes-limits.spec.ts` asserts it.
 
 Inside `NotesEditor`, a pinned filter bar (`.health-notes-controls`) holds a keyword search input (`notes-search`, shown when the scope has notes) and, on the dataset tab, section quick-filter pills (`All`, `Prefs`, `Decisions`, `Open` with counts). Below it, `.health-notes-body` scrolls the collapsible section accordions (`Preferences`, `Decisions`, `Open items` / `About me`, each starting expanded). When `Preferences` includes dismissal notes (`finding_id != null`), an inline toggle hides or restores them. Long notes (> 150 chars or > 3 lines) clamp to 3 lines with a `Show more` / `Show less` toggle, and row controls (`Move up`, `Move down`, `Remove`) reveal on hover or keyboard focus (`:focus-within`) so note text gets full width. Reordering is disabled while a search or dismissal filter hides sibling rows, preventing stale index writes.
 
@@ -166,7 +166,10 @@ render it; change them together, as with the video badge.
 under Dismissed and as a preference note, opens another finding's images and restores the
 dismissal; another filters by a tile and back, edits the goal in place (a bad target refuses,
 a saved goal clears `no_goal` and survives a reload) and switches the notes tabs; a third
-checks the card badge. Five more cover the gallery's `?filter=` link that "Open in gallery"
-writes (`docs/dev/gallery/state.md`): the chip, a malformed link, the detail view's round
-trip, a link the caption select holds, and subfolder and label links. The goal fields are in
+checks the card badge; another verifies `GoalCard`'s default/custom target resolution and
+caption token limit display alongside `NotesRail`'s bounded scroller, section pills,
+collapsing, dismissal toggle, keyword search, reorder guard, and long-note clamping. Five
+more cover the gallery's `?filter=` link that "Open in gallery" writes
+(`docs/dev/gallery/state.md`): the chip, a malformed link, the detail view's round trip, a
+link the caption select holds, and subfolder and label links. The goal fields are in
 `datasets.spec.ts`.

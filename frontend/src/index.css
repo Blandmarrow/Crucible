@@ -509,8 +509,14 @@
     cursor: pointer; background: transparent; border: none;
     transition: background .12s, color .12s; flex-shrink: 0;
   }
-  .icon-btn:hover { background: var(--surface-2); color: var(--fg); }
-  .icon-btn.danger:hover { color: var(--bad); }
+  .icon-btn:hover:not(:disabled) { background: var(--surface-2); color: var(--fg); }
+  .icon-btn.danger:hover:not(:disabled) { color: var(--bad); }
+  .icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+  input[type="search"]::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+  }
 
   /* ── Progress pill ── */
   .progress-pill {
@@ -1245,12 +1251,12 @@
     flex: 1 1 340px; min-width: 0; padding: 0;
     display: flex; flex-direction: column; align-self: flex-start;
     position: sticky; top: 0;
-    max-height: calc(100vh - 108px);
-    overflow: hidden;
+    max-height: calc(var(--health-view-h, calc(100vh - 60px)) - 48px);
+    overflow-y: auto;
   }
   .health-notes-panel {
     display: flex; flex-direction: column; flex: 1 1 auto;
-    min-height: 0; overflow: hidden;
+    min-height: 0;
   }
   .health-notes-meter-wrap {
     padding: 10px 14px; border-bottom: 1px solid var(--line); flex-shrink: 0;
@@ -1260,8 +1266,10 @@
     padding: 10px 14px 8px; border-bottom: 1px solid var(--line);
     flex-shrink: 0; background: var(--surface-1);
   }
+  /* Scrolls on its own down to 120px; in a very short pane `.health-notes-rail`
+     scrolls instead so the Add input is never clipped out of reach (like `.bp-side`). */
   .health-notes-body {
-    flex: 1 1 auto; min-height: 160px; overflow-y: auto;
+    flex: 1 1 auto; min-height: 120px; overflow-y: auto;
     padding: 12px 14px 14px;
     display: flex; flex-direction: column; gap: 14px;
   }
@@ -1316,17 +1324,20 @@
     position: absolute; top: 4px; right: 4px;
     display: inline-flex; align-items: center; gap: 1px;
     padding: 1px 2px; border-radius: var(--r);
-    background: var(--surface-2);
+    background: var(--surface-1);
     border: 1px solid var(--line);
     box-shadow: var(--shadow-sm, 0 1px 3px rgba(0, 0, 0, 0.25));
     opacity: 0; transition: opacity .12s;
   }
+  .note-row-actions .icon-btn:hover:not(:disabled) { background: var(--surface-3); }
   .note-row:hover .note-row-actions,
   .note-row:focus-within .note-row-actions { opacity: 1; }
   @media (hover: none) {
     .note-row .note-row-actions { opacity: 1; }
+    .note-row .note-text { padding-right: 76px; }
   }
-  @container (max-width: 920px) {
+  /* Findings (560) + gap (20) + Notes rail (340) = 920px; wrapping happens below 920px. */
+  @container (max-width: 919px) {
     .health-notes-rail { position: static; max-height: 540px; }
   }
 }

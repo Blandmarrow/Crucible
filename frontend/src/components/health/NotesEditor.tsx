@@ -109,7 +109,34 @@ export default function NotesEditor({ scope, datasetId }: { scope: "dataset" | "
   });
 
   const totalMatches = sectionData.reduce((sum, s) => sum + s.filteredItems.length, 0);
-  const showControls = items.length > 0 || scope === "dataset";
+  const showSearch = items.length > 0 || query.length > 0;
+  const showControls = showSearch || scope === "dataset";
+  const busy = add.isPending || update.isPending || remove.isPending || restore.isPending;
+
+  const handleQueryChange = (next: string) => {
+    setQuery(next);
+    const trimmed = next.trim().toLowerCase();
+    if (!trimmed) return;
+    // Open any collapsed section that matches the new search query, while still
+    // letting the user manually collapse sections afterwards.
+    setCollapsed((prev) => {
+      let changed = false;
+      const updated = { ...prev };
+      for (const s of sections) {
+        if (!updated[s.section]) continue;
+        const hasMatch = items.some((i) => {
+          if (i.section !== s.section) return false;
+          if (s.section === "preference" && hideDismissals && i.finding_id) return false;
+          return i.text.toLowerCase().includes(trimmed);
+        });
+        if (hasMatch) {
+          updated[s.section] = false;
+          changed = true;
+        }
+      }
+      return changed ? updated : prev;
+    });
+  };
 
   const pickSection = (sec: string) => {
     setSectionFilter((cur) => (cur === sec && sec !== "all" ? "all" : sec));
@@ -128,7 +155,7 @@ export default function NotesEditor({ scope, datasetId }: { scope: "dataset" | "
     <>
       {showControls && (
         <div className="health-notes-controls">
-          {items.length > 0 && (
+          {showSearch && (
             <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
               <Search
                 size={13}
@@ -142,7 +169,7 @@ export default function NotesEditor({ scope, datasetId }: { scope: "dataset" | "
                 aria-label="Filter notes"
                 placeholder="Filter notes…"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => handleQueryChange(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Escape" && query) { e.stopPropagation(); setQuery(""); } }}
                 style={{ width: "100%", fontSize: 12, paddingLeft: 26, paddingRight: query ? 26 : 8, height: 28 }}
               />
@@ -154,7 +181,7 @@ export default function NotesEditor({ scope, datasetId }: { scope: "dataset" | "
                   onClick={() => setQuery("")}
                   style={{ position: "absolute", right: 3, width: 22, height: 22 }}
                 >
-                  <X size={12} />
+                  <X size={12} aria-hidden="true" />
                 </button>
               )}
             </div>
@@ -201,10 +228,10 @@ export default function NotesEditor({ scope, datasetId }: { scope: "dataset" | "
         )}
 
         {sectionData.map(({ def, rawItems, dismissalCount, filteredItems, reorderDisabled }) => {
-          // Clicking a section pill or matching a search query always opens the section.
-          const isOpen = sectionFilter !== "all"
-            || (isQueryActive && filteredItems.length > 0)
-            || !collapsed[def.section];
+          const isOpen = !collapsed[def.section];
+          const reorderReason = isQueryActive
+            ? "Clear filter to reorder notes"
+            : "Show dismissals to reorder notes";
           return (
             <NoteSection
               key={def.section}
@@ -218,7 +245,8 @@ export default function NotesEditor({ scope, datasetId }: { scope: "dataset" | "
               hideDismissals={hideDismissals}
               onToggleDismissals={() => setHideDismissals((v) => !v)}
               reorderDisabled={reorderDisabled}
-              busy={add.isPending || update.isPending}
+              reorderReason={reorderReason}
+              busy={busy}
               maxChars={data?.cap_chars}
               onAdd={(text, done) => add.mutate({ section: def.section, text }, { onSuccess: done })}
               // `mutateAsync`, not a `mutate` callback: one mutation serves every row, and
@@ -237,7 +265,7 @@ export default function NotesEditor({ scope, datasetId }: { scope: "dataset" | "
 
 function NoteSection({
   def, items, totalCount, isFiltered, open, onToggleOpen,
-  dismissalCount, hideDismissals, onToggleDismissals, reorderDisabled,
+  dismissalCount, hideDismissals, onToggleDismissals, reorderDisabled, reorderReason,
   busy, maxChars, onAdd, onEdit, onMove, onRemove,
 }: {
   def: SectionDef;
@@ -250,6 +278,7 @@ function NoteSection({
   hideDismissals: boolean;
   onToggleDismissals: () => void;
   reorderDisabled: boolean;
+  reorderReason: string;
   busy: boolean;
   /** The scope's limit, the only one a single note has (Settings → Analyst). */
   maxChars: number | undefined;
@@ -271,7 +300,7 @@ function NoteSection({
 
   return (
     <section aria-label={def.title}>
-      <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: open ? 4 : 0 }}>
+      <h3 style={{ margin: 0, fontSize: 13, fontWeight: 600, marginBottom: open ? 4 : 0 }}>
         <button
           type="button"
           className="note-section-toggle"
@@ -280,11 +309,15 @@ function NoteSection({
           title={def.hint}
           onClick={onToggleOpen}
         >
-          {open ? <ChevronDown size={13} style={{ flexShrink: 0, color: "var(--fg-mute)" }} /> : <ChevronRight size={13} style={{ flexShrink: 0, color: "var(--fg-mute)" }} />}
-          <h3 style={{ margin: 0, fontSize: 13, fontWeight: 600 }}>{def.title}</h3>
+          {open ? (
+            <ChevronDown size={13} aria-hidden="true" style={{ flexShrink: 0, color: "var(--fg-mute)" }} />
+          ) : (
+            <ChevronRight size={13} aria-hidden="true" style={{ flexShrink: 0, color: "var(--fg-mute)" }} />
+          )}
+          <span>{def.title}</span>
           <span className="badge" style={{ fontSize: 10.5, padding: "0 6px" }}>{countLabel}</span>
         </button>
-      </div>
+      </h3>
 
       {open && (
         <>
@@ -311,6 +344,7 @@ function NoteSection({
                 first={i === 0}
                 last={i === items.length - 1}
                 reorderDisabled={reorderDisabled}
+                reorderReason={reorderReason}
                 busy={busy}
                 maxChars={maxChars}
                 onEdit={(text) => onEdit(item.id, text)}
@@ -340,12 +374,13 @@ function NoteSection({
   );
 }
 
-function NoteRow({ item, first, last, reorderDisabled, busy, maxChars, onEdit, onUp, onDown, onRemove }: {
+function NoteRow({ item, first, last, reorderDisabled, reorderReason, busy, maxChars, onEdit, onUp, onDown, onRemove }: {
   item: NoteItem;
   first: boolean;
   last: boolean;
   /** Filtering hides sibling rows, so index-based moves would write a stale position. */
   reorderDisabled: boolean;
+  reorderReason: string;
   /** A save is in flight: the move buttons wait, since their indices would be stale. */
   busy: boolean;
   maxChars: number | undefined;
@@ -381,7 +416,7 @@ function NoteRow({ item, first, last, reorderDisabled, busy, maxChars, onEdit, o
   };
 
   const long = isLongNote(item.text);
-  const moveDisabledTitle = reorderDisabled ? "Clear filter to reorder notes" : undefined;
+  const moveDisabledTitle = reorderDisabled ? reorderReason : undefined;
 
   return (
     <li data-testid="note-item" className="note-row">
@@ -411,18 +446,24 @@ function NoteRow({ item, first, last, reorderDisabled, busy, maxChars, onEdit, o
             // a stale draft would be saved back over that change on blur.
             onClick={() => { setText(item.text); setEditing(true); }}
             title="Click to edit"
-            className={long && !expanded ? "note-text note-text-clamped" : "note-text"}
+            className="note-text"
           >
-            {item.finding_id && <span className="badge" style={{ marginRight: 6 }} title={`Dismisses the health finding “${item.finding_id}”`}>dismissal</span>}
-            {item.text}
-            {item.decided_at && (
-              <span style={{ color: "var(--fg-dim)", fontSize: 11, marginLeft: 6 }}>{new Date(item.decided_at).toLocaleDateString()}</span>
-            )}
+            <span
+              className={long && !expanded ? "note-text-clamped" : undefined}
+              style={{ display: long && !expanded ? undefined : "block" }}
+            >
+              {item.finding_id && <span className="badge" style={{ marginRight: 6 }} title={`Dismisses the health finding “${item.finding_id}”`}>dismissal</span>}
+              {item.text}
+              {item.decided_at && (
+                <span style={{ color: "var(--fg-dim)", fontSize: 11, marginLeft: 6 }}>{new Date(item.decided_at).toLocaleDateString()}</span>
+              )}
+            </span>
           </button>
           {long && (
             <button
               type="button"
               className="note-expand-btn"
+              aria-expanded={expanded}
               data-testid="note-expand-toggle"
               onClick={() => setExpanded((v) => !v)}
             >
@@ -439,7 +480,7 @@ function NoteRow({ item, first, last, reorderDisabled, busy, maxChars, onEdit, o
               onClick={onUp}
               style={{ width: 22, height: 22 }}
             >
-              <ArrowUp size={12} />
+              <ArrowUp size={12} aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -450,7 +491,7 @@ function NoteRow({ item, first, last, reorderDisabled, busy, maxChars, onEdit, o
               onClick={onDown}
               style={{ width: 22, height: 22 }}
             >
-              <ArrowDown size={12} />
+              <ArrowDown size={12} aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -460,7 +501,7 @@ function NoteRow({ item, first, last, reorderDisabled, busy, maxChars, onEdit, o
               onClick={onRemove}
               style={{ width: 22, height: 22 }}
             >
-              <X size={12} />
+              <X size={12} aria-hidden="true" />
             </button>
           </span>
         </>

@@ -562,6 +562,8 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
         dataset_id: datasetId!,
         // The same ids the caption run sends: only this dataset's share of the selection.
         image_ids: scope === "selected" ? selectedIdsForDataset : undefined,
+        subfolder: scope !== "selected" ? activeSubfolder : undefined,
+        quality_flags: scope !== "selected" && excludeFlags.size > 0 ? [...excludeFlags] : undefined,
         model: selectedModel,
         task: detectTask,
         custom_prompt: detectUseCaptions ? "" : detectPrompt,
@@ -1016,6 +1018,11 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                     <input type="checkbox" className="checkbox" checked={detectOverwrite} disabled={!isFlorence} onChange={(e) => setDetectOverwrite(e.target.checked)} />
                     Overwrite existing detections
                   </label>
+                  {isFlorence && (
+                    <p style={{ fontSize: 11.5, color: "var(--fg-mute)", margin: 0 }}>
+                      Uses the current selection, subfolder, and skipped quality flags from &ldquo;Which images&rdquo;. Min aesthetic score applies to captioning only.
+                    </p>
+                  )}
                   <button
                     className="btn ghost sm"
                     style={{ alignSelf: "flex-start" }}

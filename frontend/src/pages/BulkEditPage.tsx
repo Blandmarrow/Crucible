@@ -53,13 +53,21 @@ function getCountLabel(data: { count: number } | undefined, fetching: boolean): 
 
 export default function BulkEditPage() {
   const datasetId = usePaneDatasetId();
-  const { selectedIds, count: selectedCount } = useSelectionStore();
+  const { selectedIds, datasetByImageId } = useSelectionStore();
+
+  // Only include IDs that belong to the current dataset — global selections persist
+  // across dataset navigation, so raw selectedIds may contain IDs from other datasets.
+  const selectedIdsForDataset = useMemo(
+    () => [...selectedIds].filter((id) => datasetByImageId.get(id) === datasetId),
+    [selectedIds, datasetByImageId, datasetId],
+  );
+  const selCountForDataset = selectedIdsForDataset.length;
 
   // Remembered "workflow" config — global, shared across all datasets.
   const [workflow] = useState(() => loadPersisted(BULK_EDIT_WORKFLOW_KEY, BULK_EDIT_WORKFLOW_DEFAULTS));
   const [tab, setTab] = useState<Tab>(workflow.tab);
   const [scope, setScope] = useState<Scope>(() =>
-    workflow.scope === "selected" && selectedCount === 0 ? "all" : workflow.scope
+    workflow.scope === "selected" && selCountForDataset === 0 ? "all" : workflow.scope
   );
   const [resetKey, setResetKey] = useState(0);
 
@@ -70,10 +78,15 @@ export default function BulkEditPage() {
   const [selectedFlags, setSelectedFlags] = useState<Set<string>>(new Set(filters.selectedFlags));
   const [activeSubfolder, setActiveSubfolder] = useState<string | undefined>(filters.activeSubfolder ?? undefined);
 
-  const imageIds = useMemo(() => scope === "selected" ? [...selectedIds] : undefined, [scope, selectedIds]);
+  const imageIds = useMemo(
+    () => (scope === "selected" ? selectedIdsForDataset : undefined),
+    [scope, selectedIdsForDataset],
+  );
   const qualityFlags = useMemo(() => scope === "flags" ? [...selectedFlags] : undefined, [scope, selectedFlags]);
   const subfolder = scope !== "selected" ? activeSubfolder : undefined;
-  const formDisabled = scope === "flags" && selectedFlags.size === 0;
+  const formDisabled =
+    (scope === "flags" && selectedFlags.size === 0) ||
+    (scope === "selected" && selCountForDataset === 0);
   const targetsFlaggedImages = tab === "delete";
 
   const { data: subfolders = [] } = useQuery({
@@ -193,16 +206,21 @@ export default function BulkEditPage() {
             <input type="radio" name="scope" checked={scope === "flags"} onChange={() => setScope("flags")} />
             {targetsFlaggedImages ? "Only images with quality flags" : "Exclude images with quality flags"}
           </label>
-          <label className={`flex items-center gap-2 cursor-pointer text-sm ${selectedCount === 0 ? "opacity-40" : ""}`}>
+          <label className={`flex items-center gap-2 cursor-pointer text-sm ${selCountForDataset === 0 ? "opacity-40" : ""}`}>
             <input
               type="radio"
               name="scope"
               checked={scope === "selected"}
               onChange={() => setScope("selected")}
-              disabled={selectedCount === 0}
+              disabled={selCountForDataset === 0}
             />
-            Currently selected ({selectedCount} image{selectedCount !== 1 ? "s" : ""})
+            Currently selected ({selCountForDataset} image{selCountForDataset !== 1 ? "s" : ""})
           </label>
+          {scope === "selected" && selCountForDataset === 0 && (
+            <p className="text-xs pt-1" style={{ color: "var(--warn)" }}>
+              No images selected in this dataset. Select images in the gallery, or choose another scope.
+            </p>
+          )}
           {!formDisabled && (
             countError ? (
               <p className="text-xs pt-1" style={{ color: "var(--bad)" }}>Count unavailable</p>
@@ -286,6 +304,7 @@ export default function BulkEditPage() {
               imageIds={imageIds}
               subfolder={subfolder}
               qualityFlags={qualityFlags}
+              disabled={formDisabled}
             />
           </div>
         </div>
@@ -348,6 +367,7 @@ export default function BulkEditPage() {
               imageIds={imageIds}
               subfolder={subfolder}
               qualityFlags={qualityFlags}
+              disabled={formDisabled}
             />
           </div>
         </div>

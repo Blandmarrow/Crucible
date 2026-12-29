@@ -17,6 +17,7 @@ interface Props {
   selectionDatasetIds?: string[];
   subfolder?: string;
   qualityFlags?: string[];
+  disabled?: boolean;
   onSuccess?: () => void;
   onCancel?: () => void;
   /** Told whenever a started job begins or stops running — the same moment Cancel
@@ -41,7 +42,7 @@ function resultToast(result: Record<string, unknown>) {
   else toast.success(msg);
 }
 
-export default function LutForm({ datasetId, imageIds, selectionDatasetIds, subfolder, qualityFlags, onSuccess, onCancel, onRunningChange }: Props) {
+export default function LutForm({ datasetId, imageIds, selectionDatasetIds, subfolder, qualityFlags, disabled, onSuccess, onCancel, onRunningChange }: Props) {
   const qc = useQueryClient();
 
   const [lutPath, setLutPath] = useState("");
@@ -210,7 +211,7 @@ export default function LutForm({ datasetId, imageIds, selectionDatasetIds, subf
         <button
           className="btn-primary flex items-center gap-2"
           onClick={() => runMutation.mutate()}
-          disabled={!lutPath || running || runMutation.isPending}
+          disabled={disabled || !lutPath || running || runMutation.isPending}
         >
           <Palette size={14} /> {running ? "Applying…" : "Apply LUT"}
         </button>

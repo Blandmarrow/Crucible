@@ -1464,7 +1464,8 @@ async def _finish(
                 for plan_out in out_msg.plans:
                     orm_plan = plans_by_id.get(plan_out.id)
                     if orm_plan is not None:
-                        analyst_plan_service.enrich_plan_out(orm_plan, plan_out)
+                        plan_prov = await s.get(OpenAIProvider, orm_plan.provider_id) if orm_plan.provider_id else None
+                        analyst_plan_service.enrich_plan_out(orm_plan, plan_out, provider=plan_prov)
             payload = out_msg.model_dump(mode="json")
     run.final = ("error" if status == "error" else "done", payload)
     run.emit(*run.final)

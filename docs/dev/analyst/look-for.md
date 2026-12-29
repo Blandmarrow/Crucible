@@ -173,7 +173,7 @@ scope a filter, image numbers or `all`, never a finding (ruling 17).
   work as the action's for as long as any of it runs. Done once the job is queued; the result carries `look_for_run_id`
   and `look_for_job_id`.
 - **The card's choices**: the model, from the caption check's options (`_check_options`:
-  Send images on, the logprobs probe passed), the measured configuration first; and, past
+  Send images on, both logprobs and vision probes passed and not `capped_by_probe`), the measured configuration first; and, past
   25 images, **Try on 25** (the default) or **All N at once**. Its notes give the question
   word for word, the "not this" sentence included. The detail pins the providers'
   `options_key`, which execute checks again; the scope is pinned by `scope_key` as every

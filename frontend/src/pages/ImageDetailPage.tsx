@@ -19,7 +19,8 @@ import { captionsApi } from "../api/captions";
 import { formatDuration } from "../utils/duration";
 import { tagConsolidationApi } from "../api/tagConsolidation";
 import { captioningApi, type DelimiterMode } from "../api/captioning";
-import { appDataApi } from "../api/appData";
+import { CAPTIONING_WORKFLOW_PATH, appDataApi } from "../api/appData";
+import { serverWritesSettled } from "../utils/serverWriter";
 import { settingsApi } from "../api/settings";
 import { CAPTIONING_WORKFLOW_DEFAULTS } from "../constants/captioningWorkflow";
 import DelimiterControls from "../components/caption/DelimiterControls";
@@ -416,7 +417,7 @@ export default function ImageDetailPage() {
   const [aiStripUnderscores, setAiStripUnderscores] = useState(CAPTIONING_WORKFLOW_DEFAULTS.stripUnderscores);
   const [aiStripHedges, setAiStripHedges] = useState(CAPTIONING_WORKFLOW_DEFAULTS.stripHedges);
   const [aiDedupeTags, setAiDedupeTags] = useState(CAPTIONING_WORKFLOW_DEFAULTS.dedupeTags);
-  const [aiSaveBackup, setAiSaveBackup] = useState(CAPTIONING_WORKFLOW_DEFAULTS.saveBackup);
+  const [aiSaveBackup, setAiSaveBackup] = useState(false);
   const [aiTemperature, setAiTemperature] = useState("");
   const [aiDisableThinking, setAiDisableThinking] = useState(false);
   const [showAiPost, setShowAiPost] = useState(false);
@@ -1039,19 +1040,28 @@ export default function ImageDetailPage() {
     enabled: showAi,
   });
 
-  const { data: savedCaptionWorkflow, isFetched: aiWorkflowFetched } = useQuery({
-    queryKey: ["app-data", "captioning-workflow"],
-    queryFn: () => appDataApi.getCaptioningWorkflow().catch(() => null),
-    staleTime: 30_000,
+  const {
+    data: savedCaptionWorkflow,
+    isFetchedAfterMount: aiWorkflowFetchedAfterMount,
+    isFetching: aiWorkflowFetching,
+  } = useQuery({
+    queryKey: ["app-data", "captioning-workflow", "detail-seed"],
+    queryFn: async () => {
+      await serverWritesSettled(CAPTIONING_WORKFLOW_PATH);
+      return appDataApi.getCaptioningWorkflow().catch(() => null);
+    },
+    staleTime: 0,
+    gcTime: 0,
     enabled: showAi,
   });
 
   useEffect(() => {
     if (!showAi) {
       aiWorkflowSeededRef.current = false;
+      qc.removeQueries({ queryKey: ["app-data", "captioning-workflow", "detail-seed"], exact: true });
       return;
     }
-    if (!aiWorkflowFetched || aiWorkflowSeededRef.current) return;
+    if (!aiWorkflowFetchedAfterMount || aiWorkflowFetching || aiWorkflowSeededRef.current) return;
     aiWorkflowSeededRef.current = true;
     const w = { ...CAPTIONING_WORKFLOW_DEFAULTS, ...(savedCaptionWorkflow ?? {}) };
     setAiStripRefusals(w.stripRefusals);
@@ -1059,10 +1069,12 @@ export default function ImageDetailPage() {
     setAiStripUnderscores(w.stripUnderscores);
     setAiStripHedges(w.stripHedges);
     setAiDedupeTags(w.dedupeTags);
-    setAiSaveBackup(w.saveBackup);
+    // Keep .txt.bak backup off by default outside the Captioning page; users can
+    // still tick it manually for a one-off backup on this image.
+    setAiSaveBackup(false);
     setAiTemperature(w.temperature == null ? "" : String(w.temperature));
     setAiDisableThinking(Boolean(w.disableThinking));
-  }, [showAi, aiWorkflowFetched, savedCaptionWorkflow]);
+  }, [showAi, aiWorkflowFetchedAfterMount, aiWorkflowFetching, savedCaptionWorkflow, qc]);
 
   const { data: upscaleModels = [] } = useQuery({
     queryKey: ["upscale-models"],
@@ -1194,7 +1206,7 @@ export default function ImageDetailPage() {
       // a refusal stripped to nothing): the loss is carried by `caption_summary`'s
       // `failed_count`, which the store has merged by now (PM-023). Then the caption is
       // unchanged, so neither the draft nor Undo fix may act as if it had been replaced.
-      if ((aiJobProgress.failed_count ?? 0) > 0) {
+      if ((aiJobProgress.failed_count ?? 0) > 0 || aiJobProgress.budget_stopped || (aiJobProgress.not_sent ?? 0) > 0) {
         toast.error(aiJobProgress.failure_summary || (isFix ? "The fix failed" : "Captioning failed"));
         return;
       }
@@ -2987,7 +2999,7 @@ export default function ImageDetailPage() {
                     const isSelected = aiModel === m.id;
                     const select = () => {
                       setAiModel(m.id);
-                      setAiStyle((prev) => coerceStyleForModel(m.id, prev));
+                      setAiStyle((prev) => coerceStyleForModel(m.id, prev, aiModel));
                       setAiProviderModel("");
                     };
                     return (
@@ -3072,7 +3084,7 @@ export default function ImageDetailPage() {
                         const select = () => {
                           if (blocked) return;
                           setAiModel(baseId);
-                          setAiStyle((prev) => coerceStyleForModel(baseId, prev));
+                          setAiStyle((prev) => coerceStyleForModel(baseId, prev, aiModel));
                           setAiProviderModel(p.default_model);
                         };
                         return (
@@ -3131,7 +3143,7 @@ export default function ImageDetailPage() {
                         const select = () => {
                           if (blocked) return;
                           setAiModel(baseId);
-                          setAiStyle((prev) => coerceStyleForModel(baseId, prev));
+                          setAiStyle((prev) => coerceStyleForModel(baseId, prev, aiModel));
                           setAiProviderModel(p.default_model);
                         };
                         return (
@@ -3298,7 +3310,7 @@ export default function ImageDetailPage() {
                         style={{ width: 96, height: 26, padding: "0 6px" }}
                         min={0}
                         max={2}
-                        step={0.1}
+                        step="any"
                         placeholder="Default"
                         value={aiTemperature}
                         onChange={(e) => setAiTemperature(e.target.value)}

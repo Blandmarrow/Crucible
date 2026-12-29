@@ -190,11 +190,10 @@ async def read_setup(db: AsyncSession) -> Setup:
 
 def style_for(model: str, setup: Setup) -> tuple[str, bool]:
     """The style a caption request for `model` carries, and whether it differs from
-    the saved one. WD14 is always `tags`, as the page sends it. A model with a style
-    list keeps the saved style when the list has it, else the list's first, as the
-    page picks. Any other model, Ollama and providers included, has no style list on
-    the page, which sends the saved style as it is, so this does too: the style also
-    decides the tag handling after the reply, so rewriting it would change captions."""
+    the saved one. WD14 is always `tags`, as the page sends it. Models with a style
+    list (Florence-2, PaliGemma-2, JoyCaption, Ollama, and OpenAI-compatible
+    providers) keep the saved style when the list has it, else fall back to the
+    list's default."""
     if model.startswith("wd14:"):
         return "tags", setup.style != "tags"
     family = style_family(model)

@@ -631,10 +631,22 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
           const requested = progress.requested;
           if (progress.status === "completed") {
             if (requested !== undefined && done < requested) {
-              // Rows genuinely exist, so this is not a failure — but it is a
-              // shortfall the user must not discover by counting rows.
-              toast(`Added ${done} of ${requested} prompts — the model stopped producing new ones`,
-                { icon: "⚠️", duration: 6000 });
+              // Rows genuinely exist, so this is not a failure — check the job row so a
+              // daily-budget stop is distinguished from a model stopping early.
+              jobsApi.get(jobId).then((job) => {
+                const r = job.result_data ?? {};
+                if (r.stop_reason === "daily_budget") {
+                  const detail = typeof r.error === "string" && r.error ? r.error : "the daily billed token budget was reached";
+                  toast(`Added ${done} of ${requested} prompts — stopped: ${detail}`,
+                    { icon: "⚠️", duration: 9000 });
+                } else {
+                  toast(`Added ${done} of ${requested} prompts — the model stopped producing new ones`,
+                    { icon: "⚠️", duration: 6000 });
+                }
+              }).catch(() => {
+                toast(`Added ${done} of ${requested} prompts — the model stopped producing new ones`,
+                  { icon: "⚠️", duration: 6000 });
+              });
             } else {
               toast.success(`Added ${done} generated prompt${done !== 1 ? "s" : ""} to the queue`);
             }
@@ -704,6 +716,7 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
               // Top up refuses while those prompts wait, so say why and how many.
               const why: Record<string, string> = {
                 call_budget: "the LLM call budget ran out",
+                daily_budget: String(r.error || "the daily billed token budget was reached"),
                 provider_error: String(r.error || "the provider refused"),
                 too_many_failures: "too many folders failed",
                 write_error: String(r.error || "saving a batch failed"),

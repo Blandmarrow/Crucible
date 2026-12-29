@@ -87,9 +87,12 @@ a tab would skip the routed-page checklist in `docs/dev/panes-routing.md` and `P
   `ResolutionPicker`, the provider `ModelPicker`, the saved prompt presets and
   `FLAG_OPTIONS`. The form state uses those pages' names, and `components/runs/runForms.ts`
   converts it to the run's settings. The custom export resize is a `NumberField` bounded
-  1–16384 (the schema's bounds). The field and the start read the stored string through
-  one parser, `customResizeValue`, so a blank or out-of-range value (one a recipe or the
-  Export page's form carries in) shows and is sent as the 1024 default, never as a 422.
+  64–8192 (the schema's bounds). The field and the start read the stored string through
+  one parser, `customResizeValue`, which clamps legacy stored values above 8192 down to
+  8192 and falls back to the 1024 default for blank or below-64 values, never 422ing.
+  `plan_run` (`_check_caption_model` / `_check_rewrite_model`) also refuses (409) when the
+  caption provider has `send_images` off or a billed caption/rewrite provider has already
+  spent `analyst_daily_budget_tokens`; `RunsPage` mirrors the Send-images block in `blockers`.
 - **"Fill from the Captioning page"** copies that page's saved workflow
   (`appDataApi.getCaptioningWorkflow`), except its scope, which a run does not have. Its
   step-1 `usePreviousCaption` toggle has no field on the run form, so the fill bakes it

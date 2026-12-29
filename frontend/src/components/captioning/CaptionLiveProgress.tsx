@@ -26,7 +26,16 @@ export default function CaptionLiveProgress({
   // diagnosis worth stating (a provider timeout, an empty caption, or one
   // post-processing removed entirely), and composes a sentence per kind.
   const failedCount = jobProgress?.failed_count ?? 0;
+  const notSent = jobProgress?.not_sent ?? 0;
+  const budgetStopped = Boolean(jobProgress?.budget_stopped) || notSent > 0;
   const failureSummary = jobProgress?.failure_summary;
+  const totalCount = jobProgress?.total ?? 0;
+  const shownDone = budgetStopped && notSent > 0 && totalCount > 0
+    ? Math.max(0, totalCount - notSent)
+    : (jobProgress?.done ?? 0);
+  const shownPercent = budgetStopped && notSent > 0 && totalCount > 0
+    ? Math.round((shownDone / totalCount) * 100)
+    : (jobProgress?.percent ?? 0);
 
   return (
     <div className="panel">
@@ -98,20 +107,20 @@ export default function CaptionLiveProgress({
             <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 10, marginBottom: 12 }}>
               <div>
                 <div style={{ fontSize: 24, fontWeight: 600, letterSpacing: "-.02em", fontFamily: "Geist Mono, monospace" }}>
-                  {jobProgress.done ?? 0}
-                  <span style={{ color: "var(--fg-dim)", fontSize: 16 }}>/{jobProgress.total ?? 0}</span>
+                  {shownDone}
+                  <span style={{ color: "var(--fg-dim)", fontSize: 16 }}>/{totalCount}</span>
                 </div>
                 <div style={{ color: "var(--fg-mute)", fontSize: 12, marginTop: 2 }}>
-                  {isDone ? "Complete" : isFailed ? "Failed" : isCancelled ? "Stopped" : "Processing…"}
+                  {isDone ? (budgetStopped ? "Stopped at daily budget" : "Complete") : isFailed ? "Failed" : isCancelled ? "Stopped" : "Processing…"}
                 </div>
               </div>
-              <span className={`badge dot ${isDone ? "good" : isFailed || isCancelled ? "bad" : "info"}`}>
-                {isDone ? "Done" : isFailed ? "Failed" : isCancelled ? "Stopped" : "Running"}
+              <span className={`badge dot ${isDone ? (budgetStopped ? "warn" : "good") : isFailed || isCancelled ? "bad" : "info"}`}>
+                {isDone ? (budgetStopped ? "Stopped" : "Done") : isFailed ? "Failed" : isCancelled ? "Stopped" : "Running"}
               </span>
             </div>
 
             <div style={{ height: 5, background: "var(--surface-3)", borderRadius: 3, overflow: "hidden" }}>
-              <div style={{ height: "100%", width: `${jobProgress.percent ?? 0}%`, background: "linear-gradient(90deg, var(--accent-2), var(--accent))", transition: "width .4s" }} />
+              <div style={{ height: "100%", width: `${shownPercent}%`, background: "linear-gradient(90deg, var(--accent-2), var(--accent))", transition: "width .4s" }} />
             </div>
 
             <div className="divider" />
@@ -150,10 +159,10 @@ export default function CaptionLiveProgress({
               </button>
             )}
 
-            {isDone && failedCount === 0 && (
+            {isDone && failedCount === 0 && !budgetStopped && (
               <p style={{ color: "var(--good)", fontSize: 12, marginTop: 8 }}>✓ Captioning complete</p>
             )}
-            {isDone && failedCount > 0 && (
+            {isDone && (failedCount > 0 || budgetStopped) && (
               <div style={{
                 marginTop: 10,
                 padding: "10px 12px",
@@ -163,10 +172,16 @@ export default function CaptionLiveProgress({
                 fontSize: 12,
               }}>
                 <div style={{ color: "var(--warn)", fontWeight: 600, marginBottom: 4 }}>
-                  ⚠ {failedCount} image{failedCount !== 1 ? "s" : ""} failed
+                  {budgetStopped && failedCount > 0
+                    ? `⚠ Stopped at daily budget (${notSent} not sent, ${failedCount} failed)`
+                    : budgetStopped
+                      ? `⚠ Stopped at daily budget${notSent > 0 ? ` (${notSent} image${notSent !== 1 ? "s" : ""} not sent)` : ""}`
+                      : `⚠ ${failedCount} image${failedCount !== 1 ? "s" : ""} failed`}
                 </div>
                 <div style={{ color: "var(--fg-mute)", lineHeight: 1.5 }}>
-                  {failureSummary ?? "The API returned an error (e.g. rate limiting or temporary outage)."}
+                  {failureSummary ?? (budgetStopped
+                    ? "Daily billed token budget reached. Raise the budget in Settings → Analyst or wait until tomorrow."
+                    : "The API returned an error (e.g. rate limiting or temporary outage).")}
                   {" "}Re-run with "Uncaptioned only" to retry skipped images.
                 </div>
               </div>

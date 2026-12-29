@@ -8,8 +8,8 @@ Available from: the **Check captions** switch on the [Captioning](captioning.md)
 
 To run a check across your dataset, open **Captioning** and switch to **Check captions** (top right):
 
-1. **Pick a provider.** Only providers with **Allow sending images in Analyst chat and Caption check** enabled appear here (see [LLM Providers](llm-providers.md#llm-providers)). This is on by default for servers on your machine and off for remote providers.
-2. **Pick a model and click Check logprobs.** Caption checking reads **logprobs**—token probabilities that show how strongly the model leans toward "yes" or "no". Not every server returns them, so Crucible runs one quick test on a small image and saves the result per model. Passing models appear as buttons above the model field.
+1. **Pick a provider.** Only providers with **Allow sending images to this provider** enabled appear here (see [LLM Providers](llm-providers.md#llm-providers)). This is on by default for servers on your machine and off for remote providers.
+2. **Pick a model and run both checks.** Click **Check logprobs** (verifies the server returns token probabilities so the model can lean "yes" or "no") and **Check vision** (verifies the model actually sees images at the provider's **Max image size**; models that only pass the 256 px fallback must lower **Max image size** and re-check). Passing models appear as buttons above the model field.
 3. **Choose which images to check** under **Which images**:
    - **Unchecked or changed**: Captioned images never checked or edited since the last check.
    - **Selected**: Images currently selected in the Gallery. Captions with a current result are skipped unless you check **Ask again**.
@@ -21,7 +21,7 @@ To run a check across your dataset, open **Captioning** and switch to **Check ca
 
 ## Recommended model and budgets
 
-**Recommended model:** **Gemma 4 31B with thinking off**. When your server exposes it in that configuration, it appears with a **`· recommended`** badge. Other models that pass **Check logprobs** can run as well, though smaller models such as Gemma 4 12B tend to raise more false alarms.
+**Recommended model:** **Gemma 4 31B with thinking off**. When your server exposes it in that configuration, it appears with a **`· recommended`** badge. Other models that pass both **Check logprobs** and **Check vision** can run as well, though smaller models such as Gemma 4 12B tend to raise more false alarms.
 
 Each image takes one short model call (two or three if an answer cuts off). Caption checks do not count against a chat's per-chat token budget, but on a billed provider they do count toward your daily billed token budget (without stopping the caption check itself—so a large billed check can use up the daily budget for Analyst Chat until tomorrow). The panel notes that each image is a paid call before you start.
 

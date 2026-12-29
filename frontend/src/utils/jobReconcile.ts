@@ -47,13 +47,18 @@ export function jobRowToProgress(row: Job): JobProgress {
   const config = row.config ?? {};
   const result = row.result_data ?? {};
   const created = row.job_type === "comfy_prompts" ? definedNumber(result.created) : undefined;
-  const done = created ?? (row.status === "completed" ? row.total_items : row.done_items);
+  const budgetStopped = result.budget_stopped === true;
+  const notSent = definedNumber(result.not_sent);
+  const stoppedEarly = budgetStopped || (notSent !== undefined && notSent > 0);
+  const done = created ?? (row.status === "completed" && !stoppedEarly ? row.total_items : row.done_items);
   const total = row.total_items;
-  const percent = row.status === "completed" ? 100 : total > 0 ? (done / total) * 100 : 0;
+  const percent = row.status === "completed" && !stoppedEarly ? 100 : total > 0 ? (done / total) * 100 : 0;
 
   const videoId = definedString(config.video_id);
   const planId = definedString(config.plan_id);
   const requested = row.job_type === "comfy_prompts" ? definedNumber(result.requested) : undefined;
+  const failedCount = definedNumber(result.failed_count);
+  const failureSummary = definedString(result.failure_summary);
   const message =
     row.status === "failed" ? definedString(row.error_msg)
     : row.status === "completed" ? "Done."
@@ -73,6 +78,10 @@ export function jobRowToProgress(row: Job): JobProgress {
     ...(videoId !== undefined ? { video_id: videoId } : {}),
     ...(planId !== undefined ? { plan_id: planId } : {}),
     ...(requested !== undefined ? { requested } : {}),
+    ...(failedCount !== undefined ? { failed_count: failedCount } : {}),
+    ...(failureSummary !== undefined ? { failure_summary: failureSummary } : {}),
+    ...(notSent !== undefined ? { not_sent: notSent } : {}),
+    ...(budgetStopped ? { budget_stopped: true } : {}),
   };
 }
 

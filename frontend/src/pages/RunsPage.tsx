@@ -323,6 +323,11 @@ function StartRunForm({ datasetId, saved, onStarted, loadRequest, onLoaded }: {
   if (!effectivePlanId) blockers.push("Create a plan on the ComfyUI page first.");
   if (stages.size === 0) blockers.push("Switch on at least one stage.");
   if (stages.has("caption") && (!captionModel || captionBackend(captionModel) === null)) blockers.push("Choose a caption model.");
+  const captionProvId = stages.has("caption") ? compatProviderId(captionModel) : null;
+  const captionProv = captionProvId ? providers.find((p) => p.id === captionProvId) : undefined;
+  if (captionProv && !captionProv.sends_images) {
+    blockers.push(`“${captionProv.name}” has Send images turned off — enable it in Settings → LLM Providers.`);
+  }
   if (stages.has("export") && !exportForm.outputDir.trim()) blockers.push("Choose an export folder.");
   if (loop.on && !(stages.has("prompts") && stages.has("generate"))) blockers.push("Repeating needs Fill the blueprint and Generate.");
   if (loop.on && !blueprint) blockers.push("Repeating needs a blueprint on the plan.");

@@ -92,11 +92,13 @@ Max tokens.
 provider's `timeout_s` is tuned for one caption, and a healthy chat reply can stream for
 minutes, so the chat has two limits of its own instead of one total:
 
-- **`FIRST_TOKEN_S`** (180 s): until the first text **or tool-call piece** arrives, covering
-  a long prompt on a slow local model. `_execute` uses `first_token_limit(cfg)` =
-  `max(FIRST_TOKEN_S, cfg.timeout_s)` for both `make_client` and `stream_chat`, so a longer
-  provider timeout is honoured and a shorter one never cuts prompt evaluation short.
-- **`IDLE_S`** (60 s): the longest the stream may then go quiet.
+- **`first_token_limit(cfg)`**: until the first text **or tool-call piece** arrives,
+  respecting `cfg.timeout_s` directly (`float(cfg.timeout_s)` when positive, falling back to
+  `FIRST_TOKEN_S = 180 s` only when unset/invalid) for both `make_client` and `stream_chat`.
+- **`idle_limit(cfg)`**: the longest the stream may then go quiet —
+  `min(first_token_limit(cfg), max(IDLE_S, first_token_limit(cfg) / 2.0))` (at least `IDLE_S = 60 s`,
+  scaled with `timeout_s` so slow reasoning pauses do not time out early, never longer than
+  `first_token_limit(cfg)`).
 
 Each limit is an `asyncio.wait_for` around one step of the stream; a test shortens them by
 monkeypatching `chat_runner`.

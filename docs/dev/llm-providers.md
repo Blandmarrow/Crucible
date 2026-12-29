@@ -40,7 +40,7 @@ This file covers OpenAI-compatible provider configuration: the `/providers` CRUD
 
 ## Ollama captioner & settings
 
-`ml/ollama_captioner.py` reads `ollama_image_max_px` and `ollama_timeout_s` from `ThresholdSettings` via `threshold_service.resolve_ollama_image_max_px` / `resolve_ollama_timeout_s` (falling back to `config.py`'s `OLLAMA_IMAGE_MAX_PX` = 1024 and `CAPTION_TIMEOUT_S` = 300; migration `a9e3c7b4d8f1`). `_resize_for_ollama` closes every PIL handle in `try/finally` and floors resized dimensions with `max(1, ...)`. HTTP and connection errors raise and surface to the job failure handler instead of silently returning `""`.
+`ml/ollama_captioner.py` reads `ollama_image_max_px` and `ollama_timeout_s` from `ThresholdSettings` via `threshold_service.resolve_ollama_image_max_px` / `resolve_ollama_timeout_s` (falling back to `config.py`'s `OLLAMA_IMAGE_MAX_PX` = 1024 and `CAPTION_TIMEOUT_S` = 300; migration `e5a2c7b4d8f1`). `_resize_for_ollama` closes every PIL handle in `try/finally` and floors resized dimensions with `max(1, ...)`. HTTP and connection errors raise and surface to the job failure handler instead of silently returning `""`.
 
 ## Local servers and the GPU
 

@@ -1011,6 +1011,15 @@ function HandedOnJobLine({ jobId, words }: { jobId: string; words: JobWords }) {
   } else if (status === "completed" && !(job && TERMINAL_JOB_STATUSES.has(job.status))) {
     // The stream says it ended; its failure count is on the row, read again just now.
     text = `${words.doing} finished; checking the result…`;
+  } else if (status === "completed" && (job?.result_data?.budget_stopped === true || (typeof job?.result_data?.not_sent === "number" && job.result_data.not_sent > 0))) {
+    const notSent = typeof job?.result_data?.not_sent === "number" ? job.result_data.not_sent : 0;
+    const failed = failedItems(job);
+    const summary = typeof job?.result_data?.failure_summary === "string" ? ` ${job.result_data.failure_summary}` : "";
+    const parts: string[] = [];
+    if (notSent > 0) parts.push(`${notSent} of ${job?.total_items ?? notSent} not sent`);
+    if (failed > 0) parts.push(`${failed} failed`);
+    text = `${words.doing} stopped at the daily budget${parts.length ? ` (${parts.join(", ")})` : ""}.${summary}${foundOf(words, job).text}`;
+    color = "var(--warn)";
   } else if (status === "completed" && failedItems(job) > 0) {
     // A caption job ends `completed` even when images failed: they are counted in its
     // result, and a provider that is down fails every one of them (PM-023).

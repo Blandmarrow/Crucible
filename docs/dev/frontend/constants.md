@@ -11,9 +11,11 @@ This file covers the shared modules under `frontend/src/constants/` that more th
 | `florence2` | `short`, `detailed`, `tags` | Base Florence-2 (`florence2_large`). `dense` is absent — `<DENSE_REGION_CAPTION>` returns a bounding-box dict, not caption text. |
 | `florence2_promptgen` | `short`, `detailed`, `promptgen` | PromptGen v2 (`florence2_promptgen`). `tags` is absent — `<GENERATE_TAGS>` is not supported by this fine-tune. |
 | `paligemma2` | `short`, `detailed`, `tags`, `booru` | |
+| `ollama` | `detailed`, `short`, `tags`, `booru` | Matches `ollama_captioner.py`'s `STYLE_PROMPTS` and `_TAG_STYLES`. |
+| `openai_compat` | `detailed`, `short`, `tags`, `booru` | Matches `openai_compat_captioner.py`'s `STYLE_PROMPTS` and `_TAG_STYLES`. |
 | `joycaption` | `descriptive`, `casual`, `straightforward`, `sd_prompt`, `midjourney`, `danbooru`, `e621`, `rule34`, `booru_like`, `art_critic`, `product`, `social_media` | Shared by both `joycaption_alpha` and `joycaption_beta`. |
 
-Ollama and OpenAI-compat have no entry, so the style picker is hidden for them. `modelType()` checks `model === "florence2_promptgen"` explicitly before the general `startsWith("florence2")` fallback to avoid misclassification. JoyCaption uses `model.startsWith("joycaption")` after the florence2 checks.
+`wd14:` has no entry here (always `"tags"`). `modelType()` checks `ollama:` and `openai_compat:` prefixes, checks `model === "florence2_promptgen"` explicitly before the general `startsWith("florence2")` fallback, and checks `model.startsWith("joycaption")` after Florence-2. `coerceStyleForModel(model, currentStyle, prevModel?)` keeps supported styles, prefers `"detailed"` (else `styles[0]`) on fallback, and resets `"tags"` when switching away from WD14.
 
 ## `constants/dinoLabels.ts`
 

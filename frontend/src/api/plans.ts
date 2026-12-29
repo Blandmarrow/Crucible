@@ -127,7 +127,8 @@ export interface VisualAuditRun {
   batch_mode: string;
   image_px?: number | null;
   sent_image_px?: number | null;
-  lossless_images?: boolean;
+  lossless_images?: boolean | null;
+  jpeg_fallback_count?: number;
   status: string;
   max_tokens_budget: number | null;
   last_job_id: string | null;

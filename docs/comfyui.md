@@ -66,7 +66,7 @@ Integer parameters—especially seeds—support a mode when a row leaves the cel
 
 ## Building the queue
 
-Use the **Rows** tab to build your queue manually, by pasting or importing prompts, with an LLM, from the prompt library, or from another plan. Each row can set its own destination folder so a single run creates a full folder tree → [ComfyUI Queue](comfy-queue.md).
+Use the **Rows** tab to build your queue manually, by pasting or importing prompts, with an LLM, from the prompt library, or from another plan. Each row can set its own destination folder so a single run creates a full folder tree → [ComfyUI Queue](comfy-queue.md). On billed providers, LLM prompt generation, blueprint outline drafts, and prompt rewrites count toward your daily billed token budget in Settings → [Analyst](llm-providers.md#analyst) and stop cleanly before the next batch if the daily cap is reached.
 
 ## Running
 

@@ -140,6 +140,7 @@ class _CallOutcome:
     fatal_error: bool = False
     rate_limited: bool = False
     skip_fallback: bool = False
+    payload_rejected: bool = False
 
 
 class _AuditCaller:
@@ -244,9 +245,9 @@ class _AuditCaller:
                     if response_format is not None:
                         self.schema_rejected = True
                         return _CallOutcome(rejected_schema=True, error=detail)
-                    return _CallOutcome(error=f"Rejected (HTTP {status}): {detail}")
+                    return _CallOutcome(error=f"Rejected (HTTP {status}): {detail}", payload_rejected=True)
                 if status == 413:
-                    return _CallOutcome(error=f"Payload too large (HTTP 413): {detail}")
+                    return _CallOutcome(error=f"Payload too large (HTTP 413): {detail}", payload_rejected=True)
                 if status in (401, 403):
                     return _CallOutcome(
                         error=f"Auth error (HTTP {status}): {detail}",
@@ -350,7 +351,17 @@ class _AuditCaller:
         parsed = vision_batching.parse_structured_response(
             outcome.content, rubric, cell_keys, task="visual_audit"
         )
-        if parsed["valid"] or self.schema_rejected:
+        if parsed["valid"]:
+            return parsed, outcome
+        if outcome.finish_reason == "length" and used_cap >= self.ceiling:
+            cutoff_msg = (
+                f"Reply was cut off at the provider's {self.ceiling}-token limit; "
+                "raise Max tokens in Settings → LLM Providers."
+            )
+            outcome.error = cutoff_msg
+            outcome.skip_fallback = True
+            return {**parsed, "valid": False, "error": cutoff_msg}, outcome
+        if self.schema_rejected:
             return parsed, outcome
 
         schema_fmt = vision_batching.build_json_schema(rubric, cell_keys, task="visual_audit")
@@ -364,9 +375,10 @@ class _AuditCaller:
         if outcome2.finish_reason == "length":
             next_cap = min(used_cap * RETRY_CAP_FACTOR, self.ceiling)
             if next_cap > used_cap:
+                used_cap = next_cap
                 outcome2 = await self._raw_request(
                     messages,
-                    next_cap,
+                    used_cap,
                     response_format=schema_fmt,
                     est_in_tokens=est_in_tokens,
                 )
@@ -383,7 +395,16 @@ class _AuditCaller:
         valid = ("_single" in merged_cells) if cell_keys is None else all(
             k in merged_cells for k in cell_keys
         )
-        return {**parsed2, "cells": merged_cells, "valid": valid}, outcome2
+        merged = {**parsed2, "cells": merged_cells, "valid": valid}
+        if not valid and outcome2.finish_reason == "length" and used_cap >= self.ceiling:
+            cutoff_msg = (
+                f"Reply was cut off at the provider's {self.ceiling}-token limit; "
+                "raise Max tokens in Settings → LLM Providers."
+            )
+            outcome2.error = cutoff_msg
+            outcome2.skip_fallback = True
+            merged["error"] = cutoff_msg
+        return merged, outcome2
 
 
 # ── Scope loading & estimation ─────────────────────────────────────────────────
@@ -494,7 +515,8 @@ async def resolve_run_sent_px(
     db: AsyncSession, run: VisualAuditRun
 ) -> tuple[int | None, int | None]:
     """Resolve `(image_px_override, sent_image_px)` for a `VisualAuditRun` from its
-    latest `BackgroundJob` config/result (falling back to provider `max_image_px`)."""
+    latest `BackgroundJob` config/result, returning `None` when nothing was recorded
+    (legacy runs or swept job rows) so the UI never invents a size that was not sent."""
     image_px: int | None = None
     recorded_sent: int | None = None
     if run.last_job_id:
@@ -505,20 +527,12 @@ async def resolve_run_sent_px(
                 raw_sent = job.result_data.get("sent_image_px")
                 if isinstance(raw_sent, int) and not isinstance(raw_sent, bool) and raw_sent > 0:
                     recorded_sent = raw_sent
-    if recorded_sent is not None:
-        return image_px, recorded_sent
-    prov = await db.get(OpenAIProvider, run.provider_id) if run.provider_id else None
-    try:
-        arm = resolve_audit_batch_mode(run.batch_mode, prov, run.model)
-    except VisualAuditError:
-        arm = "1x1"
-    _single_px, _cell_px, effective_px = resolve_audit_sizing(prov, arm, image_px)
-    return image_px, effective_px
+    return image_px, recorded_sent
 
 
-async def resolve_run_lossless_images(db: AsyncSession, run: VisualAuditRun) -> bool:
+async def resolve_run_lossless_images(db: AsyncSession, run: VisualAuditRun) -> bool | None:
     """Resolve `lossless_images` for a `VisualAuditRun` from its latest `BackgroundJob`
-    config/result (defaulting to True — lossless PNG)."""
+    config/result, returning `None` when nothing was recorded (legacy runs or swept job rows)."""
     if run.last_job_id:
         job = await db.get(BackgroundJob, run.last_job_id)
         if job is not None:
@@ -528,7 +542,18 @@ async def resolve_run_lossless_images(db: AsyncSession, run: VisualAuditRun) -> 
                 job.result_data.get("lossless_images"), bool
             ):
                 return job.result_data["lossless_images"]
-    return True
+    return None
+
+
+async def resolve_run_jpeg_fallback_count(db: AsyncSession, run: VisualAuditRun) -> int:
+    """Return how many images fell back from lossless PNG to JPEG (q=90) in the latest job."""
+    if run.last_job_id:
+        job = await db.get(BackgroundJob, run.last_job_id)
+        if job is not None and isinstance(job.result_data, dict):
+            raw = job.result_data.get("jpeg_fallback_count")
+            if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+                return raw
+    return 0
 
 
 def _estimate_tokens_for_audit(
@@ -1084,6 +1109,7 @@ async def _execute_audit_waves(
     failed_this_job = 0
     skipped_this_job = 0
     fallback_this_job = 0
+    jpeg_fallback_this_job = 0
     consecutive_errors = 0
     failed_details: list[dict[str, str]] = []
     ds_root = Path(settings.datasets_dir)
@@ -1107,6 +1133,7 @@ async def _execute_audit_waves(
             "failed_count": failed_this_job,
             "skipped": skipped_this_job,
             "fallback_cells": fallback_this_job,
+            "jpeg_fallback_count": jpeg_fallback_this_job,
             "calls": caller.calls,
             "rate_limited": caller.rate_limited_events,
             "tokens_in": caller.tokens_in,
@@ -1230,6 +1257,7 @@ async def _execute_audit_waves(
             item_errors[iid] = ("Image file is missing on disk.", True)
 
         fallback_count = 0
+        jpeg_fallback_count = 0
         batch_fatal = False
         fatal_error: str | None = None
         cancelled = False
@@ -1240,6 +1268,7 @@ async def _execute_audit_waves(
                 "resolved": resolved,
                 "item_errors": item_errors,
                 "fallback_count": fallback_count,
+                "jpeg_fallback_count": jpeg_fallback_count,
                 "batch_fatal": batch_fatal,
                 "fatal_error": fatal_error,
                 "cancelled": cancelled,
@@ -1274,6 +1303,28 @@ async def _execute_audit_waves(
                 except llm_limiter.SlotSkipped:
                     cancelled = True
                     break
+                if (
+                    lossless_images
+                    and outcome.payload_rejected
+                    and not outcome.fatal_error
+                    and not (parsed.get("valid") and "_single" in (parsed.get("cells") or {}))
+                ):
+                    try:
+                        jpeg_url = await loop.run_in_executor(
+                            None, _encode_image_for_audit, fpath, single_px, False
+                        )
+                        jpeg_msgs = vision_batching.build_messages(
+                            [jpeg_url], None, sys_p, usr_p, arm="1x1"
+                        )
+                        parsed, outcome = await caller.call_and_parse(
+                            jpeg_msgs, rubric, None, cap=cap, est_in_tokens=est_in
+                        )
+                        jpeg_fallback_count += 1
+                    except llm_limiter.SlotSkipped:
+                        cancelled = True
+                        break
+                    except Exception:
+                        pass
                 if outcome.fatal_error:
                     batch_fatal = True
                     fatal_error = outcome.error
@@ -1323,6 +1374,32 @@ async def _execute_audit_waves(
                     parsed, outcome = await caller.call_and_parse(
                         msgs, rubric, labels, cap=cap, est_in_tokens=est_in
                     )
+                    if (
+                        lossless_images
+                        and outcome.payload_rejected
+                        and not outcome.fatal_error
+                        and not (parsed.get("cells") or {})
+                    ):
+                        try:
+                            jpeg_urls = await loop.run_in_executor(
+                                None,
+                                lambda: vision_batching.encode_multi_part_urls(
+                                    [p for _, p in valid_pairs],
+                                    max_px=cell_px,
+                                    lossless=False,
+                                ),
+                            )
+                            jpeg_msgs = vision_batching.build_messages(
+                                jpeg_urls, labels, sys_p, usr_p, arm="multi_part"
+                            )
+                            parsed, outcome = await caller.call_and_parse(
+                                jpeg_msgs, rubric, labels, cap=cap, est_in_tokens=est_in
+                            )
+                            jpeg_fallback_count += len(valid_pairs)
+                        except llm_limiter.SlotSkipped:
+                            raise
+                        except Exception:
+                            pass
                 except llm_limiter.SlotSkipped:
                     cancelled = True
                     missing_labels = []
@@ -1374,6 +1451,28 @@ async def _execute_audit_waves(
                 except llm_limiter.SlotSkipped:
                     cancelled = True
                     break
+                if (
+                    lossless_images
+                    and outcome1.payload_rejected
+                    and not outcome1.fatal_error
+                    and not (parsed1.get("valid") and "_single" in (parsed1.get("cells") or {}))
+                ):
+                    try:
+                        jpeg_url = await loop.run_in_executor(
+                            None, _encode_image_for_audit, fpath, single_px, False
+                        )
+                        jpeg_msgs = vision_batching.build_messages(
+                            [jpeg_url], None, sys_p, usr_p, arm="1x1"
+                        )
+                        parsed1, outcome1 = await caller.call_and_parse(
+                            jpeg_msgs, rubric, None, cap=fb_cap, est_in_tokens=est_in
+                        )
+                        jpeg_fallback_count += 1
+                    except llm_limiter.SlotSkipped:
+                        cancelled = True
+                        break
+                    except Exception:
+                        pass
                 if outcome1.fatal_error:
                     batch_fatal = True
                     fatal_error = outcome1.error
@@ -1391,6 +1490,7 @@ async def _execute_audit_waves(
             "resolved": resolved,
             "item_errors": item_errors,
             "fallback_count": fallback_count,
+            "jpeg_fallback_count": jpeg_fallback_count,
             "batch_fatal": batch_fatal,
             "fatal_error": fatal_error,
             "cancelled": cancelled,
@@ -1456,6 +1556,7 @@ async def _execute_audit_waves(
                     skipped_this_job += res["live_skipped"]
                     done_count += res["live_skipped"]
                     fallback_this_job += res["fallback_count"]
+                    jpeg_fallback_this_job += res.get("jpeg_fallback_count", 0)
 
                     for iid, (cell_data, used_fb) in res["resolved"].items():
                         verdict = cell_data["verdict"]

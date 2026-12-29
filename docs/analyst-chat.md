@@ -66,7 +66,7 @@ Attached thumbnails wait above the message box; click **×** to remove one. When
 Images are transmitted (whether attached, fetched with `view_images`, or inspected by [Plan-and-Run](analyst-plan-and-run.md) vision steps) only when all three conditions are met ([details](analyst-context.md)):
 
 1. The chat's **Images** toggle is enabled in **What gets sent**.
-2. The provider's **Allow sending images in Analyst chat and Caption check** option is enabled.
+2. The provider's **Allow sending images to this provider** option is enabled.
 3. The model has passed **Check vision**.
 
 If any condition is off, the message box explains why. The analyst still receives the image numbers so it can look up non-visual metadata or suggest labels.
@@ -94,7 +94,7 @@ For multi-step curation workflows approved through a single Plan Card—and for 
 - **Cut off when the context filled up**: Output stopped well before **Max tokens** because the model ran out of context window. Raising **Max tokens** will not help—start a new chat or turn off categories in **What gets sent**.
 - **Cut off before Max tokens, well inside the context**: The server's own output cap stopped generation. Check your server configuration or the model's maximum output limit.
 - **Too big for the model's context**: The provider rejected the request as too large (Crucible reports the sizes when known). Start a new chat or disable categories in **What gets sent**.
-- **The provider went quiet**: The reply stalled for 1 minute, or never started within the provider's **Timeout** (default 300 seconds, and never less than 3 minutes here), so Crucible stopped waiting and kept what was received. For a slow local model, raise **Timeout** in Settings → [LLM Providers](llm-providers.md#llm-providers).
+- **The provider went quiet**: The reply stalled past the idle limit (half the provider's **Timeout**, at least 1 minute and never longer than **Timeout**), or never started within **Timeout** (default 300 seconds, used as set), so Crucible stopped waiting and kept what was received. For a slow local model, raise **Timeout** in Settings → [LLM Providers](llm-providers.md#llm-providers).
 - **Provider error**: Errors such as rate limits or an invalid API key appear beneath the message. Retry or check your provider settings.
 - **Stopped by a budget**: A reply using tool lookups stops before its next step if that step could exceed a token budget. Everything written so far is kept.
 - **Waiting for another LLM request to finish…**: Another chat or background job (such as captioning or Look for) is currently using the provider's request slot. Your reply moves ahead of queued background items and starts as soon as the in-flight request finishes; the notice stays visible if you reload the page.

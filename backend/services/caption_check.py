@@ -6,9 +6,10 @@ The question and its read are `backend/ml/yes_no_logprobs.py`, the call is
 it goes stale is in docs/dev/analyst/caption-check.md; this module fills those columns.
 
 - **One start path.** `start_caption_check` serves the route, the retry handler and the
-  analyst's action. It refuses a provider whose send-images switch is off or whose model has
-  not passed the logprobs probe (`check_eligible`), and the job checks both again when it
-  starts running, since the queue is one at a time and either may have changed meanwhile.
+  analyst's action. It refuses a provider whose send-images switch is off, or whose model
+  has not passed both the logprobs and vision probes (or whose vision probe is
+  `capped_by_probe`, `check_eligible`), and the job checks all of them again when it
+  starts running, since the queue is one at a time and any may have changed meanwhile.
 - **Scope.** Captioned images (`caption_text != ""`) that need a check (no verdict, or a
   stale one), or every captioned image with `recheck_all`, less those answered since
   `checked_before` when a retry resumes a re-check. `image_ids` narrows it; an empty list is
@@ -62,7 +63,9 @@ from backend.schemas.openai_provider import (
     logprobs_ok,
     provider_is_billed,
     provider_sends_images,
+    vision_capped_error,
     vision_entries,
+    vision_probe_capped_px,
     vision_verdict,
 )
 from backend.services import chat_runner, llm_limiter, llm_server, yes_no_call, yes_no_image
@@ -116,6 +119,9 @@ def eligibility_error(row: OpenAIProvider, model: str) -> str | None:
     if verdict is False:
         return (f"{model} failed Crucible's vision check on this provider. "
                 "Choose a model that passed Check vision.")
+    capped = vision_probe_capped_px(row, model)
+    if capped is not None:
+        return vision_capped_error(model, capped[0], capped[1])
     return None
 
 
@@ -174,7 +180,7 @@ async def check_options(db: AsyncSession) -> CheckOptionsOut:
             CheckModelOut(
                 model=m,
                 ok=e.ok,
-                vision_ok=vision_verdict(row, m),
+                vision_ok=False if vision_probe_capped_px(row, m) is not None else vision_verdict(row, m),
                 thinking=e.thinking,
                 checked_at=e.checked_at,
                 detail=e.detail,
@@ -226,7 +232,14 @@ class _Outcome:
     tally: str = ""   # a failure: which tally it counts in ("cut_off", "out_of_tree")
 
 
-def failure_headline(t: dict, provider_name: str, timeout_s: float, cut_cap: int) -> str | None:
+def failure_headline(
+    t: dict,
+    provider_name: str,
+    timeout_s: float,
+    cut_cap: int,
+    *,
+    cut_hit_ceiling: bool = False,
+) -> str | None:
     """One sentence per failure the user can act on, for the Logs row and the action card
     (PM-023); None when there is none to name."""
     parts = []
@@ -238,9 +251,15 @@ def failure_headline(t: dict, provider_name: str, timeout_s: float, cut_cap: int
                      "too many requests (HTTP 429). Lower Max concurrent requests in Settings → "
                      "LLM Providers, or run again later.")
     if t["cut_off"]:
-        parts.append(f"{t['cut_off']} answer(s) were still cut off at {cut_cap} tokens. The model "
-                     "thinks for too long before it answers: run Check logprobs again, or use a "
-                     "model that answers without thinking.")
+        if cut_hit_ceiling:
+            parts.append(
+                f"{t['cut_off']} answer(s) were still cut off at {cut_cap} tokens "
+                "(the provider's Max tokens limit). Raise Max tokens in Settings → LLM Providers."
+            )
+        else:
+            parts.append(f"{t['cut_off']} answer(s) were still cut off at {cut_cap} tokens. The model "
+                         "thinks for too long before it answers: run Check logprobs again, or use a "
+                         "model that answers without thinking.")
     if t["out_of_tree"]:
         parts.append(f"{t['out_of_tree']} file(s) resolve outside the datasets folder and were "
                      "not sent.")
@@ -526,7 +545,10 @@ async def _run_check(job_id: str, dataset_id: str, provider_id: str, model: str,
             job_row.result_data = {
                 **tally,
                 "failed_count": failed_count,
-                "failure_summary": failure_headline(tally, provider_name, cfg.timeout_s, asker.retry_cap),
+                "failure_summary": failure_headline(
+                    tally, provider_name, cfg.timeout_s, asker.retry_cap,
+                    cut_hit_ceiling=asker.cut_hit_ceiling,
+                ),
                 "failed": failed,
             }
             await session.commit()

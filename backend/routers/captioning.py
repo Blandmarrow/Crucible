@@ -1203,6 +1203,8 @@ async def start_caption_job(
             budget_message=budget_halt,
         )
 
+        not_sent = max(0, total - calls_done) if budget_halt else 0
+
         # Emit a summary event so the frontend can surface any failures or budget stops
         if failed_image_ids or budget_halt:
             await broadcaster.emit(job_id, {
@@ -1212,6 +1214,8 @@ async def start_caption_job(
                 "failed_count": len(failed_image_ids),
                 "failed_image_ids": failed_image_ids,
                 "failure_summary": headline,
+                "not_sent": not_sent,
+                "budget_stopped": bool(budget_halt),
             })
 
         from backend.services.dataset_service import refresh_stats
@@ -1242,6 +1246,7 @@ async def start_caption_job(
                     if budget_halt:
                         result_payload["budget_stopped"] = True
                         result_payload["budget_message"] = budget_halt
+                        result_payload["not_sent"] = not_sent
                     job_row.result_data = result_payload
                 await session.commit()
             await refresh_stats(session, body.dataset_id)
@@ -1834,6 +1839,8 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
             budget_message=budget_halt,
         )
 
+        not_sent = max(0, overall_total - overall_done) if budget_halt else 0
+
         if failed_image_ids or budget_halt:
             from backend.workers.progress import broadcaster
             await broadcaster.emit(job_id, {
@@ -1843,6 +1850,8 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
                 "failed_count": len(failed_image_ids),
                 "failed_image_ids": list(failed_image_ids),
                 "failure_summary": headline,
+                "not_sent": not_sent,
+                "budget_stopped": bool(budget_halt),
             })
 
         from backend.services.dataset_service import refresh_stats
@@ -1864,6 +1873,7 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
                     if budget_halt:
                         result_payload["budget_stopped"] = True
                         result_payload["budget_message"] = budget_halt
+                        result_payload["not_sent"] = not_sent
                     job_row.result_data = result_payload
                 await session.commit()
             await refresh_stats(session, body.dataset_id)

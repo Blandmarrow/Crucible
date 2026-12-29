@@ -29,13 +29,15 @@ export function modelType(model: string): string | null {
 
 /**
  * Coerce a possibly stale `style` to one supported by `model`: `"tags"` for
- * WD14, or `nextStyles[0]` when the model has a `STYLE_LABELS` list that does
- * not include `currentStyle`.
+ * WD14, or `"detailed"` (falling back to `styles[0]`) when `currentStyle` is not
+ * supported or when switching away from WD14's `"tags"` into a prose-capable model.
  */
-export function coerceStyleForModel(model: string, currentStyle: string): string {
+export function coerceStyleForModel(model: string, currentStyle: string, prevModel?: string): string {
   if (model.startsWith("wd14:")) return "tags";
   const type = modelType(model);
   const styles = type ? (STYLE_LABELS[type] ?? []) : [];
   if (styles.length === 0) return currentStyle;
-  return styles.includes(currentStyle) ? currentStyle : styles[0];
+  const fallback = styles.includes("detailed") ? "detailed" : styles[0];
+  if (prevModel?.startsWith("wd14:") && currentStyle === "tags") return fallback;
+  return styles.includes(currentStyle) ? currentStyle : fallback;
 }

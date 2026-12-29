@@ -31,7 +31,7 @@ a job that failed, was cancelled or was interrupted by a restart still counts in
 
 - **Rewrite**: `start_rewrite_job` writes `result_data["calls"]` after every batch
   (`docs/dev/comfyui/run-loop.md` § The rewrite stage).
-- **Caption**: the caption job writes `done_items = i + 1` after every call, in
+- **Caption**: the caption job writes `done_items = calls_done` after every call, in
   `start_caption_job`'s loop (`docs/dev/captioning/failures.md` § What a failed job counts). It is
   written whatever the call returned (a caption, an empty reply, a timeout, any error),
   because the provider was asked each time. It is written before the caption is saved, so

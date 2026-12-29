@@ -836,7 +836,14 @@ def _format_past_action(
             if isinstance(jid, str) and jid in jobs:
                 jstatus, jdata = jobs[jid]
                 failed_n = int((jdata or {}).get("failed_count") or 0)
-                if jstatus == "completed" and failed_n > 0:
+                not_sent_n = int((jdata or {}).get("not_sent") or 0)
+                budget_stopped = bool((jdata or {}).get("budget_stopped"))
+                if jstatus == "completed" and (budget_stopped or not_sent_n > 0):
+                    parts = [f"job stopped at daily budget ({not_sent_n} not sent)" if not_sent_n > 0 else "job stopped at daily budget"]
+                    if failed_n > 0:
+                        parts.append(f"{failed_n} failed")
+                    detail_parts.append(", ".join(parts))
+                elif jstatus == "completed" and failed_n > 0:
                     detail_parts.append(f"job completed with {failed_n} failed")
                 else:
                     detail_parts.append(f"job {jstatus}")

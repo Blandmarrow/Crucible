@@ -33,21 +33,20 @@ list**, which `start_caption_job` widens to the whole dataset: `execute` ends `s
   defaults are first-run fallbacks kept in the browser, which the server cannot read.
 - **The model is a choice from `caption_setup.model_options`** (ruling 11): the local
   captioners, the WD14 taggers, what Ollama reports at that moment (nothing when it is down),
-  and each OpenAI-compatible provider at its `default_model`, as `openai_compat:{id}:{model}`.
-  A provider with no default model is left off. **One addition to the ruling**: a provider the
+  and each OpenAI-compatible provider with `Send images` enabled (`provider_sends_images`) at
+  its `default_model`, as `openai_compat:{id}:{model}`. A provider with no default model or
+  with `Send images` off is left off. **One addition to the ruling**: a provider the
   setup saved with a model of its own is offered at that model too, labelled "(your saved
   model)", since that is the user's value and not the model's. The card starts on the saved
   model when it is offered (ruling 12, `saved_value`); otherwise the choice's `note` says it
   is not available.
 - **Each option carries a `note` and a `warning`**, new optional fields on
   `ChoiceOptionOut` that the card shows for the picked option. The note is the style it will
-  use: `style_for` keeps the saved style where the model's style list has it, else the
-  list's first, and WD14 is always `tags`. A model with no list on the page (Ollama, a
-  provider) gets the saved style as it is, because the style also decides the tag handling
-  after the reply (`_TAG_STYLES`); the note says when it has no prompt for that style and so
-  is asked with the detailed one, and when a saved prompt does not reach a model that takes
-  none. The warning (ruling 13) says a remote provider sends the images off the machine, and
-  a billed one (`is_billed`) pays per image.
+  use: `style_for` keeps the saved style where the model's style list has it (including
+  `ollama` and `openai_compat`, which offer `detailed`, `short`, `tags`, `booru`), else the
+  list's default, and WD14 is always `tags`; the note also says when a saved prompt does not
+  reach a model that takes none. The warning (ruling 13) says a remote provider sends the
+  images off the machine, and a billed one (`is_billed`) pays per image.
 - **`detail` pins the setup and the providers** (`Setup.pinned()` and
   `caption_setup.providers_key`, a fingerprint of each provider option's host, remoteness and
   billing). A change before confirm is a 409 that leaves the card pending; after confirm, the
@@ -152,7 +151,7 @@ verifies `scope_key` on non-finding scopes (`pin_finding=False`, so finding card
 matches when the job starts).
 
 - **The model is a choice from `caption_check.check_options`**, the panel's own list, cut to
-  the models whose logprobs probe passed: one option per provider and model, its value
+  the models whose logprobs **and** vision probes passed (and not `capped_by_probe`): one option per provider and model, its value
   `{provider id}:{model}`, an opaque key looked up whole. Each
   option's `note` names the configuration its verdicts will carry (`config_label`: model,
   thinking, image side), whether it is the measured one, and how many current verdicts it
@@ -176,8 +175,8 @@ matches when the job starts).
 - **Nothing eligible is a refusal** that names the step actually missing
   (`_no_check_option_refusal`, shared with look-for's card): with no provider sending
   images, where to turn Send images on and the count of providers whose switch is off;
-  with one or more sending, that no model has passed the logprobs probe, the providers to
-  run it on and how many models failed it. A local provider sends images by default, so
+  with one or more sending, that no model has passed both the logprobs and vision checks,
+  the providers to run them on, and how many models failed. A local provider sends images by default, so
   naming the switch there sent the user to a box already ticked. The choice is then left
   out, so confirm answers with the refusal rather than a 422 for a missing pick.
 - **The finished card gives the "no" count** (ruling 16), read from the check job's row:

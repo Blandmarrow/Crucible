@@ -1257,7 +1257,12 @@ def _describe_scope(params: dict[str, Any], *, default_label: str = "entire data
     return default_label
 
 
-def describe_plan_step(plan: AnalystPlan, step: AnalystPlanStep) -> list[str]:
+def describe_plan_step(
+    plan: AnalystPlan,
+    step: AnalystPlanStep,
+    *,
+    provider: OpenAIProvider | None = None,
+) -> list[str]:
     """Generate exact, server-authored description lines directly from `step.params_json`
     (never the model's `step.title`) so the Plan Card shows exactly what will run."""
     params = step.params_json if isinstance(step.params_json, dict) else {}
@@ -1303,7 +1308,16 @@ def describe_plan_step(plan: AnalystPlan, step: AnalystPlanStep) -> list[str]:
             lines.append(f"Batch mode: {bm}")
         img_px = params.get("image_px")
         if isinstance(img_px, int) and not isinstance(img_px, bool):
-            lines.append(f"Image resolution: {img_px} px")
+            prov_max = (
+                max(1, int(getattr(provider, "max_image_px", None) or analyst_images.DEFAULT_IMAGE_PX))
+                if provider is not None
+                else None
+            )
+            eff_px = min(img_px, prov_max) if prov_max is not None else img_px
+            if prov_max is not None and eff_px < img_px:
+                lines.append(f"Image resolution: {eff_px} px (clamped from {img_px} px)")
+            else:
+                lines.append(f"Image resolution: {eff_px} px")
         raw_lossless = params.get("lossless_images", True)
         lossless = raw_lossless if isinstance(raw_lossless, bool) else True
         lines.append(
@@ -1348,7 +1362,16 @@ def describe_plan_step(plan: AnalystPlan, step: AnalystPlanStep) -> list[str]:
             lines.append(f"Batch mode: {bm}")
         img_px = params.get("image_px")
         if isinstance(img_px, int) and not isinstance(img_px, bool):
-            lines.append(f"Image resolution: {img_px} px")
+            prov_max = (
+                max(1, int(getattr(provider, "max_image_px", None) or analyst_images.DEFAULT_IMAGE_PX))
+                if provider is not None
+                else None
+            )
+            eff_px = min(img_px, prov_max) if prov_max is not None else img_px
+            if prov_max is not None and eff_px < img_px:
+                lines.append(f"Image resolution: {eff_px} px (clamped from {img_px} px)")
+            else:
+                lines.append(f"Image resolution: {eff_px} px")
         return lines
 
     if kind == "create_axes":
@@ -1427,7 +1450,11 @@ def describe_plan_step(plan: AnalystPlan, step: AnalystPlanStep) -> list[str]:
 
 
 def enrich_plan_out(
-    plan: AnalystPlan, out: Any, *, tokens_used: int | None = None
+    plan: AnalystPlan,
+    out: Any,
+    *,
+    tokens_used: int | None = None,
+    provider: OpenAIProvider | None = None,
 ) -> Any:
     """Attach sync runtime fields (`wakeup_pending`, optional `tokens_used`, and
     server-authored step `details`) onto an `AnalystPlanOut` model."""
@@ -1438,7 +1465,7 @@ def enrich_plan_out(
     for step_out in out.steps:
         orm_step = steps_by_id.get(step_out.id)
         if orm_step is not None:
-            step_out.details = describe_plan_step(plan, orm_step)
+            step_out.details = describe_plan_step(plan, orm_step, provider=provider)
     return out
 
 
@@ -1689,7 +1716,7 @@ async def serialize_plans(db: AsyncSession, plans: list[AnalystPlan]) -> list[di
         out.chat_title = chat.title if chat is not None else None
         out.provider_name = prov.name if prov is not None else None
         out.dataset_name = dataset.name if dataset is not None else None
-        enrich_plan_out(plan, out, tokens_used=tokens_by_id.get(plan.id, 0))
+        enrich_plan_out(plan, out, tokens_used=tokens_by_id.get(plan.id, 0), provider=prov)
         serialized.append(out.model_dump())
     return serialized
 
@@ -2585,6 +2612,7 @@ async def _exec_tag_attributes(
                 res = await attribute_tagger.resume_run(
                     db,
                     run,
+                    image_px=params.get("image_px"),
                     allow_promote=True,
                     label_prefix="Plan: ",
                     extra_config=extra_cfg,
@@ -2860,6 +2888,7 @@ async def _exec_visual_audit(
             res = await visual_audit_service.resume_run(
                 db,
                 existing_run,
+                image_px=params.get("image_px"),
                 lossless_images=lossless_images,
                 label_prefix="Plan: ",
                 extra_config=extra_cfg,

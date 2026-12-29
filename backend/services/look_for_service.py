@@ -3,7 +3,7 @@
 
 - **One start path.** `start_run` serves the gallery's dialog and the analyst's `look_for`
   action (G2c). It checks the provider as the caption check does (`check_eligible`: send
-  images on, the model through the logprobs probe), pins the run's images and their order
+  images on, the model through both the logprobs and vision probes and not `capped_by_probe`), pins the run's images and their order
   in `look_for_results`, and queues the trial: the first `trial_size` rows (ruling 13).
   `queue_answers` asks the rows with no answer yet, or a failed one: "Run the rest", and a
   retry of a stopped job, which keeps that job's limit.
@@ -429,7 +429,9 @@ async def _run_job(job_id: str, run_id: str, items: list[tuple[str, str]]) -> No
                 **tally,
                 "failed_count": failed_count,
                 "failure_summary": caption_check.failure_headline(
-                    tally, provider_name, cfg.timeout_s, asker.retry_cap),
+                    tally, provider_name, cfg.timeout_s, asker.retry_cap,
+                    cut_hit_ceiling=asker.cut_hit_ceiling,
+                ),
                 "failed": failed,
             }
             await session.commit()

@@ -382,10 +382,14 @@ async def _check_model_listed(
 
 
 async def _check_caption_model(db: AsyncSession, recipe: RunRecipe, checks: _Checks) -> None:
-    """The caption model's provider exists and lists it. `CaptionJobRequest` checks only
-    the id's prefix, so a deleted provider used to pass the start and fail at the stage."""
+    """The caption model's provider exists, allows images, has budget, and lists it.
+    `CaptionJobRequest` checks only the id's prefix, so a deleted or blocked provider
+    used to pass the start and fail at the stage."""
     from backend.config import settings as app_settings
     from backend.models.openai_provider import OpenAIProvider
+    from backend.schemas.openai_provider import provider_is_billed, provider_sends_images
+    from backend.services import chat_runner
+    from backend.services.threshold_service import get_thresholds
 
     model = recipe.caption.model if recipe.caption else ""
     if model.startswith("openai_compat:"):
@@ -394,6 +398,24 @@ async def _check_caption_model(db: AsyncSession, recipe: RunRecipe, checks: _Che
         if provider is None:
             checks.error("caption_provider", "The caption provider was not found. Pick another in the caption settings.", 404)
             return
+        if not provider_sends_images(provider):
+            checks.error(
+                "caption_send_images",
+                f'"{provider.name}" has Send images turned off and cannot be used for captioning. '
+                "Turn on Allow sending images to this provider in Settings → LLM Providers.",
+                409,
+            )
+        if provider_is_billed(provider):
+            thresholds = await get_thresholds(db)
+            used = await chat_runner.billed_used(db)
+            cap = int(thresholds.analyst_daily_budget_tokens)
+            if used >= cap:
+                checks.error(
+                    "caption_daily_budget",
+                    f"Daily billed token budget reached ({used:,} / {cap:,} tokens). "
+                    "Raise the budget in Settings → Analyst or wait until tomorrow.",
+                    409,
+                )
         name = (parts[2] if len(parts) > 2 else "").strip() or (provider.default_model or "")
         if name:
             await _check_model_listed(checks, "caption_model", provider, name, "caption")
@@ -408,11 +430,25 @@ async def _check_caption_model(db: AsyncSession, recipe: RunRecipe, checks: _Che
 
 async def _check_rewrite_model(db: AsyncSession, recipe: RunRecipe, checks: _Checks) -> None:
     from backend.models.openai_provider import OpenAIProvider
+    from backend.schemas.openai_provider import provider_is_billed
+    from backend.services import chat_runner
+    from backend.services.threshold_service import get_thresholds
 
     rw = recipe.rewrite
     assert rw is not None
     provider = await db.get(OpenAIProvider, rw.provider_id)
     if provider is not None:
+        if provider_is_billed(provider):
+            thresholds = await get_thresholds(db)
+            used = await chat_runner.billed_used(db)
+            cap = int(thresholds.analyst_daily_budget_tokens)
+            if used >= cap:
+                checks.error(
+                    "rewrite_daily_budget",
+                    f"Daily billed token budget reached ({used:,} / {cap:,} tokens). "
+                    "Raise the budget in Settings → Analyst or wait until tomorrow.",
+                    409,
+                )
         await _check_model_listed(checks, "rewrite_model", provider,
                                   rw.model_name.strip() or (provider.default_model or ""), "rewrite")
 
@@ -1575,9 +1611,15 @@ def _summary(job: BackgroundJob) -> str | None:
         n = job.total_items or 0
         return f"{n} image{'s' if n != 1 else ''} scored"
     if job.job_type == "caption":
-        failed = rd.get("failed_count", 0)
-        n = (job.total_items or 0) - failed
-        return f"{n} image{'s' if n != 1 else ''} captioned" + (f", {failed} failed" if failed else "")
+        failed = rd.get("failed_count", 0) or 0
+        not_sent = rd.get("not_sent", 0) or 0
+        n = max(0, (job.total_items or 0) - failed - not_sent)
+        out = f"{n} image{'s' if n != 1 else ''} captioned"
+        if failed:
+            out += f", {failed} failed"
+        if rd.get("budget_stopped") or not_sent > 0:
+            out += f", {not_sent} not sent (daily budget)" if not_sent > 0 else ", stopped at daily budget"
+        return out
     if job.job_type == "export":
         n = rd.get("exported", 0)
         return f"{n} image{'s' if n != 1 else ''} exported to {rd.get('output_dir', '')}".rstrip()
@@ -1618,6 +1660,12 @@ async def _every_item_failed(db: AsyncSession, job: BackgroundJob) -> str | None
                 why = f": {row.error_msg}"
         return f"every row failed ({failed} of {failed}){why}"
     if job.job_type == "caption":
+        if rd.get("budget_stopped") or (rd.get("not_sent", 0) or 0) > 0:
+            return (
+                rd.get("failure_summary")
+                or rd.get("budget_message")
+                or "Stopped at the daily token budget"
+            )
         failed = rd.get("failed_count", 0) or 0
         total = job.total_items or 0
         if failed > 0 and failed >= total:

@@ -65,7 +65,9 @@ from backend.schemas.openai_provider import (
     _is_remote,
     provider_is_billed,
     provider_sends_images,
+    vision_capped_error,
     vision_entries,
+    vision_probe_capped_px,
     vision_verdict,
 )
 from backend.services import (
@@ -151,6 +153,9 @@ def eligibility_error(row: OpenAIProvider, model: str) -> str | None:
             f"{model} failed Crucible's vision check on this provider. "
             "Choose a model that passed Check vision."
         )
+    capped = vision_probe_capped_px(row, model)
+    if capped is not None:
+        return vision_capped_error(model, capped[0], capped[1])
     return None
 
 
@@ -184,9 +189,10 @@ async def tag_options(db: AsyncSession) -> dict[str, Any]:
         billed = provider_is_billed(row)
         models: list[dict[str, Any]] = []
         for m, entry in vision_entries(row).items():
+            capped = vision_probe_capped_px(row, m)
             models.append({
                 "model": m,
-                "ok": entry.ok,
+                "ok": entry.ok and capped is None,
                 "checked_at": entry.checked_at,
                 "detail": entry.detail,
                 "image_tokens": entry.image_tokens,
@@ -194,6 +200,8 @@ async def tag_options(db: AsyncSession) -> dict[str, Any]:
                 "max_image_px": entry.max_image_px,
                 "vision_regime": entry.vision_regime,
                 "recommended_batch_mode": entry.recommended_batch_mode,
+                "capped_by_probe": capped is not None,
+                "failed_px": capped[0] if capped is not None else entry.failed_px,
             })
         models.sort(key=lambda item: (not item["ok"], item["model"].lower()))
         providers.append({
@@ -1211,7 +1219,17 @@ class _BatchCaller:
         parsed = vision_batching.parse_structured_response(
             outcome.content, rubric, cell_keys, task="attributes", include_uncertain=include_uncertain
         )
-        if parsed["valid"] or self.schema_rejected:
+        if parsed["valid"]:
+            return parsed, outcome
+        if outcome.finish_reason == "length" and used_cap >= self.ceiling:
+            cutoff_msg = (
+                f"Reply was cut off at the provider's {self.ceiling}-token limit; "
+                "raise Max tokens in Settings → LLM Providers."
+            )
+            outcome.error = cutoff_msg
+            outcome.skip_fallback = True
+            return {**parsed, "valid": False, "error": cutoff_msg}, outcome
+        if self.schema_rejected:
             return parsed, outcome
 
         # Automatic `json_schema` retry on parse failure / OOV / missing keys.
@@ -1228,8 +1246,9 @@ class _BatchCaller:
         if outcome2.finish_reason == "length":
             next_cap = min(used_cap * RETRY_CAP_FACTOR, self.ceiling)
             if next_cap > used_cap:
+                used_cap = next_cap
                 outcome2 = await self._raw_request(
-                    messages, next_cap, response_format=schema_fmt, est_in_tokens=est_in_tokens
+                    messages, used_cap, response_format=schema_fmt, est_in_tokens=est_in_tokens
                 )
                 if outcome2.fatal_error or (outcome2.skip_fallback and not outcome2.rejected_schema):
                     return parsed, outcome2
@@ -1250,6 +1269,14 @@ class _BatchCaller:
             "cells": merged_cells,
             "valid": valid,
         }
+        if not valid and outcome2.finish_reason == "length" and used_cap >= self.ceiling:
+            cutoff_msg = (
+                f"Reply was cut off at the provider's {self.ceiling}-token limit; "
+                "raise Max tokens in Settings → LLM Providers."
+            )
+            outcome2.error = cutoff_msg
+            outcome2.skip_fallback = True
+            merged["error"] = cutoff_msg
         return merged, outcome2
 
 

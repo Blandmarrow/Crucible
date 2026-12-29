@@ -16,14 +16,18 @@ model-manager-tracked) and returns `{prompts}` — `existing` is the anti-simila
 (the model is told those already exist and to diverge).
 
 - **Structured output**: enforced decoder-level via `response_format: json_schema` **with a
-  mandatory plain-call fallback whenever that attempt errors OR parses to zero prompts** — LM
+  mandatory plain-call fallback whenever that attempt errors OR parses to zero prompts** (unless
+  `finish_reason == "length"`, where the same token ceiling would cut off again) — LM
   Studio + Qwen3 (thinking) returns *empty content* under a schema constraint, so error-only
-  fallback is not enough. `max_tokens` is floored at 8192 (the provider's captioning-tuned
-  value truncates thinking models mid-reasoning; a zero-prompt `finish_reason=="length"`
-  raises a "raise max tokens" hint).
+  fallback is not enough. `max_tokens` obeys the provider's configured `max_tokens` ceiling
+  directly (the old 8192 upward floor was removed in Decision 28; a zero-prompt
+  `finish_reason == "length"` raises a "raise max tokens" hint).
 - **`parse_prompts`** (unit of truth for splitting) returns a `ParsedPrompts(prompts, filtered)`
   NamedTuple: it strips closed AND unclosed `<think>` blocks, then prefers JSON (bare array or
   `{"prompts": []}`), falling back to line splitting with list-marker/commentary stripping.
+  When `truncated=True` (`finish_reason == "length"`), it **never** falls back to line splitting
+  — it salvages only complete closed JSON strings from the truncated array (returning empty if
+  none exist so the max-tokens error fires instead of saving `{` or `"prompts": [` as rows).
   Filtering is **line-split-branch only** — a JSON array element is a deliberate unit, so
   filtering there would make the reliable path lossy.
 - **Two regexes, both precision-first**: `_COMMENTARY_RE` (openers; single words must be
@@ -53,10 +57,13 @@ the provider `api_key` must never reach it. `plan_id` is injected manually (path
 `target_count` is **absolute** ("until the plan holds N prompts"), making a resume after a stop
 idempotent. Pre-flight, each a real HTTP error rather than a job that dies minutes later: plan
 404, prompt pin 400 (otherwise a full run can burn and then insert nothing), provider 404 /
-model 400, per-plan 409, and `existing >= target_count` → 400. The 409 is scoped by **both**
-`job_type` and `config["plan_id"]`: a live *run* on the same plan, or a prompt job on another
-plan, must not block it (`backend/tests/test_conflict_paths_http.py` pins both directions —
-each 409 is paired with a case that has to fall through to the next 400).
+model 400, billed daily token budget already exhausted → 409 (`_check_daily_billed_budget`),
+per-plan 409, and `existing >= target_count` → 400. Mid-job, billed calls record `LlmUsage`
+(`source="batch_job"`) and stop cleanly before the next batch with `stop_reason = "daily_budget"`
+(which `TopBar.tsx` surfaces in the completion toast for both `comfy_prompts` and `comfy_rewrite`).
+The 409 is scoped by **both** `job_type` and `config["plan_id"]`: a live *run* on the same plan,
+or a prompt job on another plan, must not block it (`backend/tests/test_conflict_paths_http.py`
+pins both directions — each 409 is paired with a case that has to fall through to the next 400).
 
 **"Existing" means *effective* prompts, not rows with a stored value.** The count comes from
 `_plan_prompt_texts` → `effective_prompt` (row value → pin run default → workflow template), so

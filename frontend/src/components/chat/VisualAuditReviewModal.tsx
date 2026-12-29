@@ -109,17 +109,26 @@ export default function VisualAuditReviewModal({ datasetId, auditRunId, onClose 
                       : run.batch_mode}
               </span>
             )}
-            {run && (
+            {run && run.lossless_images != null && (
               <span
                 className="badge"
                 data-testid="audit-encoding-badge"
                 title={
-                  run.lossless_images !== false
+                  run.lossless_images
                     ? "Sent as lossless PNG so compression-artifact checks inspect real pixels"
                     : "Sent as lower-quality JPEG (q=90) for smaller payloads"
                 }
               >
-                {run.lossless_images !== false ? "PNG (lossless)" : "JPEG (q=90)"}
+                {run.lossless_images ? "PNG (lossless)" : "JPEG (q=90)"}
+              </span>
+            )}
+            {run && (run.jpeg_fallback_count ?? 0) > 0 && (
+              <span
+                style={{ fontSize: 11.5, color: "var(--warn)" }}
+                data-testid="audit-jpeg-fallback-note"
+                title="Provider rejected lossless PNG payloads for these images, so Crucible retried once as JPEG (q=90)."
+              >
+                {run.jpeg_fallback_count} retried as JPEG
               </span>
             )}
             {run && run.fallback_cells > 0 && (

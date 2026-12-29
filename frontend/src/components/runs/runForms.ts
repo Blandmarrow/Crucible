@@ -6,6 +6,7 @@
 import type { DelimiterMode } from "../../api/captioning";
 import type { RunCaptionSettings, RunExportSettings } from "../../api/runs";
 import { CAPTIONING_WORKFLOW_DEFAULTS } from "../../constants/captioningWorkflow";
+import { coerceStyleForModel } from "../../constants/captionStyles";
 import {
   clampExportJpegQuality,
   EXPORT_FILTERS_DEFAULTS,
@@ -79,9 +80,10 @@ export function toCaptionSettings(f: CaptionForm): RunCaptionSettings {
   const isOAI = f.base.startsWith("openai_compat:");
   const min = parseFloat(f.minAesthetic);
   const temp = f.temperature.trim() === "" ? NaN : parseFloat(f.temperature);
+  const resolvedModel = captionModelId(f);
   return {
-    model: captionModelId(f),
-    style: isWd14 ? "tags" : f.style,
+    model: resolvedModel,
+    style: isWd14 ? "tags" : coerceStyleForModel(resolvedModel, f.style),
     custom_prompt: f.customPrompt,
     overwrite: f.overwrite,
     // Both or neither, as the Captioning page sends them.
@@ -164,7 +166,8 @@ export { clampExportJpegQuality, EXPORT_JPEG_QUALITY_MAX, EXPORT_JPEG_QUALITY_MI
 export const DEFAULT_CUSTOM_RESIZE = 1024;
 export function customResizeValue(f: ExportForm): number {
   const n = parseInt(f.customResizeVal, 10);
-  return Number.isFinite(n) && n >= EXPORT_RESIZE_MIN && n <= EXPORT_RESIZE_MAX ? n : DEFAULT_CUSTOM_RESIZE;
+  if (!Number.isFinite(n) || n < EXPORT_RESIZE_MIN) return DEFAULT_CUSTOM_RESIZE;
+  return clampExportResize(n);
 }
 
 export function exportResizeTo(f: ExportForm): number | null {

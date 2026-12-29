@@ -139,6 +139,34 @@ def _unique_stem(stem: str, used: set[str]) -> str:
 _EXPORT_FORMAT_ALIASES = {"JPG": "JPEG", "JFIF": "JPEG", "TIF": "TIFF"}
 
 
+def _prepare_for_jpeg(img: PilImage.Image) -> PilImage.Image:
+    """Convert an image into a JPEG-safe mode (`RGB` or `L`), scaling 16-bit / 32-bit
+    greyscale down to 8-bit instead of letting Pillow clip values above 255 to white."""
+    if img.mode in ("RGB", "L"):
+        return img
+    if img.mode in ("I;16", "I;16L", "I;16B", "I;16N"):
+        import numpy as np
+
+        arr = np.asarray(img, dtype=np.uint16)
+        return PilImage.fromarray((arr >> 8).astype(np.uint8), mode="L")
+    if img.mode in ("I", "F"):
+        import numpy as np
+
+        arr = np.asarray(img, dtype=np.float64)
+        lo = float(np.nanmin(arr)) if arr.size else 0.0
+        hi = float(np.nanmax(arr)) if arr.size else 0.0
+        if hi <= 255.0 and lo >= 0.0:
+            scaled = np.clip(np.nan_to_num(arr, nan=0.0), 0.0, 255.0)
+        elif hi <= 65535.0 and lo >= 0.0:
+            scaled = np.clip(np.nan_to_num(arr, nan=0.0) / 257.0, 0.0, 255.0)
+        elif hi > lo:
+            scaled = np.clip((np.nan_to_num(arr, nan=lo) - lo) / (hi - lo) * 255.0, 0.0, 255.0)
+        else:
+            scaled = np.zeros_like(arr)
+        return PilImage.fromarray(np.rint(scaled).astype(np.uint8), mode="L")
+    return img.convert("RGB")
+
+
 def _write_image(
     src: Path,
     dest_img: Path,
@@ -184,18 +212,24 @@ def _write_image(
         final_size = img.size
 
         if output_format == "jpeg":
-            if img.mode not in ("RGB", "L"):
-                img = img.convert("RGB")
-            img.save(dest_img, "JPEG", quality=jpeg_quality, subsampling=0)
+            converted = _prepare_for_jpeg(img)
+            try:
+                converted.save(dest_img, "JPEG", quality=jpeg_quality, subsampling=0)
+            finally:
+                if converted is not img:
+                    converted.close()
         elif output_format == "png":
             img.save(dest_img, "PNG")
         else:
             fmt = src.suffix.lstrip(".").upper()
             fmt = _EXPORT_FORMAT_ALIASES.get(fmt, fmt)
             if fmt == "JPEG":
-                if img.mode not in ("RGB", "L"):
-                    img = img.convert("RGB")
-                img.save(dest_img, "JPEG", quality=jpeg_quality, subsampling=0)
+                converted = _prepare_for_jpeg(img)
+                try:
+                    converted.save(dest_img, "JPEG", quality=jpeg_quality, subsampling=0)
+                finally:
+                    if converted is not img:
+                        converted.close()
             elif fmt == "WEBP":
                 if is_lossless_webp(src):
                     img.save(dest_img, "WEBP", lossless=True)

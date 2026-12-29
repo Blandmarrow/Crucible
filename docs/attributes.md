@@ -19,7 +19,8 @@ Switch to the **Attributes** tab on **Health** to manage axes inside three colla
 
 ## Batch tagging and calibration history
 
-- **Eligible providers**: Click **Batch Tag** to tag across axes with any vision-checked LLM provider that has **Allow sending images in Analyst chat and Caption check** enabled (Settings → [LLM Providers](llm-providers.md#llm-providers) displays measured vision regimes and auto-batching recommendations).
+- **Eligible providers**: Click **Batch Tag** to tag across axes with any vision-checked LLM provider that has **Allow sending images to this provider** enabled (Settings → [LLM Providers](llm-providers.md#llm-providers) displays measured vision regimes and auto-batching recommendations).
+- **Batch mode & resolution override**: **Batch Tag** displays the exact pixel size sent per mode (`1×1`, `4×1`, `2×2`, `3×3`) and lets you enter an optional custom resolution override (clamped to the provider's **Max image size**).
 - **Run history**: Active, calibration-ready, and paused runs stay pinned at the top; the five newest completed runs always show, while older finished runs fold behind **Show all**.
 - **Calibration workflow**: Run a 30-image **Calibration** sample first, correct mistakes in the disagreement matrix, adjust rubrics if needed, and click **Promote to full** (both **Promote to full** and **Resume** preview remaining estimates and per-run token caps).
 - **Staleness and re-runs**: Editing image pixels marks both manual and AI attributes stale, and editing an axis rubric marks affected AI attributes stale, so re-runs only tag missing or stale axes (you can also verify unchanged values manually on [Image Detail](image-detail.md#image-tools-and-panels)).

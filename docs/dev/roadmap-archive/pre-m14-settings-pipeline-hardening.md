@@ -48,7 +48,7 @@ in `docs/captioning.md`, `docs/llm-providers.md`, `docs/analyst-plan-and-run.md`
   directly (with optional per-run `image_px` override in `BackgroundJob.config`, exact sent
   pixel labels in UI, and accurate `analyst_plan_service` pricing); `encode_data_url()`
   upgraded to `Image.Resampling.LANCZOS`; DB-backed `ollama_image_max_px` and
-  `ollama_timeout_s` (migration `a9e3c7b4d8f1`) with Settings UI, PIL handle cleanup, and
+  `ollama_timeout_s` (migration `e5a2c7b4d8f1`) with Settings UI, PIL handle cleanup, and
   error surfacing; `ResolutionPicker` cap warnings, custom-pair restoration, WD14 hiding,
   and pipeline hidden-size fix.
 - [x] **Pass 2B — Hard `max_tokens` ceiling, timeouts, probes, `Send images` &
@@ -71,6 +71,22 @@ in `docs/captioning.md`, `docs/llm-providers.md`, `docs/analyst-plan-and-run.md`
   `oom_downscaled` reporting and `768 px` low-VRAM warning toast; `max(1, ...)` resize
   dimension floors and updated `UpscaleForm` copy; removal of dead `.env` keys
   (`thumbnail_size`, `watermark_threshold`) and `aesthetic_scorer._watermark_threshold()`;
-  and minor fixes (`ctx.in_wakeup` `view_images` KV-cache guard, `size_budgets`
-  `local_cap < 24_000` ceiling, `.txt.bak` copy, Settings `min="0.01"` & IPv6 `::1` regex,
+  and minor fixes (`ctx.in_wakeup` `view_images` guard — tool list intentionally kept
+  identical to interactive turns to preserve local KV-cache and API prompt-cache prefixes,
+  with `images_left=0` and prompt instruction preventing calls — `size_budgets`
+  `local_cap < 24_000` ceiling, `.txt.bak` copy, Settings field `min` bounds & IPv6 `::1` regex,
   Export `nRepeats` `max={1000}`, case-insensitive `append_tags` dedupe).
+- [x] **Branch review hardening pass (Findings #1–#20 & swept-job resume):** caption budget-stop
+  `not_sent` accounting and run stage failure; run preflight checks for Send images and daily
+  budget (`run_service.py` + `RunsPage.tsx`); truncated ComfyUI JSON salvage without
+  line-split junk; 16-bit greyscale (`I;16`/`I`/`F`) scaling in JPEG export; `capped_by_probe`
+  enforcement (`vision_probe_capped_px`) across all vision jobs; immediate stop at
+  `max_tokens` ceiling in Visual Audit and Attribute Tagger; fresh-on-open Captioning default
+  seeding in `ImageDetailPage` and `SelectionToolbar` with `save_backup` kept off by default
+  outside Captioning, plus toolbar 409 error surfacing, Send images blocking, Temperature /
+  Disable thinking, and `ResolutionPicker` cap warning; Visual Audit one-shot PNG-to-JPEG
+  fallback (`jpeg_fallback_count`) and null badges for legacy/swept runs; accurate yes/no
+  cut-off Max-tokens advice; `coerceStyleForModel` WD14/`detailed` fixes and `runForms.ts`
+  style coercion + >8192 resize clamping; clamped `describe_plan_step` resolution label and
+  swept-job `image_px` resume forwarding; `daily_budget` toasts in `TopBar.tsx`;
+  `CaptionCheckButton` `missingChecksMessage`; and Run Detection helper wording.

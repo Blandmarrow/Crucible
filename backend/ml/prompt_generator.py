@@ -129,7 +129,46 @@ def _with_standing(system: str, instructions: str, lead: str) -> str:
     return f"{lead}\n{instructions}\n\n{system}" if instructions else system
 
 
-def parse_prompts(raw: str) -> ParsedPrompts:
+def _extract_complete_json_strings(text: str) -> list[str]:
+    """Salvage complete JSON string elements from a truncated JSON array or
+    `{"prompts": [...]}` payload without falling back to line splitting."""
+    if not text:
+        return []
+    m = re.search(r'"prompts"\s*:\s*\[', text)
+    if m:
+        pos = m.end()
+    else:
+        arr_start = text.find("[")
+        if arr_start < 0:
+            return []
+        pos = arr_start + 1
+
+    decoder = json.JSONDecoder()
+    out: list[str] = []
+    n = len(text)
+    while pos < n:
+        while pos < n and text[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= n or text[pos] == "]":
+            break
+        if text[pos] != '"':
+            break
+        try:
+            val, next_pos = decoder.raw_decode(text, pos)
+        except ValueError:
+            break
+        if not isinstance(val, str):
+            break
+        # Ensure the string actually closed before EOF (raw_decode only succeeds
+        # on a closed JSON string, so `val` is complete).
+        cleaned = val.strip()
+        if cleaned:
+            out.append(cleaned)
+        pos = next_pos
+    return out
+
+
+def parse_prompts(raw: str, *, truncated: bool = False) -> ParsedPrompts:
     """Parse LLM output into prompts + a dropped-line count.
 
     Strips inline <think> blocks (thinking models that don't separate
@@ -137,6 +176,11 @@ def parse_prompts(raw: str) -> ParsedPrompts:
     the structured-output shape {"prompts": [...]}, possibly wrapped in
     markdown fences or surrounding prose — falling back to line splitting with
     list-marker and commentary stripping.
+
+    When `truncated=True` (`finish_reason == "length"`), never falls back to line
+    splitting: only a valid JSON payload or complete closed JSON strings from a
+    truncated array are accepted, so JSON punctuation (`{`, `"prompts": [`) is
+    never saved as prompts.
     """
     text = _strip_reasoning(raw)
     candidate = text
@@ -151,6 +195,8 @@ def parse_prompts(raw: str) -> ParsedPrompts:
             return ParsedPrompts([str(p).strip() for p in parsed if str(p).strip()], 0)
     except ValueError:
         pass
+    if truncated:
+        return ParsedPrompts(_extract_complete_json_strings(text), 0)
     return _split_lines(text)
 
 
@@ -343,7 +389,8 @@ async def generate_prompts(
     def _extract(resp) -> tuple[ParsedPrompts, str | None]:
         choice = resp.choices[0] if resp.choices else None
         raw = (choice.message.content or "") if choice else ""
-        return parse_prompts(raw), (choice.finish_reason if choice else None)
+        reason = choice.finish_reason if choice else None
+        return parse_prompts(raw, truncated=(reason == "length")), reason
 
     call_meta = dict(
         provider_id=provider_id,
@@ -370,7 +417,7 @@ async def generate_prompts(
             raise
         except Exception as e:
             logger.info("prompt_generator: json_schema attempt failed (%s) — falling back to plain", e)
-        if not parsed.prompts:
+        if not parsed.prompts and finish_reason != "length":
             resp = await _call_completion(client, kwargs, **call_meta)
             parsed, finish_reason = _extract(resp)
     finally:

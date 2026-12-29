@@ -868,7 +868,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                   {isLoading && <span style={{ color: "var(--fg-mute)", fontSize: 12 }}>Loading models…</span>}
                   <StepModelPicker
                     selectedModel={selectedModel}
-                    setSelectedModel={(v) => { setSelectedModel(v); setStyle((prev) => coerceStyleForModel(v, prev)); }}
+                    setSelectedModel={(v) => { setSelectedModel(v); setStyle((prev) => coerceStyleForModel(v, prev, selectedModel)); }}
                     providerModelInput={providerModelInput}
                     setProviderModelInput={setProviderModelInput}
                     localModels={localModels}
@@ -1132,7 +1132,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                   </label>
                   {isFlorence && (
                     <p style={{ fontSize: 11.5, color: "var(--fg-mute)", margin: 0 }}>
-                      Uses the current selection, subfolder, and skipped quality flags from &ldquo;Which images&rdquo;. Min aesthetic score applies to captioning only.
+                      Uses the current selection, or (for whole-dataset scopes) the subfolder and skipped quality flags from &ldquo;Which images&rdquo;. Min aesthetic score applies to captioning only.
                     </p>
                   )}
                   <button

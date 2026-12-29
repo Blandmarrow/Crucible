@@ -70,6 +70,12 @@ class ImageAsker:
     def retry_cap(self) -> int:
         return min(self.cap * RETRY_CAP_FACTOR, self.ceiling)
 
+    @property
+    def cut_hit_ceiling(self) -> bool:
+        """True when the provider's `max_tokens` ceiling (not the internal
+        non-thinking cap) bounded the final attempt."""
+        return self.retry_cap >= self.ceiling
+
     async def _counted(self, url: str, text: str, extra: dict | None, cap: int, question: str | None):
         sent = True
         try:
@@ -116,14 +122,18 @@ class ImageAsker:
             choice = await self._ask(url, text, self.retry_cap, question)
             reading = yes_no_logprobs.read_yes_no(choice)
             if reading.finish == "length":
-                return Answer(
-                    None,
-                    tally="cut_off",
-                    reason=(
-                        f"The answer was still cut off at {self.retry_cap} tokens. "
-                        "Raise Max tokens in Settings → LLM Providers."
-                    ),
-                )
+                if self.cut_hit_ceiling:
+                    reason = (
+                        f"The answer was still cut off at {self.ceiling} tokens "
+                        "(the provider's Max tokens limit). Raise Max tokens in Settings → LLM Providers."
+                    )
+                else:
+                    reason = (
+                        f"The answer was still cut off at {self.retry_cap} tokens "
+                        "(the model thinks before answering). Run Check logprobs again, "
+                        "or use a model that answers without thinking."
+                    )
+                return Answer(None, tally="cut_off", reason=reason)
         if reading.logodds is None:
             if not getattr(getattr(choice, "logprobs", None), "content", None):
                 reason = "The reply carried no logprobs to read."

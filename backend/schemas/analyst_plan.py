@@ -144,7 +144,8 @@ class VisualAuditRunOut(BaseModel):
     batch_mode: str = "auto"
     image_px: int | None = None
     sent_image_px: int | None = None
-    lossless_images: bool = True
+    lossless_images: bool | None = None
+    jpeg_fallback_count: int = 0
     status: str
     max_tokens_budget: int | None = None
     last_job_id: str | None = None

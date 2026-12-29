@@ -71,7 +71,7 @@ export default function RunCaptionFields({ value, onChange }: { value: CaptionFo
       ...value,
       base,
       providerModel: p?.default_model ?? "",
-      style: coerceStyleForModel(base, value.style),
+      style: coerceStyleForModel(base, value.style, value.base),
     });
   }
 

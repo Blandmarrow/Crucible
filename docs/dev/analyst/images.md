@@ -117,8 +117,10 @@ model it was meant to fail sees colours fine wherever an image has contrast
   with `probe_px: 256`, `capped_by_probe: true`, and `failed_px: <drawn_px>` (and no
   `image_tokens`/`max_image_px` measurement, falling back to `fallback_image_tokens`), so
   `VisionCheck.tsx` displays an amber resolution warning prompting the user to lower
-  `max_image_px` and re-check while neither blocking a never-checked model nor overwriting
-  an earlier pass. Only if the `256` px retry is also `rejected` (or answers wrong/empty)
+  `max_image_px` and re-check, and downstream vision jobs (`caption_check`, `look_for`,
+  `attribute_tagger`, `visual_audit`, and `analyst_images.image_gate`) refuse to run while
+  `failed_px` still matches the provider's current probe size (`vision_probe_capped_px`).
+  Only if the `256` px retry is also `rejected` (or answers wrong/empty)
   does Check vision store `ok: false`; any other retry failure (including `context`) raises
   `502` and leaves any earlier pass untouched.
 - **Thinking written inline is cut first** (`yes_no_logprobs.answer_after_thinking`, the
@@ -131,7 +133,7 @@ model it was meant to fail sees colours fine wherever an image has contrast
   `vision_regime`, and `recommended_batch_mode`), a wrong or empty
   answer, and a `rejected` 4xx, often a server saying the model takes no images; the detail
   carries its scrubbed message. **Not stored** (502): any other failure, a reply cut off at
-  Max tokens before it answered, or `PROBE_TOTAL_S` (300 s).
+  Max tokens before it answered, or the probe deadline `max(PROBE_TOTAL_S, cfg.timeout_s)` (`PROBE_TOTAL_S = 300 s`).
 - **Refused (409)** when Send images is off, while a check of the same model runs (the
   `_probing` guard, taken before the first await), and for a billed provider when today's
   budget could not cover the check: the primary call (`cfg.image_tokens`, the prompt, and a

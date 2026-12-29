@@ -211,11 +211,10 @@ def test_visual_audit_clamps_initial_and_retry_caps_to_provider_max_tokens(fake_
             img = await upload_image(env, ds["id"], "v1.png", png_bytes((60, 120, 200)))
 
             # Case 1: max_tokens=64 (< MIN_COMPLETION_CAP 128).
-            # Initial call is clamped to 64; length cutoff skips duplicate plain retry;
-            # json_schema retry runs at 64 and length cutoff skips 16x retry too.
+            # Initial call is clamped to 64; length cutoff at the ceiling stops
+            # immediately without wasting a json_schema retry at the same 64 cap.
             pid_small = await _create_provider(env, name="va-64", max_tokens=64, recommended_batch_mode="1x1")
             fake_llm.replies.extend([
-                Reply(text='{"verdict": "ke', finish_reason="length"),
                 Reply(text='{"verdict": "ke', finish_reason="length"),
             ])
             async with env.Session() as db:
@@ -226,7 +225,8 @@ def test_visual_audit_clamps_initial_and_retry_caps_to_provider_max_tokens(fake_
             job = await wait_for_job(env, started["job_id"])
             assert job["status"] == "failed"  # all 1 image failed -> paused_error
             caps = [req["max_tokens"] for req in _chat_reqs(fake_llm)]
-            assert caps == [64, 64]  # plain (no dup length retry) + json_schema (no dup length retry)
+            assert caps == [64]
+            assert "64-token limit" in str(job["result_data"]["failed"])
 
             # Case 2: max_tokens=200 (128 < 200 < 512).
             # Plain starts at 128 -> length retry clamped to 200 (returns invalid JSON) ->
@@ -275,20 +275,14 @@ def test_attribute_tagger_clamps_low_max_tokens_and_retries(fake_llm, tmp_path):
             })
             assert r_ax.status_code == 201, r_ax.text
 
-            # Case 1: max_tokens=100 (< MIN_BATCH_OUTPUT_CAP=256) in multi_part + 1x1 fallback.
-            # Neither batch_cap nor fb_cap may exceed 100, and length cutoff must not duplicate-retry.
+            # Case 1: max_tokens=100 (< MIN_BATCH_OUTPUT_CAP=256) in multi_part.
+            # Batch cap is clamped to 100; hitting `length` at the provider's ceiling
+            # stops immediately without wasting json_schema or 1x1 fallback calls at 100.
             pid_100 = await _create_provider(
                 env, name="at-100", max_tokens=100, recommended_batch_mode="multi_part"
             )
             fake_llm.replies.extend([
-                # Batch plain: cut off at 100 (no dup length retry!)
                 Reply(text='{"A1": {"subject": "char', finish_reason="length"),
-                # Batch json_schema: only A1 returned -> A2 triggers 1x1 fallback
-                Reply(text='{"A1": {"subject": "character"}}', finish_reason="stop"),
-                # Fallback 1x1 for A2: cut off at 100 (no dup length retry!)
-                Reply(text='{"subject": "sce', finish_reason="length"),
-                # Fallback 1x1 json_schema for A2: succeeds
-                Reply(text='{"subject": "scenery"}', finish_reason="stop"),
             ])
             start = await env.client.post(f"{API}/datasets/{ds['id']}/attributes/tag-runs", json={
                 "provider_id": pid_100, "model": MODEL, "mode": "full", "batch_mode": "multi_part",
@@ -296,9 +290,11 @@ def test_attribute_tagger_clamps_low_max_tokens_and_retries(fake_llm, tmp_path):
             assert start.status_code == 200, start.text
             job = await wait_for_job(env, start.json()["job_id"])
             assert job["status"] == "completed", job
-            assert job["result_data"]["tagged"] == 2
+            assert job["result_data"]["tagged"] == 0
+            assert job["result_data"]["failed_count"] == 2
             caps = [req["max_tokens"] for req in _chat_reqs(fake_llm)]
-            assert caps == [100, 100, 100, 100]
+            assert caps == [100]
+            assert "100-token limit" in str(job["result_data"]["failed"])
 
             # Case 2: max_tokens=400 (256 < 400 < 1024) in 1x1 mode:
             # Plain starts at 256 -> length retry clamps to 400 -> succeeds.

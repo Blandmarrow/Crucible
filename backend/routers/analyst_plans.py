@@ -194,10 +194,12 @@ async def get_visual_audit(
     locked, lock_reason = await analyst_plan_service.is_audit_overrides_locked(db, run)
     image_px, sent_px = await visual_audit_service.resolve_run_sent_px(db, run)
     lossless_images = await visual_audit_service.resolve_run_lossless_images(db, run)
+    jpeg_fallback_count = await visual_audit_service.resolve_run_jpeg_fallback_count(db, run)
     out = VisualAuditRunOut.model_validate(run)
     out.image_px = image_px
     out.sent_image_px = sent_px
     out.lossless_images = lossless_images
+    out.jpeg_fallback_count = jpeg_fallback_count
     out.overrides_locked = locked
     out.overrides_locked_reason = lock_reason
     out.results = [VisualAuditResultOut.model_validate(r) for r in results]
@@ -230,10 +232,12 @@ async def override_visual_audit_verdict(
     locked, lock_reason = await analyst_plan_service.is_audit_overrides_locked(db, run)
     image_px, sent_px = await visual_audit_service.resolve_run_sent_px(db, run)
     lossless_images = await visual_audit_service.resolve_run_lossless_images(db, run)
+    jpeg_fallback_count = await visual_audit_service.resolve_run_jpeg_fallback_count(db, run)
     out = VisualAuditRunOut.model_validate(run)
     out.image_px = image_px
     out.sent_image_px = sent_px
     out.lossless_images = lossless_images
+    out.jpeg_fallback_count = jpeg_fallback_count
     out.overrides_locked = locked
     out.overrides_locked_reason = lock_reason
     out.results = [VisualAuditResultOut.model_validate(r) for r in results]

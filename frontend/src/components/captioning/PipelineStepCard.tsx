@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ModelInfo, OllamaModel, Wd14ModelInfo } from "../../types";
 import type { ProviderOut } from "../../api/providers";
 import type { StepConfig } from "../../constants/captioningWorkflow";
@@ -24,6 +24,14 @@ export default function PipelineStepCard({
   onRemove: () => void;
 }) {
   const [expanded, setExpanded] = useState(true);
+  const [tempDraft, setTempDraft] = useState(step.temperature == null ? "" : String(step.temperature));
+  const tempFocusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!tempFocusedRef.current) {
+      setTempDraft(step.temperature == null ? "" : String(step.temperature));
+    }
+  }, [step.temperature]);
 
   const isStepWd14 = step.model.startsWith("wd14:");
   const isStepOAI = step.model.startsWith("openai_compat:");
@@ -107,7 +115,7 @@ export default function PipelineStepCard({
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <StepModelPicker
                 selectedModel={step.model}
-                setSelectedModel={(v) => onChange({ model: v, style: coerceStyleForModel(v, step.style), customPrompt: "" })}
+                setSelectedModel={(v) => onChange({ model: v, style: coerceStyleForModel(v, step.style, step.model), customPrompt: "" })}
                 providerModelInput={step.providerModelInput}
                 setProviderModelInput={(v) => onChange({ providerModelInput: v })}
                 localModels={localModels}
@@ -194,17 +202,37 @@ export default function PipelineStepCard({
                     style={{ width: 110 }}
                     min={0}
                     max={2}
-                    step={0.1}
+                    step="any"
                     placeholder="Model default"
-                    value={step.temperature == null ? "" : String(step.temperature)}
+                    value={tempDraft}
+                    onFocus={() => { tempFocusedRef.current = true; }}
                     onChange={(e) => {
-                      const raw = e.target.value.trim();
-                      if (!raw) {
+                      const raw = e.target.value;
+                      setTempDraft(raw);
+                      const trimmed = raw.trim();
+                      if (!trimmed) {
                         onChange({ temperature: null });
                         return;
                       }
-                      const n = parseFloat(raw);
+                      const n = parseFloat(trimmed);
                       if (Number.isFinite(n)) onChange({ temperature: Math.min(2, Math.max(0, n)) });
+                    }}
+                    onBlur={() => {
+                      tempFocusedRef.current = false;
+                      const trimmed = tempDraft.trim();
+                      if (!trimmed) {
+                        setTempDraft("");
+                        onChange({ temperature: null });
+                        return;
+                      }
+                      const n = parseFloat(trimmed);
+                      if (Number.isFinite(n)) {
+                        const clamped = Math.min(2, Math.max(0, n));
+                        setTempDraft(String(clamped));
+                        onChange({ temperature: clamped });
+                      } else {
+                        setTempDraft(step.temperature == null ? "" : String(step.temperature));
+                      }
                     }}
                   />
                   <span style={{ fontSize: 11.5, color: "var(--fg-dim)" }}>0–2</span>

@@ -13,6 +13,17 @@ Splits executed before 2026-11-14 are in
 
 ## December 2026
 
+One user split ran 2026-12-29 during the README and user-doc refresh:
+`docs/analyst-suggestions.md` (2,511 words) → `docs/analyst-actions.md` (1,266 words, 51%,
+moving `§ Available actions`), leaving `docs/analyst-suggestions.md` at 1,368 words (55%
+of the 2,500-word user budget). Both halves landed well below the 60% target and the
+recorded seam held cleanly. Keeping `§ Suggested actions` as a pointer section in
+`analyst-suggestions.md` preserved confirmation/snapshot links (`analyst-chat.md`,
+`analyst-plan-and-run.md`, `llm-providers.md`, `versioning.md`), while action-specific
+references were repointed to `analyst-actions.md` across `captioning.md`, `look-for.md`,
+and `caption-check.md` (missed by Watch-for), plus `analyst.md`, `docs/dev/analyst.md`,
+`docs/features.md`, and `README.md`.
+
 One user split ran 2026-12-28 on `feat/m13-ui-placement-pass-b`: `docs/analyst.md` (2,584)
 → `docs/caption-check.md` (647, 26%, § Checking captions) and `docs/attributes.md` (514,
 21%, § Dataset attributes), leaving 1,699 words (68%). Seam held; Watch-for missed

@@ -2,7 +2,7 @@
 
 Plan-and-Run Auto Mode lets [Analyst Chat](analyst-chat.md) draft a validated multi-step curation plan—such as creating attribute axes, batch-tagging a large dataset, solving a balanced quota set, visually auditing the picks, and backfilling dropped outliers—and run it start-to-finish after you approve a single **Plan Card**.
 
-For interactive chat setup and model tips, see [Analyst Chat](analyst-chat.md). For privacy toggles and budgets, see [What the Analyst Sees](analyst-context.md); for read-only lookup tools, see [Analyst Tools](analyst-tools.md); for single-step proposals and confirmation cards, see [Analyst Suggestions](analyst-suggestions.md).
+For interactive chat setup and model tips, see [Analyst Chat](analyst-chat.md). For privacy toggles and budgets, see [What the Analyst Sees](analyst-context.md); for read-only lookup tools, see [Analyst Tools](analyst-tools.md); for single-step proposals, confirmation cards, and the standalone action catalogue, see [Analyst Suggestions](analyst-suggestions.md) and [Analyst Actions](analyst-actions.md).
 
 ## Prerequisites and setup
 

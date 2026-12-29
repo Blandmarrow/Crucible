@@ -84,7 +84,7 @@ You can also send your current Gallery filter to the chat instead of attaching i
 
 ## Suggested notes, actions, and plans
 
-Replies can attach cards proposing note edits, a new goal, target resolution, caption token limit, default license, finding dismissal, or standalone dataset action. Nothing changes until you click **Accept** or **Confirm** → [Analyst Suggestions](analyst-suggestions.md).
+Replies can attach cards proposing note edits, a new goal, target resolution, caption token limit, default license, finding dismissal, or standalone dataset action. Nothing changes until you click **Accept** or **Confirm** → [Analyst Suggestions](analyst-suggestions.md) and [Analyst Actions](analyst-actions.md).
 
 For multi-step curation workflows approved through a single Plan Card—and for how clickable `[[filter:N]]` **live filters** differ from **fixed image sets**—see [Plan-and-Run Auto Mode](analyst-plan-and-run.md).
 

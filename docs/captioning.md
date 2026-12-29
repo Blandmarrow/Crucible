@@ -26,7 +26,7 @@ The right-hand column shows how many images **Run captioning** will process, upd
 
 ## Your setup is remembered
 
-Crucible saves your model, prompts, options, and pipeline steps in the app as you edit them, so your setup stays consistent across browsers and survives clearing browser data. Click **Reset to defaults** to clear them. Subfolder and quality filters are remembered per dataset in each browser and shared between **Write captions** and **Check captions**. The [analyst's](analyst-suggestions.md#suggested-actions) **Caption** action uses this saved setup as well.
+Crucible saves your model, prompts, options, and pipeline steps in the app as you edit them, so your setup stays consistent across browsers and survives clearing browser data. Click **Reset to defaults** to clear them. Subfolder and quality filters are remembered per dataset in each browser and shared between **Write captions** and **Check captions**. The [analyst's](analyst-actions.md#available-actions) **Caption** action uses this saved setup as well.
 
 ## Post-processing options
 

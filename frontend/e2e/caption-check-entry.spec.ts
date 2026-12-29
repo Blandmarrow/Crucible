@@ -90,6 +90,12 @@ test('detail button: checks the one image', async ({ page, request }) => {
     await page.goto(`/datasets/${ds.id}/image/${imgs[0].id}`)
     const button = page.getByTestId('caption-check-button')
     await expect(button).toHaveText('Check this caption')
+    // Aligned full-width with Save and Merge redundant tags (not pushed to the right
+    // by an empty flex-1 verdict placeholder).
+    const saveBox = (await page.getByRole('button', { name: 'Save', exact: true }).boundingBox())!
+    const checkBox = (await button.boundingBox())!
+    expect(Math.abs(checkBox.x - saveBox.x)).toBeLessThanOrEqual(2)
+    expect(Math.abs(checkBox.width - saveBox.width)).toBeLessThanOrEqual(2)
     await button.click()
     await expect(page.getByTestId('caption-check-line')).toContainText('Caption check: no', { timeout: 30_000 })
     await expect(page.getByTestId('caption-check-button')).toHaveText('Check again')

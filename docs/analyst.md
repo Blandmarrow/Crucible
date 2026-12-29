@@ -100,4 +100,4 @@ Working with notes:
 
 ## The analyst chat
 
-For chat setup, model choices, privacy controls, and budgets, see [Analyst Chat](analyst-chat.md) and [What the Analyst Sees](analyst-context.md). For read-only lookups and reply links, see [Analyst Tools](analyst-tools.md); for proposed note edits, setting updates, and actions, see [Analyst Suggestions](analyst-suggestions.md); for multi-step curation plans and fixed image sets, see [Plan-and-Run Auto Mode](analyst-plan-and-run.md).
+For chat setup, model choices, privacy controls, and budgets, see [Analyst Chat](analyst-chat.md) and [What the Analyst Sees](analyst-context.md). For read-only lookups and reply links, see [Analyst Tools](analyst-tools.md); for proposed note edits, setting updates, and confirmation cards, see [Analyst Suggestions](analyst-suggestions.md) and [Analyst Actions](analyst-actions.md); for multi-step curation plans and fixed image sets, see [Plan-and-Run Auto Mode](analyst-plan-and-run.md).

@@ -22,13 +22,15 @@ Crucible is a local dataset engineering platform for AI image training. Instead 
 
 Every step from raw images to a training-ready export, in order:
 
-1. **Import or Generate** — Import images from local folders (with subfolder preservation, a native "Browse…" picker, and `.txt` caption sidecars) or from the built-in File Browser, capturing source and license provenance as you go ([details](docs/datasets.md#getting-images-in), [provenance](docs/provenance.md)). You can also generate images by queuing prompts against your own ComfyUI workflow ([details](docs/comfyui.md)) or extract frames from video sources shot by shot ([details](docs/video.md)).
-2. **Organize** — Group datasets into named categories, drag cards between sections or sidebar categories, and switch between card grid and compact rows ([details](docs/datasets.md)). File images into logical subfolders ([details](docs/subfolders.md)) and tag them across folders with a shared label vocabulary ([details](docs/labels.md)).
-3. **Score & Curate** — Score every image for aesthetic quality, technical sharpness, watermarks, NSFW content, duplicates, and style similarity, then filter by flags, score ranges, and detected objects ([details](docs/scoring.md)). Find images by describing what they show ([details](docs/look-for.md)), group them by visual content ([details](docs/content-groups.md)), and review automated Health checks with an AI analyst ([details](docs/analyst.md)).
+1. **Import or Generate** — Import images from local folders (with subfolder preservation, a native "Browse…" picker, and `.txt` caption sidecars) or from the built-in File Browser, capturing source and license provenance as you go ([details](docs/datasets.md#getting-images-in), [provenance](docs/provenance.md)). You can also generate images against your own ComfyUI workflow ([details](docs/comfyui.md)) or foldered [ComfyUI Blueprints](docs/comfy-structured.md), or extract frames from video sources shot by shot ([details](docs/video.md)).
+2. **Organize** — Group datasets into named categories, drag cards between sections or sidebar categories, and switch between card grid and compact rows ([details](docs/datasets.md)). File images into logical subfolders ([details](docs/subfolders.md)), tag them across folders with a shared label vocabulary ([details](docs/labels.md)), and define structured per-dataset [attributes](docs/attributes.md) (such as subject type or camera angle).
+3. **Score & Curate** — Score every image for aesthetic quality, technical sharpness, watermarks, NSFW content, duplicates, and style similarity, then filter by flags, score ranges, attributes, and detected objects ([details](docs/scoring.md)) or inspect candidates side by side in [Compare](docs/compare.md). Find images by describing what they show ([Look for](docs/look-for.md)), group them by visual content ([Content groups](docs/content-groups.md)), run calibrated vision batch tagging and the 2D coverage / [Quota Solver](docs/attributes.md), and work through automated Health checks with [Analyst Chat](docs/analyst-chat.md) or multi-step [Plan-and-Run Auto Mode](docs/analyst-plan-and-run.md) ([Health & Notes](docs/analyst.md)).
 4. **Caption** — Batch-caption images with local ML models (Florence-2, PaliGemma-2, JoyCaption, WD14, Ollama) or any OpenAI-compatible API ([details](docs/captioning.md), [choosing a model](docs/caption-models.md)). Then verify each caption against its image with a vision model in **Check captions** ([details](docs/caption-check.md)).
 5. **Refine** — Consolidate duplicate and synonymous tags, batch-edit captions, crop, resize, upscale, apply LUT color grades, detect and segment objects, remove watermarks, and reorder images manually ([details](docs/editing.md)).
 6. **Version** — Capture named snapshots and branches, compare changes between them, and restore any prior dataset state ([details](docs/versioning.md)).
-7. **Export** — Output to Kohya, AI Toolkit, or a plain folder — ready to train Stable Diffusion, SDXL, Flux, and more — with per-export filtering, resizing, loss masks, and `CREDITS.md` / `licenses.csv` attribution manifests ([details](docs/export.md)).
+7. **Export** — Output to Kohya, AI Toolkit, or a plain folder — ready to train Stable Diffusion, SDXL, Flux, and more — with per-export filtering (including attributes and fixed image / quota sets), resizing, loss masks, `.crucible-export.json` export history, and `CREDITS.md` / `licenses.csv` attribution manifests ([details](docs/export.md)).
+
+Want to automate the loop end to end? [Automated Runs](docs/runs.md) chain fill, generation, scoring, captioning, and export into repeating pipelines with reusable recipes.
 
 ---
 
@@ -43,7 +45,7 @@ Every feature has its own page. The [feature index](docs/features.md) lists them
 - **GPU (recommended for AI features):** NVIDIA (CUDA 12.6+), AMD ROCm 6.3+ (Linux only), or Apple Silicon. Most models need ~6 GB VRAM; JoyCaption needs ~17 GB. Technical scoring and duplicate detection run on CPU.
 - **Git installs only:** Python 3.12+ and Node.js 20.19+ or 22.12+ (Node 21.x and older 20.x/22.x releases are not supported). You do not need these for the Windows Portable Zip, and `setup` can install them for you if missing.
 
-Nothing else is required up front. Two optional features connect to external apps if you use them: the ComfyUI generation page needs a running ComfyUI server ([details](docs/comfyui.md)), and Analyst chat, Check captions, and Look for need an LLM provider such as LM Studio or a hosted API ([details](docs/llm-providers.md)).
+Nothing else is required up front. Two optional features connect to external apps if you use them: the ComfyUI generation page needs a running ComfyUI server ([details](docs/comfyui.md)), and Analyst Chat, Plan-and-Run, Check captions, Look for, Attribute batch tagging, Visual audits, and ComfyUI prompt generation need an LLM provider such as LM Studio, Strata, Ollama, or a hosted API ([details](docs/llm-providers.md)). If you run a local LLM server alongside ComfyUI or Crucible's local ML models on one GPU, enable **Local GPU Handoff** in Settings → [LLM Providers](docs/llm-providers.md#local-gpu-handoff).
 
 ---
 
@@ -135,10 +137,10 @@ Keep the venv active for all remaining steps.
 This must happen *before* `requirements.txt` so that packages like `open_clip_torch` link against the GPU build. Replace `<INDEX_URL>` with the URL matching your hardware from the tables below:
 
 ```bash
-pip install "torch>=2.7" --index-url <INDEX_URL>
+pip install "torch>=2.7,<2.16" torchvision --index-url <INDEX_URL>
 ```
 
-> If a CPU-only PyTorch is **already** installed in the venv, that command does nothing — the existing build already satisfies `torch>=2.7`, so pip skips it and reports success. Uninstall first with `pip uninstall -y torch torchvision`, then run the command above. Verify with `python -c "import torch; print(torch.cuda.is_available())"`.
+> PyTorch is capped below `2.16` because PyTorch 2.16 removes `torch.jit.load`/`torch.jit.script`, which LaMa and SAM 2 require. If a CPU-only PyTorch is **already** installed in the venv, that command does nothing — the existing build already satisfies `torch>=2.7,<2.16`, so pip skips it and reports success. Uninstall first with `pip uninstall -y torch torchvision`, then run the command above. Verify with `python -c "import torch; print(torch.cuda.is_available())"`.
 
 **NVIDIA GPU** — check your CUDA version with `nvidia-smi`. CUDA 12.6 or newer is required:
 
@@ -176,7 +178,7 @@ pip install -r backend/requirements.txt
 pip install "git+https://github.com/facebookresearch/sam2.git" pycocotools
 ```
 
-Skipping this disables Grounded SAM 2.1 segmentation only; everything else still works.
+On Windows without Visual Studio C++ build tools / `nvcc`, set `$env:SAM2_BUILD_CUDA = "0"` before running `pip install` to skip compiling SAM 2's optional CUDA C++ extension (`manage.ps1` does this automatically). Skipping this step disables Grounded SAM 2.1 segmentation only; everything else still works.
 
 **4.6. Install SAM3 (optional — SAM 3 text-prompt segmentation)**
 
@@ -257,15 +259,22 @@ Browsing by IP address or by your computer's own hostname (`mypc`, `mypc.local`)
 
 Start at the [feature index](docs/features.md), or jump straight to a topic:
 
+### Datasets, browsing & organizing
+
 | Topic | |
 |---|---|
-| Feature index | [docs/features.md](docs/features.md) |
 | Datasets | [docs/datasets.md](docs/datasets.md) |
 | Gallery | [docs/gallery.md](docs/gallery.md) |
 | Image Detail | [docs/image-detail.md](docs/image-detail.md) |
 | Compare | [docs/compare.md](docs/compare.md) |
 | Subfolders | [docs/subfolders.md](docs/subfolders.md) |
 | Labels | [docs/labels.md](docs/labels.md) |
+| File Browser | [docs/file-browser.md](docs/file-browser.md) |
+
+### Video & ComfyUI automation
+
+| Topic | |
+|---|---|
 | Videos | [docs/video.md](docs/video.md) |
 | Frame Extraction | [docs/video-extraction.md](docs/video-extraction.md) |
 | Re-extracting Frames | [docs/video-reextract.md](docs/video-reextract.md) |
@@ -275,16 +284,15 @@ Start at the [feature index](docs/features.md), or jump straight to a topic:
 | Automated Runs | [docs/runs.md](docs/runs.md) |
 | Setting up a run | [docs/run-setup.md](docs/run-setup.md) |
 | Repeating a run | [docs/repeating-runs.md](docs/repeating-runs.md) |
-| AI Captioning | [docs/captioning.md](docs/captioning.md) |
-| Caption Models — which to pick, and when images come back uncaptioned | [docs/caption-models.md](docs/caption-models.md) |
-| Checking Captions Against Images | [docs/caption-check.md](docs/caption-check.md) |
+
+### Scoring, attributes & AI Analyst
+
+| Topic | |
+|---|---|
 | Quality Scoring | [docs/scoring.md](docs/scoring.md) |
 | Reading Your Scores — flags, stale scores, the aesthetic model | [docs/reading-scores.md](docs/reading-scores.md) |
 | Style Similarity | [docs/style-similarity.md](docs/style-similarity.md) |
 | Duplicate Resolution | [docs/duplicates.md](docs/duplicates.md) |
-| Object Detection | [docs/detection.md](docs/detection.md) |
-| Batch Editing & Image Processing | [docs/editing.md](docs/editing.md) |
-| Tag Consolidation | [docs/tag-consolidation.md](docs/tag-consolidation.md) |
 | Stats Dashboard | [docs/statistics.md](docs/statistics.md) |
 | Dataset Analyst: Health and Notes | [docs/analyst.md](docs/analyst.md) |
 | Dataset Attributes and Quota Solver | [docs/attributes.md](docs/attributes.md) |
@@ -293,8 +301,25 @@ Start at the [feature index](docs/features.md), or jump straight to a topic:
 | Analyst Chat | [docs/analyst-chat.md](docs/analyst-chat.md) |
 | What the Analyst Sees — what is sent, context limits, and budgets | [docs/analyst-context.md](docs/analyst-context.md) |
 | Analyst Tools — read-only lookups, privacy rules, and reply links | [docs/analyst-tools.md](docs/analyst-tools.md) |
-| Analyst Suggestions — notes and actions | [docs/analyst-suggestions.md](docs/analyst-suggestions.md) |
+| Analyst Suggestions — notes, settings, and action confirmation cards | [docs/analyst-suggestions.md](docs/analyst-suggestions.md) |
+| Analyst Actions — standalone batch actions proposed in chat | [docs/analyst-actions.md](docs/analyst-actions.md) |
 | Plan-and-Run Auto Mode — multi-step curation plans and fixed image sets | [docs/analyst-plan-and-run.md](docs/analyst-plan-and-run.md) |
+
+### Captioning, detection & editing
+
+| Topic | |
+|---|---|
+| AI Captioning | [docs/captioning.md](docs/captioning.md) |
+| Caption Models — which to pick, and when images come back uncaptioned | [docs/caption-models.md](docs/caption-models.md) |
+| Checking Captions Against Images | [docs/caption-check.md](docs/caption-check.md) |
+| Object Detection | [docs/detection.md](docs/detection.md) |
+| Batch Editing & Image Processing | [docs/editing.md](docs/editing.md) |
+| Tag Consolidation | [docs/tag-consolidation.md](docs/tag-consolidation.md) |
+
+### Versioning, provenance, export & app setup
+
+| Topic | |
+|---|---|
 | Dataset Versioning | [docs/versioning.md](docs/versioning.md) |
 | Source & License Provenance | [docs/provenance.md](docs/provenance.md) |
 | Licenses and Credits | [docs/licenses.md](docs/licenses.md) |
@@ -304,4 +329,3 @@ Start at the [feature index](docs/features.md), or jump straight to a topic:
 | Workspace — guides, dialogs, jobs, hardware meters, split view, logs, booru lookup | [docs/workspace.md](docs/workspace.md) |
 | Keyboard Shortcuts — navigation chords, gallery & file browser keys, split panes | [docs/keyboard-shortcuts.md](docs/keyboard-shortcuts.md) |
 | Server — starting, restarting, shutting down, database backups | [docs/server.md](docs/server.md) |
-| File Browser | [docs/file-browser.md](docs/file-browser.md) |

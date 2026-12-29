@@ -187,3 +187,87 @@ test('a detection merge selection does not survive navigating to a neighbour', a
   await step(page, 'next', b)
   await expect(ticks).toHaveCount(0)
 })
+
+test('caption box stays fitted to its text when entering split pane mode and on pane resize', async ({ page, request }) => {
+  const ds = await createDatasetViaApi(request, `e2e-caption-pane-${Date.now()}`)
+  await uploadViaApi(request, ds.id, '01_pane.png')
+  const list = await (await request.get('/api/v1/images/', { params: { dataset_id: ds.id, limit: '10' } })).json()
+  const imageId: string = list[0].id
+  const prose =
+    'A single female figure is shown from the upper chest up, centered in the frame and facing forward with a faint closed-mouth smile, her eyes gazing slightly off to the viewer left. ' +
+    'Her long hair, bare shoulders, and torso are formed entirely of flowing translucent water strands that stream outward past both sides of her frame, with several thin rivulets crossing diagonally over her face and eyes. ' +
+    'Behind her lies a calm open body of water stretching to a low horizon lined with dark rounded bushes and trees under a night sky holding a few clouds and tiny distant stars.'
+  const put = await request.put(`/api/v1/captions/image/${imageId}`, {
+    data: { caption_text: prose, caption_style: 'natural' },
+  })
+  expect(put.ok()).toBeTruthy()
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`/datasets/${ds.id}/image/${imageId}`)
+  const box = page.getByPlaceholder(BOX, { exact: false })
+  await expect(box).toHaveValue(prose)
+
+  /** Measure the textarea's rendered height vs the height its content actually needs at its current width. */
+  const measure = async (locator: typeof box) =>
+    locator.evaluate((el: HTMLTextAreaElement) => {
+      const rendered = el.getBoundingClientRect().height
+      const prev = el.style.height
+      el.style.height = 'auto'
+      const natural = el.scrollHeight
+      el.style.height = prev
+      return { rendered, natural, width: el.getBoundingClientRect().width }
+    })
+
+  const single = await measure(box)
+  expect(Math.abs(single.rendered - single.natural)).toBeLessThanOrEqual(8)
+
+  // Open the analyst beside this image (creates split view with warm image/caption cache).
+  await page.getByTestId('ask-analyst-button').click()
+  const panes = page.getByTestId('pane-leaf')
+  await expect(panes).toHaveCount(2)
+  const paneBox = panes.nth(0).getByPlaceholder(BOX, { exact: false })
+  await expect(paneBox).toHaveValue(prose)
+  await expect.poll(async () => {
+    const m = await measure(paneBox)
+    return Math.abs(m.rendered - m.natural)
+  }).toBeLessThanOrEqual(8)
+
+  // Toggle split view off and back on: ImageDetail mounts straight inside <Panel>
+  // with a warm cache, which used to measure the textarea at flex-basis: 62px and
+  // freeze its height at thousands of pixels.
+  await page.getByTitle('Exit split view').click()
+  await expect(panes).toHaveCount(0)
+  await page.getByTitle('Enter split view').click()
+  await expect(panes).toHaveCount(2)
+  const afterToggleBox = panes.nth(0).getByPlaceholder(BOX, { exact: false })
+  await expect(afterToggleBox).toHaveValue(prose)
+  await expect.poll(async () => {
+    const m = await measure(afterToggleBox)
+    return Math.abs(m.rendered - m.natural)
+  }).toBeLessThanOrEqual(8)
+
+  // Reloading directly into split view must also size the caption box to its text.
+  await page.waitForTimeout(400)
+  await page.reload()
+  await expect(panes).toHaveCount(2)
+  const afterReloadBox = panes.nth(0).getByPlaceholder(BOX, { exact: false })
+  await expect(afterReloadBox).toHaveValue(prose)
+  await expect.poll(async () => {
+    const m = await measure(afterReloadBox)
+    return Math.abs(m.rendered - m.natural)
+  }).toBeLessThanOrEqual(8)
+
+  // Narrowing and widening the viewport (forcing the right column narrower than 320px and back)
+  // must re-measure the textarea so it neither clips nor stays over-stretched.
+  await page.setViewportSize({ width: 640, height: 900 })
+  await expect.poll(async () => {
+    const m = await measure(afterReloadBox)
+    return Math.abs(m.rendered - m.natural)
+  }).toBeLessThanOrEqual(8)
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await expect.poll(async () => {
+    const m = await measure(afterReloadBox)
+    return Math.abs(m.rendered - m.natural)
+  }).toBeLessThanOrEqual(8)
+})

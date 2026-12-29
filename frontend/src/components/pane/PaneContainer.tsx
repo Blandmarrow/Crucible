@@ -57,7 +57,10 @@ export default function PaneContainer({ node, isOnly = false }: Props) {
         }
       }}
     >
-      <Panel id={panelAId} defaultSize={node.sizes[0]} minSize={15}>
+      {/* react-resizable-panels v4 treats bare numbers as pixels; pass explicit
+          "%" strings so the first render (before Group's layout effect) already
+          sizes panes as percentages instead of e.g. flex-basis: 62px. */}
+      <Panel id={panelAId} defaultSize={`${node.sizes[0]}%`} minSize="15%">
         <PaneContainer node={node.children[0]} />
       </Panel>
       <Separator
@@ -69,7 +72,7 @@ export default function PaneContainer({ node, isOnly = false }: Props) {
           cursor: isHorizontal ? "col-resize" : "row-resize",
         }}
       />
-      <Panel id={panelBId} defaultSize={node.sizes[1]} minSize={15}>
+      <Panel id={panelBId} defaultSize={`${node.sizes[1]}%`} minSize="15%">
         <PaneContainer node={node.children[1]} />
       </Panel>
     </Group>

@@ -305,6 +305,7 @@ export default function ImageDetailPage() {
   const toggle = useSelectionStore((s) => s.toggle);
 
   const captionRef = useRef<HTMLTextAreaElement>(null);
+  const captionWidthRef = useRef(0);
   const [captionDragActive, setCaptionDragActive] = useState(false);
   const [cropMode, setCropMode] = useState(false);
   const [cropReplace, setCropReplace] = useState(false);
@@ -1347,14 +1348,36 @@ export default function ImageDetailPage() {
   // the page out shorter: a panel scrolled near its bottom had its scroll clamped there,
   // and the caption jumped on every keystroke and synonym swap. `keepScroll` puts every
   // scrolled ancestor back, and it runs before paint (a layout effect).
-  useLayoutEffect(() => {
+  const resizeCaptionBox = useCallback(() => {
     const el = captionRef.current;
     if (!el) return;
+    captionWidthRef.current = el.clientWidth;
     keepScroll(el, () => {
       el.style.height = "auto";
       el.style.height = `${el.scrollHeight}px`;
     });
-  }, [captionText, imageId, image?.id]);
+  }, []);
+
+  useLayoutEffect(() => {
+    resizeCaptionBox();
+  }, [captionText, imageId, image?.id, resizeCaptionBox]);
+
+  // Re-measure when the box's width changes (split-pane resize, viewport resize, or the
+  // right-hand panel gaining/losing its scrollbar). Gated on `clientWidth` changing so
+  // writing `style.height` never feeds back into the observer.
+  const hasCaptionBox = !imageLoading && !!image;
+  useEffect(() => {
+    const el = captionRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      const width = el.clientWidth;
+      if (width > 0 && width !== captionWidthRef.current) {
+        resizeCaptionBox();
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasCaptionBox, resizeCaptionBox]);
 
   const renameMutation = useMutation({
     mutationFn: () => imagesApi.renameImage(imageId!, renameStem),
@@ -2918,16 +2941,14 @@ export default function ImageDetailPage() {
             <Save size={14} /> Save
           </button>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0 flex-1"><CaptionCheckLine image={image} /></div>
-            <CaptionCheckButton
-              datasetId={datasetId!}
-              imageId={imageId!}
-              hasCaption={!!captionData?.caption_text?.trim()}
-              dirty={captionDirty}
-              hasCurrentVerdict={!!image.caption_match_verdict && !image.caption_match_stale}
-            />
-          </div>
+          <CaptionCheckLine image={image} />
+          <CaptionCheckButton
+            datasetId={datasetId!}
+            imageId={imageId!}
+            hasCaption={!!captionData?.caption_text?.trim()}
+            dirty={captionDirty}
+            hasCurrentVerdict={!!image.caption_match_verdict && !image.caption_match_stale}
+          />
 
           {/* After a Fix lands: put the replaced caption back into the editor, unsaved,
               so keeping the fix or the original stays the user's Save. */}

@@ -16,7 +16,7 @@ interface PageGuideProps {
 export default function PageGuide({ page, footer }: PageGuideProps) {
   const guide = PAGE_GUIDES[page];
   const { open, setOpen, anchorRef, triggerRef, panelRef, panelStyle } =
-    useFixedPopover<HTMLSpanElement>({ align: "right", width: 350 });
+    useFixedPopover<HTMLSpanElement>({ align: "right", width: guide.legend ? 390 : 350 });
 
   return (
     <span ref={anchorRef} style={{ position: "relative", display: "inline-flex" }}>
@@ -81,6 +81,47 @@ export default function PageGuide({ page, footer }: PageGuideProps) {
               <li key={i}>{pt}</li>
             ))}
           </ul>
+
+          {guide.legend && guide.legend.length > 0 && (
+            <div
+              data-testid="page-guide-legend"
+              style={{
+                marginTop: 10,
+                paddingTop: 8,
+                borderTop: "1px solid var(--line)",
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+              }}
+            >
+              <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: ".04em", textTransform: "uppercase", color: "var(--fg-dim)" }}>
+                How organization works
+              </div>
+              {guide.legend.map((item) => (
+                <div key={item.name} style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: 11.5, lineHeight: 1.4 }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600, color: item.swatch === "emerald" ? "var(--accent-text)" : "var(--fg)" }}>
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: 10,
+                        height: 10,
+                        borderRadius: item.swatch === "emerald" ? "50%" : 3,
+                        flexShrink: 0,
+                        background: item.swatch === "emerald" ? "var(--accent)" : "var(--surface-3)",
+                        border: item.swatch === "dashed"
+                          ? "1px dashed var(--fg-mute)"
+                          : item.swatch === "emerald"
+                            ? "1px solid var(--accent)"
+                            : "1px solid var(--line-2)",
+                      }}
+                    />
+                    {item.name}
+                  </span>
+                  <span style={{ color: "var(--fg-mute)", paddingLeft: 16 }}>{item.desc}</span>
+                </div>
+              ))}
+            </div>
+          )}
 
           {guide.nextStep && (
             <p style={{ margin: "10px 0 0", paddingTop: 8, borderTop: "1px solid var(--line)", fontSize: 12, color: "var(--fg-mute)" }}>

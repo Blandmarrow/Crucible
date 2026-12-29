@@ -90,7 +90,9 @@ def _out(chat: Chat, count: int) -> ChatOut:
     return out
 
 
-def _serialize_message(m: ChatMessage) -> ChatMessageOut:
+def _serialize_message(
+    m: ChatMessage, tokens_by_plan_id: dict[str, int] | None = None
+) -> ChatMessageOut:
     out = ChatMessageOut.model_validate(m)
     if out.plans and getattr(m, "plans", None):
         from backend.services import analyst_plan_service
@@ -99,8 +101,20 @@ def _serialize_message(m: ChatMessage) -> ChatMessageOut:
         for plan_out in out.plans:
             orm_plan = plans_by_id.get(plan_out.id)
             if orm_plan is not None:
-                analyst_plan_service.enrich_plan_out(orm_plan, plan_out)
+                tok = tokens_by_plan_id.get(plan_out.id) if tokens_by_plan_id is not None else None
+                analyst_plan_service.enrich_plan_out(orm_plan, plan_out, tokens_used=tok)
     return out
+
+
+async def _plan_tokens_for_messages(
+    db: AsyncSession, messages: list[ChatMessage]
+) -> dict[str, int]:
+    plans = [p for m in messages for p in (getattr(m, "plans", None) or ())]
+    if not plans:
+        return {}
+    from backend.services import analyst_plan_service
+
+    return await analyst_plan_service.plan_tokens_used(db, plans)
 
 
 @router.get("/datasets/{dataset_id}/chats", response_model=list[ChatOut])
@@ -134,7 +148,9 @@ async def get_chat(chat_id: str, db: AsyncSession = Depends(get_db)):
     )).scalars().all())
     base = _out(chat, len(messages))
     refs = await analyst_refs.chat_refs(db, chat.id, chat.dataset_id)
-    return ChatDetail(**base.model_dump(), messages=[_serialize_message(m) for m in messages],
+    tokens_by_plan_id = await _plan_tokens_for_messages(db, messages)
+    return ChatDetail(**base.model_dump(),
+                      messages=[_serialize_message(m, tokens_by_plan_id) for m in messages],
                       refs=ChatRefsOut.model_validate(refs))
 
 
@@ -264,7 +280,8 @@ async def resume_stream(chat_id: str, message_id: int, db: AsyncSession = Depend
     # The run may have ended during the read above: read the row again, as it is now.
     db.expire_all()
     msg = await _get_message(db, chat_id, message_id)
-    final = _serialize_message(msg).model_dump(mode="json")
+    tokens_by_plan_id = await _plan_tokens_for_messages(db, [msg])
+    final = _serialize_message(msg, tokens_by_plan_id).model_dump(mode="json")
     start = {"chat_id": chat_id, "message_id": msg.id, "user_message_id": None, "content": msg.content,
              "tool_calls": final["tool_calls"]}
 
@@ -308,7 +325,9 @@ async def cancel_message(chat_id: str, message_id: int, db: AsyncSession = Depen
     await _get_message(db, chat_id, message_id)
     await chat_runner.cancel(message_id)
     db.expire_all()
-    return _serialize_message(await _get_message(db, chat_id, message_id))
+    msg = await _get_message(db, chat_id, message_id)
+    tokens_by_plan_id = await _plan_tokens_for_messages(db, [msg])
+    return _serialize_message(msg, tokens_by_plan_id)
 
 
 async def _get_action(db: AsyncSession, chat: Chat, action_id: int) -> ChatAction:
@@ -379,6 +398,17 @@ async def get_image_set_info(
         )
     spec = {"image_set": set_id, **({"image_set_part": part} if part else {})}
     label = await analyst_refs.describe_filter_for_db(db, dataset_id, spec)
+    part_rows = (await db.execute(
+        select(ChatImageSetMember.part, func.count(ChatImageSetMember.image_id))
+        .join(Image, Image.id == ChatImageSetMember.image_id)
+        .where(
+            ChatImageSetMember.set_id == img_set.id,
+            Image.dataset_id == dataset_id,
+            ChatImageSetMember.part.is_not(None),
+        )
+        .group_by(ChatImageSetMember.part)
+    )).all()
+    part_counts = {str(p): int(cnt) for p, cnt in part_rows if p}
     return ImageSetInfoOut(
         id=img_set.id,
         exists=True,
@@ -386,6 +416,7 @@ async def get_image_set_info(
         label=label,
         part=part,
         member_count=img_set.member_count,
+        part_counts=part_counts,
     )
 
 

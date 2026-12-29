@@ -390,6 +390,7 @@ class ImageSetInfoOut(BaseModel):
     label: str
     part: str | None = None
     member_count: int = 0
+    part_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class SaveSetAsLabelRequest(BaseModel):

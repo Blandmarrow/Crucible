@@ -284,6 +284,7 @@ def test_budgets_refuse_count_failures_and_skip_free_providers(fake_llm, tmp_pat
             chat = (await env.client.post(f"{API}/datasets/{ds2['id']}/chats", json={"provider_id": paid["id"]})).json()
             r, _ = await _send(env, chat["id"], "Hi")
             assert r.status_code == 409
+            assert r.headers.get("x-crucible-error-code") is None
             assert "1,000" in r.json()["detail"] and "Settings → Analyst" in r.json()["detail"]
             preview = (await env.client.post(f"{API}/chats/{chat['id']}/preview-context", json={"draft": "Hi"})).json()
             assert preview["budget"]["billed"] is True and preview["budget"]["would_exceed"] is True
@@ -398,6 +399,7 @@ def test_cancel_keeps_the_partial_reply(fake_llm, tmp_path):
             # A second send while one is running is refused.
             r, _ = await _send(env, chat_id, "Me too")
             assert r.status_code == 409
+            assert r.headers.get("x-crucible-error-code") is None
 
             r = await env.client.post(f"{API}/chats/{chat_id}/messages/{run_.message_id}/cancel")
             assert r.status_code == 200
@@ -688,6 +690,7 @@ def test_a_send_is_refused_while_its_chat_is_being_deleted(fake_llm, tmp_path, m
             # The first reply is stopped and the delete has not committed: the gap.
             r, _events = await _send(env, chat_id, "Again")
             assert r.status_code == 409 and r.json()["detail"] == chat_runner.DELETING_MSG
+            assert r.headers.get("x-crucible-error-code") is None
             assert len(fake_llm.requests) == 1
             release.set()
             assert (await deleting).status_code == 204
@@ -900,6 +903,7 @@ def test_chat_refuses_with_409_when_local_strata_is_unloaded_for_exclusive_gpu_j
             async with llm_server.exclusive_gpu_hold("ComfyUI generation (Test Plan)"):
                 r = await env.client.post(f"{API}/chats/{local_chat}/messages", json={"content": "Hi"})
                 assert r.status_code == 409, r.text
+                assert r.headers.get("x-crucible-error-code") == "gpu_busy"
                 assert "ComfyUI generation (Test Plan)" in r.json()["detail"]
                 detail = (await env.client.get(f"{API}/chats/{local_chat}")).json()
                 assert detail["messages"] == []

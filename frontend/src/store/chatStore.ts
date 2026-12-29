@@ -12,6 +12,7 @@ import {
   type ToolCall,
 } from "../api/chats";
 import type { FilterSpec } from "../api/health";
+import { PROVIDER_RUNTIME_KEY } from "../api/providers";
 import { apiErrorDetail } from "../utils/apiError";
 
 export interface AttachedFilter {
@@ -69,6 +70,9 @@ interface ChatStore {
    *  itself as the drop target: the drag lives in another pane's tree (batch F4). */
   dropHover: string | null;
   setDropHover: (pane: string | null) => void;
+  /** Latest 409 GPU-busy send refusal per chat id, surfaced inline in ChatStatusStrip. */
+  gpuBusyNotice: Record<string, { message: string; at: number }>;
+  clearGpuBusyNotice: (chatId: string) => void;
 }
 
 export const useChatStore = create<ChatStore>((set, get) => ({
@@ -77,7 +81,15 @@ export const useChatStore = create<ChatStore>((set, get) => ({
   attached: {},
   attachedFilter: {},
   dropHover: null,
+  gpuBusyNotice: {},
   setDropHover: (pane) => set((s) => (s.dropHover === pane ? s : { dropHover: pane })),
+  clearGpuBusyNotice: (chatId) =>
+    set((s) => {
+      if (!(chatId in s.gpuBusyNotice)) return s;
+      const gpuBusyNotice = { ...s.gpuBusyNotice };
+      delete gpuBusyNotice[chatId];
+      return { gpuBusyNotice };
+    }),
   attach: (datasetId, ids) => {
     const cur = get().attached[datasetId] ?? [];
     const next = [...cur];
@@ -233,6 +245,12 @@ function run(qc: QueryClient, stream: ChatStream, url: string, method: "POST" | 
       if (ac.signal.aborted) {
         // Our own abort (the chat is being deleted): nothing to report.
       } else if (err instanceof SendRefused) {
+        if (method === "POST" && err.status === 409 && err.code === "gpu_busy") {
+          useChatStore.setState((s) => ({
+            gpuBusyNotice: { ...s.gpuBusyNotice, [stream.chatId]: { message: err.message, at: Date.now() } },
+          }));
+          void qc.invalidateQueries({ queryKey: PROVIDER_RUNTIME_KEY });
+        }
         toast.error(err.message);
       } else if (opened) {
         // The connection dropped mid-reply. The server keeps writing it, so the stored
@@ -265,6 +283,7 @@ export function sendMessage(
   imageIds: string[] = [], filter: AttachedFilter | null = null,
 ): Promise<boolean> {
   if (useChatStore.getState().streams[chatId]) return Promise.resolve(false);
+  useChatStore.getState().clearGpuBusyNotice(chatId);
   return run(qc, {
     chatId, datasetId, userText: content, userImages: imageIds, userFilter: filter, userMessageId: null, messageId: null,
     text: "", phase: "connecting", stopping: false, usage: null, toolCalls: [], running: [], waitingReason: null,
@@ -304,6 +323,7 @@ export async function stopReply(chatId: string, messageId: number): Promise<Chat
 export function forgetStream(chatId: string) {
   forgotten.add(chatId);
   controllers.get(chatId)?.abort();
+  useChatStore.getState().clearGpuBusyNotice(chatId);
   drop(chatId);
 }
 

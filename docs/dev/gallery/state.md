@@ -60,10 +60,30 @@ would override the control silently.
 `content_typical` are in `CONTROL_KEYS`, so `?filter=` links from Health's **Show in gallery**
 populate `contentGroupId`/`contentTypical` and default `contentSort` (`"least"` when
 `content_typical === "least"`, otherwise `"most"`) rather than leaving a separate
-`linkFilter` chip (`docs/dev/analyst/content-groups-ui.md`). When `content` is unpinned and
+`linkFilter` chip (`docs/dev/analyst/content-groups-ui.md`). Content Group controls, section
+badges, and unpinned chips carry `.clip-est-dashed` and `CLIP est.` labeling to distinguish
+probabilistic CLIP estimates from structured attributes. When `content` is unpinned and
 active, the filter row renders its `FilterChip` alongside an inline **Typical** select
 (while group-rank sorting stays in the main **Sort** dropdown); when a regroup elsewhere replaces the stored group id, the render-phase bounds check
 against `contentGroupsApi.summary` clears it and shows a toast.
+
+**Inline Toolbar Set Pill (`SetScopePill.tsx`), attribute chips, and PageGuide legend:** When
+`linkFilter` targets a fixed `image_set`, `GalleryPage` renders `components/gallery/SetScopePill.tsx`
+(`.gallery-set-pill`, preserving `data-testid="link-filter"`, `data-set="true"`, and
+`data-set-gone` with zero vertical grid shift). Clicking the pill opens an anchored `usePopover`
+`role="dialog"` popover (`data-testid="image-set-popover"`) backed by
+`GET /api/v1/datasets/{id}/image-sets/{set_id}`, which now returns live
+`part_counts: dict[str, int]` (`backend/schemas/chat.py::ImageSetInfoOut`,
+`backend/routers/chats.py::get_image_set_info`): it switches **Keep / Runner-ups**
+(`quota_set`) or **Keep / Extra copies** (`near_duplicates`) with live counts, and houses
+**Export this Set**, **Save as Label**, **Back to my filters** (when `previousFilters` is
+set), and **Exit Set**. On datasets with axes (`axes.length > 0`), each active `attrClauses`
+entry also renders a removable `FilterChip` (`data-testid="attr-filter-chip-${axis}"`), and
+when `datasetAxesData.stale_image_count > 0 || attrStale === true` the row adds a conditional
+amber `Stale (N)` toggle chip (`data-testid="gallery-attr-stale-chip"`, staying visible at
+`Stale (0)` while active so it can be toggled off directly). Gallery's `? PageGuide`
+(`constants/pageGuides.ts` + `components/common/PageGuide.tsx`) includes a 5-primitive
+**How organization works** legend (`data-testid="page-guide-legend"`).
 
 **Applied once, during render, as a replacement.** Like `subfolder` and `source_video_id`, it is
 applied in a render-phase block guarded by the last applied value, so the previous view's images
@@ -134,10 +154,13 @@ compares `activeLinkSpec`'s keys against the current controls and `linkFilter` c
   link arrives, active filters replace `previousFilters` with the newer snapshot; if no filter
   is active, any older `previousFilters` save is kept so nothing is lost.
 
-When `previousFilters` is set, the filter row renders **Back to my filters** beside the
-`linkFilter` chip (and in the same slot for control-only links that render no chip), alongside
-a small **×** dismiss button. Narrowing a link's results keeps the saved filters intact; they
-clear only when restored, dismissed, or cleared by **Reset sort and filters**. Subfolder
+When `previousFilters` is set on a live fixed image set (`linkFilter` targeting an
+`image_set`), **Back to my filters** renders inside `SetScopePill`'s **Set Scope Popover**
+(with no separate **×** dismiss button there); on all other links, the filter row renders
+**Back to my filters** beside the `linkFilter` chip (and in the same slot for control-only
+links that render no chip), alongside a small **×** dismiss button. Narrowing a link's results
+keeps the saved filters intact; they clear only when restored, dismissed, or cleared by
+**Reset sort and filters**. Subfolder
 renames (`repathSubfolderMutation`, which also rewrites `activeLinkSpec.subfolder`), deletes
 (`deleteSubfolderMutation`), and cross-dataset moves (`moveSubfolderToDatasetMutation`, matching
 exact level `prev.activeSubfolder === moved` to match `batchMoveDataset`'s one-level contract)

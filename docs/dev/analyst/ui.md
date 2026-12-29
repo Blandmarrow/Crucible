@@ -9,7 +9,7 @@ dataset dialogs and the card badge. The report and the routes they call are
 
 | File | What |
 |---|---|
-| `frontend/src/pages/HealthPage.tsx` | The page's layout (§ The layout): header, tiles, goal card, the findings grouped by severity, resolved, the folded Dismissed list, and the notes rail |
+| `frontend/src/pages/HealthPage.tsx` | The page's 3-tab layout (`Findings` \| `Attributes` \| `Content Groups`, persisted in `sessionStorage` `health-tab-${datasetId}`): header, underline `.tabs`, tiles, goal card, findings grouped by severity, resolved, folded Dismissed list, `BatchTaggerModal` for stale-attribute re-tagging, and the notes rail |
 | `frontend/src/components/health/SummaryTiles.tsx`, `GoalCard.tsx`, `NotesRail.tsx`, `DismissDialog.tsx`, `ReflagModal.tsx` | The severity tiles and their filter, the goal edited in place with the snapshot line, the notes column and its meter, the dismiss dialog, and the re-flag confirmation dialog with before/after counts and a user-toggleable snapshot checkbox |
 | `frontend/src/components/health/FindingCard.tsx` | One finding as a card, shared with the chat's related-findings strip (`compact` there); `severity.ts` holds the labels, group headings, hints, badge classes and colours |
 | `frontend/src/components/health/notesShare.ts` | `CHARS_PER_TOKEN` and `NOTES_WARN_SHARE`, shared by the notes rail and Settings → Analyst (`chat-settings.md` § Settings → Analyst) |
@@ -19,7 +19,7 @@ dataset dialogs and the card badge. The report and the routes they call are
 | `frontend/src/components/datasets/GoalFields.tsx`, `goalDraft.ts` | The goal and target resolution fields in `NewDatasetDialog` and `EditDatasetDialog`, and the draft's parsing |
 | `frontend/src/components/datasets/HealthBadge.tsx` | The card and compact-row badge |
 | `frontend/src/api/health.ts`, `frontend/src/api/notes.ts` | The clients, `FilterSpec` and `filterSpecParams`, and the notes query keys |
-| `frontend/src/components/health/ContentSection.tsx`, `frontend/src/api/contentGroups.ts` | The Content section below the findings, with its own query, and the shared Auto/Custom modal it opens: `docs/dev/analyst/content-groups-ui.md` § The shared modal, Health overview and Gallery filter |
+| `frontend/src/components/health/ContentSection.tsx`, `frontend/src/api/contentGroups.ts` | Tab 3 (**Content Groups**), with its own query, dashed `CLIP est.` styling, search/sort, inline Auto/Custom switcher, and the shared Auto/Custom modal it opens: `docs/dev/analyst/content-groups-ui.md` § The shared modal, Health overview and Gallery filter |
 
 Query keys:
 
@@ -58,11 +58,12 @@ and the Sidebar's Health entry.
 
 **`PageRenderer` does not key it; `HealthPage` keys its own body** (`HealthBody key={datasetId}`).
 The page holds drafts, open dialogs, the severity filter and which cards are open, which must
-reset on a dataset switch, plus the **Health** | **Attributes** tab bar (`AttributesTab`,
-`docs/dev/attributes.md`), whose active tab persists per dataset in `sessionStorage` under
-`health-tab-${datasetId}` so clicking Back from a cross-tab gallery link returns to
-**Attributes**. A body-level key gives the reset and re-reads the saved tab without the route
-remounting.
+reset on a dataset switch, plus the 3-tab underline `.tabs` bar (**Findings** | **Attributes**
+| **Content Groups**; `AttributesTab` in `docs/dev/attributes.md`, `ContentSection` in
+`docs/dev/analyst/content-groups-ui.md`), whose active tab persists per dataset in
+`sessionStorage` under `health-tab-${datasetId}` (migrating legacy `"health"` → `"findings"`)
+so clicking Back from a cross-tab gallery link returns to **Attributes**. A body-level key
+gives the reset and re-reads the saved tab without the route remounting.
 
 ## The layout
 
@@ -88,9 +89,10 @@ basis beside the findings and fills the row when a narrow pane wraps it below th
   `data-testid="dismissed"`.
 - **No per-finding "Ask the analyst"**: the mockup drew one in the expanded part, and the
   user left it out (2026-12-09); the chat has no way to start with a message filled in.
-- **The Content section** sits last in the findings column, outside the report's loading
-  and error branches, since it has its own query and no finding comes of it
-  (`docs/dev/analyst/content-groups-ui.md` § The shared modal, Health overview and Gallery filter).
+- **Content Groups lives in Tab 3**, off the Findings column, so Tab 1 stays focused on
+  findings and notes while `ContentSection` gets search, sort, inline `Auto | Custom`
+  switching, and bounded scroll (`docs/dev/analyst/content-groups-ui.md` § The shared modal,
+  Health overview and Gallery filter).
 
 ## The finding row
 
@@ -99,12 +101,14 @@ on the folding mode, where the title is an `aria-expanded` button, there is no s
 (the group heading says it), the fix button leads as the primary action, and the evidence
 (`numbers`), the resurfaced line and "Open in gallery" show only when expanded. **A resurfaced finding or one with out-of-date quality flags starts expanded** (`openByDefault`
 in `HealthPage`): its warning line explains why right on the card (and for outdated flags, the
-banner above the findings explains it too). When
-`report.outdated_flags` is non-empty, `HealthPage` also shows an `outdated-flags-banner` above
-the findings (so a threshold change from 0 flagged images to N still surfaces) with **Re-flag
-from stored scores…**, and each affected `FindingCard` carries an `Out of date` badge and a
-per-check **Re-flag…** button opening `ReflagModal`. `SettingsPage` invalidates
-`["dataset-health"]` when thresholds are saved so an open Health pane updates immediately. The
+banner above the findings explains it too). When `report.outdated_flags` is non-empty, `HealthPage` also shows an `outdated-flags-banner`
+above the findings (so a threshold change from 0 flagged images to N still surfaces) with
+**Re-flag from stored scores…**, and each affected `FindingCard` carries an `Out of date`
+badge and a per-check **Re-flag…** button opening `ReflagModal`. For the `stale_attributes`
+finding, `HealthPage` passes `onRetagStale`, adding a **Re-tag stale…** action that opens
+`BatchTaggerModal` pre-scoped to `scopeSpec={{ attr_stale: true }}` (alongside **Review in
+Gallery**). `SettingsPage` invalidates `["dataset-health"]` when
+thresholds are saved so an open Health pane updates immediately. The
 page keeps only the cards the user toggled; every other card follows that default. The chat's
 `compact` card does not fold and keeps both links on its row. Specs open a card with the e2e
 helper `expandFinding` before clicking "Open in gallery".
@@ -143,8 +147,7 @@ unchanged because `notes-limits.spec.ts` asserts it.
 provider's `default_model`, sized by `GET /providers/{id}/context-window` under the key
 Settings uses. The share is the shown scope's characters ÷ `CHARS_PER_TOKEN`, so it is that
 scope alone, while a chat sends both. No chat, no provider, or a window the server does not
-know: no share, just the counter. Settings has no deep link to its Analyst tab, so the rail
-names it in text.
+know: no share, just the counter. The rail names Settings → Analyst in text.
 
 ## The goal fields
 

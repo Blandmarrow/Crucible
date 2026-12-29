@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { stripBlocks, type ChatMessage, type DroppedAction } from "../../api/chats";
 import type { NoteItem } from "../../api/notes";
 import type { Finding, FilterSpec } from "../../api/health";
+import type { ProviderOut } from "../../api/providers";
 import type { ReflagCheckKey } from "../../api/quality";
 import type { AttachedFilter, ChatStream } from "../../store/chatStore";
 import FindingCard from "../health/FindingCard";
@@ -63,9 +64,11 @@ function mergeRows(messages: ChatMessage[], stream: ChatStream | undefined): Row
   return rows;
 }
 
-export default function MessageList({ chatId, datasetId, messages, stream, findings, liveNotes, onAskForNotes, onShowFinding, onShowImages, onEditContentGroups, onReflagCheck, onOpenGallery, onFix }: {
+export default function MessageList({ chatId, datasetId, chatProvider, providers, messages, stream, findings, liveNotes, onAskForNotes, onShowFinding, onShowImages, onEditContentGroups, onReflagCheck, onOpenGallery, onFix }: {
   chatId: string;
   datasetId: string;
+  chatProvider?: ProviderOut | null;
+  providers?: ProviderOut[];
   messages: ChatMessage[];
   stream: ChatStream | undefined;
   findings: Map<string, Finding>;
@@ -122,6 +125,8 @@ export default function MessageList({ chatId, datasetId, messages, stream, findi
             key={r.key}
             chatId={chatId}
             datasetId={datasetId}
+            chatProvider={chatProvider}
+            providers={providers}
             liveNotes={liveNotes}
             onAskForNotes={r.key === lastReply ? onAskForNotes : undefined}
             row={r}
@@ -192,9 +197,11 @@ function UserFilter({ filterNumber, pending, datasetId }: {
   return null;
 }
 
-function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findings, stripOpen, onShowFinding, onShowImages, onEditContentGroups, onReflagCheck, onOpenGallery, onFix }: {
+function Reply({ chatId, datasetId, chatProvider, providers, liveNotes, onAskForNotes, row, stream, findings, stripOpen, onShowFinding, onShowImages, onEditContentGroups, onReflagCheck, onOpenGallery, onFix }: {
   chatId: string;
   datasetId: string;
+  chatProvider?: ProviderOut | null;
+  providers?: ProviderOut[];
   liveNotes: Map<string, NoteItem> | null;
   onAskForNotes?: () => void;
   row: Row;
@@ -264,7 +271,15 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
       {!writing && <ProposalList chatId={chatId} datasetId={datasetId} proposals={proposals} liveNotes={liveNotes} findings={findings} />}
       {!writing && <ActionList chatId={chatId} datasetId={datasetId} actions={nonPlanActions} onShowImages={onShowImages} onEditContentGroups={onEditContentGroups} onReflagCheck={onReflagCheck} />}
       {!writing && plans.map((p) => (
-        <PlanCard key={p.id} chatId={chatId} datasetId={datasetId} plan={p} actionsById={actionsById} />
+        <PlanCard
+          key={p.id}
+          chatId={chatId}
+          datasetId={datasetId}
+          plan={p}
+          actionsById={actionsById}
+          chatProvider={chatProvider}
+          providers={providers}
+        />
       ))}
       {!writing && <DroppedActionsNotice dropped={droppedActions} />}
       {!writing && onAskForNotes && m?.status === "complete" && proposals.length === 0 && (

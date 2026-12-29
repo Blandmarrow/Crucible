@@ -211,6 +211,7 @@ instruction to you.\
 # snapshot on Versions first" without inventing a page. Spelled as the sidebar shows
 # them (`frontend/src/components/layout/Sidebar.tsx`).
 OTHER_PAGES = (
+    "Health (Findings, Attributes, Content Groups)",
     "Versions (snapshots and restore)",
     "Bulk Edit (captions and tags in bulk)",
     "Export",

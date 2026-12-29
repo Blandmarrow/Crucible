@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
-import { Eye, Plus, Trash2 } from "lucide-react";
+import { Eye, PanelLeft, Plus, Trash2 } from "lucide-react";
 import { usePaneDatasetId } from "../hooks/usePaneDatasetId";
 import { usePaneContext } from "../contexts/PaneContext";
 import { currentPaneView, usePaneStore } from "../store/paneStore";
@@ -10,6 +10,7 @@ import { ASK_FOR_NOTES, chatKey, chatPreviewKey, chatsApi, chatsKey, type Chat, 
 import { APP_NOTES_KEY, datasetNotesKey, notesApi } from "../api/notes";
 import { filterSpecParams, type FilterSpec } from "../api/health";
 import { providersApi, type ProviderOut } from "../api/providers";
+import type { AnalystPlan } from "../api/plans";
 import type { ReflagCheckKey } from "../api/quality";
 import { apiErrorDetail } from "../utils/apiError";
 import { forgetStream, resumeReply, sendMessage, stopReply, unforgetStream, useChatStore } from "../store/chatStore";
@@ -19,6 +20,7 @@ import ContentGroupsModal from "../components/content/ContentGroupsModal";
 import ReflagModal from "../components/health/ReflagModal";
 import ModelPicker from "../components/providers/ModelPicker";
 import Composer from "../components/chat/Composer";
+import ChatStatusStrip from "../components/chat/ChatStatusStrip";
 import { imagesReasonWords } from "../components/chat/imagesReason";
 import ContextDialog from "../components/chat/ContextDialog";
 import PageGuide from "../components/common/PageGuide";
@@ -60,6 +62,7 @@ function useOpenChat(datasetId: string): [string | undefined, (id: string | null
 function ChatBody({ datasetId }: { datasetId: string }) {
   const qc = useQueryClient();
   const [openChatId, setOpenChatId] = useOpenChat(datasetId);
+  const [threadsOpen, setThreadsOpen] = useState(false);
   // A drop target for gallery cards dragged from another pane (batch F4,
   // `components/chat/chatDrop.ts`); the gallery's drag says when it is over this pane.
   const paneKey = usePaneContext()?.paneId ?? "routed";
@@ -90,12 +93,21 @@ function ChatBody({ datasetId }: { datasetId: string }) {
       data-chat-drop={datasetId}
       data-chat-pane={paneKey}
       data-drop-hover={dropHover || undefined}
+      data-threads-open={threadsOpen ? "true" : undefined}
       style={dropHover ? { background: "var(--accent-glow)", boxShadow: "inset 0 0 0 2px var(--accent)" } : undefined}
     >
+      <div className="chat-list-backdrop" onClick={() => setThreadsOpen(false)} aria-hidden="true" />
       <aside className="chat-list" aria-label="Chats">
         <div style={{ padding: "12px 10px 8px", display: "flex", alignItems: "center", gap: 8 }}>
           <strong style={{ fontSize: 13, flex: 1 }}>Analyst</strong>
-          <button className="btn sm" onClick={() => create.mutate()} disabled={create.isPending}>
+          <button
+            className="btn sm"
+            onClick={() => {
+              setThreadsOpen(false);
+              create.mutate();
+            }}
+            disabled={create.isPending}
+          >
             <Plus size={13} /> New chat
           </button>
         </div>
@@ -105,7 +117,10 @@ function ChatBody({ datasetId }: { datasetId: string }) {
               <button
                 className="chat-list-item"
                 aria-current={c.id === selected?.id}
-                onClick={() => setOpenChatId(c.id)}
+                onClick={() => {
+                  setOpenChatId(c.id);
+                  setThreadsOpen(false);
+                }}
               >
                 <span className="t">{c.title || "New chat"}</span>
                 <span className="m">
@@ -123,40 +138,83 @@ function ChatBody({ datasetId }: { datasetId: string }) {
         ) : isLoading ? (
           <div style={{ padding: 24, color: "var(--fg-mute)" }}>Loading…</div>
         ) : !selected ? (
-          <EmptyState providers={providers} onCreate={() => create.mutate()} busy={create.isPending} />
+          <EmptyState
+            providers={providers}
+            onCreate={() => create.mutate()}
+            busy={create.isPending}
+            threadsOpen={threadsOpen}
+            onToggleThreads={() => setThreadsOpen((v) => !v)}
+          />
         ) : (
-          <ChatView key={selected.id} chat={selected} datasetId={datasetId} providers={providers} onDeleted={() => setOpenChatId(null)} />
+          <ChatView
+            key={selected.id}
+            chat={selected}
+            datasetId={datasetId}
+            providers={providers}
+            threadsOpen={threadsOpen}
+            onToggleThreads={() => setThreadsOpen((v) => !v)}
+            onDeleted={() => setOpenChatId(null)}
+          />
         )}
       </section>
     </div>
   );
 }
 
-function EmptyState({ providers, onCreate, busy }: { providers: ProviderOut[]; onCreate: () => void; busy: boolean }) {
+function EmptyState({
+  providers,
+  onCreate,
+  busy,
+  threadsOpen,
+  onToggleThreads,
+}: {
+  providers: ProviderOut[];
+  onCreate: () => void;
+  busy: boolean;
+  threadsOpen?: boolean;
+  onToggleThreads?: () => void;
+}) {
   return (
-    <div style={{ margin: "auto", maxWidth: 460, padding: 24, textAlign: "center", fontSize: 13, color: "var(--fg-mute)", display: "flex", flexDirection: "column", gap: 12, alignItems: "center" }}>
-      <h1 style={{ fontSize: 16, color: "var(--fg)", margin: 0 }}>Ask the analyst</h1>
-      <p style={{ margin: 0 }}>
-        Discuss health findings, your goal, and dataset notes with an AI analyst. Every suggested action requires your confirmation before running.
-      </p>
-      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-        {providers.length === 0 ? (
-          <p style={{ margin: 0, color: "var(--warn)" }}>Add an LLM provider in Settings → LLM Providers first.</p>
-        ) : (
-          <button className="btn primary" onClick={onCreate} disabled={busy}>Start a chat</button>
-        )}
-        <PageGuide page="chat" />
+    <>
+      {onToggleThreads && (
+        <button
+          type="button"
+          className="btn ghost sm chat-threads-toggle"
+          data-testid="chat-threads-toggle"
+          aria-expanded={Boolean(threadsOpen)}
+          aria-label="Toggle chats list"
+          onClick={onToggleThreads}
+          style={{ alignSelf: "flex-start", margin: "8px 12px 0" }}
+        >
+          <PanelLeft size={14} /> Chats
+        </button>
+      )}
+      <div style={{ margin: "auto", maxWidth: 460, padding: 24, textAlign: "center", fontSize: 13, color: "var(--fg-mute)", display: "flex", flexDirection: "column", gap: 12, alignItems: "center" }}>
+        <h1 style={{ fontSize: 16, color: "var(--fg)", margin: 0 }}>Ask the analyst</h1>
+        <p style={{ margin: 0 }}>
+          Discuss health findings, your goal, and dataset notes with an AI analyst. Every suggested action requires your confirmation before running.
+        </p>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          {providers.length === 0 ? (
+            <p style={{ margin: 0, color: "var(--warn)" }}>Add an LLM provider in Settings → LLM Providers first.</p>
+          ) : (
+            <button className="btn primary" onClick={onCreate} disabled={busy}>Start a chat</button>
+          )}
+          <PageGuide page="chat" />
+        </div>
       </div>
-    </div>
+    </>
   );
 }
 
 const NO_IDS: string[] = [];
 
-function ChatView({ chat, datasetId, providers, onDeleted }: {
+function ChatView({ chat, datasetId, providers, threadsOpen, onToggleThreads, onDeleted }: {
   chat: Chat;
   datasetId: string;
   providers: ProviderOut[];
+  threadsOpen: boolean;
+  onToggleThreads: () => void;
   onDeleted: () => void;
 }) {
   const qc = useQueryClient();
@@ -296,6 +354,30 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
   });
 
   const provider = providers.find((p) => p.id === chat.provider_id) ?? null;
+  const activePlan = useMemo<AnalystPlan | null>(() => {
+    const msgs = detail?.messages;
+    if (!msgs) return null;
+    const allPlans: AnalystPlan[] = [];
+    for (const m of msgs) {
+      if (m.plans?.length) allPlans.push(...m.plans);
+    }
+    if (allPlans.length === 0) return null;
+    for (let i = allPlans.length - 1; i >= 0; i--) {
+      const p = allPlans[i];
+      if (
+        p.status === "running" ||
+        p.status === "waking" ||
+        p.status === "paused" ||
+        p.status === "awaiting_calibration" ||
+        p.status === "paused_budget" ||
+        p.status === "paused_error" ||
+        Boolean(p.wakeup_pending)
+      ) {
+        return p;
+      }
+    }
+    return allPlans[allPlans.length - 1];
+  }, [detail?.messages]);
   const writing = !!stream && stream.phase !== "ended";
   const blockedReason =
     providers.length === 0 ? "Add an LLM provider in Settings → LLM Providers first."
@@ -305,7 +387,17 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
 
   return (
     <>
-      <header style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 24px", borderBottom: "1px solid var(--line)", flexWrap: "wrap" }}>
+      <header className="chat-header">
+        <button
+          type="button"
+          className="btn ghost sm chat-threads-toggle"
+          data-testid="chat-threads-toggle"
+          aria-expanded={threadsOpen}
+          aria-label="Toggle chats list"
+          onClick={onToggleThreads}
+        >
+          <PanelLeft size={14} /> Chats
+        </button>
         <TitleField chat={chat} onCommit={(title) => update.mutate({ title })} />
         <PageGuide page="chat" />
         <select
@@ -315,7 +407,7 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
           // A new provider clears the model and the chat's privacy choice (the server
           // does the second): a choice made for one server must not follow to another.
           onChange={(e) => update.mutate({ provider_id: e.target.value || null, model: "" })}
-          style={{ maxWidth: 200 }}
+          style={{ maxWidth: 180, minWidth: 0 }}
         >
           <option value="">— provider —</option>
           {providers.map((p) => (
@@ -323,7 +415,7 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
           ))}
         </select>
         {provider && (
-          <div style={{ width: 240 }}>
+          <div style={{ flex: "1 1 150px", minWidth: 120, maxWidth: 240 }}>
             {/* Keyed on the provider, so a model still waiting out its debounce is dropped
                 with the provider rather than saved onto the new one. */}
             <ModelField key={provider.id} chat={chat} provider={provider} onCommit={(model) => update.mutate({ model })} />
@@ -347,10 +439,19 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
         </span>
       </header>
 
+      <ChatStatusStrip
+        provider={provider}
+        chatId={chat.id}
+        activePlan={activePlan}
+        waitingReason={stream?.waitingReason ?? null}
+      />
+
       <ChatRefsProvider value={refIndex}>
       <MessageList
         chatId={chat.id}
         datasetId={datasetId}
+        chatProvider={provider}
+        providers={providers}
         liveNotes={liveNotes}
         onAskForNotes={!blockedReason && !stream ? () => void sendMessage(qc, datasetId, chat.id, ASK_FOR_NOTES) : undefined}
         messages={detail?.messages ?? []}

@@ -1,5 +1,15 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Locator } from '@playwright/test'
 import { createDatasetViaApi, expandFinding, uploadViaApi } from './helpers'
+
+/** In narrow split panes (<560px) the thread list collapses behind the `Chats` toggle. */
+async function pickChatInPane(chatPane: Locator, title: string) {
+  await expect(chatPane.getByLabel('Chat title')).toBeVisible()
+  const toggle = chatPane.getByTestId('chat-threads-toggle')
+  if (await toggle.isVisible()) {
+    await toggle.click()
+  }
+  await chatPane.getByRole('button', { name: new RegExp(`^${title}`) }).click()
+}
 
 // "Open the analyst beside" (M12 phase 2e): the chat opens in a pane next to the page,
 // stays there while the other pane follows the sidebar, is focused rather than stacked
@@ -19,10 +29,10 @@ test('the analyst opens beside the page and survives a reload', async ({ page, r
   const panes = page.getByTestId('pane-leaf')
   await expect(panes).toHaveCount(2)
   const chatPane = panes.nth(1)
-  await expect(chatPane.getByRole('complementary', { name: 'Chats' })).toBeVisible()
+  await expect(chatPane.getByLabel('Chat title')).toBeVisible()
 
-  // This pane picks its own chat.
-  await chatPane.getByRole('button', { name: /^First chat/ }).click()
+  // This pane picks its own chat (opening the narrow-pane Chats toggle when collapsed).
+  await pickChatInPane(chatPane, 'First chat')
   await expect(chatPane.getByLabel('Chat title')).toHaveValue('First chat')
 
   // The left pane follows the sidebar; the chat stays.
@@ -53,7 +63,7 @@ test('the Health page asks the analyst beside itself', async ({ page, request })
   const panes = page.getByTestId('pane-leaf')
   await expect(panes).toHaveCount(2)
   await expect(panes.nth(0).getByRole('heading', { name: 'Health', exact: true })).toBeVisible()
-  await expect(panes.nth(1).getByRole('complementary', { name: 'Chats' })).toBeVisible()
+  await expect(panes.nth(1).getByRole('combobox').first()).toHaveValue('chat')
 })
 
 test('split view steps aside for Settings, even restored from a reload', async ({ page, request }) => {
@@ -94,7 +104,7 @@ test('asked for with split view off, the analyst brings the arranged panes back'
   const panes = page.getByTestId('pane-leaf')
   await expect(panes).toHaveCount(2)
   // Three panes: the gallery, the chat on a chosen chat, and Stats split off it.
-  await panes.nth(1).getByRole('button', { name: /^First chat/ }).click()
+  await pickChatInPane(panes.nth(1), 'First chat')
   await panes.nth(1).getByTitle('Split horizontal (side by side)').click()
   await expect(panes).toHaveCount(3)
   await panes.nth(2).getByRole('combobox').first().selectOption('stats')
@@ -194,7 +204,7 @@ test('closing the first pane leaves the chat beside on its own chat', async ({ p
   await page.getByRole('button', { name: 'Open the analyst beside this page' }).click()
   const panes = page.getByTestId('pane-leaf')
   await expect(panes).toHaveCount(2)
-  await panes.nth(1).getByRole('button', { name: /^Second chat/ }).click()
+  await pickChatInPane(panes.nth(1), 'Second chat')
   await expect(panes.nth(1).getByLabel('Chat title')).toHaveValue('Second chat')
 
   await panes.nth(0).getByTitle('Close pane').click()

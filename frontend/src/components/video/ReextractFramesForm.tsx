@@ -156,6 +156,8 @@ export default function ReextractFramesForm({
     qc.invalidateQueries({ queryKey: ["dataset", datasetId] });
     qc.invalidateQueries({ queryKey: ["dataset-stats", datasetId] });
     qc.invalidateQueries({ queryKey: ["duplicates", datasetId] });
+    qc.invalidateQueries({ queryKey: ["attributes", datasetId] });
+    qc.invalidateQueries({ queryKey: ["dataset-health", datasetId] });
     setJobIds((prev) => prev.filter((id) => !done.includes(id)));
     if (done.length === jobIds.length) onSuccess?.();
   }, [activeJobs, jobIds, datasetId, qc, onSuccess]);

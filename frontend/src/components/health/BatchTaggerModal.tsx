@@ -17,11 +17,24 @@ import { apiErrorDetail } from "../../utils/apiError";
 interface Props {
   datasetId: string;
   axes: AttributeAxis[];
+  scopeSpec?: Record<string, unknown> | null;
+  scopeLabel?: string;
+  initialAxisIds?: string[];
+  initialMode?: TagRunMode;
   onClose: () => void;
   onStarted?: (runId: string | null) => void;
 }
 
-export default function BatchTaggerModal({ datasetId, axes, onClose, onStarted }: Props) {
+export default function BatchTaggerModal({
+  datasetId,
+  axes,
+  scopeSpec = null,
+  scopeLabel,
+  initialAxisIds,
+  initialMode = "calibration",
+  onClose,
+  onStarted,
+}: Props) {
   const qc = useQueryClient();
   const { data: options, isLoading } = useQuery({
     queryKey: attributeKeys.tagOptions(datasetId),
@@ -31,8 +44,17 @@ export default function BatchTaggerModal({ datasetId, axes, onClose, onStarted }
   const providers = options?.providers ?? [];
   const [providerId, setProviderId] = useState("");
   const [model, setModel] = useState("");
-  const [selectedAxes, setSelectedAxes] = useState<string[]>(() => axes.map((a) => a.id));
-  const [mode, setMode] = useState<TagRunMode>("calibration");
+  const [selectedAxes, setSelectedAxes] = useState<string[]>(() => {
+    if (initialAxisIds && initialAxisIds.length > 0) {
+      const validIds = initialAxisIds.filter((id) => axes.some((a) => a.id === id));
+      if (validIds.length > 0) return validIds;
+    }
+    return axes.map((a) => a.id);
+  });
+  const [activeScopeSpec, setActiveScopeSpec] = useState<Record<string, unknown> | null>(
+    () => scopeSpec ?? null,
+  );
+  const [mode, setMode] = useState<TagRunMode>(initialMode);
   const [batchMode, setBatchMode] = useState<BatchMode>("auto");
   const [calibrationSize, setCalibrationSize] = useState(30);
   const [overwriteManual, setOverwriteManual] = useState(false);
@@ -41,6 +63,16 @@ export default function BatchTaggerModal({ datasetId, axes, onClose, onStarted }
   const [maxBudget, setMaxBudget] = useState("");
   const [estimate, setEstimate] = useState<AttributeTagEstimateOut | null>(null);
   const [estError, setEstError] = useState<string | null>(null);
+
+  const freshEmptyMultiAxes =
+    estimate && !overwriteFresh && !activeScopeSpec
+      ? axes.filter(
+          (ax) =>
+            ax.kind === "multi" &&
+            selectedAxes.includes(ax.id) &&
+            ax.untagged_count > (estimate.per_axis_needed?.[ax.key] ?? 0),
+        )
+      : [];
   const estSeqRef = useRef(0);
 
   // Auto-select first eligible provider & vision-checked model when loaded.
@@ -78,6 +110,7 @@ export default function BatchTaggerModal({ datasetId, axes, onClose, onStarted }
         overwrite_fresh: overwriteFresh,
         include_uncertain: includeUncertain,
         max_tokens_budget: validBudget,
+        scope_spec: activeScopeSpec ?? undefined,
       });
       return { seq, data };
     },
@@ -107,7 +140,7 @@ export default function BatchTaggerModal({ datasetId, axes, onClose, onStarted }
     }, 200);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [providerId, model, selectedAxes, mode, batchMode, calibrationSize, overwriteManual, overwriteFresh, includeUncertain, validBudget, invalidBudget]);
+  }, [providerId, model, selectedAxes, mode, batchMode, calibrationSize, overwriteManual, overwriteFresh, includeUncertain, validBudget, invalidBudget, activeScopeSpec]);
 
   const startMutation = useMutation({
     mutationFn: () =>
@@ -122,6 +155,7 @@ export default function BatchTaggerModal({ datasetId, axes, onClose, onStarted }
         overwrite_fresh: overwriteFresh,
         include_uncertain: includeUncertain,
         max_tokens_budget: validBudget,
+        scope_spec: activeScopeSpec ?? undefined,
       }),
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: attributeKeys.tagRuns(datasetId) });
@@ -151,6 +185,38 @@ export default function BatchTaggerModal({ datasetId, axes, onClose, onStarted }
         <Sparkles size={16} />
         <h3 style={{ margin: 0, fontSize: 15 }}>Batch tag attributes with vision LLM</h3>
       </div>
+
+      {activeScopeSpec && (
+        <div
+          data-testid="batch-tagger-scope-banner"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            flexWrap: "wrap",
+            padding: "8px 12px",
+            borderRadius: "var(--r)",
+            border: "1px solid var(--line-2)",
+            background: "var(--surface-2)",
+            fontSize: 12,
+            color: "var(--fg)",
+          }}
+        >
+          <span>
+            <strong style={{ color: "var(--fg-mute)", fontWeight: 500 }}>Scope:</strong>{" "}
+            {scopeLabel || "Filtered subset"}
+          </span>
+          <button
+            type="button"
+            className="btn sm ghost"
+            onClick={() => setActiveScopeSpec(null)}
+            data-testid="batch-tagger-clear-scope"
+          >
+            Clear scope
+          </button>
+        </div>
+      )}
 
       {isLoading ? (
         <div style={{ fontSize: 13, color: "var(--fg-mute)" }}>Loading vision providers…</div>
@@ -377,6 +443,14 @@ export default function BatchTaggerModal({ datasetId, axes, onClose, onStarted }
                   </span>
                 )}
               </div>
+              {freshEmptyMultiAxes.length > 0 && (
+                <div style={{ color: "var(--fg-mute)", fontSize: 11.5 }} data-testid="tagger-empty-multi-hint">
+                  Multi-value {freshEmptyMultiAxes.length === 1 ? "axis" : "axes"}{" "}
+                  (<strong>{freshEmptyMultiAxes.map((a) => a.display_name).join(", ")}</strong>) count images
+                  evaluated as &ldquo;none apply&rdquo; as untagged, so they are skipped as already fresh. Tick{" "}
+                  <strong>Re-tag fresh model tags</strong> or edit the rubric to re-run them.
+                </div>
+              )}
               {(estimate.exceeds_daily_budget || estimate.exceeds_run_budget) && (
                 <div style={{ color: "var(--warn)", fontSize: 11.5 }}>
                   Estimated tokens exceed the {estimate.exceeds_daily_budget ? "daily" : "per-run"} budget; the run will pause cleanly once the cap is reached so you can extend and resume.

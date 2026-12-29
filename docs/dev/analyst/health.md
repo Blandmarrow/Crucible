@@ -20,12 +20,13 @@ A `Finding` (`backend/schemas/health.py`) carries:
 - `numbers`: the evidence, including the threshold that applied.
 - `filter_spec`: a `FilterSpec`, the closed subset of `ImageFilterParams` that selects the
   affected images. `None` when no single filter does (aspect-ratio spread, tags used once, a
-  tag in nearly every caption). No finding uses eight of its keys: `look_for_run` and
+  tag in nearly every caption). No finding uses seven of its keys: `look_for_run` and
   `look_for_answer` carry a look-for run's answers ([look-for.md](look-for.md)),
   `content_group` and `content_typical` a content group ([content-groups.md](content-groups.md)),
   `image_set` and `image_set_part` a fixed image set ([refs.md](refs.md),
-  `docs/dev/image-filters.md`), and `attr_filter` and `attr_stale` dataset attribute filters
-  (`docs/dev/attributes.md`), for the gallery links those features write.
+  `docs/dev/image-filters.md`), and `attr_filter` dataset attribute filters
+  (`docs/dev/attributes.md`), for the gallery links those features write (`stale_attributes`
+  uses `attr_stale: true`).
 - `fix`: a dataset page (a pane `PageType`) and button text. The page must be a key of
   `health_service.FIX_PAGES`, which `_fix` enforces. The analyst's system prompt lists those
   pages by their sidebar names ([chat.md](chat.md) § The system prompt), so a new page needs
@@ -64,6 +65,7 @@ Images only: videos are sources and get no findings. An empty dataset reports on
 | `duplicates` | warn | a duplicate group exists | the duplicate setting, reported |
 | `unscored_aesthetic`, `unscored_technical` | info | no `aesthetic_score` / `blur_score` | — |
 | `stale_scores` | warn | `scores_stale` is set | — |
+| `stale_attributes` | warn | `attribute_service.stale_attribute_breakdown` finds stale `image_attributes` rows (`numbers: { pixel_edited, rubric_changed }`, `filter_spec: { attr_stale: true }`); starts `FROM image_attributes` (zero extra `FROM images` scans, 0-axis fast-path) | — |
 | `style_outliers` | info | a style run exists and a score is under Q1 − 1.5 × IQR | `STYLE_OUTLIER_IQR_K` |
 | `no_license` | info | no effective licence, as `license_missing` reads it | — |
 | `tag_everywhere` | info | a tag in 90% of tag-style captions | `TAG_EVERYWHERE_FRACTION` |
@@ -134,8 +136,10 @@ Two slots in the Stats cache (`docs/dev/statistics.md`), each counting toward
 - `"health"`, the whole report, keyed on the image validator, `Dataset.updated_at` (goal and
   target), the six threshold values (`ThresholdSettings` has no `updated_at`), the dismissal
   validator (count and newest `updated_at` of the dataset's dismissal notes, deleted ones
-  included, so a removal changes it), the style run's `updated_at`, and the current branch's
-  head version id (a new snapshot changes the baseline).
+  included, so a removal changes it), the attribute validator
+  (`attribute_service.attribute_validator`: axis count/max `updated_at` and attribute row
+  count/max `updated_at`, fast-pathing at 0 axes), the style run's `updated_at`, and the
+  current branch's head version id (a new snapshot changes the baseline).
 
 The cached report is shared: never mutate it.
 

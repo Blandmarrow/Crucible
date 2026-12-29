@@ -84,7 +84,34 @@ export default function VisualAuditReviewModal({ datasetId, auditRunId, onClose 
         }}
       >
         <div>
-          <h3 style={{ margin: 0, fontSize: 15 }}>Visual audit review</h3>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <h3 style={{ margin: 0, fontSize: 15 }}>Visual audit review</h3>
+            {run && (
+              <span
+                className="badge"
+                data-testid="audit-batch-mode-badge"
+                title={
+                  run.batch_mode === "multi_part"
+                    ? "Audited as 4 separate frames per request (never contact sheets)"
+                    : "Audited 1 frame per request"
+                }
+              >
+                {run.batch_mode === "multi_part"
+                  ? "4×1 frames"
+                  : run.batch_mode === "1x1"
+                    ? "1×1 frames"
+                    : run.batch_mode}
+              </span>
+            )}
+            {run && run.fallback_cells > 0 && (
+              <span
+                style={{ fontSize: 11.5, color: "var(--fg-dim)" }}
+                data-testid="audit-fallback-note"
+              >
+                {run.fallback_cells} single-frame fallback
+              </span>
+            )}
+          </div>
           {run && (
             <p style={{ margin: "3px 0 0", fontSize: 12, color: "var(--fg-dim)" }}>
               Audited {run.audited_images} of {run.total_images} images ·{" "}
@@ -141,7 +168,8 @@ export default function VisualAuditReviewModal({ datasetId, auditRunId, onClose 
             <button
               key={key}
               type="button"
-              className={`btn sm ${filter === key ? "primary" : "ghost"}`}
+              className={`chip${filter === key ? " on" : ""}`}
+              aria-pressed={filter === key}
               onClick={() => setFilter(key)}
               data-testid={`audit-filter-${key}`}
             >

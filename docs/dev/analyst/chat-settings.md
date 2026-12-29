@@ -78,13 +78,13 @@ Six more sections save thresholds fields:
   ([decision 24](../decisions/24-analyst-custom-content-groups.md)).
 
 Each row also has `ToolSupport`: `ToolCheck` for the provider's default model, and the
-other models checked on it (`OtherModelsChecked`, shared with the vision and logprobs rows
-on LLM Providers). `ToolCheck` (`frontend/src/components/providers/`, shared with
-"What gets sent") shows the verdict from `tools_probe` ("supported", "not supported" or "not
-checked", with the detail and when) and **Check tool support**, which posts to
-`POST /providers/{id}/probe-tools` with the model (`tools.md` § The probe). A pass or a fail
-refetches the providers and every chat's preview, since it changes which tools those chats
-are offered.
+other models checked on it (`OtherModelsChecked`, shared with the tool, vision, and logprobs
+rows on LLM Providers). `ToolCheck` (`frontend/src/components/providers/`, shared across
+Settings → LLM Providers, Settings → Analyst, and "What gets sent") shows the verdict from
+`tools_probe` ("supported", "not supported" or "not checked", with the detail and when) and
+**Check tool support**, which posts to `POST /providers/{id}/probe-tools` with the model
+(`tools.md` § The probe). A pass or a fail refetches the providers and every chat's preview,
+since it changes which tools those chats are offered.
 
 - **"Checking…" is read from the mutation cache**, by the key `["probe-tools", provider,
   model]` through `useIsMutating`, not from the component's own mutation. A check can take

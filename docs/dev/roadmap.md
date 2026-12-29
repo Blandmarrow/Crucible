@@ -18,15 +18,19 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
 
 ## Next session (updated 2026-12-28)
 
-1. **M13 UI Placement Pass B (Gallery, ImageDetail, Health 3-tab scaling & Analyst):**
-   ship Gallery's zero-push inline Toolbar Set Pill + Popover, removable attribute chips and
-   1-line card tags, `ImageDetail` `AttributesPanel` upgrade, `Health` 3-tab scaling
-   (`Findings` | `Attributes` | `Content Groups`), and provider-agnostic `Analyst` GPU/plan
-   status polish —
-   [analyst-next-plan/ui-placement-plan.md](analyst-next-plan/ui-placement-plan.md).
-2. **M14 — LoRA Training Iteration Loop:** expand M14 into concrete implementation tasks
-   once Pass B lands
-   ([analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14)).
+1. **M14 — LoRA Training Iteration Loop (Phase 5 kickoff):** settle the remaining Phase 5
+   open question (AI-Toolkit sample filename variants and optional CSV loss schema) and
+   expand M14 into concrete PR slices —
+   [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14).
+2. **M14 Backend Core & Importers:** design and build `training_runs` /
+   `training_checkpoints` / `training_samples` tables, `TrainerImporter` protocol
+   (`AIToolkitImporter` with `.crucible-export.json` auto-linking +
+   `GenericFolderImporter`), and CLIP nearest-neighbor memorization check.
+3. **M14 Training UI & Analyst Tools:** wire the `+1` `Training` page under
+   `SHIP & ITERATE` per the locked 7-site blueprint in
+   [analyst-next-plan/ui-placement-plan.md](analyst-next-plan/ui-placement-plan.md#4-m14-training-ui-blueprint-ships-in-m14-not-m13-pass)
+   alongside `list_training_runs`, `compare_training_runs`, `view_training_samples`, and
+   `get_guide("training")`.
 
 Earlier handoffs: [roadmap-archive/handoff-2026-12-28.md](roadmap-archive/handoff-2026-12-28.md).
 
@@ -36,20 +40,17 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-28.md](roadmap-archive/handof
 
 | Milestone | Goal | Design / Plan | Status |
 |---|---|---|---|
-| **M13 — UI Placement Pass (Passes A & B)** | Land the locked shell, TopBar, Runs/Export, and Gallery/ImageDetail/Health/Analyst placement pass ahead of M14 | [analyst-next-plan/ui-placement-plan.md](analyst-next-plan/ui-placement-plan.md) | Pass A complete; Pass B next |
-| **M14 — LoRA Training Iteration Loop** | Track external LoRA runs (AI-Toolkit and other trainers — configs, linked Snapshots/Exports, checkpoint samples, notes) so the Analyst can guide `v1 → v2` dataset iteration | [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14) | Queued (after UI placement Passes A & B) |
+| **M14 — LoRA Training Iteration Loop** | Track external LoRA runs (AI-Toolkit and other trainers — configs, linked Snapshots/Exports, checkpoint samples, notes) so the Analyst can guide `v1 → v2` dataset iteration | [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14), [ui-placement-plan.md § 4](analyst-next-plan/ui-placement-plan.md#4-m14-training-ui-blueprint-ships-in-m14-not-m13-pass) | Next up (Phase 5 kickoff) |
 
-### M13 — UI Placement Pass (ahead of M14)
+### M14 — LoRA Training Iteration Loop (Phase 5)
 
-Design locked 2026-12-28 in
-[analyst-next-plan/ui-placement-plan.md](analyst-next-plan/ui-placement-plan.md)
-(M13 Phases 1–4 archived in [m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md));
-M14 expands into implementation checkboxes once both passes land:
+M13 (Phases 1–4 + UI Placement Passes A & B) is archived in
+[m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md). Expand M14 into
+PR-level tasks as Phase 5 starts:
 
-- [x] **Pass A — Shell, TopBar, Settings, Runs & Export**
-  ([ui-placement-plan.md](analyst-next-plan/ui-placement-plan.md#pass-a--shell-topbar-settings-runs--export))
-- [ ] **Pass B — Curation Surfaces (Gallery, ImageDetail, Health 3-tab scaling & Analyst)**
-  ([ui-placement-plan.md](analyst-next-plan/ui-placement-plan.md#pass-b--curation-surfaces-gallery-imagedetail-health-3-tab-scaling--analyst))
+- [ ] **Phase 5a — Schema, `TrainerImporter` (`AI-Toolkit` + `GenericFolder`), & CLIP memorization check**
+- [ ] **Phase 5b — Analyst training tools (`list_training_runs`, `compare_training_runs`, `view_training_samples`, `get_guide("training")`)**
+- [ ] **Phase 5c — `Training` page UI (`+1` under `SHIP & ITERATE`, 7-site routing, sample comparison, preview-first import modal)**
 
 ## Waiting
 
@@ -119,6 +120,7 @@ items here are unlikely to be built soon and may be cut. Long entries live in
 
 | Date | Shipped | Key links |
 |---|---|---|
+| 2026-12-28 | **M13 — UI Placement Pass (Passes A & B)**: Pass A (PR #321: 240px lifecycle sidebar + pinned Utility Dock, TopBar breadcrumbs & plan/GPU pills, Settings toggles, `Runs → Analyst Plans`, `Export` Recent Exports provenance card) and Pass B (Gallery inline Toolbar Set Pill + Popover, removable attribute chips + 1-line `.attr-tag` cards, `ImageDetail` `AttributesPanel` + `/attributes/verify`, Health 3-tab scaling + `stale_attributes` finding, Analyst `ChatStatusStrip`, narrow split-pane thread drawer, & `PlanCard` polish) | [ui-placement-plan.md](analyst-next-plan/ui-placement-plan.md), [m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md) |
 | 2026-12-28 | **M13 — Autonomous Analyst & Dataset Attributes (Phases 1–4)**: provider-aware GPU handoff & 2-tier LLM priority, first-class dataset Attributes + calibrated vision batch tagger + pure-NumPy MRV quota solver, durable `dataset_exports` provenance, and Plan-and-Run Auto Mode with Plan Card & visual-audit review UI | [m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md), [decision 27](decisions/27-analyst-plan-and-run.md), [attributes.md](attributes.md), [plan-and-run.md](analyst/plan-and-run.md) |
 | 2026-12-26 | **Analyst prompt diet & on-demand guides** (PR #311): fixed prompt and tool schemas cut 28% (~10,200 to ~7,300 tokens per turn); `get_guide(topic)` serves the `recaption` and `content_groups` block syntax on demand | [tool-registry.md](analyst/tool-registry.md), [trial-runs.md](analyst/trial-runs.md#prompt-diet-and-on-demand-get_guide-sweep-2026-12-26) |
 | 2026-12-26 | **v1.8.0** (PRs #291–#310): Decision 25 Analyst loop, image sets, near-duplicates, `make_set`, recaption, move-to-folder, ordered browsing, filtered breakdowns, tool-loop limits, re-flagging from stored scores, threshold suggestions; Gallery **Back to my filters** & current-filename search; faster custom content groups; per-model `image_tokens` measurement; M5 legacy import retirement | [decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md), [decision-25-analyst-loop.md](roadmap-archive/decision-25-analyst-loop.md) |

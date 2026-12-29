@@ -40,6 +40,10 @@ def test_every_guide_fits_inside_tool_result_min_chars():
         elif topic == "content_groups":
             assert "```crucible-content-groups" in rendered.text
             assert "mode: independent" in rendered.text
+        elif topic == "attributes":
+            assert "propose_plan" in rendered.text
+            assert "create_axes" in rendered.text
+            assert 'get_guide("plan")' in rendered.text
 
 
 def test_privacy_gates_offered_guides_and_dynamic_enum(monkeypatch):
@@ -78,6 +82,9 @@ def test_privacy_gates_offered_guides_and_dynamic_enum(monkeypatch):
     assert "- plan:" not in num_only_prompt
     assert "recaption" in num_only_prompt
     assert "get_guide" not in {t.name for t in analyst_tools.offered(no_num)}
+    attr_sections = "\n".join(analyst_guides.GUIDES["attributes"].render(True))
+    assert "propose_plan" not in attr_sections
+    assert 'get_guide("plan")' not in attr_sections
 
 
 def test_prompt_switches_between_inline_and_guide_index():

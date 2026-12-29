@@ -17,11 +17,18 @@ export type PageGuideKey =
   | "booru"
   | "settings";
 
+export interface PageGuideLegendItem {
+  name: string;
+  desc: string;
+  swatch?: "default" | "dashed" | "emerald";
+}
+
 export interface PageGuideContent {
   pageName: string;
   title: string;
   summary: string;
   points: string[];
+  legend?: PageGuideLegendItem[];
   nextStep?: string;
 }
 
@@ -42,9 +49,16 @@ export const PAGE_GUIDES: Record<PageGuideKey, PageGuideContent> = {
     title: "Browsing and curating images",
     summary: "Inspect, filter, sort, and organize every image in this dataset.",
     points: [
-      "Use the filter bar to narrow by caption status, quality flags, scores, labels, or content groups.",
+      "Use the filter bar to narrow by caption status, quality flags, scores, labels, attributes, or content groups.",
       "Select images to open the bottom action bar for batch captioning, scoring, labeling, cropping, or moving.",
-      "Click any image to open its detail view, or browse with arrow keys, Space to select, Shift+Arrows for ranges, and Enter to open (press ? for all shortcuts).",
+      "Click any image to open its detail view, right-click for Open beside, or browse with arrow keys, Space to select, Shift+Arrows for ranges, and Enter to open (press ? for all shortcuts).",
+    ],
+    legend: [
+      { name: "Subfolders", desc: "Physical folders on disk; every image lives in one." },
+      { name: "Labels", desc: "Global tags shared across datasets (for example, keep or hero)." },
+      { name: "Structured Attributes", desc: "Typed per-dataset axes used for coverage matrices and quota balancing." },
+      { name: "Content Groups (CLIP est.)", desc: "Fast unsupervised visual clusters for quick browsing.", swatch: "dashed" },
+      { name: "Image Sets", desc: "Saved lists of images from Analyst searches, dedupe, or quota solves.", swatch: "emerald" },
     ],
   },
   captioning: {
@@ -81,12 +95,12 @@ export const PAGE_GUIDES: Record<PageGuideKey, PageGuideContent> = {
   },
   health: {
     pageName: "Health",
-    title: "Dataset health checks",
-    summary: "Automatic checks that flag common training problems without calling an AI model.",
+    title: "Dataset health, attributes & content groups",
+    summary: "Inspect deterministic quality findings, manage structured attribute axes and quotas, or explore unsupervised CLIP content groups.",
     points: [
-      "Set a Goal, target resolution, and caption token limit at the top so checks match the model you are training.",
-      "Click any finding to inspect affected images, open them in Gallery, or jump to the page that fixes it.",
-      "Dismiss findings you want to keep so they stay out of the way, and use Notes to record your rules.",
+      "Findings: set a Goal, target resolution, and caption token limit; click any finding to inspect, open in Gallery, or fix.",
+      "Attributes: define typed axes, check the 2D coverage matrix, run calibrated batch tagging, and solve balanced quotas.",
+      "Content Groups: explore fast unsupervised CLIP est. visual clusters in Auto or Custom mode.",
     ],
     nextStep: "Need help deciding what to fix first? Click Ask the analyst to talk it through.",
   },

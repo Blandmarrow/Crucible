@@ -35,8 +35,9 @@ test('content groups (auto): group on Health, open one in the gallery, narrow it
   ]
   for (const n of names) await uploadViaApi(request, ds.id, n)
 
-  // No vectors yet: prompts to add CLIP vectors on Quality.
+  // No vectors yet: prompts to add CLIP vectors on Quality (under Health Tab 3: Content Groups).
   await page.goto(`/datasets/${ds.id}/health`)
+  await page.getByTestId('content-groups-tab-btn').click()
   const section = page.getByTestId('content-section')
   await expect(section.getByTestId('content-too-few')).toContainText('No CLIP vectors yet')
   await expect(section.getByRole('button', { name: 'Add CLIP vectors on Quality' })).toBeVisible()
@@ -101,10 +102,11 @@ test('content groups (auto): group on Health, open one in the gallery, narrow it
   await typical.selectOption('all')
   await expect(tiles).toHaveCount(B)
 
-  // Regroup on Health replaces the groups: returning to Gallery bounds-checks the stale id,
+  // Recompute on Health replaces the groups: returning to Gallery bounds-checks the stale id,
   // clears the filter with a toast, restores the normal Sort dropdown, and shows all 36 images.
   await page.getByRole('link', { name: 'Health', exact: true }).click()
-  const regroup = section.getByRole('button', { name: 'Regroup' })
+  await page.getByTestId('content-groups-tab-btn').click()
+  const regroup = section.getByRole('button', { name: 'Recompute' })
   const before = await groups.nth(1).getByTestId('content-group-name').textContent()
   const regrouped = page.waitForResponse((r) => r.url().includes('/api/v1/content-groups/') && r.request().method() === 'POST')
   await regroup.click()
@@ -251,9 +253,10 @@ test('content groups (custom): add examples from selection bar, edit in modal, p
   await expect(page.getByTestId('content-typical')).toBeVisible()
   await expect(sortSelect).toHaveValue('__content_most__')
 
-  // 4. Verify Health shows the custom overview with Other pinned last, one-click Regroup stays
+  // 4. Verify Health shows the custom overview with Other pinned last, one-click Recompute stays
   //    in Custom mode, and Auto regroup preserves the saved custom config.
   await page.getByRole('link', { name: 'Health', exact: true }).click()
+  await page.getByTestId('content-groups-tab-btn').click()
   const section = page.getByTestId('content-section')
   await expect(section.getByTestId('content-mode-badge')).toContainText('Custom · Other: Balanced')
   const hGroups = section.getByTestId('content-group')
@@ -264,7 +267,7 @@ test('content groups (custom): add examples from selection bar, edit in modal, p
   await expect(hGroups.nth(2)).toHaveAttribute('data-kind', 'other')
 
   const healthRegroup = page.waitForResponse((r) => r.url().includes('/api/v1/content-groups/custom') && r.request().method() === 'POST')
-  await section.getByRole('button', { name: 'Regroup' }).click()
+  await section.getByRole('button', { name: 'Recompute' }).click()
   expect((await healthRegroup).status()).toBe(200)
   await expect(section.getByTestId('content-mode-badge')).toContainText('Custom · Other: Balanced')
 

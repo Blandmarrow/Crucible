@@ -6,7 +6,7 @@ Open **Look for…** from the Gallery toolbar, or confirm a search suggested by 
 
 ## Before you start
 
-You need an LLM provider with a vision model that has passed **Check logprobs** (a test verifying the server returns token probabilities so the model can answer yes or no consistently). Configure it once in **Captioning → Check captions** ([Checking captions against images](analyst.md#checking-captions-against-images)); the **Look for** dialog remembers your choice, and **Change** lets you switch models.
+You need an LLM provider with a vision model that has passed **Check logprobs** (a test verifying the server returns token probabilities so the model can answer yes or no consistently). Configure it once in **Captioning → Check captions** ([Checking captions against images](caption-check.md)); the **Look for** dialog remembers your choice, and **Change** lets you switch models.
 
 The recommended model is **Gemma 4 31B with thinking off**. On real datasets, it catches roughly 93% of true matches with about 2% false positives. Other models may flag matches more loosely.
 

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 import logging
@@ -1377,10 +1378,14 @@ def describe_plan_step(plan: AnalystPlan, step: AnalystPlanStep) -> list[str]:
     return []
 
 
-def enrich_plan_out(plan: AnalystPlan, out: Any) -> Any:
-    """Attach sync runtime fields (`wakeup_pending` and server-authored step `details`)
-    onto an `AnalystPlanOut` model."""
+def enrich_plan_out(
+    plan: AnalystPlan, out: Any, *, tokens_used: int | None = None
+) -> Any:
+    """Attach sync runtime fields (`wakeup_pending`, optional `tokens_used`, and
+    server-authored step `details`) onto an `AnalystPlanOut` model."""
     out.wakeup_pending = is_wakeup_pending(plan.id)
+    if tokens_used is not None:
+        out.tokens_used = tokens_used
     steps_by_id = {s.id: s for s in (plan.steps or [])}
     for step_out in out.steps:
         orm_step = steps_by_id.get(step_out.id)
@@ -1536,6 +1541,60 @@ async def compute_plan_drift(
     return warnings
 
 
+async def plan_tokens_used(
+    db: AsyncSession,
+    plans: Sequence[AnalystPlan],
+    *,
+    providers_by_id: dict[str, OpenAIProvider] | None = None,
+) -> dict[str, int]:
+    """Batch-compute live `tokens_used` per plan id without N+1 queries.
+
+    Returns `{}` with 0 queries when `plans` is empty. Otherwise runs at most two
+    batched `IN`-clause queries (`OpenAIProvider` and `LlmUsage`), returning billed
+    totals for billed providers and all-row totals for free/local or deleted providers.
+    """
+    if not plans:
+        return {}
+
+    if providers_by_id is None:
+        prov_ids = {p.provider_id for p in plans if p.provider_id}
+        providers_by_id = {}
+        if prov_ids:
+            rows = (
+                await db.execute(select(OpenAIProvider).where(OpenAIProvider.id.in_(prov_ids)))
+            ).scalars().all()
+            providers_by_id = {pr.id: pr for pr in rows}
+
+    plan_ids = [p.id for p in plans]
+    usage_rows = (
+        await db.execute(
+            select(
+                LlmUsage.plan_id,
+                LlmUsage.billed,
+                func.coalesce(func.sum(LlmUsage.tokens_in + LlmUsage.tokens_out), 0),
+            )
+            .where(LlmUsage.plan_id.in_(plan_ids))
+            .group_by(LlmUsage.plan_id, LlmUsage.billed)
+        )
+    ).all()
+    billed_totals: dict[str, int] = {}
+    all_totals: dict[str, int] = {}
+    for pid, is_billed, total in usage_rows:
+        if pid is None:
+            continue
+        t = int(total or 0)
+        all_totals[pid] = all_totals.get(pid, 0) + t
+        if is_billed:
+            billed_totals[pid] = billed_totals.get(pid, 0) + t
+
+    totals: dict[str, int] = {}
+    for plan in plans:
+        prov = providers_by_id.get(plan.provider_id) if plan.provider_id else None
+        billed = prov is not None and provider_is_billed(prov)
+        totals[plan.id] = billed_totals.get(plan.id, 0) if billed else all_totals.get(plan.id, 0)
+    return totals
+
+
 async def serialize_plans(db: AsyncSession, plans: list[AnalystPlan]) -> list[dict[str, Any]]:
     """Batch-serialize multiple `AnalystPlan` rows without N+1 lookups."""
     if not plans:
@@ -1563,49 +1622,26 @@ async def serialize_plans(db: AsyncSession, plans: list[AnalystPlan]) -> list[di
         rows = (await db.execute(select(Dataset).where(Dataset.id.in_(ds_ids)))).scalars().all()
         ds_by_id = {d.id: d for d in rows}
 
-    plan_ids = [p.id for p in plans]
-    usage_rows = (
-        await db.execute(
-            select(
-                LlmUsage.plan_id,
-                LlmUsage.billed,
-                func.coalesce(func.sum(LlmUsage.tokens_in + LlmUsage.tokens_out), 0),
-            )
-            .where(LlmUsage.plan_id.in_(plan_ids))
-            .group_by(LlmUsage.plan_id, LlmUsage.billed)
-        )
-    ).all()
-    billed_totals: dict[str, int] = {}
-    all_totals: dict[str, int] = {}
-    for pid, is_billed, total in usage_rows:
-        if pid is None:
-            continue
-        t = int(total or 0)
-        all_totals[pid] = all_totals.get(pid, 0) + t
-        if is_billed:
-            billed_totals[pid] = billed_totals.get(pid, 0) + t
+    tokens_by_id = await plan_tokens_used(db, plans, providers_by_id=provs_by_id)
 
     serialized: list[dict[str, Any]] = []
     for plan in plans:
         chat = chats_by_id.get(plan.chat_id)
         prov = provs_by_id.get(plan.provider_id) if plan.provider_id else None
         dataset = ds_by_id.get(plan.dataset_id)
-        billed = prov is not None and provider_is_billed(prov)
-        tokens_used = billed_totals.get(plan.id, 0) if billed else all_totals.get(plan.id, 0)
         drift = (
             await compute_plan_drift(db, plan, chat)
             if plan.status in ("paused", "paused_budget", "paused_error", "awaiting_calibration")
             else []
         )
         out = AnalystPlanOut.model_validate(plan)
-        out.tokens_used = tokens_used
         out.has_tier1_steps = any(s.tier == 1 for s in (plan.steps or []))
         out.tier1_setting_enabled = allow_tier1_setting
         out.drift_warnings = drift
         out.chat_title = chat.title if chat is not None else None
         out.provider_name = prov.name if prov is not None else None
         out.dataset_name = dataset.name if dataset is not None else None
-        enrich_plan_out(plan, out)
+        enrich_plan_out(plan, out, tokens_used=tokens_by_id.get(plan.id, 0))
         serialized.append(out.model_dump())
     return serialized
 
@@ -1802,23 +1838,52 @@ async def reject_plan(db: AsyncSession, chat_id: str, plan_id: str) -> AnalystPl
 
 
 async def pause_plan(db: AsyncSession, chat_id: str, plan_id: str) -> AnalystPlan:
+    active_job_ids: list[str] = []
+    pending_cancelled_jobs: list[BackgroundJob] = []
+    release_now = False
     async with _plan_lock(plan_id):
         db.expire_all()
         _chat, plan = await _get_plan_for_chat(db, chat_id, plan_id)
         if plan.status not in ("running", "waking"):
             raise HTTPException(409, f"Plan cannot be paused from status {plan.status!r}.")
         _bump_wakeup_token(plan.id)
-        has_running_step = any(s.status == "running" for s in (plan.steps or []))
+        now = datetime.utcnow()
+        has_inflight_step = False
+        for step in plan.steps or ():
+            if step.status != "running":
+                continue
+            if step.job_id:
+                jrow = await db.get(BackgroundJob, step.job_id)
+                if jrow is not None and jrow.status == "pending":
+                    jrow.status = "cancelled"
+                    jrow.finished_at = now
+                    step.status = "cancelled"
+                    step.finished_at = now
+                    pending_cancelled_jobs.append(jrow)
+                    continue
+                if jrow is not None and jrow.status == "running":
+                    active_job_ids.append(step.job_id)
+                    has_inflight_step = True
+                    continue
+            has_inflight_step = True
         plan.status = "paused"
-        if has_running_step:
-            plan.pause_reason = "Pausing after the current step finishes."
+        if has_inflight_step:
+            plan.pause_reason = "Pausing… finishing the current batch."
         else:
             plan.pause_reason = "Paused by user."
+            release_now = True
         await db.commit()
-        if not has_running_step:
-            release_plan_busy(plan.dataset_id, plan.id)
-        await db.refresh(plan)
-        return plan
+        ds_id = plan.dataset_id
+        pid = plan.id
+
+    for jrow in pending_cancelled_jobs:
+        await job_queue.settle_pending_cancel(jrow)
+    for jid in active_job_ids:
+        job_queue.request_cancel(jid)
+    if release_now:
+        release_plan_busy(ds_id, pid)
+    await db.refresh(plan)
+    return plan
 
 
 async def cancel_plan(db: AsyncSession, chat_id: str, plan_id: str) -> AnalystPlan:
@@ -1959,6 +2024,11 @@ async def resume_plan(
             if running_step is not None:
                 job = await db.get(BackgroundJob, running_step.job_id) if running_step.job_id else None
                 if job is not None and job.status in ("pending", "running"):
+                    if job_queue.cancel_requested(job.id):
+                        raise HTTPException(
+                            409,
+                            "Plan is still stopping the current batch. Try resuming in a moment.",
+                        )
                     # Child job is still executing — re-attach without starting another step.
                     plan.current_step_index = running_step.step_index
                     reattach_in_flight = True
@@ -3500,6 +3570,23 @@ async def _settle_finished_step_job(
         elif child_status == "cancelled":
             step.status = "cancelled"
             step.finished_at = job.finished_at or now
+            if job.job_type == "attribute_tag":
+                tag_id = (job.config or {}).get("tag_run_id")
+                if isinstance(tag_id, str) and tag_id:
+                    trun = await db.get(AttributeTagRun, tag_id)
+                    if trun is not None:
+                        res_d = dict(step.result_json or {})
+                        res_d.update({
+                            "tag_run_id": trun.id,
+                            "tagged_images": trun.tagged_images,
+                            "failed_images": trun.failed_images,
+                            "skipped_images": trun.skipped_images,
+                        })
+                        step.result_json = res_d
+            elif job.job_type == "visual_audit":
+                audit_id = (job.config or {}).get("audit_run_id")
+                if isinstance(audit_id, str) and audit_id:
+                    step.result_json = await visual_audit_service.audit_summary_dict(db, audit_id)
             plan.status = "paused"
             plan.pause_reason = "Child job was cancelled. Resume or cancel the plan."
             settlement.release_busy = True
@@ -3651,6 +3738,11 @@ async def advance_plan(plan_id: str, finished_job_id: str) -> None:
                     )
                     should_continue = False
                     release_busy = True
+                elif settlement.step_outcome == "cancelled":
+                    plan.status = "paused"
+                    plan.pause_reason = "Paused by user."
+                    should_continue = False
+                    release_busy = True
                 else:
                     should_continue = False
                     release_busy = True
@@ -3786,7 +3878,7 @@ async def reconcile_interrupted_plans(db: AsyncSession) -> int:
             pass
         elif was_paused:
             plan.status = "paused"
-            if (orig_pause_reason or "") == "Pausing after the current step finishes.":
+            if (orig_pause_reason or "").startswith("Pausing"):
                 if settled_done_step_index is not None:
                     plan.pause_reason = (
                         f"Paused by user after step {settled_done_step_index + 1} finished."

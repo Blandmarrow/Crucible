@@ -17,6 +17,8 @@ from backend.schemas.attributes import (
     AttributeAxisUpdateOut,
     AttributeCrosstabOut,
     AttributeSummaryOut,
+    AttributeVerifyOut,
+    AttributeVerifyRequest,
     AttributeTagEstimateOut,
     AttributeTagEstimateRequest,
     AttributeTagResumeEstimateOut,
@@ -50,9 +52,11 @@ async def _require_dataset(db: AsyncSession, dataset_id: str) -> Dataset:
 async def list_axes(dataset_id: str, db: AsyncSession = Depends(get_db)):
     await _require_dataset(db, dataset_id)
     axes, total = await attribute_service.list_axes_with_stats(db, dataset_id)
+    stale_total, _, _ = await attribute_service.stale_attribute_breakdown(db, dataset_id)
     return AttributeAxesListOut(
         dataset_id=dataset_id,
         total_images=total,
+        stale_image_count=stale_total,
         axes=[AttributeAxisOut.model_validate(a) for a in axes],
     )
 
@@ -152,6 +156,7 @@ async def attribute_summary(
     if (axis_a is None) != (axis_b is None):
         raise HTTPException(400, "Provide both axis_a and axis_b for a cross-tab matrix")
     axes, total = await attribute_service.list_axes_with_stats(db, dataset_id)
+    stale_total, _, _ = await attribute_service.stale_attribute_breakdown(db, dataset_id)
     crosstab = None
     if axis_a is not None and axis_b is not None:
         try:
@@ -162,6 +167,7 @@ async def attribute_summary(
     return AttributeSummaryOut(
         dataset_id=dataset_id,
         total_images=total,
+        stale_image_count=stale_total,
         axes=[AttributeAxisOut.model_validate(a) for a in axes],
         crosstab=crosstab,
     )
@@ -198,6 +204,32 @@ async def assign_attributes(
         await db.rollback()
         raise HTTPException(400, str(exc)) from exc
     return AttributeAssignOut.model_validate(res)
+
+
+@router.post("/verify", response_model=AttributeVerifyOut)
+async def verify_attributes(
+    dataset_id: str,
+    body: AttributeVerifyRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_dataset(db, dataset_id)
+    ensure_not_busy(dataset_id)
+    if len(body.image_ids) > image_filters.SELECT_ALL_ID_CAP:
+        raise HTTPException(
+            422, f"At most {image_filters.SELECT_ALL_ID_CAP} image_ids per request"
+        )
+    try:
+        res = await attribute_service.verify_image_attributes(
+            db,
+            dataset_id,
+            body.image_ids,
+            axis_id=body.axis_id,
+        )
+        await db.commit()
+    except KeyError as exc:
+        await db.rollback()
+        raise HTTPException(404, str(exc.args[0]) if exc.args else str(exc)) from exc
+    return AttributeVerifyOut.model_validate(res)
 
 
 # ── Batch vision tagger & calibration routes (M13 Phase 3 PR 2) ────────────────

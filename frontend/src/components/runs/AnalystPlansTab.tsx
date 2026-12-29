@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
-import { ExternalLink, MessageSquare, Pause, Square } from "lucide-react";
+import { ExternalLink, MessageSquare, Pause, XCircle } from "lucide-react";
 import {
   ACTIVE_PLANS_KEY,
   datasetPlansKey,
@@ -197,7 +197,7 @@ export default function AnalystPlansTab({ datasetId }: { datasetId: string }) {
                     className="btn sm ghost"
                     disabled={pauseMut.isPending}
                     onClick={() => pauseMut.mutate(plan)}
-                    title="Pause after the current step"
+                    title="Pause after the current batch"
                   >
                     <Pause size={12} /> Pause
                   </button>
@@ -210,7 +210,7 @@ export default function AnalystPlansTab({ datasetId }: { datasetId: string }) {
                     onClick={() => cancelMut.mutate(plan)}
                     title="Cancel this plan"
                   >
-                    <Square size={11} /> Cancel
+                    <XCircle size={12} /> Cancel
                   </button>
                 )}
                 <button

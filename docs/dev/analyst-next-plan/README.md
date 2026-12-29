@@ -169,15 +169,15 @@ full images + stress & `visual_audit` arms; full tables in
   `has_training_runs` is true (behind `numbers`). Update `OTHER_PAGES` in
   `backend/services/analyst_context.py` when the **Training** sidebar page ships.
 
-### UI placement pass (design locked 2026-12-28)
+### UI placement pass (Passes A & B landed 2026-12-28)
 
-The UI design pass is now locked and documented in
-[ui-placement-plan.md](ui-placement-plan.md). It rolls out in two focused sessions ahead of
-M14: **Pass A** (Shell/Sidebar lifecycle groups + pinned Utility Dock, TopBar breadcrumbs &
-status pills, Settings toggles, `Runs → Analyst Plans` tab, and `Export` Recent Exports
-provenance card) followed by **Pass B** (Gallery inline Toolbar Set Pill & attribute chips,
-`ImageDetail` `AttributesPanel`, `Health` 3-tab scaling for `Findings | Attributes | Content
-Groups`, and provider-agnostic `Analyst` GPU/plan status polish), after which M14 adds the
+The two-pass M13 UI placement refactor documented in
+[ui-placement-plan.md](ui-placement-plan.md) is complete: **Pass A** (PR #321 —
+Shell/Sidebar lifecycle groups + pinned Utility Dock, TopBar breadcrumbs & status pills,
+Settings toggles, `Runs → Analyst Plans` tab, and `Export` Recent Exports provenance card)
+and **Pass B** (Gallery inline Toolbar Set Pill & attribute chips, `ImageDetail`
+`AttributesPanel`, `Health` 3-tab scaling for `Findings | Attributes | Content Groups`, and
+provider-agnostic `Analyst` GPU/plan status polish) have both landed. Next, M14 adds the
 single `+1` `Training` sidebar item under `SHIP & ITERATE`.
 
 ## Explicitly parked (out of scope for now)

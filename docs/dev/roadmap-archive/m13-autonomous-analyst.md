@@ -10,8 +10,8 @@ LLM providers (Strata, LM Studio, llama.cpp, Ollama, and billed remote APIs). Su
 records live in `docs/dev/attributes.md`, `docs/dev/analyst/plan-and-run.md`,
 `docs/dev/export.md`, and `docs/dev/models/residency.md`.
 
-The deferred UI placement pass (the one open box when Phases 1–4 closed) remains tracked in
-[roadmap.md](../roadmap.md) ahead of M14.
+The UI placement pass (Passes A & B) landed on 2026-12-28 and is recorded below alongside
+Phases 1–4; see [ui-placement-plan.md](../analyst-next-plan/ui-placement-plan.md).
 
 ## The section
 
@@ -72,3 +72,20 @@ The deferred UI placement pass (the one open box when Phases 1–4 closed) remai
     unhiding `propose_plan` + `get_guide("plan")` (`PLAN_DRAFTING_ENABLED = True`), review
     fixes (Decisions B–D, Findings 1–12), user docs (`docs/analyst-plan-and-run.md` split
     from `docs/analyst-chat.md`), and Playwright E2E (`frontend/e2e/chat-plan.spec.ts`).
+- [x] **UI Placement Pass (Passes A & B, 2026-12-28)**
+  ([ui-placement-plan.md](../analyst-next-plan/ui-placement-plan.md)):
+  - [x] **Pass A (PR #321):** 240px lifecycle sidebar (`CURATE`, `REFINE`, collapsible
+    `AUTOMATE`, `SHIP & ITERATE`) + pinned Utility Dock, complete TopBar breadcrumbs &
+    plan/GPU status pills, Settings toggles (`Show Booru Browser in sidebar`, live handoff
+    readout), `Runs → Analyst Plans` tab (`GET /datasets/{id}/plans`), and `Export` Recent
+    Exports provenance card (`GET /datasets/{id}/exports`).
+  - [x] **Pass B (2026-12-28):** Gallery zero-push inline Toolbar Set Pill + Popover
+    (`SetScopePill.tsx`, live `part_counts`), removable attribute filter chips + amber
+    `Stale (N)` chip + 1-line `.attr-tag` cards + right-click/`Alt+click` Open beside +
+    dashed `CLIP est.` + 5-primitive `? PageGuide` legend; `ImageDetail` `AttributesPanel`
+    coverage/provenance + `stale_reason` callout + `POST /datasets/{id}/attributes/verify`;
+    Health 3-tab scaling (`Findings | Attributes | Content Groups`), `stale_attributes`
+    finding + `Re-tag stale…`, 3 bounded collapsible `AttributesTab` panels, and Tab 3
+    `ContentSection`; Analyst `ChatStatusStrip`, `@container (max-width: 560px)` thread
+    drawer, `PlanCard` tier badges / GPU handoff divider / `/settings?tab=analyst` links,
+    and `VisualAuditReviewModal` frame-mode badge.

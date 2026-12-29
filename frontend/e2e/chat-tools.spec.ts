@@ -26,8 +26,13 @@ test('analyst tools: a checked model looks things up, and the reply shows what i
     const ds = await createDatasetViaApi(request, name)
     await uploadViaApi(request, ds.id, 't1.png')
 
-    // Settings → Analyst: check the provider's default model.
+    // Settings → LLM Providers shows tool support beside logprobs and vision, synced with Analyst.
     await page.goto('/settings')
+    await page.getByRole('button', { name: 'LLM Providers', exact: true }).click()
+    const providerTools = page.getByTestId(`provider-tools-${providerId}`)
+    await expect(providerTools.getByTestId('tool-check-verdict')).toHaveText('not checked')
+
+    // Settings → Analyst: check the provider's default model.
     await page.getByRole('button', { name: 'Analyst', exact: true }).click()
     const tools = page.getByTestId(`analyst-tools-${providerId}`)
     await expect(tools.getByTestId('tool-check-verdict')).toHaveText('not checked')
@@ -37,12 +42,40 @@ test('analyst tools: a checked model looks things up, and the reply shows what i
     const all: { id: string; tools_probe: Record<string, { ok: boolean }> }[] =
       await (await request.get('/api/v1/providers/')).json()
     expect(all.find((p) => p.id === providerId)?.tools_probe['fake-chat']?.ok).toBe(true)
+
+    // Switching back to LLM Providers shows the same passed verdict without a reload, and
+    // editing default_model updates Settings → Analyst immediately (no stale model badge).
+    await page.getByRole('button', { name: 'LLM Providers', exact: true }).click()
+    await expect(providerTools.getByTestId('tool-check-verdict')).toHaveText('supported')
+    const providerRow = providerTools.locator('xpath=ancestor::div[./button[text()="Edit"]][1]')
+    await providerRow.getByRole('button', { name: 'Edit' }).click()
+    const editForm = page.locator('h4', { hasText: 'Edit Provider' }).locator('..')
+    await editForm.locator('select').selectOption('fake-vision')
+    await editForm.getByRole('button', { name: 'Update' }).click()
+    await expect(editForm).toHaveCount(0)
+    await page.getByRole('button', { name: 'Analyst', exact: true }).click()
+    await expect(tools).toContainText('fake-vision')
+    await expect(tools.getByTestId('tool-check-verdict')).toHaveText('not checked')
+    await expect(page.getByTestId(`analyst-tools-others-${providerId}`))
+      .toHaveText('Other models checked: fake-chat (supported).')
+
+    // Switch default_model back to fake-chat and confirm sync across both tabs.
+    await page.getByRole('button', { name: 'LLM Providers', exact: true }).click()
+    await providerRow.getByRole('button', { name: 'Edit' }).click()
+    await editForm.locator('select').selectOption('fake-chat')
+    await editForm.getByRole('button', { name: 'Update' }).click()
+    await expect(editForm).toHaveCount(0)
+    await expect(providerTools.getByTestId('tool-check-verdict')).toHaveText('supported')
+
     // A check on another model (as "What gets sent" runs for a chat on its own model) lists
-    // under the default model's check.
-    await expect(page.getByTestId(`analyst-tools-others-${providerId}`)).toHaveCount(0)
+    // under the default model's check on both tabs.
+    await expect(page.getByTestId(`provider-tools-others-${providerId}`)).toHaveCount(0)
     const other = await request.post(`/api/v1/providers/${providerId}/probe-tools`, { data: { model: 'fake-vision' } })
     expect(other.status(), await other.text()).toBeLessThan(300)
     await page.reload()
+    await page.getByRole('button', { name: 'LLM Providers', exact: true }).click()
+    await expect(page.getByTestId(`provider-tools-others-${providerId}`))
+      .toHaveText('Other models checked: fake-vision (supported).')
     await page.getByRole('button', { name: 'Analyst', exact: true }).click()
     await expect(page.getByTestId(`analyst-tools-others-${providerId}`))
       .toHaveText('Other models checked: fake-vision (supported).')

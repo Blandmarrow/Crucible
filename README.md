@@ -25,7 +25,7 @@ Every step from raw images to a training-ready export, in order:
 1. **Import or Generate** — Import images from local folders (with subfolder preservation, a native "Browse…" picker, and `.txt` caption sidecars) or from the built-in File Browser, capturing source and license provenance as you go ([details](docs/datasets.md#getting-images-in), [provenance](docs/provenance.md)). You can also generate images by queuing prompts against your own ComfyUI workflow ([details](docs/comfyui.md)) or extract frames from video sources shot by shot ([details](docs/video.md)).
 2. **Organize** — Group datasets into named categories, drag cards between sections or sidebar categories, and switch between card grid and compact rows ([details](docs/datasets.md)). File images into logical subfolders ([details](docs/subfolders.md)) and tag them across folders with a shared label vocabulary ([details](docs/labels.md)).
 3. **Score & Curate** — Score every image for aesthetic quality, technical sharpness, watermarks, NSFW content, duplicates, and style similarity, then filter by flags, score ranges, and detected objects ([details](docs/scoring.md)). Find images by describing what they show ([details](docs/look-for.md)), group them by visual content ([details](docs/content-groups.md)), and review automated Health checks with an AI analyst ([details](docs/analyst.md)).
-4. **Caption** — Batch-caption images with local ML models (Florence-2, PaliGemma-2, JoyCaption, WD14, Ollama) or any OpenAI-compatible API ([details](docs/captioning.md), [choosing a model](docs/caption-models.md)). Then verify each caption against its image with a vision model in **Check captions** ([details](docs/analyst.md#checking-captions-against-images)).
+4. **Caption** — Batch-caption images with local ML models (Florence-2, PaliGemma-2, JoyCaption, WD14, Ollama) or any OpenAI-compatible API ([details](docs/captioning.md), [choosing a model](docs/caption-models.md)). Then verify each caption against its image with a vision model in **Check captions** ([details](docs/caption-check.md)).
 5. **Refine** — Consolidate duplicate and synonymous tags, batch-edit captions, crop, resize, upscale, apply LUT color grades, detect and segment objects, remove watermarks, and reorder images manually ([details](docs/editing.md)).
 6. **Version** — Capture named snapshots and branches, compare changes between them, and restore any prior dataset state ([details](docs/versioning.md)).
 7. **Export** — Output to Kohya, AI Toolkit, or a plain folder — ready to train Stable Diffusion, SDXL, Flux, and more — with per-export filtering, resizing, loss masks, and `CREDITS.md` / `licenses.csv` attribution manifests ([details](docs/export.md)).
@@ -277,6 +277,7 @@ Start at the [feature index](docs/features.md), or jump straight to a topic:
 | Repeating a run | [docs/repeating-runs.md](docs/repeating-runs.md) |
 | AI Captioning | [docs/captioning.md](docs/captioning.md) |
 | Caption Models — which to pick, and when images come back uncaptioned | [docs/caption-models.md](docs/caption-models.md) |
+| Checking Captions Against Images | [docs/caption-check.md](docs/caption-check.md) |
 | Quality Scoring | [docs/scoring.md](docs/scoring.md) |
 | Reading Your Scores — flags, stale scores, the aesthetic model | [docs/reading-scores.md](docs/reading-scores.md) |
 | Style Similarity | [docs/style-similarity.md](docs/style-similarity.md) |
@@ -286,6 +287,7 @@ Start at the [feature index](docs/features.md), or jump straight to a topic:
 | Tag Consolidation | [docs/tag-consolidation.md](docs/tag-consolidation.md) |
 | Stats Dashboard | [docs/statistics.md](docs/statistics.md) |
 | Dataset Analyst: Health and Notes | [docs/analyst.md](docs/analyst.md) |
+| Dataset Attributes and Quota Solver | [docs/attributes.md](docs/attributes.md) |
 | Look for: find images by what they show | [docs/look-for.md](docs/look-for.md) |
 | Content groups: what a dataset is made of | [docs/content-groups.md](docs/content-groups.md) |
 | Analyst Chat | [docs/analyst-chat.md](docs/analyst-chat.md) |

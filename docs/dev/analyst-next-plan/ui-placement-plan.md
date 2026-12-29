@@ -1,14 +1,11 @@
 # M13 UI Placement Pass & M14 Training UI Blueprint
 
-**Status: transient (Design locked 2026-12-28).**
+**Status: transient (Passes A & B landed 2026-12-28; Section 4 M14 blueprint active).**
 Companion design document to [README.md](README.md) and tracked in
-[roadmap.md](../roadmap.md#now). Covers the locked two-pass M13 UI placement
-refactor (**Pass A** and **Pass B**) and the M14 **Training** UI blueprint that
-follows once Passes A and B land. When each pass ships, move durable architecture
-details into the relevant `docs/dev/` topic files (`docs/dev/panes-routing.md`,
-`docs/dev/styling.md`, `docs/dev/gallery.md`, `docs/dev/analyst.md`,
-`docs/dev/attributes.md`, `docs/dev/export.md`) and update the corresponding
-end-user docs (`docs/*.md` and `README.md`) in the same change.
+[roadmap.md](../roadmap.md#now). Covers the completed two-pass M13 UI placement
+refactor (**Pass A** — PR #321 — and **Pass B** — landed 2026-12-28, durable architecture
+moved into `docs/dev/` and `docs/*.md`) and the active **Section 4 M14 `Training` UI
+blueprint** queued next.
 
 ## 1. Non-Negotiable 1:1 Visual & Architectural Invariants
 
@@ -42,13 +39,14 @@ grammar (`frontend/src/index.css`, `docs/dev/styling.md`), and multi-pane routin
   and `docs/dev/analyst/plan-and-run.md` strictly: `tag_attributes`, `solve_quota`,
   and `visual_audit` are **Tier 0**; reversible `apply_action` steps are **Tier 1**
   with double opt-in (Settings toggle + unchecked per-plan checkbox); **Tier 2**
-  destructive operations never appear inside a `PlanCard`; GPU handoff renders as an
-  automatic non-numbered phase divider; `VisualAuditReviewModal` inspects `1×1` or
-  `4×1` frames (never low-res contact sheets).
-- **0-axis dataset silence:** On datasets with `axes.length === 0`, all structured
-  attribute UI (Gallery `Attributes (N)` trigger, `Stale` chip, `ImageCard`
-  `.attr-tag` line, `SelectionToolbar` `Attributes`, `ImageDetail` `AttributesPanel`,
-  and M14's Attribute Mix bar) stays completely hidden or cleanly omitted.
+  destructive operations never appear inside a `PlanCard`; GPU handoff renders as a
+  non-numbered phase divider on local providers with `llm_gpu_handoff` enabled;
+  `VisualAuditReviewModal` inspects `1×1` or `4×1` frames (never low-res contact sheets).
+- **0-axis dataset silence:** On datasets with `axes.length === 0`, Gallery's
+  `Attributes (N)` trigger, `Stale` chip, `ImageCard` `.attr-tag` line, `ImageDetail`
+  `AttributesPanel`, and M14's Attribute Mix bar stay completely hidden, while
+  `SelectionToolbar`'s `Attributes` button stays visible but disabled (likewise when a
+  selection spans multiple datasets).
 - **Real recursive Split View:** Every redesigned page works inside Crucible's
   `PaneContainer` (`react-resizable-panels`, `32px` `PaneHeader`s on every leaf
   pane, `400–600px` narrow-pane responsiveness). Never introduce `position: fixed`
@@ -153,15 +151,16 @@ Pagination, with five locked upgrades:
   `AttributesFilterPopover` (`Attributes (N)`, supports up to 50 axes, operators
   `in | all | not_in | missing | present`, and staleness filter). Render each active
   attribute clause as a **removable active filter chip** on the filter bar, plus a
-  conditional amber `● Stale (N)` toggle chip when `stale_attribute_count > 0`.
+  conditional amber `● Stale (N)` toggle chip when `stale_image_count > 0 || attrStale === true`
+  (staying visible at `Stale (0)` while active so it can be toggled off directly).
 - **Restrained `ImageCard` tags:** Optional **1-line compact `.attr-tag`** summary
   above the dashed caption preview — **ON by default** when axes exist, toggleable
   in `Settings → Gallery`, and 100% hidden on 0-axis datasets (preserving footer
   height for future Rating stars). Add a compact `.on-media` amber `● Stale` dot on
   cards with stale attributes.
 - **Card click & Split View:** Clicking a card opens full **`ImageDetailPage`** via
-  `usePaneNavigate` (with Shift-click / context menu `Open beside` in Split View) —
-  never a fixed slide-over drawer.
+  `usePaneNavigate` (with **`Alt+click`** or right-click → `Open beside` in Split View,
+  preserving `Shift+click` selection) — never a fixed slide-over drawer.
 - **CLIP distinction & 5-Primitive Legend:** Style CLIP Content Groups with a dashed
   border and `CLIP est.` prefix inside `FiltersPanel` and active chips. Add a
   5-row **Organization Legend** (Subfolders, Labels, Structured Attributes, Content
@@ -177,8 +176,10 @@ Preserves full editor canvas and Split View compatibility while elevating
 - Inline amber **staleness reason callout** when stale (distinguishing pixel edits
   from rubric edits, with a `Mark verified` action).
 - Per-axis rows show `AI` (with model/confidence) vs. `Manual` provenance badges and
-  **1-click override** (immediately flips provenance to `Manual` and clears
-  staleness).
+  value buttons: on a **single-choice** axis, clicking a value sets it to `Manual` and
+  clears staleness (clicking the active value clears it); on a **multi-choice** axis,
+  clicking a value only adds or removes that one value as `Manual` while other values keep
+  their `AI` provenance and stale state until per-axis `Verify` or bulk `Mark verified`.
 
 ### 3.4 Health (`/datasets/:id/health`) — 3-Tab Scaling Layout
 
@@ -218,13 +219,16 @@ Preserves thread list (hidden in narrow split panes), editable title, Provider a
 `ModelPicker`, `What gets sent`, `ContextMeter`, and composer attachments, adding:
 
 - **Conditional provider-agnostic GPU / Plan status strip** below the chat header:
-  shows local GPU handoff state (`FULL`, `SHRUNK`, `UNLOADING`, `UNLOADED`),
-  `Waiting for LLM slot`, or `GPU busy · {job}` on `409`, plus a compact plan token
-  budget meter when a plan is active/paused in the thread. **Completely hidden when
-  idle or on remote APIs.**
+  on local providers, shows degraded local GPU handoff state (`SHRUNK`, `UNLOADING`,
+  `UNLOADED`), `Waiting for LLM slot`, or `GPU busy · {job}` on scoped `409`
+  (`X-Crucible-Error-Code: gpu_busy`, auto-clearing once no GPU hold remains) — hidden on
+  remote APIs; for **any** provider (local or remote), shows a compact plan token budget
+  meter when a plan is active/paused in the thread. **Completely hidden when neither a local
+  GPU state nor an active/paused plan is present.**
 - **Decision 27 `PlanCard` polish:** Accurate `Tier 0 · Auto` and
   `Tier 1 · Reversible` badges, server-authored `details`, zero Tier 2 steps,
-  automatic GPU handoff as a non-numbered phase divider, Tier 1 double opt-in footer
+  automatic GPU handoff as a non-numbered phase divider (only on local providers with
+  `llm_gpu_handoff` enabled), Tier 1 double opt-in footer
   (linking `Settings → Analyst` when disabled, unchecked per-plan checkbox when
   enabled), Calibration / Visual Audit (`VisualAuditReviewModal` using `1×1` or
   `4×1` frames) / Budget / Error pause wakeup cards, and completion footer
@@ -355,7 +359,7 @@ When M14 lands `TrainingPage`, wire all 7 pane/routing sites from
 Split the M13 placement pass into two focused, independently shippable sessions
 ahead of M14:
 
-### Pass A — Shell, TopBar, Settings, Runs & Export
+### Pass A — Shell, TopBar, Settings, Runs & Export (Complete — PR #321, 2026-12-28)
 
 1. **Sidebar refactor:** Exact `240px` shell, stacked brand header, flat native
    `Datasets` row at the same Y across Global and Dataset views, `RECENT DATASETS`
@@ -385,7 +389,7 @@ ahead of M14:
    TopBar/Runs/Export, and same-change user docs updates (`docs/*.md`, `README.md`)
    + `scripts/check_docs.py`.
 
-### Pass B — Curation Surfaces (Gallery, ImageDetail, Health 3-Tab Scaling & Analyst)
+### Pass B — Curation Surfaces (Gallery, ImageDetail, Health 3-Tab Scaling & Analyst) (Complete — 2026-12-28)
 
 1. **Gallery upgrades:** Zero-vertical-push inline emerald Toolbar Set Pill
    (`● Quota Set #N · Keep (M) ▾ | ×`) + anchored Set Scope Popover (`Keep /

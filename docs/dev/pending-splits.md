@@ -68,13 +68,6 @@ deletes its entry below and adds a paragraph to the top of that record.
 - **Why here:** `docs/analyst-suggestions.md` reached 2,506 / 2,500 words; moving the 15-action catalogue leaves notes, settings/dismissals, card anatomy, and confirm/snapshot/Undo rules around ~1,150 words (~46%) and the action reference around ~1,400 words (~56%), both under 60% of the 2,500-word user budget
 - **Watch for:** `docs/analyst-chat.md`, `docs/analyst-plan-and-run.md`, `docs/analyst.md`, `docs/captioning.md`, `docs/llm-providers.md`, `docs/look-for.md`, and `docs/versioning.md` link to `#suggested-actions` (which can stay as a brief pointer section in `analyst-suggestions.md` or repoint to `analyst-actions.md`); add the new doc to `README.md` and `docs/features.md`
 
-## docs/analyst.md
-
-- **Moves:** § Checking captions against images (583 words) and § Dataset attributes and quota solver (332 words)
-- **New files:** docs/caption-check.md (mirrors `docs/dev/analyst/caption-check.md`) and docs/attributes.md (mirrors `docs/dev/attributes.md`)
-- **Why here:** `docs/analyst.md` is at 2,553 / 2,500 words and mixes Health findings & Notes with two distinct subsystems: Caption check lives on the Captioning page, and Dataset attributes + calibrated batch tagging + quota solver has its own Health tab and will grow in M13 Phase 4. Moving both leaves Health findings & Notes around ~1,600 words (re-measure before executing to confirm headroom under 60% of the 2,500-word user budget)
-- **Watch for:** `docs/features.md`, `docs/gallery.md`, `docs/export.md`, `docs/image-detail.md`, `docs/analyst-tools.md`, `docs/analyst-context.md`, `docs/analyst-chat.md`, and `docs/captioning.md` link to `#checking-captions-against-images` and `#dataset-attributes-and-quota-solver` — update every inbound markdown link and anchor, and add the new topic docs to `README.md`'s Docs table and `docs/features.md`
-
 ## docs/dev/gallery/filters.md
 
 - **Moves:** § Sorting (1,229 words)

@@ -955,10 +955,18 @@
   .cmp-dialog-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
   /* ── The analyst chat (ChatPage) ── */
-  .chat-layout { display: flex; flex: 1; height: 100%; min-height: 0; overflow: hidden; }
+  .chat-layout { display: flex; flex: 1; height: 100%; min-height: 0; overflow: hidden; position: relative; container-type: inline-size; }
   .chat-list {
     width: 220px; flex-shrink: 0; border-right: 1px solid var(--line); display: flex; flex-direction: column;
     min-height: 0; background: var(--surface-1);
+  }
+  .chat-threads-toggle { display: none; }
+  .chat-list-backdrop { display: none; }
+  .chat-header { display: flex; align-items: center; gap: 8px; padding: 10px 24px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .chat-status-strip {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 6px 24px; border-bottom: 1px solid var(--line);
+    background: var(--surface-1); font-size: 12px; color: var(--fg-mute);
   }
   .chat-list-items { list-style: none; margin: 0; padding: 6px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 2px; }
   .chat-list-item {
@@ -1006,6 +1014,24 @@
   @keyframes chat-blink { 50% { opacity: 0; } }
   @media (prefers-reduced-motion: reduce) { .chat-cursor { animation: none; } }
   @media (max-width: 720px) { .chat-list { width: 160px; } .chat-messages, .chat-composer { padding-left: 14px; padding-right: 14px; } }
+  /* Narrow split pane (<560px): collapse thread list behind a header toggle and tighten padding. */
+  @container (max-width: 560px) {
+    .chat-list {
+      display: none;
+      position: absolute; top: 0; bottom: 0; left: 0; z-index: 20;
+      width: min(240px, 82%); box-shadow: var(--shadow-lg);
+    }
+    .chat-layout[data-threads-open="true"] .chat-list { display: flex; }
+    .chat-layout[data-threads-open="true"] .chat-list-backdrop {
+      display: block; position: absolute; inset: 0; z-index: 15;
+      background: color-mix(in srgb, var(--bg) 55%, transparent);
+    }
+    .chat-threads-toggle { display: inline-flex; }
+    .chat-header { padding: 8px 12px; gap: 6px; }
+    .chat-status-strip { padding: 6px 12px; }
+    .chat-messages { padding: 12px; }
+    .chat-composer { padding: 10px 12px 12px; }
+  }
 
   /* ── Keyboard focus helpers & keycap pills ── */
   .focus-inset:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
@@ -1111,5 +1137,102 @@
     border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
     background: var(--good-bg);
     font-size: 12.5px; color: var(--fg);
+  }
+
+  /* ── M13 Pass B: Curation Surfaces (Gallery, ImageDetail, Health 3-Tab, Analyst) ── */
+  .attr-tag-row {
+    display: flex; align-items: center; gap: 4px; flex-wrap: nowrap;
+    overflow: hidden; min-width: 0; margin-top: 4px;
+  }
+  .attr-tag {
+    display: inline-flex; align-items: center; max-width: 100%;
+    padding: 1px 5px; border-radius: 4px;
+    font-size: 10px; line-height: 1.35; font-weight: 500;
+    color: var(--fg-mute); background: var(--surface-2);
+    border: 1px solid var(--line);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    flex-shrink: 1; min-width: 0;
+  }
+  .attr-tag-more {
+    flex-shrink: 0; font-size: 10px; line-height: 1.35;
+    font-family: "Geist Mono", ui-monospace, monospace;
+    color: var(--fg-dim); padding: 0 2px;
+  }
+  .badge.accent-fill {
+    background: var(--accent); border-color: var(--accent); color: var(--on-accent);
+  }
+  .gallery-set-pill {
+    display: inline-flex; align-items: center; gap: 0;
+    border-radius: 14px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    background: var(--good-bg);
+    color: var(--accent-text);
+    font-size: 12px; line-height: 1;
+    max-width: 340px; min-width: 0;
+  }
+  .gallery-set-pill[data-set-gone="true"] {
+    border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+    background: var(--warn-bg);
+    color: var(--warn);
+  }
+  .gallery-set-pill-trigger {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 8px 5px 10px; border: 0; background: transparent;
+    color: inherit; font: 500 12px/1.2 "Geist", sans-serif;
+    cursor: pointer; min-width: 0; border-radius: 14px 0 0 14px;
+  }
+  .gallery-set-pill-trigger:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  .gallery-set-pill-x {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 5px 8px 5px 6px; border: 0;
+    border-left: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
+    background: transparent; color: inherit; cursor: pointer;
+    border-radius: 0 14px 14px 0;
+  }
+  .gallery-set-pill-x:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  .gallery-set-popover {
+    position: absolute; top: calc(100% + 6px); left: 0; z-index: 40;
+    width: 280px; padding: 10px 12px;
+    background: var(--surface-1); border: 1px solid var(--line-2);
+    border-radius: var(--r-lg); box-shadow: var(--shadow-lg);
+    display: flex; flex-direction: column; gap: 10px;
+    color: var(--fg); font-size: 12.5px;
+  }
+  .clip-est-dashed { border-style: dashed !important; }
+  .health-panel-scroll { max-height: 440px; overflow-y: auto; }
+  .matrix-wrap {
+    max-height: 420px; overflow: auto;
+    border: 1px solid var(--line); border-radius: var(--r);
+    background: var(--surface-1);
+  }
+  .matrix-table { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; font-size: 12px; }
+  .matrix-table th, .matrix-table td {
+    padding: 6px 10px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line);
+    white-space: nowrap;
+  }
+  .matrix-table thead th {
+    position: sticky; top: 0; z-index: 2;
+    background: var(--surface-2); color: var(--fg-mute); font-weight: 600;
+  }
+  .matrix-table tbody th {
+    position: sticky; left: 0; z-index: 1;
+    background: var(--surface-2); color: var(--fg); font-weight: 500; text-align: left;
+  }
+  .matrix-table thead th:first-child { left: 0; z-index: 3; }
+  .matrix-cell-good { background: var(--good-bg); }
+  .matrix-cell-warn { background: var(--warn-bg); }
+  .matrix-cell-bad { background: var(--bad-bg); }
+  .plan-phase-divider {
+    display: flex; align-items: center; gap: 8px;
+    margin: 4px 0 8px; font-size: 11px; color: var(--fg-mute);
+  }
+  .plan-phase-divider::before, .plan-phase-divider::after {
+    content: ""; flex: 1; border-top: 1px dashed var(--line-2);
+  }
+  .plan-phase-divider-label {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: 10px;
+    background: var(--surface-2); border: 1px dashed var(--line-2);
+    color: var(--fg-mute); white-space: nowrap;
   }
 }

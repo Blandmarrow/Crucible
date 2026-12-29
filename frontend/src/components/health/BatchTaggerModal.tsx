@@ -63,6 +63,16 @@ export default function BatchTaggerModal({
   const [maxBudget, setMaxBudget] = useState("");
   const [estimate, setEstimate] = useState<AttributeTagEstimateOut | null>(null);
   const [estError, setEstError] = useState<string | null>(null);
+
+  const freshEmptyMultiAxes =
+    estimate && !overwriteFresh && !activeScopeSpec
+      ? axes.filter(
+          (ax) =>
+            ax.kind === "multi" &&
+            selectedAxes.includes(ax.id) &&
+            ax.untagged_count > (estimate.per_axis_needed?.[ax.key] ?? 0),
+        )
+      : [];
   const estSeqRef = useRef(0);
 
   // Auto-select first eligible provider & vision-checked model when loaded.
@@ -433,6 +443,14 @@ export default function BatchTaggerModal({
                   </span>
                 )}
               </div>
+              {freshEmptyMultiAxes.length > 0 && (
+                <div style={{ color: "var(--fg-mute)", fontSize: 11.5 }} data-testid="tagger-empty-multi-hint">
+                  Multi-value {freshEmptyMultiAxes.length === 1 ? "axis" : "axes"}{" "}
+                  (<strong>{freshEmptyMultiAxes.map((a) => a.display_name).join(", ")}</strong>) count images
+                  evaluated as &ldquo;none apply&rdquo; as untagged, so they are skipped as already fresh. Tick{" "}
+                  <strong>Re-tag fresh model tags</strong> or edit the rubric to re-run them.
+                </div>
+              )}
               {(estimate.exceeds_daily_budget || estimate.exceeds_run_budget) && (
                 <div style={{ color: "var(--warn)", fontSize: 11.5 }}>
                   Estimated tokens exceed the {estimate.exceeds_daily_budget ? "daily" : "per-run"} budget; the run will pause cleanly once the cap is reached so you can extend and resume.

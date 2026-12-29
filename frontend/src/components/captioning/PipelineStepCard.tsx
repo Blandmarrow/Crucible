@@ -11,7 +11,7 @@ import StepModelPicker, { ModelNote } from "./StepModelPicker";
 
 /** One pipeline step after step 1, in the Captioning page's Pipeline section. */
 export default function PipelineStepCard({
-  stepNumber, step, localModels, wd14Models, providers, ollamaModels, onChange, onRemove,
+  stepNumber, step, localModels, wd14Models, providers, ollamaModels, ollamaImageMaxPx, onChange, onRemove,
 }: {
   stepNumber: number;
   step: StepConfig;
@@ -19,6 +19,7 @@ export default function PipelineStepCard({
   wd14Models: Wd14ModelInfo[];
   providers: ProviderOut[];
   ollamaModels: OllamaModel[];
+  ollamaImageMaxPx?: number | null;
   onChange: (updated: Partial<StepConfig>) => void;
   onRemove: () => void;
 }) {
@@ -26,10 +27,21 @@ export default function PipelineStepCard({
 
   const isStepWd14 = step.model.startsWith("wd14:");
   const isStepOAI = step.model.startsWith("openai_compat:");
+  const isStepOllama = step.model.startsWith("ollama:");
   const stepModelType = modelType(step.model);
   const stepStyles = isStepWd14 ? [] : (stepModelType ? (STYLE_LABELS[stepModelType] ?? []) : []);
   const stepProvider = isStepOAI ? providers.find((p) => step.model === `openai_compat:${p.id}`) : undefined;
   const stepResolvedModel = isStepOAI ? resolveModelId(step.model, step.providerModelInput) : step.model;
+  const stepMaxImagePx = isStepOAI
+    ? (stepProvider?.max_image_px ?? null)
+    : isStepOllama
+      ? (ollamaImageMaxPx ?? null)
+      : null;
+  const stepCapSourceLabel = isStepOAI
+    ? (stepProvider?.name || "this provider")
+    : isStepOllama
+      ? "Ollama"
+      : undefined;
 
   // `captionModelIds` takes the endpoint payload; the card is handed its four lists
   // already unpacked, so rebuild the shape here rather than take a new prop. An empty
@@ -178,6 +190,8 @@ export default function PipelineStepCard({
                 targetWidth={step.targetWidth}
                 targetHeight={step.targetHeight}
                 onChange={(w, h) => onChange({ targetWidth: w, targetHeight: h })}
+                maxImagePx={stepMaxImagePx}
+                capSourceLabel={stepCapSourceLabel}
               />
             </div>
           )}

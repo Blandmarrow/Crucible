@@ -58,6 +58,8 @@ const DEFAULTS: Thresholds = {
   comfy_workflow_dir: "",
   llm_gpu_handoff: false,
   ollama_max_concurrent: 1,
+  ollama_image_max_px: 1024,
+  ollama_timeout_s: 300,
   analyst_chat_budget_tokens: 200_000,
   analyst_daily_budget_tokens: 1_000_000,
   analyst_dataset_notes_chars: 4000,
@@ -324,6 +326,29 @@ export default function SettingsPage() {
 
   const isVersioningChanged = Boolean(
     thresholds && form.versioning_mode !== thresholds.versioning_mode,
+  );
+
+  function handleSaveOllama() {
+    if (!thresholds) return;
+    const changed: Partial<Thresholds> = {};
+    if (form.ollama_max_concurrent !== thresholds.ollama_max_concurrent) {
+      changed.ollama_max_concurrent = form.ollama_max_concurrent;
+    }
+    if (form.ollama_image_max_px !== thresholds.ollama_image_max_px) {
+      changed.ollama_image_max_px = form.ollama_image_max_px;
+    }
+    if (form.ollama_timeout_s !== thresholds.ollama_timeout_s) {
+      changed.ollama_timeout_s = form.ollama_timeout_s;
+    }
+    if (Object.keys(changed).length === 0) return;
+    mutation.mutate(changed);
+  }
+
+  const isOllamaChanged = Boolean(
+    thresholds &&
+      (form.ollama_max_concurrent !== thresholds.ollama_max_concurrent ||
+        form.ollama_image_max_px !== thresholds.ollama_image_max_px ||
+        form.ollama_timeout_s !== thresholds.ollama_timeout_s),
   );
 
   type SettingsTab = "gallery" | "captioning" | "labels" | "ui" | "quality" | "versioning" | "providers" | "analyst" | "comfyui" | "secrets";
@@ -1660,17 +1685,20 @@ export default function SettingsPage() {
       )}
 
       {activeTab === "providers" && (
-        <div className="panel" style={{ marginTop: 16 }}>
+        <div className="panel" style={{ marginTop: 16 }} data-testid="ollama-settings-panel">
           <div className="panel-h">
             <h3>Ollama</h3>
           </div>
-          <div className="panel-b">
-            <div style={{ fontWeight: 500, fontSize: 13, marginBottom: 6 }}>Max concurrent requests</div>
-            <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
-              How many images a caption job sends Ollama at once. Raise it only if Ollama runs with OLLAMA_NUM_PARALLEL above 1.
-            </p>
-            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div className="panel-b" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <div>
+              <label htmlFor="ollama-max-concurrent" style={{ display: "block", fontWeight: 500, fontSize: 13, marginBottom: 6 }}>
+                Max concurrent requests
+              </label>
+              <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 8px" }}>
+                How many images a caption job sends Ollama at once. Raise it only if Ollama runs with OLLAMA_NUM_PARALLEL above 1.
+              </p>
               <NumberField
+                id="ollama-max-concurrent"
                 className="input"
                 min={1} max={16}
                 value={form.ollama_max_concurrent ?? 1}
@@ -1678,12 +1706,57 @@ export default function SettingsPage() {
                 onCommit={(n) => setForm((prev) => ({ ...prev, ollama_max_concurrent: n }))}
                 style={{ width: 140 }}
               />
+            </div>
+
+            <div>
+              <label htmlFor="ollama-image-max-px" style={{ display: "block", fontWeight: 500, fontSize: 13, marginBottom: 6 }}>
+                Max image size
+              </label>
+              <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 8px" }}>
+                Resizes the longest edge (JPEG) before sending to Ollama. Min 128 px; no upper limit. Overrides <code style={{ fontSize: 11 }}>OLLAMA_IMAGE_MAX_PX</code> in <code style={{ fontSize: 11 }}>.env</code>.
+              </p>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <NumberField
+                  id="ollama-image-max-px"
+                  className="input"
+                  min={128}
+                  value={form.ollama_image_max_px ?? 1024}
+                  clamp={(n) => Math.min(2 ** 31 - 1, Math.max(128, Math.round(n)))}
+                  onCommit={(n) => setForm((prev) => ({ ...prev, ollama_image_max_px: n }))}
+                  style={{ width: 140 }}
+                />
+                <span className="mono" style={{ fontSize: 12, color: "var(--fg-mute)" }}>px</span>
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="ollama-timeout-s" style={{ display: "block", fontWeight: 500, fontSize: 13, marginBottom: 6 }}>
+                Timeout
+              </label>
+              <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 8px" }}>
+                Max seconds to wait for a single Ollama caption response (10–3600).
+              </p>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <NumberField
+                  id="ollama-timeout-s"
+                  className="input"
+                  min={10} max={3600}
+                  value={form.ollama_timeout_s ?? 300}
+                  clamp={(n) => Math.min(3600, Math.max(10, Math.round(n)))}
+                  onCommit={(n) => setForm((prev) => ({ ...prev, ollama_timeout_s: n }))}
+                  style={{ width: 140 }}
+                />
+                <span className="mono" style={{ fontSize: 12, color: "var(--fg-mute)" }}>s</span>
+              </div>
+            </div>
+
+            <div>
               <button
                 className="btn primary"
-                onClick={() => mutation.mutate({ ollama_max_concurrent: form.ollama_max_concurrent })}
-                disabled={!thresholds || mutation.isPending || form.ollama_max_concurrent === thresholds.ollama_max_concurrent}
+                onClick={handleSaveOllama}
+                disabled={!thresholds || mutation.isPending || !isOllamaChanged}
               >
-                Save
+                {mutation.isPending ? "Saving…" : "Save"}
               </button>
             </div>
           </div>

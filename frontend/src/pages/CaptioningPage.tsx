@@ -9,6 +9,7 @@ import { detectionApi } from "../api/detection";
 import { jobsApi } from "../api/jobs";
 import { datasetsApi } from "../api/datasets";
 import { providersApi } from "../api/providers";
+import { settingsApi } from "../api/settings";
 import { useJobSSE } from "../hooks/useSSE";
 import { useJobStore } from "../store/jobStore";
 import { useSelectionStore } from "../store/selectionStore";
@@ -274,6 +275,11 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     queryFn: providersApi.list,
     staleTime: 30_000,
   });
+  const { data: thresholds } = useQuery({
+    queryKey: ["settings", "thresholds"],
+    queryFn: settingsApi.getThresholds,
+    staleTime: 60_000,
+  });
   const { data: subfolders = [] } = useQuery({
     queryKey: ["subfolders", datasetId],
     queryFn: () => datasetsApi.subfolders(datasetId!),
@@ -351,6 +357,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
   const isWd14 = selectedModel.startsWith("wd14:");
   const isFlorence = selectedModel.startsWith("florence2");
   const isOpenAICompat = selectedModel.startsWith("openai_compat:");
+  const isOllama = selectedModel.startsWith("ollama:");
   const resolvedModel = isOpenAICompat ? resolveModelId(selectedModel, providerModelInput) : selectedModel;
   const selectedModelType = modelType(resolvedModel);
   const availableStyles = isWd14 ? [] : (selectedModelType ? (STYLE_LABELS[selectedModelType] ?? []) : []);
@@ -358,6 +365,16 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
   const selectedProvider = isOpenAICompat
     ? providers.find((p) => selectedModel === `openai_compat:${p.id}`)
     : undefined;
+  const step1MaxImagePx = isOpenAICompat
+    ? (selectedProvider?.max_image_px ?? null)
+    : isOllama
+      ? (thresholds?.ollama_image_max_px ?? null)
+      : null;
+  const step1CapSourceLabel = isOpenAICompat
+    ? (selectedProvider?.name || "this provider")
+    : isOllama
+      ? "Ollama"
+      : undefined;
 
   const unloadMutation = useMutation({
     mutationFn: (modelId: string) => captioningApi.unloadModel(modelId),
@@ -390,8 +407,8 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
       strip_hedges: stripHedges,
       dedupe_tags: dedupeTags,
       wd14_threshold: wd14Threshold,
-      target_width: targetWidth,
-      target_height: targetHeight,
+      target_width: isWd14 ? null : targetWidth,
+      target_height: isWd14 ? null : targetHeight,
       delimiter_mode: delimiterMode,
       delimiter: delimiterParts.join(""),
     };
@@ -413,8 +430,8 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
       strip_hedges: s.stripHedges,
       dedupe_tags: s.dedupeTags,
       wd14_threshold: s.wd14Threshold,
-      target_width: s.targetWidth,
-      target_height: s.targetHeight,
+      target_width: isStepWd14 ? null : s.targetWidth,
+      target_height: isStepWd14 ? null : s.targetHeight,
       delimiter_mode: s.delimiterMode,
       delimiter: s.delimiterParts.join(""),
     };
@@ -523,7 +540,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
         custom_prompt: step1Prompt,
         image_ids: scope === "selected" ? selectedIdsForDataset : undefined,
         subfolder: scope !== "selected" ? activeSubfolder : undefined,
-        ...(targetWidth && targetHeight ? { target_width: targetWidth, target_height: targetHeight } : {}),
+        ...(!isWd14 && targetWidth && targetHeight ? { target_width: targetWidth, target_height: targetHeight } : {}),
         strip_refusals: stripRefusals,
         strip_thinking: stripThinking,
         strip_underscores: stripUnderscores,
@@ -703,7 +720,9 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
   const postApplicable = postOptions.filter((o) => !(isPipeline && o.singleOnly));
   const postSummary = `${postApplicable.filter((o) => o.val).length} of ${postApplicable.length} on`;
   const moreSummary = [
-    !isPipeline ? `Target resolution: ${targetWidth && targetHeight ? `${targetWidth} × ${targetHeight}` : "original"}` : null,
+    !isWd14
+      ? `${isPipeline ? "Target resolution (Step 1)" : "Target resolution"}: ${targetWidth && targetHeight ? `${targetWidth} × ${targetHeight}` : "original"}`
+      : null,
     isWd14 ? `tag threshold ${wd14Threshold.toFixed(2)}` : null,
     isFlorence ? "object detection" : null,
   ].filter(Boolean).join(" · ") || "Nothing for this model";
@@ -953,12 +972,17 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
 
             <FoldSection title="More" open={fold.isOpen("more")} onToggle={() => fold.toggle("more")}
               summary={moreSummary}>
-              {!isPipeline && (
-                <Row title="Target resolution" help="Center-crop & resize before the model sees it.">
+              {!isWd14 && (
+                <Row
+                  title={isPipeline ? "Target resolution (Step 1)" : "Target resolution"}
+                  help="Center-crop & resize before the model sees it."
+                >
                   <ResolutionPicker
                     targetWidth={targetWidth}
                     targetHeight={targetHeight}
                     onChange={(w, h) => { setTargetWidth(w); setTargetHeight(h); }}
+                    maxImagePx={step1MaxImagePx}
+                    capSourceLabel={step1CapSourceLabel}
                   />
                 </Row>
               )}
@@ -1051,6 +1075,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                     wd14Models={wd14Models}
                     providers={providers}
                     ollamaModels={ollamaModels}
+                    ollamaImageMaxPx={thresholds?.ollama_image_max_px ?? null}
                     onChange={(updated) => setAdditionalSteps((prev) => prev.map((s) => s.id === step.id ? { ...s, ...updated } : s))}
                     onRemove={() => setAdditionalSteps((prev) => prev.filter((s) => s.id !== step.id))}
                   />

@@ -33,16 +33,14 @@ def _encode_image(image_path: str, max_px: int, target_w: int | None, target_h: 
 
 
 def encode_data_url(image_path: str, side: int) -> str:
-    """The image as a JPEG data URL with its long side at most `side`, made exactly as the
-    caption-agreement measurement made it (`backend/scripts/caption_agreement.py::_data_url`:
-    `open_rgb`, `thumbnail`, quality 90), so the caption check sends the image the
-    recommended configuration was measured on. Synchronous: the caller runs it in the
-    default executor (CPU work). `_encode_image` stays as it is for captioning."""
+    """The image as a JPEG data URL with its long side at most `side` (`open_rgb`,
+    LANCZOS `thumbnail`, quality 90). Synchronous: the caller runs it in the default
+    executor (CPU work). `_encode_image` stays as it is for captioning."""
     from backend.ml.image_utils import open_rgb
 
     img = open_rgb(image_path)
     try:
-        img.thumbnail((side, side))
+        img.thumbnail((side, side), Image.Resampling.LANCZOS)
         buf = __import__("io").BytesIO()
         img.save(buf, format="JPEG", quality=90)
     finally:

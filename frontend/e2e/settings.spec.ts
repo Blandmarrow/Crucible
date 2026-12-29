@@ -244,3 +244,58 @@ test('tab-scoped Reset and Save on Quality Thresholds and Versioning preserve ot
     })
   }
 })
+
+// Settings → LLM Providers → Ollama exposes Max concurrent requests, Max image size,
+// and Timeout with a shared Save button (N3).
+test('Ollama settings on LLM Providers tab save and persist across reload', async ({ page, request }) => {
+  const before = await (await request.get('/api/v1/settings/thresholds')).json()
+  try {
+    await page.goto('/settings')
+    await page.getByRole('button', { name: 'LLM Providers', exact: true }).click()
+
+    const panel = page.getByTestId('ollama-settings-panel')
+    await expect(panel).toBeVisible()
+
+    const maxPx = panel.getByLabel('Max image size')
+    const timeout = panel.getByLabel('Timeout')
+    const concurrent = panel.getByLabel('Max concurrent requests')
+    const saveBtn = panel.getByRole('button', { name: 'Save', exact: true })
+
+    await expect(saveBtn).toBeDisabled()
+
+    await concurrent.fill('2')
+    await concurrent.blur()
+    await maxPx.fill('1536')
+    await maxPx.blur()
+    await timeout.fill('180')
+    await timeout.blur()
+
+    await expect(saveBtn).toBeEnabled()
+    await saveBtn.click()
+    await expect(page.getByText('Thresholds saved')).toBeVisible()
+
+    await expect.poll(async () => {
+      const t = await (await request.get('/api/v1/settings/thresholds')).json()
+      return {
+        concurrent: t.ollama_max_concurrent,
+        maxPx: t.ollama_image_max_px,
+        timeout: t.ollama_timeout_s,
+      }
+    }).toEqual({ concurrent: 2, maxPx: 1536, timeout: 180 })
+
+    await page.reload()
+    await page.getByRole('button', { name: 'LLM Providers', exact: true }).click()
+    const reloaded = page.getByTestId('ollama-settings-panel')
+    await expect(reloaded.getByLabel('Max concurrent requests')).toHaveValue('2')
+    await expect(reloaded.getByLabel('Max image size')).toHaveValue('1536')
+    await expect(reloaded.getByLabel('Timeout')).toHaveValue('180')
+  } finally {
+    await request.patch('/api/v1/settings/thresholds', {
+      data: {
+        ollama_max_concurrent: before.ollama_max_concurrent,
+        ollama_image_max_px: before.ollama_image_max_px,
+        ollama_timeout_s: before.ollama_timeout_s,
+      },
+    })
+  }
+})

@@ -18,6 +18,10 @@ export interface Thresholds {
   llm_gpu_handoff: boolean;
   /** Caption requests a job sends Ollama at once (1-16). */
   ollama_max_concurrent: number;
+  /** Max long-edge image size (px, min 128) sent to Ollama (falls back to .env OLLAMA_IMAGE_MAX_PX). */
+  ollama_image_max_px: number;
+  /** Per-request timeout (seconds, 10–3600) for Ollama caption requests. */
+  ollama_timeout_s: number;
   /** The analyst's token budgets for billed providers (min 1,000): per chat and per day. */
   analyst_chat_budget_tokens: number;
   analyst_daily_budget_tokens: number;

@@ -1349,13 +1349,6 @@ def describe_plan_step(plan: AnalystPlan, step: AnalystPlanStep) -> list[str]:
         img_px = params.get("image_px")
         if isinstance(img_px, int) and not isinstance(img_px, bool):
             lines.append(f"Image resolution: {img_px} px")
-        raw_lossless = params.get("lossless_images", True)
-        lossless = raw_lossless if isinstance(raw_lossless, bool) else True
-        lines.append(
-            "Image encoding: PNG (lossless)"
-            if lossless
-            else "Image encoding: JPEG (q=90)"
-        )
         return lines
 
     if kind == "create_axes":

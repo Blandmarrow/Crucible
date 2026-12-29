@@ -71,6 +71,7 @@ async def _provider(env, *, billed: bool, max_concurrent: int = 1) -> str:
         "base_url": "https://api.example.com/v1" if billed else "http://127.0.0.1:1234/v1",
         "default_model": "vl",
         "max_concurrent": max_concurrent,
+        "send_images": True,
     })
     assert r.status_code == 201, r.text
     return f"openai_compat:{r.json()['id']}:vl"

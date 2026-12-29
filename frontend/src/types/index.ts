@@ -385,6 +385,11 @@ export interface JobProgress {
    *  post-processing removed entirely — or absent when the run has no diagnosis more
    *  specific than "the API returned an error". */
   failure_summary?: string;
+  /** caption / caption_pipeline: images never sent because the daily billed token
+   *  budget was reached mid-job. */
+  not_sent?: number;
+  /** caption / caption_pipeline: true when the job stopped early on the daily budget. */
+  budget_stopped?: boolean;
 }
 
 export interface BooruTag {

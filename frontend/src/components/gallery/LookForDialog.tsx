@@ -8,7 +8,7 @@ import {
   LOOK_FOR_PHRASE_MAX, LOOK_FOR_TRIAL, lookForApi, lookForKeys, type LookForRun, type LookForScope,
 } from "../../api/lookFor";
 import { invalidateLabelScope } from "../../constants/queryKeys";
-import { useCheckChoice } from "../../hooks/useCheckChoice";
+import { missingChecksMessage, useCheckChoice } from "../../hooks/useCheckChoice";
 import { useLabels } from "../../hooks/useLabels";
 import { usePaneNavigate } from "../../hooks/usePaneNavigate";
 import { useJobSSE } from "../../hooks/useSSE";
@@ -166,9 +166,14 @@ export default function LookForDialog({ datasetId, selectedIds, filterParams, in
                   {changing ? "Done" : "Change"}
                 </button>
               </div>
+              {provider && (
+                <p className="text-xs text-fg-dim" style={{ margin: 0 }} data-testid="look-for-resolution">
+                  Sending images at {provider.side} px
+                </p>
+              )}
               {provider && !ready && model && !changing && (
                 <p style={{ margin: 0, color: "var(--warn)" }}>
-                  This model has not passed the logprobs check. Press Change to run it.
+                  {missingChecksMessage(choice, "banner")}
                 </p>
               )}
               {changing && (
@@ -217,7 +222,7 @@ export default function LookForDialog({ datasetId, selectedIds, filterParams, in
               </button>
             )}
             <button className="btn-primary" disabled={!canStart} onClick={() => start.mutate(images > LOOK_FOR_TRIAL ? LOOK_FOR_TRIAL : 0)}
-              data-testid="look-for-start" title={!ready && model ? "Run Check logprobs for this model first" : undefined}>
+              data-testid="look-for-start" title={!ready && model ? missingChecksMessage(choice, "run") : undefined}>
               {start.isPending ? "Starting…" : images > LOOK_FOR_TRIAL ? `Try on ${LOOK_FOR_TRIAL}` : `Look at ${plural(images, "image")}`}
             </button>
           </div>

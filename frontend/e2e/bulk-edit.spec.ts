@@ -105,3 +105,103 @@ test('an invalid bulk-caption regex is reported and keeps the modal and selectio
   await dialog.getByRole('button', { name: 'Apply' }).click()
   await expect(page.getByText('No captions matched — nothing was changed')).toBeVisible()
 })
+
+// Choosing "Exclude images with quality flags" with 0 flags picked must disable
+// Upscale and Apply LUT submit buttons so they cannot run on the whole dataset (N18).
+test('0-flag scope disables Upscale and Apply LUT submit buttons', async ({ page, request }) => {
+  const ds = await createDatasetViaApi(request, `e2e-bulk-flags-${Date.now()}`)
+  await uploadViaApi(request, ds.id, 'a.png')
+
+  // Provide one model / LUT each so only formDisabled controls submit availability.
+  await page.route('**/api/v1/upscaling/models', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([{ name: 'Fake4x', path: '/fake/4x.pth', scale: 4 }]),
+    }),
+  )
+  await page.route('**/api/v1/lut/models', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([{ name: 'WarmFilm', path: '/fake/warm.cube', format: '.cube' }]),
+    }),
+  )
+
+  await page.goto(`/datasets/${ds.id}/bulk-edit`)
+
+  // Switch to "Exclude images with quality flags" (0 flags selected -> formDisabled is true).
+  await page.getByLabel('Exclude images with quality flags').check()
+
+  // Upscale tab: even after selecting a model, Run Upscale stays disabled until a flag is picked.
+  await page.getByRole('button', { name: 'Upscale', exact: true }).click()
+  await page.locator('select').first().selectOption('/fake/4x.pth')
+  const runUpscale = page.getByRole('button', { name: 'Run Upscale' })
+  await expect(runUpscale).toBeDisabled()
+
+  await page.getByRole('button', { name: 'Blurry', exact: true }).click()
+  await expect(runUpscale).toBeEnabled()
+
+  // Clear flag again, switch to Apply LUT, select LUT -> still disabled until a flag is picked.
+  await page.getByRole('button', { name: 'Blurry', exact: true }).click()
+  await page.getByRole('button', { name: 'Apply LUT', exact: true }).click()
+  await page.locator('select').first().selectOption('/fake/warm.cube')
+  const applyLut = page.getByRole('button', { name: 'Apply LUT' }).last()
+  await expect(applyLut).toBeDisabled()
+
+  await page.getByRole('button', { name: 'Blurry', exact: true }).click()
+  await expect(applyLut).toBeEnabled()
+})
+
+// Global gallery selection persists across datasets, so Bulk Edit must scope its
+// "Currently selected" count and submitted image_ids to the active dataset only (N17).
+test('cross-dataset selection stays scoped to the active dataset on Bulk Edit', async ({ page, request }) => {
+  const stamp = Date.now()
+  const dsA = await createDatasetViaApi(request, `e2e-bulk-scope-a-${stamp}`)
+  const dsB = await createDatasetViaApi(request, `e2e-bulk-scope-b-${stamp}`)
+  await uploadViaApi(request, dsA.id, 'a.png')
+  await uploadViaApi(request, dsB.id, 'b.png')
+
+  const [imgA] = await (await request.get('/api/v1/images/', { params: { dataset_id: dsA.id } })).json()
+  const [imgB] = await (await request.get('/api/v1/images/', { params: { dataset_id: dsB.id } })).json()
+  expect((await request.put(`/api/v1/captions/image/${imgA.id}`, { data: { caption_text: 'cat' } })).status()).toBe(200)
+  expect((await request.put(`/api/v1/captions/image/${imgB.id}`, { data: { caption_text: 'cat' } })).status()).toBe(200)
+
+  // Select dsA's image in dsA's gallery.
+  await page.goto(`/datasets/${dsA.id}/gallery`)
+  await page.getByTestId('select-all-btn').click()
+  await expect(page.getByText('1 selected')).toBeVisible()
+
+  // Navigate client-side (keeping in-memory selectionStore) to dsB's gallery -> Bulk Edit.
+  await page.getByTestId('sidebar-datasets-link').click()
+  await page.getByTestId(`dataset-card-${dsB.id}`).click()
+  await expect(page.getByTestId('select-all-btn')).toBeVisible()
+  await page.getByRole('link', { name: 'Bulk Edit' }).click()
+
+  // dsB has 0 selected images even though dsA has 1 selected in the global store.
+  const selectedRadioZero = page.getByRole('radio', { name: 'Currently selected (0 images)' })
+  await expect(selectedRadioZero).toBeDisabled()
+
+  // Now also select dsB's image (global selection holds 1 from dsA + 1 from dsB = 2 total).
+  await page.getByRole('link', { name: 'Gallery' }).click()
+  await page.getByTestId('select-all-btn').click()
+  await expect(page.getByText('2 selected')).toBeVisible()
+  await page.getByRole('link', { name: 'Bulk Edit' }).click()
+
+  // Bulk Edit on dsB must show only 1 selected image and mutate only dsB's image.
+  const selectedRadioOne = page.getByRole('radio', { name: 'Currently selected (1 image)' })
+  await expect(selectedRadioOne).toBeEnabled()
+  await selectedRadioOne.check()
+  await expect(page.getByText('1 image will be affected')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Find & Replace' }).click()
+  await page.getByPlaceholder('Text to find', { exact: false }).fill('cat')
+  await page.getByPlaceholder('Replacement text', { exact: false }).fill('fox')
+  await page.getByRole('button', { name: 'Apply', exact: true }).click()
+  await expect(page.getByText('1 updated')).toBeVisible()
+
+  const capA = (await (await request.get(`/api/v1/captions/image/${imgA.id}`)).json()).caption_text
+  const capB = (await (await request.get(`/api/v1/captions/image/${imgB.id}`)).json()).caption_text
+  expect(capA).toBe('cat')
+  expect(capB).toBe('fox')
+})

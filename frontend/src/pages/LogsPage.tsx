@@ -32,24 +32,34 @@ function duration(job: Job): string | null {
 function partialFailure(job: Job): string | null {
   const data = job.result_data;
   if (!data) return null;
-  const failed = data.failed_count;
-  if (typeof failed !== "number" || failed <= 0) return null;
+  const failed = typeof data.failed_count === "number" ? data.failed_count : 0;
+  const notSent = typeof data.not_sent === "number" ? data.not_sent : 0;
+  const budgetStopped = data.budget_stopped === true || notSent > 0;
+  if (failed <= 0 && !budgetStopped) return null;
   const summary = data.failure_summary;
-  return typeof summary === "string" && summary ? summary : `${failed} item${failed !== 1 ? "s" : ""} failed`;
+  if (typeof summary === "string" && summary) return summary;
+  const budgetMsg = data.budget_message;
+  if (typeof budgetMsg === "string" && budgetMsg) return budgetMsg;
+  if (budgetStopped) {
+    return notSent > 0
+      ? `Stopped at daily budget (${notSent} item${notSent !== 1 ? "s" : ""} not sent)`
+      : "Stopped at daily budget";
+  }
+  return `${failed} item${failed !== 1 ? "s" : ""} failed`;
 }
 
 /** The row's item count. Only a caption job and an automated run's own steps write
  *  `done_items`, so a bare `done/total` read `0/N` on every other job, however much it
  *  finished. A completed job did all of its items, as its own terminal event says
- *  (`done = total`, the rule `jobRowToProgress` follows); a row with a real count shows
- *  it, which is how far a stopped caption job got; anything else shows only how many
- *  items the job was given, since its progress is not stored (and for a scoring job it
- *  restarts at each check, PM-008). */
+ *  (`done = total`, the rule `jobRowToProgress` follows) — except when it stopped
+ *  early on the daily budget, where `done_items` records how many were processed. */
 function itemCount(job: Job): string | null {
   const total = job.total_items;
   if (total <= 0) return null;
-  if (job.status === "completed") return `${total}/${total}`;
-  if (job.done_items > 0) return `${job.done_items}/${total}`;
+  const data = job.result_data;
+  const budgetStopped = data?.budget_stopped === true || (typeof data?.not_sent === "number" && data.not_sent > 0);
+  if (job.status === "completed" && !budgetStopped) return `${total}/${total}`;
+  if (job.done_items > 0 || budgetStopped) return `${job.done_items}/${total}`;
   return `${total} item${total !== 1 ? "s" : ""}`;
 }
 

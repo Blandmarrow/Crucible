@@ -3,7 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { ScanEye } from "lucide-react";
 import toast from "react-hot-toast";
 import { captioningApi } from "../../api/captioning";
-import { useCheckChoice } from "../../hooks/useCheckChoice";
+import { missingChecksMessage, useCheckChoice } from "../../hooks/useCheckChoice";
 import { apiErrorDetail } from "../../utils/apiError";
 import ModalShell from "../common/ModalShell";
 import CheckModelPicker from "./CheckModelPicker";
@@ -88,9 +88,14 @@ export default function CheckCaptionsDialog({ datasetId, imageIds, overlayClassN
               {changing ? "Done" : "Change"}
             </button>
           </div>
+          {provider && (
+            <p className="text-xs text-fg-dim" style={{ margin: 0 }} data-testid="check-dialog-resolution">
+              Sending images at {provider.side} px
+            </p>
+          )}
           {provider && !ready && model && !changing && (
             <p style={{ margin: 0, color: "var(--warn)" }}>
-              This model has not passed the logprobs check. Press Change to run it.
+              {missingChecksMessage(choice, "banner")}
             </p>
           )}
           {changing && (
@@ -128,7 +133,7 @@ export default function CheckCaptionsDialog({ datasetId, imageIds, overlayClassN
       <div className="flex justify-end gap-2">
         <button className="btn-secondary" onClick={onClose}>Cancel</button>
         <button className="btn-primary" disabled={!canStart} onClick={() => start.mutate()} data-testid="check-dialog-start"
-          title={!ready && model ? "Run Check logprobs for this model first" : undefined}>
+          title={!ready && model ? missingChecksMessage(choice, "run") : undefined}>
           {start.isPending ? "Starting…" : `Check ${plural(willAsk, "caption")}`}
         </button>
       </div>

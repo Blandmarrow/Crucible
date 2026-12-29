@@ -19,6 +19,10 @@ import { captionsApi } from "../api/captions";
 import { formatDuration } from "../utils/duration";
 import { tagConsolidationApi } from "../api/tagConsolidation";
 import { captioningApi, type DelimiterMode } from "../api/captioning";
+import { CAPTIONING_WORKFLOW_PATH, appDataApi } from "../api/appData";
+import { serverWritesSettled } from "../utils/serverWriter";
+import { settingsApi } from "../api/settings";
+import { CAPTIONING_WORKFLOW_DEFAULTS } from "../constants/captioningWorkflow";
 import DelimiterControls from "../components/caption/DelimiterControls";
 import { detectionApi } from "../api/detection";
 import { upscalingApi, upscaleModelLabel } from "../api/upscaling";
@@ -51,7 +55,7 @@ import StyleMatchPanel from "../components/image/StyleMatchPanel";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import ModalShell from "../components/common/ModalShell";
 import ModelPicker from "../components/providers/ModelPicker";
-import { STYLE_LABELS, modelType } from "../constants/captionStyles";
+import { STYLE_LABELS, coerceStyleForModel, modelType } from "../constants/captionStyles";
 import { buildFixPrompt, captionBackend, captionModelIds, takesPrompt } from "../constants/captionModels";
 import { DINO_LAYER_LABELS } from "../constants/dinoLabels";
 import { ASPECT_PRESETS } from "../constants/aspectRatios";
@@ -79,6 +83,13 @@ import { labelColor } from "../constants/detectionColors";
 function resolveModelId(base: string, providerModel: string): string {
   if (base.startsWith("openai_compat:") && providerModel) return `${base}:${providerModel}`;
   return base;
+}
+
+function parseOptionalTemp(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const n = parseFloat(trimmed);
+  return Number.isFinite(n) ? Math.min(2, Math.max(0, n)) : null;
 }
 
 
@@ -401,6 +412,16 @@ export default function ImageDetailPage() {
   const [aiWd14Threshold, setAiWd14Threshold] = useState(0.35);
   const [aiDelimiterMode, setAiDelimiterMode] = useState<DelimiterMode>("overwrite");
   const [aiDelimiterParts, setAiDelimiterParts] = useState<string[]>([",", " "]);
+  const [aiStripRefusals, setAiStripRefusals] = useState(CAPTIONING_WORKFLOW_DEFAULTS.stripRefusals);
+  const [aiStripThinking, setAiStripThinking] = useState(CAPTIONING_WORKFLOW_DEFAULTS.stripThinking);
+  const [aiStripUnderscores, setAiStripUnderscores] = useState(CAPTIONING_WORKFLOW_DEFAULTS.stripUnderscores);
+  const [aiStripHedges, setAiStripHedges] = useState(CAPTIONING_WORKFLOW_DEFAULTS.stripHedges);
+  const [aiDedupeTags, setAiDedupeTags] = useState(CAPTIONING_WORKFLOW_DEFAULTS.dedupeTags);
+  const [aiSaveBackup, setAiSaveBackup] = useState(false);
+  const [aiTemperature, setAiTemperature] = useState("");
+  const [aiDisableThinking, setAiDisableThinking] = useState(false);
+  const [showAiPost, setShowAiPost] = useState(false);
+  const aiWorkflowSeededRef = useRef(false);
 
   const [renameMode, setRenameMode] = useState(false);
   const [renameStem, setRenameStem] = useState("");
@@ -1012,6 +1033,49 @@ export default function ImageDetailPage() {
     enabled: showAi,
   });
 
+  const { data: thresholds } = useQuery({
+    queryKey: ["settings", "thresholds"],
+    queryFn: settingsApi.getThresholds,
+    staleTime: 60_000,
+    enabled: showAi,
+  });
+
+  const {
+    data: savedCaptionWorkflow,
+    isFetchedAfterMount: aiWorkflowFetchedAfterMount,
+    isFetching: aiWorkflowFetching,
+  } = useQuery({
+    queryKey: ["app-data", "captioning-workflow", "detail-seed"],
+    queryFn: async () => {
+      await serverWritesSettled(CAPTIONING_WORKFLOW_PATH);
+      return appDataApi.getCaptioningWorkflow().catch(() => null);
+    },
+    staleTime: 0,
+    gcTime: 0,
+    enabled: showAi,
+  });
+
+  useEffect(() => {
+    if (!showAi) {
+      aiWorkflowSeededRef.current = false;
+      qc.removeQueries({ queryKey: ["app-data", "captioning-workflow", "detail-seed"], exact: true });
+      return;
+    }
+    if (!aiWorkflowFetchedAfterMount || aiWorkflowFetching || aiWorkflowSeededRef.current) return;
+    aiWorkflowSeededRef.current = true;
+    const w = { ...CAPTIONING_WORKFLOW_DEFAULTS, ...(savedCaptionWorkflow ?? {}) };
+    setAiStripRefusals(w.stripRefusals);
+    setAiStripThinking(w.stripThinking);
+    setAiStripUnderscores(w.stripUnderscores);
+    setAiStripHedges(w.stripHedges);
+    setAiDedupeTags(w.dedupeTags);
+    // Keep .txt.bak backup off by default outside the Captioning page; users can
+    // still tick it manually for a one-off backup on this image.
+    setAiSaveBackup(false);
+    setAiTemperature(w.temperature == null ? "" : String(w.temperature));
+    setAiDisableThinking(Boolean(w.disableThinking));
+  }, [showAi, aiWorkflowFetchedAfterMount, aiWorkflowFetching, savedCaptionWorkflow, qc]);
+
   const { data: upscaleModels = [] } = useQuery({
     queryKey: ["upscale-models"],
     queryFn: upscalingApi.models,
@@ -1034,6 +1098,19 @@ export default function ImageDetailPage() {
   const providers = modelsData?.openai_compat_models ?? [];
   const aiModelType = modelType(aiModel);
   const aiStyles = aiModelType ? (STYLE_LABELS[aiModelType] ?? []) : [];
+  const aiSelectedProvider = aiModel.startsWith("openai_compat:")
+    ? providers.find((p) => aiModel === `openai_compat:${p.id}` || aiModel.startsWith(`openai_compat:${p.id}:`))
+    : undefined;
+  const aiMaxImagePx = aiModel.startsWith("openai_compat:")
+    ? (aiSelectedProvider?.max_image_px ?? null)
+    : aiModel.startsWith("ollama:")
+      ? (thresholds?.ollama_image_max_px ?? null)
+      : null;
+  const aiCapSourceLabel = aiModel.startsWith("openai_compat:")
+    ? (aiSelectedProvider?.name || "this provider")
+    : aiModel.startsWith("ollama:")
+      ? "Ollama"
+      : undefined;
 
   // The preset loader below sets the model, so a preset saved against a model the
   // backend no longer accepts puts a 422 id into this panel. `captionBackend` — not
@@ -1041,6 +1118,7 @@ export default function ImageDetailPage() {
   // predicate for that; membership in the offered list is informational only, since an
   // absent model may just mean Ollama is down. See `constants/captionModels.ts`.
   const aiModelBlocked = !!aiModel && captionBackend(aiModel) === null;
+  const aiSendImagesBlocked = Boolean(aiSelectedProvider && !aiSelectedProvider.sends_images);
   const aiModelUnlisted = !!modelsData && !!aiModel && !aiModelBlocked
     && !captionModelIds(modelsData, providers).includes(aiModel);
 
@@ -1128,7 +1206,7 @@ export default function ImageDetailPage() {
       // a refusal stripped to nothing): the loss is carried by `caption_summary`'s
       // `failed_count`, which the store has merged by now (PM-023). Then the caption is
       // unchanged, so neither the draft nor Undo fix may act as if it had been replaced.
-      if ((aiJobProgress.failed_count ?? 0) > 0) {
+      if ((aiJobProgress.failed_count ?? 0) > 0 || aiJobProgress.budget_stopped || (aiJobProgress.not_sent ?? 0) > 0) {
         toast.error(aiJobProgress.failure_summary || (isFix ? "The fix failed" : "Captioning failed"));
         return;
       }
@@ -1615,19 +1693,29 @@ export default function ImageDetailPage() {
   });
 
   const aiMutation = useMutation({
-    mutationFn: (v: { imageId: string; datasetId: string }) =>
-      captioningApi.run({
+    mutationFn: (v: { imageId: string; datasetId: string }) => {
+      const isOAI = aiModel.startsWith("openai_compat:");
+      const parsedTemp = parseOptionalTemp(aiTemperature);
+      return captioningApi.run({
         dataset_id: v.datasetId,
         image_ids: [v.imageId],
         model: resolveModelId(aiModel, aiProviderModel),
-        style: aiStyle,
+        style: aiModel.startsWith("wd14:") ? "tags" : coerceStyleForModel(aiModel, aiStyle),
         overwrite: true,
-        custom_prompt: aiCustomPrompt,
-        ...(aiTargetWidth && aiTargetHeight ? { target_width: aiTargetWidth, target_height: aiTargetHeight } : {}),
+        custom_prompt: takesPrompt(aiModel) ? aiCustomPrompt : "",
+        ...(!aiModel.startsWith("wd14:") && aiTargetWidth && aiTargetHeight ? { target_width: aiTargetWidth, target_height: aiTargetHeight } : {}),
         ...(aiModel.startsWith("wd14:") ? { wd14_threshold: aiWd14Threshold } : {}),
+        strip_refusals: aiStripRefusals,
+        strip_thinking: aiStripThinking,
+        strip_underscores: aiStripUnderscores,
+        strip_hedges: aiStripHedges,
+        dedupe_tags: aiDedupeTags,
+        save_backup: aiSaveBackup,
+        ...(isOAI ? { temperature: parsedTemp, disable_thinking: aiDisableThinking } : {}),
         delimiter_mode: aiDelimiterMode,
         delimiter: aiDelimiterParts.join(""),
-      }),
+      });
+    },
     onSuccess: (data, v) => {
       if (data.job_id) {
         dropFixUndo(v.imageId);
@@ -1636,7 +1724,7 @@ export default function ImageDetailPage() {
         toast("Caption already exists — generation skipped");
       }
     },
-    onError: () => toast.error("Failed to start captioning"),
+    onError: (err: unknown) => toast.error(apiErrorDetail(err, "Failed to start captioning")),
   });
 
   // Fix mode (#105). Every value travels in the variables, captured at click time, for
@@ -1647,12 +1735,16 @@ export default function ImageDetailPage() {
     mutationFn: async (v: {
       imageId: string; datasetId: string; text: string; style: string; dirty: boolean;
       model: string; note: string; targetWidth: number | null; targetHeight: number | null;
+      stripRefusals: boolean; stripThinking: boolean; stripUnderscores: boolean;
+      stripHedges: boolean; dedupeTags: boolean; saveBackup: boolean;
+      temperature: number | null; disableThinking: boolean;
     }) => {
       if (v.dirty) {
         const saved = await captionsApi.update(v.imageId, { caption_text: v.text, caption_style: v.style });
         settleCaptionWrite(v.imageId, v.text, saved);
         invalidateCaptionReads(v.datasetId);
       }
+      const isOAI = v.model.startsWith("openai_compat:");
       return captioningApi.run({
         dataset_id: v.datasetId,
         image_ids: [v.imageId],
@@ -1664,6 +1756,13 @@ export default function ImageDetailPage() {
         append_tags: false,
         delimiter_mode: "overwrite",
         custom_prompt: buildFixPrompt(v.note),
+        strip_refusals: v.stripRefusals,
+        strip_thinking: v.stripThinking,
+        strip_underscores: v.stripUnderscores,
+        strip_hedges: v.stripHedges,
+        dedupe_tags: v.dedupeTags,
+        save_backup: v.saveBackup,
+        ...(isOAI ? { temperature: v.temperature, disable_thinking: v.disableThinking } : {}),
         ...(v.targetWidth && v.targetHeight ? { target_width: v.targetWidth, target_height: v.targetHeight } : {}),
       });
     },
@@ -2898,7 +2997,11 @@ export default function ImageDetailPage() {
                   {!modelsData && <p className="text-xs text-fg-dim">Loading models…</p>}
                   {localModels.map(m => {
                     const isSelected = aiModel === m.id;
-                    const select = () => { setAiModel(m.id); setAiStyle("detailed"); setAiProviderModel(""); };
+                    const select = () => {
+                      setAiModel(m.id);
+                      setAiStyle((prev) => coerceStyleForModel(m.id, prev, aiModel));
+                      setAiProviderModel("");
+                    };
                     return (
                       <div
                         key={m.id}
@@ -2923,7 +3026,11 @@ export default function ImageDetailPage() {
                       <p className="text-xs text-fg-dim pt-1">Ollama</p>
                       {ollamaModels.map(m => {
                         const isSelected = aiModel === m.id;
-                        const select = () => { setAiModel(m.id); setAiStyle("detailed"); setAiProviderModel(""); };
+                        const select = () => {
+                          setAiModel(m.id);
+                          setAiStyle((prev) => coerceStyleForModel(m.id, prev));
+                          setAiProviderModel("");
+                        };
                         return (
                           <div
                             key={m.id}
@@ -2947,7 +3054,7 @@ export default function ImageDetailPage() {
                       <p className="text-xs text-fg-dim pt-1">Tagger</p>
                       {wd14Models.map(m => {
                         const isSelected = aiModel === m.id;
-                        const select = () => { setAiModel(m.id); setAiStyle("detailed"); setAiProviderModel(""); };
+                        const select = () => { setAiModel(m.id); setAiStyle("tags"); setAiProviderModel(""); };
                         return (
                           <div
                             key={m.id}
@@ -2973,20 +3080,41 @@ export default function ImageDetailPage() {
                       {providers.filter(p => !p.is_remote).map(p => {
                         const baseId = `openai_compat:${p.id}`;
                         const isSelected = aiModel.startsWith(baseId);
-                        const select = () => { setAiModel(baseId); setAiProviderModel(p.default_model); };
+                        const blocked = !p.sends_images;
+                        const select = () => {
+                          if (blocked) return;
+                          setAiModel(baseId);
+                          setAiStyle((prev) => coerceStyleForModel(baseId, prev, aiModel));
+                          setAiProviderModel(p.default_model);
+                        };
                         return (
                           <div key={p.id}>
                             <div
                               role="button"
                               aria-pressed={isSelected}
+                              aria-disabled={blocked ? "true" : undefined}
                               tabIndex={0}
-                              className={`flex items-center gap-2 p-2 rounded border cursor-pointer text-xs transition-colors ${
-                                isSelected ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
+                              title={blocked ? "Send images is off for this provider. Enable it in Settings → LLM Providers." : undefined}
+                              className={`flex items-center gap-2 p-2 rounded border text-xs transition-colors ${
+                                blocked
+                                  ? "border-line-2 opacity-55 cursor-not-allowed"
+                                  : isSelected
+                                    ? "border-accent bg-accent/10 cursor-pointer"
+                                    : "border-line-2 hover:border-fg-dim cursor-pointer"
                               }`}
                               onClick={select}
                               onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
                             >
-                              <div className="flex-1 font-medium">{p.name}</div>
+                              <div className="flex-1 min-w-0">
+                                <div className="font-medium flex items-center gap-1.5 flex-wrap">
+                                  <span>{p.name}</span>
+                                  {blocked && (
+                                    <span className="badge text-[10px]" style={{ color: "var(--warn)" }}>
+                                      Send images off — enable in Settings
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
                               <span className="text-fg-dim truncate max-w-[100px]">{p.base_url}</span>
                             </div>
                             {isSelected && (
@@ -3011,20 +3139,41 @@ export default function ImageDetailPage() {
                       {providers.filter(p => p.is_remote).map(p => {
                         const baseId = `openai_compat:${p.id}`;
                         const isSelected = aiModel.startsWith(baseId);
-                        const select = () => { setAiModel(baseId); setAiProviderModel(p.default_model); };
+                        const blocked = !p.sends_images;
+                        const select = () => {
+                          if (blocked) return;
+                          setAiModel(baseId);
+                          setAiStyle((prev) => coerceStyleForModel(baseId, prev, aiModel));
+                          setAiProviderModel(p.default_model);
+                        };
                         return (
                           <div key={p.id}>
                             <div
                               role="button"
                               aria-pressed={isSelected}
+                              aria-disabled={blocked ? "true" : undefined}
                               tabIndex={0}
-                              className={`flex items-center gap-2 p-2 rounded border cursor-pointer text-xs transition-colors ${
-                                isSelected ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
+                              title={blocked ? "Send images is off for this provider. Enable it in Settings → LLM Providers." : undefined}
+                              className={`flex items-center gap-2 p-2 rounded border text-xs transition-colors ${
+                                blocked
+                                  ? "border-line-2 opacity-55 cursor-not-allowed"
+                                  : isSelected
+                                    ? "border-accent bg-accent/10 cursor-pointer"
+                                    : "border-line-2 hover:border-fg-dim cursor-pointer"
                               }`}
                               onClick={select}
                               onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
                             >
-                              <div className="flex-1 font-medium">{p.name}</div>
+                              <div className="flex-1 min-w-0">
+                                <div className="font-medium flex items-center gap-1.5 flex-wrap">
+                                  <span>{p.name}</span>
+                                  {blocked && (
+                                    <span className="badge text-[10px]" style={{ color: "var(--warn)" }}>
+                                      Send images off — enable in Settings
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
                               <span className="text-fg-dim truncate max-w-[100px]">{p.base_url}</span>
                             </div>
                             {isSelected && (
@@ -3108,7 +3257,7 @@ export default function ImageDetailPage() {
                     currentPrompt={aiCustomPrompt}
                     onLoad={(p) => {
                       setAiModel(p.model);
-                      setAiStyle(p.style);
+                      setAiStyle(coerceStyleForModel(p.model, p.style));
                       setAiCustomPrompt(p.prompt);
                     }}
                   />
@@ -3137,6 +3286,8 @@ export default function ImageDetailPage() {
                     targetWidth={aiTargetWidth}
                     targetHeight={aiTargetHeight}
                     onChange={(w, h) => { setAiTargetWidth(w); setAiTargetHeight(h); }}
+                    maxImagePx={aiMaxImagePx}
+                    capSourceLabel={aiCapSourceLabel}
                   />
                 )}
 
@@ -3147,6 +3298,75 @@ export default function ImageDetailPage() {
                     onChange={(m, parts) => { setAiDelimiterMode(m); setAiDelimiterParts(parts); }}
                   />
                 )}
+
+                {aiModel && aiModel.startsWith("openai_compat:") && (
+                  <div className="space-y-2 border-t border-line pt-2">
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="detail-ai-temp" className="text-xs text-fg-mute">Temperature</label>
+                      <input
+                        id="detail-ai-temp"
+                        type="number"
+                        className="input text-xs"
+                        style={{ width: 96, height: 26, padding: "0 6px" }}
+                        min={0}
+                        max={2}
+                        step="any"
+                        placeholder="Default"
+                        value={aiTemperature}
+                        onChange={(e) => setAiTemperature(e.target.value)}
+                      />
+                      <span className="text-[11px] text-fg-dim">0–2</span>
+                    </div>
+                    <label className="flex items-center gap-2 text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={aiDisableThinking}
+                        onChange={(e) => setAiDisableThinking(e.target.checked)}
+                      />
+                      <span>Disable thinking</span>
+                    </label>
+                  </div>
+                )}
+
+                {aiModel && (() => {
+                  const postFlags = [
+                    { label: "Strip refusal phrases", val: aiStripRefusals, set: setAiStripRefusals },
+                    { label: "Strip thinking blocks", val: aiStripThinking, set: setAiStripThinking },
+                    { label: "Normalize underscores in prose", val: aiStripUnderscores, set: setAiStripUnderscores },
+                    { label: "Strip hedging phrases", val: aiStripHedges, set: setAiStripHedges },
+                    { label: "Merge redundant tags", val: aiDedupeTags, set: setAiDedupeTags },
+                    { label: "Save .txt.bak backup", val: aiSaveBackup, set: setAiSaveBackup },
+                  ];
+                  const activeCount = postFlags.filter((f) => f.val).length;
+                  return (
+                    <div className="border-t border-line pt-2">
+                      <button
+                        type="button"
+                        data-testid="detail-ai-post-toggle"
+                        aria-expanded={showAiPost}
+                        className="flex items-center justify-between w-full text-xs font-medium text-fg-mute hover:text-fg transition-colors"
+                        onClick={() => setShowAiPost((v) => !v)}
+                      >
+                        <span>Post-processing ({activeCount}/{postFlags.length})</span>
+                        {showAiPost ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                      </button>
+                      {showAiPost && (
+                        <div className="mt-2 space-y-1.5">
+                          {postFlags.map((f) => (
+                            <label key={f.label} className="flex items-center gap-2 text-xs cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={f.val}
+                                onChange={(e) => f.set(e.target.checked)}
+                              />
+                              <span>{f.label}</span>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Progress */}
                 {aiJobHere && aiJobProgress && (
@@ -3164,6 +3384,11 @@ export default function ImageDetailPage() {
                 {aiModelBlocked && (
                   <p className="text-xs text-bad">
                     “{aiModel}” is not a valid captioning model. Pick a model above to run.
+                  </p>
+                )}
+                {aiSendImagesBlocked && (
+                  <p className="text-xs text-warn" data-testid="detail-send-images-blocked">
+                    “{aiSelectedProvider!.name}” has Send images turned off. Turn on Send images for it in Settings → LLM Providers.
                   </p>
                 )}
                 {aiModelUnlisted && (
@@ -3186,7 +3411,7 @@ export default function ImageDetailPage() {
                   <button
                     className="btn-primary w-full flex items-center justify-center gap-2"
                     onClick={() => aiMutation.mutate({ imageId: imageId!, datasetId: datasetId! })}
-                    disabled={!aiModel || aiModelBlocked || aiMutation.isPending || fixMutation.isPending || aiBusy}
+                    disabled={!aiModel || aiModelBlocked || aiSendImagesBlocked || aiMutation.isPending || fixMutation.isPending || aiBusy}
                   >
                     <Sparkles size={14} />
                     {aiRunningLabel ?? "Generate Caption"}
@@ -3204,9 +3429,17 @@ export default function ImageDetailPage() {
                       note: fixNote,
                       targetWidth: aiTargetWidth,
                       targetHeight: aiTargetHeight,
+                      stripRefusals: aiStripRefusals,
+                      stripThinking: aiStripThinking,
+                      stripUnderscores: aiStripUnderscores,
+                      stripHedges: aiStripHedges,
+                      dedupeTags: aiDedupeTags,
+                      saveBackup: aiSaveBackup,
+                      temperature: parseOptionalTemp(aiTemperature),
+                      disableThinking: aiDisableThinking,
                     })}
                     disabled={
-                      !takesPrompt(aiModel) || !fixNote.trim() || !captionText.trim()
+                      !takesPrompt(aiModel) || aiSendImagesBlocked || !fixNote.trim() || !captionText.trim()
                       || fixMutation.isPending || aiMutation.isPending || aiBusy
                     }
                   >

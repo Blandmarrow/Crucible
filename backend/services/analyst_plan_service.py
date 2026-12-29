@@ -56,6 +56,7 @@ from backend.schemas.openai_provider import provider_is_billed
 from backend.services import (
     analyst_actions,
     analyst_context,
+    analyst_images,
     analyst_refs,
     attribute_service,
     attribute_tagger,
@@ -328,6 +329,7 @@ class _TagAttributesParams(_StrictModel):
     from_step: int | None = Field(default=None, ge=0, le=MAX_PLAN_STEPS - 1)
     filter_number: int | None = Field(default=None, ge=1, le=1_000_000)
     batch_mode: Literal["auto", "1x1", "multi_part", "sheet_2x2", "sheet_3x3"] = "auto"
+    image_px: int | None = Field(default=None, ge=128, le=2**31 - 1)
     calibration_size: int = Field(default=30, ge=1, le=200)
     force_full: bool = False
     overwrite_manual: bool = False
@@ -400,6 +402,8 @@ class _VisualAuditParams(_StrictModel):
     from_step: int | None = Field(default=None, ge=0, le=MAX_PLAN_STEPS - 1)
     filter_number: int | None = Field(default=None, ge=1, le=1_000_000)
     batch_mode: Literal["auto", "1x1", "multi_part"] = "auto"
+    image_px: int | None = Field(default=None, ge=128, le=2**31 - 1)
+    lossless_images: bool = True
 
     @model_validator(mode="after")
     def _check(self):
@@ -865,12 +869,14 @@ async def validate_and_dry_run_plan(
             est_tokens = _estimate_vision_step_tokens(
                 provider, model, est_images, n_axes=n_axes, task="attributes",
                 batch_mode=str(params.get("batch_mode") or "auto"),
+                image_px=params.get("image_px"),
             )
             if cal_first:
                 cal_n = min(est_images, int(params.get("calibration_size") or 30))
                 cal_tokens = _estimate_vision_step_tokens(
                     provider, model, cal_n, n_axes=n_axes, task="attributes",
                     batch_mode=str(params.get("batch_mode") or "auto"),
+                    image_px=params.get("image_px"),
                 )
                 warnings.append(
                     f"Step {idx + 1} (tag_attributes) targets ~{est_images:,} images (> {CALIBRATION_AUTO_THRESHOLD}), "
@@ -936,6 +942,7 @@ async def validate_and_dry_run_plan(
             est_tokens = _estimate_vision_step_tokens(
                 provider, model, est_images, n_axes=1, task="visual_audit",
                 batch_mode=str(params.get("batch_mode") or "auto"),
+                image_px=params.get("image_px"),
             )
 
         elif kind == "backfill_quota":
@@ -1118,9 +1125,18 @@ def _estimate_vision_step_tokens(
     n_axes: int,
     task: str,
     batch_mode: str = "auto",
+    image_px: int | None = None,
 ) -> int:
     if image_count <= 0:
         return 0
+    prov_max_px = max(
+        1,
+        int(getattr(provider, "max_image_px", None) or analyst_images.DEFAULT_IMAGE_PX),
+    )
+    single_px = min(image_px, prov_max_px) if image_px else prov_max_px
+    cell_px = min(image_px or vision_batching.DEFAULT_CELL_PX, prov_max_px)
+    sheet_px = min(image_px or vision_batching.DEFAULT_SHEET_PX, prov_max_px)
+
     if task == "visual_audit":
         arm = visual_audit_service.resolve_audit_batch_mode(
             batch_mode if batch_mode in visual_audit_service.AUDIT_BATCH_MODES else "auto",
@@ -1128,13 +1144,20 @@ def _estimate_vision_step_tokens(
             model or None,
         )
         batch_size = 4 if arm == "multi_part" else 1
-        tok_per_img = (
-            attribute_tagger._provider_image_tokens_at(provider, model, vision_batching.DEFAULT_CELL_PX)
-            if provider is not None and model
-            else 258
-        )
+        if provider is not None and model:
+            tok_cell = attribute_tagger._provider_image_tokens_at(provider, model, cell_px)
+            tok_single = attribute_tagger._provider_image_tokens_at(provider, model, single_px)
+        else:
+            tok_cell = 258
+            tok_single = analyst_images.fallback_image_tokens(single_px)
+        if arm == "multi_part":
+            single_imgs = 1 if (image_count % batch_size == 1) else 0
+            multi_imgs = image_count - single_imgs
+            img_tokens = multi_imgs * tok_cell + single_imgs * tok_single
+        else:
+            img_tokens = image_count * tok_single
         batches = math.ceil(image_count / batch_size)
-        return image_count * (tok_per_img + 48) + batches * 240
+        return img_tokens + image_count * 48 + batches * 240
 
     # `attributes`
     try:
@@ -1144,11 +1167,23 @@ def _estimate_vision_step_tokens(
     bs, _cols, _rows = vision_batching.arm_geometry(arm)
     batches = math.ceil(image_count / max(1, bs))
     if provider is not None and model:
-        tok_cell = attribute_tagger._provider_image_tokens_at(provider, model, vision_batching.DEFAULT_CELL_PX)
-        tok_sheet = attribute_tagger._provider_image_tokens_at(provider, model, vision_batching.DEFAULT_SHEET_PX)
+        tok_single = attribute_tagger._provider_image_tokens_at(provider, model, single_px)
+        tok_cell = attribute_tagger._provider_image_tokens_at(provider, model, cell_px)
+        tok_sheet = attribute_tagger._provider_image_tokens_at(provider, model, sheet_px)
     else:
-        tok_cell, tok_sheet = 258, 512
-    img_tokens = (batches * tok_sheet) if arm in ("sheet_2x2", "sheet_3x3") else (image_count * tok_cell)
+        tok_single = analyst_images.fallback_image_tokens(single_px)
+        tok_cell = 258
+        tok_sheet = 512
+    if arm in ("sheet_2x2", "sheet_3x3"):
+        single_batches = 1 if (image_count % bs == 1) else 0
+        sheet_batches = batches - single_batches
+        img_tokens = sheet_batches * tok_sheet + single_batches * tok_single
+    elif arm == "multi_part":
+        single_imgs = 1 if (image_count % bs == 1) else 0
+        multi_imgs = image_count - single_imgs
+        img_tokens = multi_imgs * tok_cell + single_imgs * tok_single
+    else:
+        img_tokens = image_count * tok_single
     prompt_tokens = batches * (180 + n_axes * 45)
     out_tokens = image_count * (20 + n_axes * 12)
     return img_tokens + prompt_tokens + out_tokens
@@ -1222,7 +1257,12 @@ def _describe_scope(params: dict[str, Any], *, default_label: str = "entire data
     return default_label
 
 
-def describe_plan_step(plan: AnalystPlan, step: AnalystPlanStep) -> list[str]:
+def describe_plan_step(
+    plan: AnalystPlan,
+    step: AnalystPlanStep,
+    *,
+    provider: OpenAIProvider | None = None,
+) -> list[str]:
     """Generate exact, server-authored description lines directly from `step.params_json`
     (never the model's `step.title`) so the Plan Card shows exactly what will run."""
     params = step.params_json if isinstance(step.params_json, dict) else {}
@@ -1266,6 +1306,25 @@ def describe_plan_step(plan: AnalystPlan, step: AnalystPlanStep) -> list[str]:
         bm = params.get("batch_mode")
         if bm and bm != "auto":
             lines.append(f"Batch mode: {bm}")
+        img_px = params.get("image_px")
+        if isinstance(img_px, int) and not isinstance(img_px, bool):
+            prov_max = (
+                max(1, int(getattr(provider, "max_image_px", None) or analyst_images.DEFAULT_IMAGE_PX))
+                if provider is not None
+                else None
+            )
+            eff_px = min(img_px, prov_max) if prov_max is not None else img_px
+            if prov_max is not None and eff_px < img_px:
+                lines.append(f"Image resolution: {eff_px} px (clamped from {img_px} px)")
+            else:
+                lines.append(f"Image resolution: {eff_px} px")
+        raw_lossless = params.get("lossless_images", True)
+        lossless = raw_lossless if isinstance(raw_lossless, bool) else True
+        lines.append(
+            "Image encoding: PNG (lossless)"
+            if lossless
+            else "Image encoding: JPEG (q=90)"
+        )
         return lines
 
     if kind == "solve_quota":
@@ -1301,6 +1360,18 @@ def describe_plan_step(plan: AnalystPlan, step: AnalystPlanStep) -> list[str]:
         bm = params.get("batch_mode")
         if bm and bm != "auto":
             lines.append(f"Batch mode: {bm}")
+        img_px = params.get("image_px")
+        if isinstance(img_px, int) and not isinstance(img_px, bool):
+            prov_max = (
+                max(1, int(getattr(provider, "max_image_px", None) or analyst_images.DEFAULT_IMAGE_PX))
+                if provider is not None
+                else None
+            )
+            eff_px = min(img_px, prov_max) if prov_max is not None else img_px
+            if prov_max is not None and eff_px < img_px:
+                lines.append(f"Image resolution: {eff_px} px (clamped from {img_px} px)")
+            else:
+                lines.append(f"Image resolution: {eff_px} px")
         return lines
 
     if kind == "create_axes":
@@ -1379,7 +1450,11 @@ def describe_plan_step(plan: AnalystPlan, step: AnalystPlanStep) -> list[str]:
 
 
 def enrich_plan_out(
-    plan: AnalystPlan, out: Any, *, tokens_used: int | None = None
+    plan: AnalystPlan,
+    out: Any,
+    *,
+    tokens_used: int | None = None,
+    provider: OpenAIProvider | None = None,
 ) -> Any:
     """Attach sync runtime fields (`wakeup_pending`, optional `tokens_used`, and
     server-authored step `details`) onto an `AnalystPlanOut` model."""
@@ -1390,7 +1465,7 @@ def enrich_plan_out(
     for step_out in out.steps:
         orm_step = steps_by_id.get(step_out.id)
         if orm_step is not None:
-            step_out.details = describe_plan_step(plan, orm_step)
+            step_out.details = describe_plan_step(plan, orm_step, provider=provider)
     return out
 
 
@@ -1641,7 +1716,7 @@ async def serialize_plans(db: AsyncSession, plans: list[AnalystPlan]) -> list[di
         out.chat_title = chat.title if chat is not None else None
         out.provider_name = prov.name if prov is not None else None
         out.dataset_name = dataset.name if dataset is not None else None
-        enrich_plan_out(plan, out, tokens_used=tokens_by_id.get(plan.id, 0))
+        enrich_plan_out(plan, out, tokens_used=tokens_by_id.get(plan.id, 0), provider=prov)
         serialized.append(out.model_dump())
     return serialized
 
@@ -1698,6 +1773,7 @@ async def approve_and_start_plan(
     max_tokens_budget: int | None = None,
     provider_id: str | None = None,
     model: str | None = None,
+    visual_audit_lossless_images: bool | None = None,
 ) -> AnalystPlan:
     """Approve a `draft` plan, acquire its plan-scoped `dataset_busy` hold, and start executing."""
     _chat0, _plan0 = await _get_plan_for_chat(db, chat_id, plan_id)
@@ -1804,6 +1880,13 @@ async def approve_and_start_plan(
             if (claim_res.rowcount or 0) != 1:
                 await db.rollback()
                 raise HTTPException(409, "Plan was already approved or changed concurrently.")
+
+            if visual_audit_lossless_images is not None:
+                for st in plan.steps or ():
+                    if st.kind == "visual_audit":
+                        updated_params = dict(st.params_json or {})
+                        updated_params["lossless_images"] = bool(visual_audit_lossless_images)
+                        st.params_json = updated_params
 
             try:
                 ensure_not_busy(ds_id)
@@ -1937,6 +2020,7 @@ async def resume_plan(
     clear_tokens_budget: bool = False,
     skip_failed_step: bool = False,
     promote_calibration: bool = False,
+    visual_audit_lossless_images: bool | None = None,
 ) -> AnalystPlan:
     """Resume a paused, budget-paused, error-paused, or calibration-awaiting plan."""
     if clear_tokens_budget and max_tokens_budget is not None:
@@ -1964,6 +2048,13 @@ async def resume_plan(
                 plan.max_tokens_budget = None
             elif max_tokens_budget is not None:
                 plan.max_tokens_budget = max_tokens_budget
+
+            if visual_audit_lossless_images is not None:
+                for st in plan.steps or ():
+                    if st.kind == "visual_audit" and st.status != "done":
+                        updated_params = dict(st.params_json or {})
+                        updated_params["lossless_images"] = bool(visual_audit_lossless_images)
+                        st.params_json = updated_params
 
             # Re-pin rubric hashes when explicitly promoting after calibration review.
             if prev_status == "awaiting_calibration" and promote_calibration:
@@ -2521,6 +2612,7 @@ async def _exec_tag_attributes(
                 res = await attribute_tagger.resume_run(
                     db,
                     run,
+                    image_px=params.get("image_px"),
                     allow_promote=True,
                     label_prefix="Plan: ",
                     extra_config=extra_cfg,
@@ -2590,6 +2682,7 @@ async def _exec_tag_attributes(
         overwrite_manual=bool(params.get("overwrite_manual", False)),
         overwrite_fresh=bool(params.get("overwrite_fresh", False)),
         include_uncertain=bool(params.get("include_uncertain", False)),
+        image_px=params.get("image_px"),
         image_ids=image_ids,
         scope_spec=scope_spec,
         extra_config=extra_cfg,
@@ -2786,12 +2879,17 @@ async def _exec_visual_audit(
     existing_audit_id = prev_res.get("audit_run_id")
     extra_cfg = {"analyst_plan_id": plan.id, "analyst_plan_step_id": step.id}
 
+    raw_lossless = params.get("lossless_images", True)
+    lossless_images = raw_lossless if isinstance(raw_lossless, bool) else True
+
     if isinstance(existing_audit_id, str) and existing_audit_id:
         existing_run = await db.get(VisualAuditRun, existing_audit_id)
         if existing_run is not None and existing_run.status in ("paused_budget", "paused_error", "cancelled"):
             res = await visual_audit_service.resume_run(
                 db,
                 existing_run,
+                image_px=params.get("image_px"),
+                lossless_images=lossless_images,
                 label_prefix="Plan: ",
                 extra_config=extra_cfg,
             )
@@ -2829,6 +2927,8 @@ async def _exec_visual_audit(
         source_set_part=source_set_part,
         image_ids=image_ids,
         batch_mode=str(params.get("batch_mode") or "auto"),
+        image_px=params.get("image_px"),
+        lossless_images=lossless_images,
         plan_id=plan.id,
         label_prefix="Plan: ",
         extra_config=extra_cfg,

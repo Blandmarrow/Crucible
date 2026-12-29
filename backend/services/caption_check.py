@@ -6,15 +6,16 @@ The question and its read are `backend/ml/yes_no_logprobs.py`, the call is
 it goes stale is in docs/dev/analyst/caption-check.md; this module fills those columns.
 
 - **One start path.** `start_caption_check` serves the route, the retry handler and the
-  analyst's action. It refuses a provider whose send-images switch is off or whose model has
-  not passed the logprobs probe (`check_eligible`), and the job checks both again when it
-  starts running, since the queue is one at a time and either may have changed meanwhile.
+  analyst's action. It refuses a provider whose send-images switch is off, or whose model
+  has not passed both the logprobs and vision probes (or whose vision probe is
+  `capped_by_probe`, `check_eligible`), and the job checks all of them again when it
+  starts running, since the queue is one at a time and any may have changed meanwhile.
 - **Scope.** Captioned images (`caption_text != ""`) that need a check (no verdict, or a
   stale one), or every captioned image with `recheck_all`, less those answered since
   `checked_before` when a retry resumes a re-check. `image_ids` narrows it; an empty list is
   nothing, never the dataset.
-- **The image sent** is made as the measurement made it (`encode_data_url`, long side
-  `MEASURED_SIDE` or the provider's `max_image_px` when smaller), and only from a path the
+- **The image sent** is made via `encode_data_url` with long side `provider.max_image_px`
+  (falling back to `MEASURED_SIDE` when missing/invalid), and only from a path the
   containment gate proves inside the datasets folder: the bytes leave the machine.
 - **Asking** is `services/yes_no_image.py`'s, shared with the look-for job: thinking off
   or on as the probe found the model, the thinking-off fields dropped for a server that
@@ -62,9 +63,13 @@ from backend.schemas.openai_provider import (
     logprobs_ok,
     provider_is_billed,
     provider_sends_images,
+    vision_capped_error,
+    vision_entries,
+    vision_probe_capped_px,
+    vision_verdict,
 )
 from backend.services import chat_runner, llm_limiter, llm_server, yes_no_call, yes_no_image
-from backend.services.yes_no_image import RETRY_CAP_FACTOR
+from backend.services.yes_no_image import RETRY_CAP_FACTOR  # noqa: F401 (re-exported for tests)
 from backend.services.image_scope import flag_exclusions
 from backend.utils import (
     OUT_OF_TREE_SEND_MSG,
@@ -107,6 +112,16 @@ def eligibility_error(row: OpenAIProvider, model: str) -> str | None:
     if not logprobs_ok(row, model):
         return (f"{model} has not passed the logprobs check on this provider. Run Check "
                 "logprobs for it in the Captioning page's Check captions panel.")
+    verdict = vision_verdict(row, model)
+    if verdict is None:
+        return (f"{model} has not passed Crucible's vision check on this provider. "
+                "Run Check vision for it in Settings → LLM Providers.")
+    if verdict is False:
+        return (f"{model} failed Crucible's vision check on this provider. "
+                "Choose a model that passed Check vision.")
+    capped = vision_probe_capped_px(row, model)
+    if capped is not None:
+        return vision_capped_error(model, capped[0], capped[1])
     return None
 
 
@@ -136,10 +151,10 @@ def _name_key(model: str) -> str:
 
 def is_measured(model: str, thinking: str | None, side: int) -> bool:
     """Whether this is a configuration the measurement passed: the model, thinking off or
-    on as measured, and the measured image side. A name heuristic: servers spell one
-    model many ways, so a different model whose name holds the same fragment would be
-    marked too. It only marks a recommendation; it never decides who may run."""
-    if side != MEASURED_SIDE:
+    on as measured, and an image side at least `MEASURED_SIDE`. A name heuristic: servers
+    spell one model many ways, so a different model whose name holds the same fragment
+    would be marked too. It only marks a recommendation; it never decides who may run."""
+    if side < MEASURED_SIDE:
         return False
     key = _name_key(model)
     return any(frag in key and thinking == mode for frag, mode in MEASURED)
@@ -160,16 +175,27 @@ async def check_options(db: AsyncSession) -> CheckOptionsOut:
             continue
         host = urlparse(row.base_url).hostname or row.base_url
         remote, billed, side = _is_remote(row.base_url), provider_is_billed(row), image_side(row)
+        v_entries = vision_entries(row)
         models = [
-            CheckModelOut(model=m, ok=e.ok, thinking=e.thinking, checked_at=e.checked_at,
-                          detail=e.detail, measured=e.ok and is_measured(m, e.thinking, side))
+            CheckModelOut(
+                model=m,
+                ok=e.ok,
+                vision_ok=False if vision_probe_capped_px(row, m) is not None else vision_verdict(row, m),
+                thinking=e.thinking,
+                checked_at=e.checked_at,
+                detail=e.detail,
+                measured=e.ok and is_measured(m, e.thinking, side),
+            )
             for m, e in logprobs_entries(row).items()
         ]
-        models.sort(key=lambda m: (not m.ok, not m.measured, m.model.lower()))
+        models.sort(key=lambda m: (not (m.ok and m.vision_ok is True), not m.ok, not m.measured, m.model.lower()))
         providers.append(CheckProviderOut(
             id=row.id, name=row.name, host=host, default_model=row.default_model or "",
             is_remote=remote, is_billed=billed, side=side,
-            warning=provider_warning(remote, billed, host), models=models,
+            max_image_px=int(row.max_image_px or 1024),
+            warning=provider_warning(remote, billed, host),
+            vision_probe=v_entries,
+            models=models,
         ))
     return CheckOptionsOut(providers=providers, images_off=images_off)
 
@@ -181,11 +207,14 @@ def needs_thinking(row: OpenAIProvider, model: str) -> bool:
 
 
 def image_side(row: OpenAIProvider) -> int:
+    raw = getattr(row, "max_image_px", None)
     try:
-        max_px = int(row.max_image_px or MEASURED_SIDE)
+        max_px = int(raw) if raw is not None else MEASURED_SIDE
     except (TypeError, ValueError):
         max_px = MEASURED_SIDE
-    return max(1, min(MEASURED_SIDE, max_px))
+    if max_px <= 0:
+        max_px = MEASURED_SIDE
+    return max(1, max_px)
 
 
 def _now() -> datetime:
@@ -203,7 +232,14 @@ class _Outcome:
     tally: str = ""   # a failure: which tally it counts in ("cut_off", "out_of_tree")
 
 
-def failure_headline(t: dict, provider_name: str, timeout_s: float, cut_cap: int) -> str | None:
+def failure_headline(
+    t: dict,
+    provider_name: str,
+    timeout_s: float,
+    cut_cap: int,
+    *,
+    cut_hit_ceiling: bool = False,
+) -> str | None:
     """One sentence per failure the user can act on, for the Logs row and the action card
     (PM-023); None when there is none to name."""
     parts = []
@@ -215,9 +251,15 @@ def failure_headline(t: dict, provider_name: str, timeout_s: float, cut_cap: int
                      "too many requests (HTTP 429). Lower Max concurrent requests in Settings → "
                      "LLM Providers, or run again later.")
     if t["cut_off"]:
-        parts.append(f"{t['cut_off']} answer(s) were still cut off at {cut_cap} tokens. The model "
-                     "thinks for too long before it answers: run Check logprobs again, or use a "
-                     "model that answers without thinking.")
+        if cut_hit_ceiling:
+            parts.append(
+                f"{t['cut_off']} answer(s) were still cut off at {cut_cap} tokens "
+                "(the provider's Max tokens limit). Raise Max tokens in Settings → LLM Providers."
+            )
+        else:
+            parts.append(f"{t['cut_off']} answer(s) were still cut off at {cut_cap} tokens. The model "
+                         "thinks for too long before it answers: run Check logprobs again, or use a "
+                         "model that answers without thinking.")
     if t["out_of_tree"]:
         parts.append(f"{t['out_of_tree']} file(s) resolve outside the datasets folder and were "
                      "not sent.")
@@ -368,7 +410,6 @@ async def _run_check(job_id: str, dataset_id: str, provider_id: str, model: str,
         cfg, model, client=client, stop=stop, thinking=probe_thinking,
         record_usage=True, usage_source="batch_job", job_id=job_id,
     )
-    cap = asker.cap
     tally = {"checked": 0, "yes": 0, "no": 0, "skipped": 0, "changed": 0, "calls": 0,
              "cut_off": 0, "rate_limited": 0, "timed_out": 0, "out_of_tree": 0}
     failed_count = 0
@@ -504,7 +545,10 @@ async def _run_check(job_id: str, dataset_id: str, provider_id: str, model: str,
             job_row.result_data = {
                 **tally,
                 "failed_count": failed_count,
-                "failure_summary": failure_headline(tally, provider_name, cfg.timeout_s, cap * RETRY_CAP_FACTOR),
+                "failure_summary": failure_headline(
+                    tally, provider_name, cfg.timeout_s, asker.retry_cap,
+                    cut_hit_ceiling=asker.cut_hit_ceiling,
+                ),
                 "failed": failed,
             }
             await session.commit()

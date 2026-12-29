@@ -125,6 +125,7 @@ async def approve_plan(
         max_tokens_budget=req.max_tokens_budget,
         provider_id=req.provider_id,
         model=req.model,
+        visual_audit_lossless_images=req.visual_audit_lossless_images,
     )
     return await analyst_plan_service.serialize_plan(db, plan)
 
@@ -157,6 +158,7 @@ async def resume_plan(
         clear_tokens_budget=req.clear_tokens_budget,
         skip_failed_step=req.skip_failed_step,
         promote_calibration=req.promote_calibration,
+        visual_audit_lossless_images=req.visual_audit_lossless_images,
     )
     return await analyst_plan_service.serialize_plan(db, plan)
 
@@ -190,7 +192,14 @@ async def get_visual_audit(
     except visual_audit_service.VisualAuditError as exc:
         raise HTTPException(exc.status_code, str(exc)) from exc
     locked, lock_reason = await analyst_plan_service.is_audit_overrides_locked(db, run)
+    image_px, sent_px = await visual_audit_service.resolve_run_sent_px(db, run)
+    lossless_images = await visual_audit_service.resolve_run_lossless_images(db, run)
+    jpeg_fallback_count = await visual_audit_service.resolve_run_jpeg_fallback_count(db, run)
     out = VisualAuditRunOut.model_validate(run)
+    out.image_px = image_px
+    out.sent_image_px = sent_px
+    out.lossless_images = lossless_images
+    out.jpeg_fallback_count = jpeg_fallback_count
     out.overrides_locked = locked
     out.overrides_locked_reason = lock_reason
     out.results = [VisualAuditResultOut.model_validate(r) for r in results]
@@ -221,7 +230,14 @@ async def override_visual_audit_verdict(
     except visual_audit_service.VisualAuditError as exc:
         raise HTTPException(exc.status_code, str(exc)) from exc
     locked, lock_reason = await analyst_plan_service.is_audit_overrides_locked(db, run)
+    image_px, sent_px = await visual_audit_service.resolve_run_sent_px(db, run)
+    lossless_images = await visual_audit_service.resolve_run_lossless_images(db, run)
+    jpeg_fallback_count = await visual_audit_service.resolve_run_jpeg_fallback_count(db, run)
     out = VisualAuditRunOut.model_validate(run)
+    out.image_px = image_px
+    out.sent_image_px = sent_px
+    out.lossless_images = lossless_images
+    out.jpeg_fallback_count = jpeg_fallback_count
     out.overrides_locked = locked
     out.overrides_locked_reason = lock_reason
     out.results = [VisualAuditResultOut.model_validate(r) for r in results]

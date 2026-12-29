@@ -3,16 +3,20 @@ import contextlib
 import logging
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.config import settings
 from backend.database import get_db
-from backend.ml import ollama_captioner
+from backend.ml import ollama_captioner, yes_no_logprobs
 from backend.ml.model_manager import model_manager
+from backend.ml.openai_compat_captioner import CaptionResult
 from backend.models import BackgroundJob, Dataset, Image
 from backend.models.openai_provider import OpenAIProvider
 from backend.services import llm_limiter
@@ -24,8 +28,20 @@ from backend.schemas.caption_check import (
     CaptionCheckScope,
     CheckOptionsOut,
 )
-from backend.schemas.openai_provider import MAX_CONCURRENT_REQUESTS
-from backend.utils import ALLOWED_FLAG_KEYS, InOrderCalls, chunked, normalize_subfolder, subsume_tags
+from backend.schemas.openai_provider import (
+    MAX_CONCURRENT_REQUESTS,
+    provider_is_billed,
+    provider_sends_images,
+)
+from backend.utils import (
+    ALLOWED_FLAG_KEYS,
+    OUT_OF_TREE_MSG,
+    InOrderCalls,
+    chunked,
+    contained_path,
+    normalize_subfolder,
+    subsume_tags,
+)
 from backend.workers.job_queue import job_queue, run_job_config, run_job_label
 
 router = APIRouter(prefix="/captioning", tags=["captioning"])
@@ -46,6 +62,62 @@ except ImportError:  # pragma: no cover - `openai` is not in requirements-ci.txt
         pass
 
 
+_SEND_IMAGES_OFF_MSG = (
+    "This provider is not set to receive images. Turn on Send images for it in "
+    "Settings \u2192 LLM Providers."
+)
+
+
+class _BudgetReached(Exception):
+    """Sentinel raised inside `_call` when the daily billed token budget is exhausted."""
+
+
+def _openai_provider_id(model: str) -> str | None:
+    if not model.startswith("openai_compat:"):
+        return None
+    parts = model.split(":", 2)
+    return parts[1] if len(parts) > 1 and parts[1] else None
+
+
+async def _daily_budget_exceeded_msg(session: AsyncSession) -> str | None:
+    from backend.services import chat_runner
+    from backend.services.threshold_service import get_thresholds
+
+    thresholds = await get_thresholds(session)
+    daily_budget = int(thresholds.analyst_daily_budget_tokens)
+    daily_used = await chat_runner.billed_used(session)
+    if daily_used >= daily_budget:
+        return (
+            f"Daily billed token budget reached ({daily_used:,} / {daily_budget:,} tokens). "
+            "Raise the daily budget in Settings \u2192 Analyst or try again tomorrow."
+        )
+    return None
+
+
+async def _preflight_openai_providers(db: AsyncSession, models: list[str]) -> None:
+    """Refuse start when an existing OpenAI-compat provider has Send images off,
+    or when a billed OpenAI-compat provider is already at/over the daily token budget."""
+    seen: set[str] = set()
+    has_billed = False
+    for model in models:
+        pid = _openai_provider_id(model)
+        if not pid or pid in seen:
+            continue
+        seen.add(pid)
+        provider = await db.get(OpenAIProvider, pid)
+        if provider is None:
+            continue
+        if not provider_sends_images(provider):
+            raise HTTPException(status_code=409, detail=_SEND_IMAGES_OFF_MSG)
+        if provider_is_billed(provider):
+            has_billed = True
+
+    if has_billed:
+        budget_msg = await _daily_budget_exceeded_msg(db)
+        if budget_msg is not None:
+            raise HTTPException(status_code=409, detail=budget_msg)
+
+
 def _failure_headline(
     timed_out: int,
     timeout_provider: object,
@@ -55,6 +127,7 @@ def _failure_headline(
     *,
     rate_limited: int = 0,
     rate_limit_provider: object | None = None,
+    budget_message: str | None = None,
 ) -> str | None:
     """One sentence per diagnosis naming *why* images failed, for the badge and Logs row.
 
@@ -98,6 +171,8 @@ def _failure_headline(
             f"{stripped} image(s) had their entire caption removed by post-processing. "
             "Try turning off Strip thinking blocks or Strip refusals."
         )
+    if budget_message:
+        parts.append(budget_message)
     return " ".join(parts) if parts else None
 
 
@@ -107,7 +182,7 @@ def _failure_headline(
 # docs/dev/captioning/jobs.md § Requests in flight.
 
 
-# Added to Ollama's empty-caption reason when requests run several at once.
+# Added to Ollama's timeout error detail when requests run several at once.
 _OLLAMA_QUEUED_HINT = (
     " (with Max concurrent requests above 1, a request Ollama queued may have timed out:"
     " lower it in Settings → LLM Providers)"
@@ -117,7 +192,10 @@ _OLLAMA_QUEUED_HINT = (
 def _is_rate_limited(exc: BaseException) -> bool:
     """An HTTP 429, read by status code as `prompt_generator._status` does, so a
     stand-in exception in a test (no `openai` in CI) is read the same way."""
-    return getattr(exc, "status_code", None) == 429
+    if getattr(exc, "status_code", None) == 429:
+        return True
+    resp = getattr(exc, "response", None)
+    return getattr(resp, "status_code", None) == 429
 
 
 def _clamp_bound(n: object) -> int:
@@ -129,24 +207,40 @@ def _clamp_bound(n: object) -> int:
     return max(1, min(MAX_CONCURRENT_REQUESTS, value))
 
 
-async def _ollama_bound() -> int:
-    """The app-wide Ollama setting, read once per job or pipeline step."""
+async def _ollama_settings() -> tuple[int, int, int]:
+    """App-wide Ollama settings `(max_concurrent, image_max_px, timeout_s)`, read once
+    per job or pipeline step with `.env`/default fallbacks."""
     from backend.database import AsyncSessionLocal
-    from backend.services.threshold_service import get_thresholds
+    from backend.services.threshold_service import (
+        get_thresholds,
+        resolve_ollama_image_max_px,
+        resolve_ollama_timeout_s,
+    )
 
     async with AsyncSessionLocal() as s:
-        return (await get_thresholds(s)).ollama_max_concurrent
+        row = await get_thresholds(s)
+        return (
+            row.ollama_max_concurrent,
+            resolve_ollama_image_max_px(row),
+            resolve_ollama_timeout_s(row),
+        )
 
 
 async def _open_remote_client(
-    stack: contextlib.AsyncExitStack, *, is_ollama: bool, provider: object | None
+    stack: contextlib.AsyncExitStack,
+    *,
+    is_ollama: bool,
+    provider: object | None,
+    ollama_timeout_s: float | None = None,
 ) -> object | None:
     """The one client a job (or pipeline step) sends every request on, closed by
     `stack` after the requests have settled. None for a local backend, and for an
     install without the `openai` package, where `caption_image` returns "" as before.
     """
     if is_ollama:
-        client = ollama_captioner.make_client()
+        client = ollama_captioner.make_client(
+            ollama_captioner.CAPTION_TIMEOUT_S if ollama_timeout_s is None else ollama_timeout_s
+        )
         stack.push_async_callback(client.aclose)
         return client
     if provider is not None:
@@ -200,11 +294,6 @@ def _strip_refusals(text: str) -> str:
 
 # ── Thinking-block detection & stripping ──────────────────────────────────────
 
-_THINKING_TAG_RE = re.compile(
-    r"<think(?:ing)?>\s*.*?\s*</think(?:ing)?>\s*",
-    re.DOTALL | re.IGNORECASE,
-)
-
 # Matches a thinking preamble at the very start of the text (first line only)
 _THINKING_PREAMBLE_RE = re.compile(
     r"^(?:Let me (?:think|analyze|consider|examine|look at)"
@@ -215,7 +304,8 @@ _THINKING_PREAMBLE_RE = re.compile(
 
 
 def _has_thinking(text: str) -> bool:
-    if _THINKING_TAG_RE.search(text):
+    after = yes_no_logprobs.answer_after_thinking(text)
+    if after is None or after != text.strip():
         return True
     if "\n" in text:
         preamble = text[: text.index("\n")].strip()
@@ -225,7 +315,10 @@ def _has_thinking(text: str) -> bool:
 
 
 def _strip_thinking(text: str) -> str:
-    text = _THINKING_TAG_RE.sub("", text).strip()
+    after = yes_no_logprobs.answer_after_thinking(text)
+    if after is None:
+        return ""
+    text = after
     if "\n" in text:
         preamble, _, rest = text.partition("\n")
         if rest.strip() and _THINKING_PREAMBLE_RE.match(preamble.strip()):
@@ -311,6 +404,8 @@ class CaptionJobRequest(BaseModel):
     label: str | None = None
     delimiter_mode: Literal["overwrite", "append", "prepend"] = "overwrite"
     delimiter: str = ", "
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    disable_thinking: bool = False
 
     @field_validator("exclude_flags")
     @classmethod
@@ -330,6 +425,24 @@ class CaptionJobRequest(BaseModel):
 
 
 _TAG_STYLES = frozenset({"tags", "booru", "danbooru", "e621", "rule34", "booru_like"})
+
+
+def _merge_tags_ci(primary: list[str], secondary: list[str]) -> list[str]:
+    """Merge two tag lists, deduplicating case-insensitively while preserving
+    the original casing of the first kept occurrence."""
+    seen: set[str] = set()
+    merged: list[str] = []
+    for t in primary:
+        key = t.lower()
+        if key not in seen:
+            seen.add(key)
+            merged.append(t)
+    for t in secondary:
+        key = t.lower()
+        if key not in seen:
+            seen.add(key)
+            merged.append(t)
+    return merged
 
 PREVIOUS_CAPTION = "{previous_caption}"
 
@@ -549,6 +662,8 @@ async def start_caption_job(
     to the whole dataset** (`if body.image_ids:`), so a caller from code must not pass
     an empty list — the automated run skips the stage instead.
     """
+    await _preflight_openai_providers(db, [body.model])
+
     query = _caption_scope_stmt(
         Image.id, Image.file_path, Image.filename, Image.subfolder, Image.caption_text,
         dataset_id=body.dataset_id,
@@ -642,6 +757,8 @@ async def start_caption_job(
                 openai_provider = await _ps.get(OpenAIProvider, provider_id)
             if openai_provider is None:
                 raise RuntimeError(f"OpenAI-compat provider '{provider_id}' not found")
+            if not provider_sends_images(openai_provider):
+                raise RuntimeError(f"Captioning did not start: {_SEND_IMAGES_OFF_MSG}")
             if not openai_model_name:
                 openai_model_name = openai_provider.default_model
             model_label = f"{openai_provider.name} ({openai_model_name})"
@@ -663,6 +780,7 @@ async def start_caption_job(
         rate_limited = 0
         empty_count = 0
         stripped_count = 0
+        truncated_count = 0
 
         def _record_empty(img_id: str, file_path: str, reason: str, *, stripped: bool = False) -> None:
             """Count an image that finished with no caption text as a named failure.
@@ -686,8 +804,6 @@ async def start_caption_job(
         if is_wd14:
             _empty_reason = "no tags above the confidence threshold"
         elif is_ollama:
-            # ollama_captioner.caption_image logs the real exception itself and
-            # hands back "", so all this layer knows is that nothing came back.
             _empty_reason = "the Ollama request returned no caption text"
         else:
             _empty_reason = "provider returned an empty caption"
@@ -712,6 +828,9 @@ async def start_caption_job(
         # one, from the done_items write to the progress event, stays serial and
         # in input order on the one session. See docs/dev/captioning/jobs.md
         # § Requests in flight.
+        ollama_max_px: int | None = None
+        ollama_timeout_s: int | None = None
+        ollama_timeout_info: object | None = None
         if is_openai_compat:
             from backend.services import llm_server
 
@@ -722,52 +841,77 @@ async def start_caption_job(
             from backend.services import llm_server
 
             await llm_server.prepare_gpu_for_local_llm(_app_settings.ollama_base_url)
-            bound = _clamp_bound(await _ollama_bound())
+            ollama_max_concurrent, ollama_max_px, ollama_timeout_s = await _ollama_settings()
+            bound = _clamp_bound(ollama_max_concurrent)
+            ollama_timeout_info = SimpleNamespace(name="Ollama", timeout_s=ollama_timeout_s)
         else:
             bound = 1
-        if is_ollama and bound > 1:
-            # ollama_captioner turns every failure into "", a timeout included, so
-            # an overloaded server would otherwise read as a model with nothing to say.
-            _empty_reason += _OLLAMA_QUEUED_HINT
+
+        timeout_provider_info = ollama_timeout_info if is_ollama else openai_provider
+        openai_billed = bool(is_openai_compat and provider_is_billed(openai_provider))
+        budget_halt: str | None = None
+        if openai_billed:
+            async with AsyncSessionLocal() as _bs:
+                budget_halt = await _daily_budget_exceeded_msg(_bs)
 
         async with contextlib.AsyncExitStack() as clients:
-            remote = await _open_remote_client(clients, is_ollama=is_ollama, provider=openai_provider)
+            remote = await _open_remote_client(
+                clients,
+                is_ollama=is_ollama,
+                provider=openai_provider,
+                ollama_timeout_s=ollama_timeout_s,
+            )
 
             async def _call(item):
+                nonlocal budget_halt
                 img_id, file_path, img_filename, img_subfolder, existing_caption = item
+                safe = contained_path(file_path, settings.datasets_dir, context="captioning", ident=img_id)
+                if safe is None:
+                    raise PermissionError(OUT_OF_TREE_MSG)
+                safe_path = str(safe)
                 # The caption as the job's start query read it — see `_resolve_prompt`.
                 resolved_prompt = _resolve_prompt(body.custom_prompt, existing_caption)
                 if is_florence:
                     from backend.ml.florence_captioner import caption_image as _fi
-                    return await _fi(file_path, florence_entry, body.style,
+                    return await _fi(safe_path, florence_entry, body.style,
                                         body.target_width, body.target_height)
                 elif is_paligemma:
                     from backend.ml.paligemma_captioner import caption_image as _pi
-                    return await _pi(file_path, paligemma_entry, body.style,
+                    return await _pi(safe_path, paligemma_entry, body.style,
                                         body.target_width, body.target_height)
                 elif is_joycaption:
                     from backend.ml.joycaption_captioner import caption_image as _ji
-                    return await _ji(file_path, joycaption_entry, body.style,
+                    return await _ji(safe_path, joycaption_entry, body.style,
                                         custom_prompt=resolved_prompt,
                                         target_w=body.target_width, target_h=body.target_height)
                 elif is_ollama:
                     return await ollama_captioner.caption_image(
-                        file_path, ollama_model_name, body.style, resolved_prompt,
+                        safe_path, ollama_model_name, body.style, resolved_prompt,
                         body.target_width, body.target_height,
                         client=remote,
+                        max_px=ollama_max_px,
+                        timeout_s=ollama_timeout_s,
                     )
                 elif is_openai_compat:
                     from backend.ml.openai_compat_captioner import caption_image as _oi
+                    if openai_billed:
+                        if budget_halt is not None:
+                            raise _BudgetReached(budget_halt)
+                        async with AsyncSessionLocal() as _bs:
+                            b_msg = await _daily_budget_exceeded_msg(_bs)
+                        if b_msg is not None:
+                            budget_halt = b_msg
+                            raise _BudgetReached(b_msg)
                     # The provider's slots are shared with other jobs and chats
                     # (services/llm_limiter.py); `bound` above stays this job's window.
                     async with llm_limiter.slot(
                         openai_provider.id, openai_provider.max_concurrent,
                         base_url=openai_provider.base_url,
                         priority=llm_limiter.BACKGROUND,
-                        stop=lambda: job_queue.cancel_requested(job_id),
+                        stop=lambda: job_queue.cancel_requested(job_id) or budget_halt is not None,
                     ):
                         return await _oi(
-                            file_path,
+                            safe_path,
                             base_url=openai_provider.base_url,
                             api_key=openai_provider.api_key,
                             model_name=openai_model_name,
@@ -779,11 +923,18 @@ async def start_caption_job(
                             target_w=body.target_width,
                             target_h=body.target_height,
                             client=remote,
+                            provider_id=openai_provider.id,
+                            billed=openai_billed,
+                            record_usage=True,
+                            usage_source="batch_job",
+                            job_id=job_id,
+                            temperature=body.temperature,
+                            disable_thinking=body.disable_thinking,
                         )
                 elif is_wd14:
                     from backend.ml import wd14_tagger
                     return await asyncio.get_running_loop().run_in_executor(
-                        None, wd14_tagger.tag_image_sync, file_path, wd14_variant, body.wd14_threshold
+                        None, wd14_tagger.tag_image_sync, safe_path, wd14_variant, body.wd14_threshold
                     )
                 else:
                     # Unreachable: the model validator rejects anything _caption_backend
@@ -811,30 +962,41 @@ async def start_caption_job(
                 items = [(*r[:4], current.get(r[0], r[4])) for r in image_data]
 
             # Stop sends no new request; the ones in flight are still saved and
-            # counted below, and the job ends cancelled after the loop.
-            calls = InOrderCalls(items, _call, bound, stop=lambda: job_queue.cancel_requested(job_id))
+            # counted below, and the job ends cancelled after the loop (or stops
+            # cleanly if halted by the daily billed token budget).
+            calls = InOrderCalls(
+                items, _call, bound,
+                stop=lambda: job_queue.cancel_requested(job_id) or budget_halt is not None,
+            )
             # A request dropped at the provider's slot. Kept beside `calls.stopped`, which
             # is False when every call had already started: with only this the job knows
             # it did not finish its list, as `caption_check` notes with the same flag.
             stop_skipped = False
+            calls_done = 0
             try:
                 async with AsyncSessionLocal() as session, calls:
                     async for i, item, call_result, call_exc in calls:
                         # A request still waiting for the provider's slot when Stop came was never
                         # sent (llm_limiter.SlotSkipped): nothing to save or count as a failure.
-                        if isinstance(call_exc, llm_limiter.SlotSkipped):
-                            stop_skipped = True
+                        if isinstance(call_exc, (llm_limiter.SlotSkipped, _BudgetReached)):
+                            if isinstance(call_exc, llm_limiter.SlotSkipped):
+                                stop_skipped = True
                             continue
                         img_id, file_path, img_filename, img_subfolder, existing_caption = item
                         caption = ""
+                        caption_truncated = False
                         # Set by both except branches so an already-counted exception is
                         # not counted a second time as an empty caption below.
                         errored = False
                         try:
                             if call_exc is not None:
                                 raise call_exc
-                            caption = call_result
-                        except APITimeoutError as exc:
+                            if isinstance(call_result, CaptionResult):
+                                caption = call_result.text
+                                caption_truncated = call_result.truncated
+                            else:
+                                caption = call_result
+                        except (APITimeoutError, httpx.TimeoutException) as exc:
                             # Ahead of the broad handler because this is the one failure with
                             # an obvious user-side fix, and a bare traceback for it is what
                             # made the original report read as "nothing happened". The image
@@ -842,14 +1004,17 @@ async def start_caption_job(
                             logger.error(
                                 "Caption timed out for %s: provider '%s' did not respond within its "
                                 "configured %ss timeout. Raise Timeout in Settings \u2192 LLM Providers.",
-                                file_path, getattr(openai_provider, "name", "?"),
-                                getattr(openai_provider, "timeout_s", "?"),
+                                file_path, getattr(timeout_provider_info, "name", "?"),
+                                getattr(timeout_provider_info, "timeout_s", "?"),
                             )
                             timed_out += 1
                             errored = True
                             failed_image_ids.append(img_id)
                             if len(failed_details) < _MAX_FAILED_DETAILS:
-                                failed_details.append({"file": Path(file_path).name, "error": str(exc) or type(exc).__name__})
+                                err_msg = str(exc) or type(exc).__name__
+                                if is_ollama and bound > 1:
+                                    err_msg += _OLLAMA_QUEUED_HINT
+                                failed_details.append({"file": Path(file_path).name, "error": err_msg})
                         except Exception as exc:
                             logger.error("Caption failed for %s", file_path, exc_info=True)
                             errored = True
@@ -865,8 +1030,9 @@ async def start_caption_job(
                         # save, so a save that fails the job keeps the call; committed here, so a
                         # cancel, a failure or a restart keeps every call before it. It equals
                         # the `done` the progress event below carries (PM-008: one unit).
+                        calls_done += 1
                         await session.execute(
-                            sa_update(BackgroundJob).where(BackgroundJob.id == job_id).values(done_items=i + 1)
+                            sa_update(BackgroundJob).where(BackgroundJob.id == job_id).values(done_items=calls_done)
                         )
                         await session.commit()
 
@@ -880,8 +1046,8 @@ async def start_caption_job(
                                 caption = _strip_refusals(caption)
                             if caption:
                                 # Artifact detection always runs; stripping is optional per checkbox.
-                                is_prose_style = body.style not in _TAG_STYLES
-                                artifact_detected = False
+                                is_prose_style = body.style not in _TAG_STYLES and not is_wd14
+                                artifact_detected = caption_truncated
 
                                 if _has_thinking(caption):
                                     artifact_detected = True
@@ -896,20 +1062,18 @@ async def start_caption_job(
                                     if body.strip_hedges:
                                         caption = _strip_hedges(caption)
 
-                                if body.style in _TAG_STYLES:
-                                    new_tags = [
-                                        _normalize_underscores(t.strip()) if body.strip_underscores else t.strip()
-                                        for t in caption.split(",") if t.strip()
-                                    ]
+                                tags_merged = False
+                                if body.style in _TAG_STYLES or is_wd14:
+                                    new_tags = [t.strip() for t in caption.split(",") if t.strip()]
                                     if body.dedupe_tags:
                                         new_tags = subsume_tags(new_tags)
-                                    if body.append_tags and existing_caption and body.delimiter_mode != "overwrite":
-                                        existing_tags = [
-                                            _normalize_underscores(t.strip()) if body.strip_underscores else t.strip()
-                                            for t in existing_caption.split(",") if t.strip()
-                                        ]
-                                        existing_set = set(new_tags)
-                                        new_tags = new_tags + [t for t in existing_tags if t not in existing_set]
+                                    if new_tags and body.append_tags and existing_caption and body.delimiter_mode != "overwrite":
+                                        existing_tags = [t.strip() for t in existing_caption.split(",") if t.strip()]
+                                        if body.delimiter_mode == "append":
+                                            new_tags = _merge_tags_ci(existing_tags, new_tags)
+                                        else:
+                                            new_tags = _merge_tags_ci(new_tags, existing_tags)
+                                        tags_merged = True
                                     caption = ", ".join(new_tags)
 
                                 # Reason C — post-processing (thinking/refusal/hedge stripping,
@@ -924,10 +1088,13 @@ async def start_caption_job(
                                         stripped=True,
                                     )
                                 else:
-                                    if body.delimiter_mode == "append" and existing_caption:
-                                        caption = existing_caption + body.delimiter + caption
-                                    elif body.delimiter_mode == "prepend" and existing_caption:
-                                        caption = caption + body.delimiter + existing_caption
+                                    if caption_truncated:
+                                        truncated_count += 1
+                                    if not tags_merged:
+                                        if body.delimiter_mode == "append" and existing_caption:
+                                            caption = existing_caption + body.delimiter + caption
+                                        elif body.delimiter_mode == "prepend" and existing_caption:
+                                            caption = caption + body.delimiter + existing_caption
 
                                     if body.save_backup:
                                         await asyncio.get_running_loop().run_in_executor(
@@ -992,24 +1159,30 @@ async def start_caption_job(
                                     stripped=True,
                                 )
 
+                        # Check daily billed token budget before dispatching the next image.
+                        if openai_billed and budget_halt is None:
+                            b_msg = await _daily_budget_exceeded_msg(session)
+                            if b_msg is not None:
+                                budget_halt = b_msg
+
                         # Refresh VRAM reading only every 10 images (GPU call is not free)
                         if i % 10 == 0:
                             cached_vram_mb = _vram_mb()
 
                         elapsed = time.monotonic() - start_time
-                        throughput = round((i + 1) / elapsed, 2) if elapsed > 0 else 0
+                        throughput = round(calls_done / elapsed, 2) if elapsed > 0 else 0
                         filename = Path(file_path).name
                         await broadcaster.emit(job_id, {
                             "type": "progress",
                             "job_id": job_id,
                             "job_type": "caption",
                             "status": "running",
-                            "done": i + 1,
+                            "done": calls_done,
                             "total": total,
-                            "percent": round((i + 1) / total * 100, 1),
+                            "percent": round(calls_done / total * 100, 1),
                             "current_item": filename,
                             "image_id": img_id,
-                            "message": f"{model_label}: {i + 1}/{total}",
+                            "message": f"{model_label}: {calls_done}/{total}",
                             "throughput_ips": throughput,
                             "vram_used_mb": cached_vram_mb,
                         })
@@ -1021,15 +1194,19 @@ async def start_caption_job(
         if calls.stopped or stop_skipped:
             job_queue.raise_if_cancelled(job_id)
 
-        # One model for the whole run, so the same provider (None for a local
-        # backend) attributes both provider-dependent sentences.
+        # One model for the whole run: `timeout_provider_info` covers Ollama and
+        # OpenAI-compat alike, while `openai_provider` stays None for Ollama/local
+        # so Max-tokens advice is never attached to a backend without Max tokens.
         headline = _failure_headline(
-            timed_out, openai_provider, empty_count, stripped_count, openai_provider,
-            rate_limited=rate_limited, rate_limit_provider=openai_provider,
+            timed_out, timeout_provider_info, empty_count, stripped_count, openai_provider,
+            rate_limited=rate_limited, rate_limit_provider=timeout_provider_info,
+            budget_message=budget_halt,
         )
 
-        # Emit a summary event so the frontend can surface any failures to the user
-        if failed_image_ids:
+        not_sent = max(0, total - calls_done) if budget_halt else 0
+
+        # Emit a summary event so the frontend can surface any failures or budget stops
+        if failed_image_ids or budget_halt:
             await broadcaster.emit(job_id, {
                 "type": "caption_summary",
                 "job_id": job_id,
@@ -1037,6 +1214,8 @@ async def start_caption_job(
                 "failed_count": len(failed_image_ids),
                 "failed_image_ids": failed_image_ids,
                 "failure_summary": headline,
+                "not_sent": not_sent,
+                "budget_stopped": bool(budget_halt),
             })
 
         from backend.services.dataset_service import refresh_stats
@@ -1051,18 +1230,24 @@ async def start_caption_job(
             # already true of the SSE event. Surviving cancellation needs a
             # try/finally around the whole loop, a larger change than this warrants.
             # What does survive it is `done_items`, written per image in the loop.
-            if failed_image_ids:
+            if failed_image_ids or truncated_count or budget_halt:
                 job_row = await session.get(BackgroundJob, job_id)
                 if job_row:
-                    job_row.result_data = {
+                    result_payload = {
                         "failed_count": len(failed_image_ids),
                         "timed_out": timed_out,
                         "rate_limited": rate_limited,
                         "empty": empty_count,
                         "stripped": stripped_count,
+                        "truncated": truncated_count,
                         "failure_summary": headline,
                         "failed": failed_details,
                     }
+                    if budget_halt:
+                        result_payload["budget_stopped"] = True
+                        result_payload["budget_message"] = budget_halt
+                        result_payload["not_sent"] = not_sent
+                    job_row.result_data = result_payload
                 await session.commit()
             await refresh_stats(session, body.dataset_id)
 
@@ -1111,6 +1296,8 @@ class PipelineStep(BaseModel):
     target_height: int | None = None
     delimiter_mode: Literal["overwrite", "append", "prepend"] = "overwrite"
     delimiter: str = ", "
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    disable_thinking: bool = False
 
     # On the step rather than on CaptionPipelineRequest, so every step is covered for free.
     @field_validator("model")
@@ -1172,6 +1359,8 @@ class CaptionPipelineRequest(BaseModel):
 
 @router.post("/pipeline")
 async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(get_db)):
+    await _preflight_openai_providers(db, [s.model for s in body.steps])
+
     # See `CaptionPipelineRequest.overwrite`; step 1's delimiter_mode is the one /run reads.
     query = _caption_scope_stmt(
         Image.id, Image.file_path, Image.filename, Image.subfolder,
@@ -1229,6 +1418,7 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
         timed_out = 0
         empty_count = 0
         stripped_count = 0
+        truncated_count = 0
         # `openai_provider` below is a *step* variable, reset to None at the top of
         # every step, so by the tail it holds the last step's — which is nobody's
         # diagnosis. These hold the first provider that actually produced each kind
@@ -1239,6 +1429,7 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
         empty_provider: object | None = None
         rate_limited = 0
         rate_limit_provider: object | None = None
+        budget_halt: str | None = None
 
         def _record_empty(img_id: str, file_path: str, reason: str, *, stripped: bool = False) -> None:
             """See the matching closure in /run's loop; the ids are a set here.
@@ -1323,9 +1514,9 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
                 async with AsyncSessionLocal() as _ps:
                     openai_provider = await _ps.get(OpenAIProvider, provider_id)
                 if openai_provider is None:
-                    logger.error("Pipeline step %d: OpenAI-compat provider %s not found", step_idx + 1, provider_id)
-                    overall_done += total_images
-                    continue
+                    raise RuntimeError(f"OpenAI-compat provider '{provider_id}' not found")
+                if not provider_sends_images(openai_provider):
+                    raise RuntimeError(f"Captioning pipeline did not start: {_SEND_IMAGES_OFF_MSG}")
                 if not openai_model_name:
                     openai_model_name = openai_provider.default_model
                 model_label = f"{openai_provider.name} ({openai_model_name})"
@@ -1355,6 +1546,9 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
                         prev_captions.update({row.id: (row.caption_text or "") for row in caption_result})
 
             # Up to `bound` requests at once, finished in input order: see /run's loop.
+            ollama_max_px: int | None = None
+            ollama_timeout_s: int | None = None
+            ollama_timeout_info: object | None = None
             if is_openai_compat:
                 from backend.services import llm_server
 
@@ -1365,49 +1559,79 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
                 from backend.services import llm_server
 
                 await llm_server.prepare_gpu_for_local_llm(_app_settings.ollama_base_url)
-                bound = _clamp_bound(await _ollama_bound())
+                ollama_max_concurrent, ollama_max_px, ollama_timeout_s = await _ollama_settings()
+                bound = _clamp_bound(ollama_max_concurrent)
+                ollama_timeout_info = SimpleNamespace(name="Ollama", timeout_s=ollama_timeout_s)
             else:
                 bound = 1
-            if is_ollama and bound > 1:
-                # See /run's loop.
-                _empty_reason += _OLLAMA_QUEUED_HINT
+
+            step_provider_info = ollama_timeout_info if is_ollama else openai_provider
+            openai_billed = bool(is_openai_compat and provider_is_billed(openai_provider))
+            if openai_billed and budget_halt is None:
+                async with AsyncSessionLocal() as _bs:
+                    budget_halt = await _daily_budget_exceeded_msg(_bs)
+            if budget_halt is not None:
+                step_held.close()
+                break
 
             async with contextlib.AsyncExitStack() as clients:
-                remote = await _open_remote_client(clients, is_ollama=is_ollama, provider=openai_provider)
+                remote = await _open_remote_client(
+                    clients,
+                    is_ollama=is_ollama,
+                    provider=openai_provider,
+                    ollama_timeout_s=ollama_timeout_s,
+                )
 
                 async def _call(item):
+                    nonlocal budget_halt
                     img_id, file_path, img_filename, img_subfolder = item
+                    safe = contained_path(
+                        file_path, settings.datasets_dir, context="captioning pipeline", ident=img_id
+                    )
+                    if safe is None:
+                        raise PermissionError(OUT_OF_TREE_MSG)
+                    safe_path = str(safe)
                     # From this step's snapshot, so a request sent ahead of the
                     # images before it reads the same previous caption.
                     prev_caption = prev_captions.get(img_id, "")
                     resolved_prompt = _resolve_prompt(step.custom_prompt, prev_caption)
                     if is_florence:
                         from backend.ml.florence_captioner import caption_image as _fi
-                        return await _fi(file_path, florence_entry, step.style, step.target_width, step.target_height)
+                        return await _fi(safe_path, florence_entry, step.style, step.target_width, step.target_height)
                     elif is_paligemma:
                         from backend.ml.paligemma_captioner import caption_image as _pi
-                        return await _pi(file_path, paligemma_entry, step.style, step.target_width, step.target_height)
+                        return await _pi(safe_path, paligemma_entry, step.style, step.target_width, step.target_height)
                     elif is_joycaption:
                         from backend.ml.joycaption_captioner import caption_image as _ji
-                        return await _ji(file_path, joycaption_entry, step.style,
+                        return await _ji(safe_path, joycaption_entry, step.style,
                                             custom_prompt=resolved_prompt,
                                             target_w=step.target_width, target_h=step.target_height)
                     elif is_ollama:
                         return await ollama_captioner.caption_image(
-                            file_path, ollama_model_name, step.style, resolved_prompt, step.target_width, step.target_height,
+                            safe_path, ollama_model_name, step.style, resolved_prompt, step.target_width, step.target_height,
                             client=remote,
+                            max_px=ollama_max_px,
+                            timeout_s=ollama_timeout_s,
                         )
                     elif is_openai_compat:
                         from backend.ml.openai_compat_captioner import caption_image as _oi
+                        if openai_billed:
+                            if budget_halt is not None:
+                                raise _BudgetReached(budget_halt)
+                            async with AsyncSessionLocal() as _bs:
+                                b_msg = await _daily_budget_exceeded_msg(_bs)
+                            if b_msg is not None:
+                                budget_halt = b_msg
+                                raise _BudgetReached(b_msg)
                         # The provider's slots are shared with other jobs and chats.
                         async with llm_limiter.slot(
                             openai_provider.id, openai_provider.max_concurrent,
                             base_url=openai_provider.base_url,
                             priority=llm_limiter.BACKGROUND,
-                            stop=lambda: job_queue.cancel_requested(job_id),
+                            stop=lambda: job_queue.cancel_requested(job_id) or budget_halt is not None,
                         ):
                             return await _oi(
-                                file_path,
+                                safe_path,
                                 base_url=openai_provider.base_url,
                                 api_key=openai_provider.api_key,
                                 model_name=openai_model_name,
@@ -1419,149 +1643,184 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
                                 target_w=step.target_width,
                                 target_h=step.target_height,
                                 client=remote,
+                                provider_id=openai_provider.id,
+                                billed=openai_billed,
+                                record_usage=True,
+                                usage_source="batch_job",
+                                job_id=job_id,
+                                temperature=step.temperature,
+                                disable_thinking=step.disable_thinking,
                             )
                     elif is_wd14:
                         from backend.ml import wd14_tagger
                         return await asyncio.get_running_loop().run_in_executor(
-                            None, wd14_tagger.tag_image_sync, file_path, wd14_variant, step.wd14_threshold
+                            None, wd14_tagger.tag_image_sync, safe_path, wd14_variant, step.wd14_threshold
                         )
                     else:
                         # Unreachable — see the matching branch in /run's loop.
                         raise RuntimeError(f"No captioning backend for model '{step.model}'")
 
                 # Stop sends no new request; the ones in flight are still saved.
-                calls = InOrderCalls(image_data, _call, bound, stop=lambda: job_queue.cancel_requested(job_id))
+                step_base_done = overall_done
+                calls = InOrderCalls(
+                    image_data, _call, bound,
+                    stop=lambda: job_queue.cancel_requested(job_id) or budget_halt is not None,
+                )
                 stop_skipped = False  # see the matching flag in /run's loop
-                async with AsyncSessionLocal() as session, calls:
-                    cached_vram_mb = 0
-                    async for i, item, call_result, call_exc in calls:
-                        # A request still waiting for the provider's slot when Stop came was never
-                        # sent (llm_limiter.SlotSkipped): nothing to save or count as a failure.
-                        if isinstance(call_exc, llm_limiter.SlotSkipped):
-                            stop_skipped = True
-                            continue
-                        img_id, file_path, img_filename, img_subfolder = item
-                        caption = ""
-                        # See the matching flag in /run's loop.
-                        errored = False
-                        try:
-                            if call_exc is not None:
-                                raise call_exc
-                            caption = call_result
-                        except APITimeoutError as exc:
-                            # See the matching branch in /run's loop.
-                            logger.error(
-                                "Pipeline step %d timed out for %s: provider '%s' did not respond "
-                                "within its configured %ss timeout. Raise Timeout in "
-                                "Settings \u2192 LLM Providers.",
-                                step_idx + 1, file_path, getattr(openai_provider, "name", "?"),
-                                getattr(openai_provider, "timeout_s", "?"),
+                try:
+                    async with AsyncSessionLocal() as session, calls:
+                        cached_vram_mb = 0
+                        async for i, item, call_result, call_exc in calls:
+                            # A request still waiting for the provider's slot when Stop came was never
+                            # sent (llm_limiter.SlotSkipped): nothing to save or count as a failure.
+                            if isinstance(call_exc, (llm_limiter.SlotSkipped, _BudgetReached)):
+                                if isinstance(call_exc, llm_limiter.SlotSkipped):
+                                    stop_skipped = True
+                                continue
+                            img_id, file_path, img_filename, img_subfolder = item
+                            caption = ""
+                            caption_truncated = False
+                            # See the matching flag in /run's loop.
+                            errored = False
+                            try:
+                                if call_exc is not None:
+                                    raise call_exc
+                                if isinstance(call_result, CaptionResult):
+                                    caption = call_result.text
+                                    caption_truncated = call_result.truncated
+                                else:
+                                    caption = call_result
+                            except (APITimeoutError, httpx.TimeoutException) as exc:
+                                # See the matching branch in /run's loop.
+                                logger.error(
+                                    "Pipeline step %d timed out for %s: provider '%s' did not respond "
+                                    "within its configured %ss timeout. Raise Timeout in "
+                                    "Settings \u2192 LLM Providers.",
+                                    step_idx + 1, file_path, getattr(step_provider_info, "name", "?"),
+                                    getattr(step_provider_info, "timeout_s", "?"),
+                                )
+                                timed_out += 1
+                                if timeout_provider is None:
+                                    timeout_provider = step_provider_info
+                                errored = True
+                                failed_image_ids.add(img_id)
+                                if len(failed_details) < _MAX_FAILED_DETAILS:
+                                    err_msg = str(exc) or type(exc).__name__
+                                    if is_ollama and bound > 1:
+                                        err_msg += _OLLAMA_QUEUED_HINT
+                                    failed_details.append({"file": Path(file_path).name, "error": err_msg})
+                            except Exception as exc:
+                                logger.error("Pipeline step %d caption failed for %s", step_idx + 1, file_path, exc_info=True)
+                                errored = True
+                                if _is_rate_limited(exc):
+                                    rate_limited += 1
+                                    if rate_limit_provider is None:
+                                        rate_limit_provider = step_provider_info
+                                failed_image_ids.add(img_id)
+                                if len(failed_details) < _MAX_FAILED_DETAILS:
+                                    failed_details.append({"file": Path(file_path).name, "error": str(exc) or type(exc).__name__})
+
+                            overall_done += 1
+                            await session.execute(
+                                sa_update(BackgroundJob).where(BackgroundJob.id == job_id).values(done_items=overall_done)
                             )
-                            timed_out += 1
-                            if timeout_provider is None:
-                                timeout_provider = openai_provider
-                            errored = True
-                            failed_image_ids.add(img_id)
-                            if len(failed_details) < _MAX_FAILED_DETAILS:
-                                failed_details.append({"file": Path(file_path).name, "error": str(exc) or type(exc).__name__})
-                        except Exception as exc:
-                            logger.error("Pipeline step %d caption failed for %s", step_idx + 1, file_path, exc_info=True)
-                            errored = True
-                            if _is_rate_limited(exc):
-                                rate_limited += 1
-                                if rate_limit_provider is None:
-                                    rate_limit_provider = openai_provider
-                            failed_image_ids.add(img_id)
-                            if len(failed_details) < _MAX_FAILED_DETAILS:
-                                failed_details.append({"file": Path(file_path).name, "error": str(exc) or type(exc).__name__})
+                            await session.commit()
 
-                        # Reason A — see the matching branch in /run's loop.
-                        if not caption and not errored:
-                            _record_empty(img_id, file_path, _empty_reason)
+                            # Reason A — see the matching branch in /run's loop.
+                            if not caption and not errored:
+                                _record_empty(img_id, file_path, _empty_reason)
 
-                        if caption:
-                            if step.strip_refusals:
-                                caption = _strip_refusals(caption)
                             if caption:
-                                is_prose_style = step.style not in _TAG_STYLES and not is_wd14
-                                artifact_detected = False
+                                if step.strip_refusals:
+                                    caption = _strip_refusals(caption)
+                                if caption:
+                                    is_prose_style = step.style not in _TAG_STYLES and not is_wd14
+                                    artifact_detected = caption_truncated
 
-                                if _has_thinking(caption):
-                                    artifact_detected = True
-                                    if step.strip_thinking:
-                                        caption = _strip_thinking(caption)
+                                    if _has_thinking(caption):
+                                        artifact_detected = True
+                                        if step.strip_thinking:
+                                            caption = _strip_thinking(caption)
 
-                                if caption and step.strip_underscores and is_prose_style:
-                                    caption = _normalize_underscores(caption)
+                                    if caption and step.strip_underscores and is_prose_style:
+                                        caption = _normalize_underscores(caption)
 
-                                if caption and _has_hedges(caption):
-                                    artifact_detected = True
-                                    if step.strip_hedges:
-                                        caption = _strip_hedges(caption)
+                                    if caption and _has_hedges(caption):
+                                        artifact_detected = True
+                                        if step.strip_hedges:
+                                            caption = _strip_hedges(caption)
 
-                                if step.style in _TAG_STYLES or is_wd14:
-                                    new_tags = [
-                                        _normalize_underscores(t.strip()) if step.strip_underscores else t.strip()
-                                        for t in caption.split(",") if t.strip()
-                                    ]
-                                    if step.dedupe_tags:
-                                        new_tags = subsume_tags(new_tags)
-                                    existing_prev = prev_captions.get(img_id, "")
-                                    if step.append_tags and existing_prev and step.delimiter_mode != "overwrite":
-                                        existing_tags = [
-                                            _normalize_underscores(t.strip()) if step.strip_underscores else t.strip()
-                                            for t in existing_prev.split(",") if t.strip()
-                                        ]
-                                        existing_set = set(new_tags)
-                                        new_tags = new_tags + [t for t in existing_tags if t not in existing_set]
-                                    caption = ", ".join(new_tags)
-                                # Reason C — see the matching branch in /run's loop: guarded
-                                # before the merge so a blanked caption never reaches
-                                # set_caption or the delimiter join.
-                                if not caption:
+                                    tags_merged = False
+                                    if step.style in _TAG_STYLES or is_wd14:
+                                        new_tags = [t.strip() for t in caption.split(",") if t.strip()]
+                                        if step.dedupe_tags:
+                                            new_tags = subsume_tags(new_tags)
+                                        existing_prev = prev_captions.get(img_id, "")
+                                        if new_tags and step.append_tags and existing_prev and step.delimiter_mode != "overwrite":
+                                            existing_tags = [t.strip() for t in existing_prev.split(",") if t.strip()]
+                                            if step.delimiter_mode == "append":
+                                                new_tags = _merge_tags_ci(existing_tags, new_tags)
+                                            else:
+                                                new_tags = _merge_tags_ci(new_tags, existing_tags)
+                                            tags_merged = True
+                                        caption = ", ".join(new_tags)
+                                    # Reason C — see the matching branch in /run's loop: guarded
+                                    # before the merge so a blanked caption never reaches
+                                    # set_caption or the delimiter join.
+                                    if not caption:
+                                        _record_empty(
+                                            img_id, file_path,
+                                            "post-processing removed the entire caption",
+                                            stripped=True,
+                                        )
+                                    else:
+                                        if caption_truncated:
+                                            truncated_count += 1
+                                        if not tags_merged:
+                                            existing = prev_captions.get(img_id, "")
+                                            if step.delimiter_mode == "append" and existing:
+                                                caption = existing + step.delimiter + caption
+                                            elif step.delimiter_mode == "prepend" and existing:
+                                                caption = caption + step.delimiter + existing
+                                        await set_caption(session, img_id, caption, step.style, step.model,
+                                                          has_ai_artifacts=artifact_detected)
+                                else:
+                                    # Reason B — see the matching branch in /run's loop.
                                     _record_empty(
                                         img_id, file_path,
-                                        "post-processing removed the entire caption",
+                                        "the reply was entirely a refusal, removed by Strip refusals",
                                         stripped=True,
                                     )
-                                else:
-                                    existing = prev_captions.get(img_id, "")
-                                    if step.delimiter_mode == "append" and existing:
-                                        caption = existing + step.delimiter + caption
-                                    elif step.delimiter_mode == "prepend" and existing:
-                                        caption = caption + step.delimiter + existing
-                                    await set_caption(session, img_id, caption, step.style, step.model,
-                                                      has_ai_artifacts=artifact_detected)
-                            else:
-                                # Reason B — see the matching branch in /run's loop.
-                                _record_empty(
-                                    img_id, file_path,
-                                    "the reply was entirely a refusal, removed by Strip refusals",
-                                    stripped=True,
-                                )
 
-                        overall_done += 1
-                        if i % 10 == 0:
-                            cached_vram_mb = _vram_mb()
+                            if openai_billed and budget_halt is None:
+                                b_msg = await _daily_budget_exceeded_msg(session)
+                                if b_msg is not None:
+                                    budget_halt = b_msg
 
-                        elapsed = time.monotonic() - start_time
-                        throughput = round(overall_done / elapsed, 2) if elapsed > 0 else 0
-                        await broadcaster.emit(job_id, {
-                            "type": "progress",
-                            "job_id": job_id,
-                            "job_type": "caption_pipeline",
-                            "status": "running",
-                            "done": overall_done,
-                            "total": overall_total,
-                            "percent": round(overall_done / overall_total * 100, 1),
-                            "current_item": Path(file_path).name,
-                            "image_id": img_id,
-                            "message": f"Step {step_idx + 1}/{num_steps}: {model_label} — {i + 1}/{total_images}",
-                            "step_index": step_idx + 1,
-                            "step_total": num_steps,
-                            "throughput_ips": throughput,
-                            "vram_used_mb": cached_vram_mb,
-                        })
+                            if i % 10 == 0:
+                                cached_vram_mb = _vram_mb()
+
+                            elapsed = time.monotonic() - start_time
+                            throughput = round(overall_done / elapsed, 2) if elapsed > 0 else 0
+                            await broadcaster.emit(job_id, {
+                                "type": "progress",
+                                "job_id": job_id,
+                                "job_type": "caption_pipeline",
+                                "status": "running",
+                                "done": overall_done,
+                                "total": overall_total,
+                                "percent": round(overall_done / overall_total * 100, 1),
+                                "current_item": Path(file_path).name,
+                                "image_id": img_id,
+                                "message": f"Step {step_idx + 1}/{num_steps}: {model_label} — {i + 1}/{total_images}",
+                                "step_index": step_idx + 1,
+                                "step_total": num_steps,
+                                "throughput_ips": throughput,
+                                "vram_used_mb": cached_vram_mb,
+                            })
+                except BaseException:
+                    await _record_calls_started(job_id, step_base_done + calls.started)
+                    raise
             if calls.stopped or stop_skipped:
                 job_queue.raise_if_cancelled(job_id)
 
@@ -1571,13 +1830,18 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
             # Evict local ML models between steps to free VRAM
             if is_florence or is_paligemma or is_joycaption:
                 await model_manager.evict_all()
+            if budget_halt is not None:
+                break
 
         headline = _failure_headline(
             timed_out, timeout_provider, empty_count, stripped_count, empty_provider,
             rate_limited=rate_limited, rate_limit_provider=rate_limit_provider,
+            budget_message=budget_halt,
         )
 
-        if failed_image_ids:
+        not_sent = max(0, overall_total - overall_done) if budget_halt else 0
+
+        if failed_image_ids or budget_halt:
             from backend.workers.progress import broadcaster
             await broadcaster.emit(job_id, {
                 "type": "caption_summary",
@@ -1586,23 +1850,31 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
                 "failed_count": len(failed_image_ids),
                 "failed_image_ids": list(failed_image_ids),
                 "failure_summary": headline,
+                "not_sent": not_sent,
+                "budget_stopped": bool(budget_halt),
             })
 
         from backend.services.dataset_service import refresh_stats
         async with AsyncSessionLocal() as session:
             # See the matching write in /run's tail, including the cancelled-run gap.
-            if failed_image_ids:
+            if failed_image_ids or truncated_count or budget_halt:
                 job_row = await session.get(BackgroundJob, job_id)
                 if job_row:
-                    job_row.result_data = {
+                    result_payload = {
                         "failed_count": len(failed_image_ids),
                         "timed_out": timed_out,
                         "rate_limited": rate_limited,
                         "empty": empty_count,
                         "stripped": stripped_count,
+                        "truncated": truncated_count,
                         "failure_summary": headline,
                         "failed": failed_details,
                     }
+                    if budget_halt:
+                        result_payload["budget_stopped"] = True
+                        result_payload["budget_message"] = budget_halt
+                        result_payload["not_sent"] = not_sent
+                    job_row.result_data = result_payload
                 await session.commit()
             await refresh_stats(session, body.dataset_id)
 

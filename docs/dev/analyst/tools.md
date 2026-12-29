@@ -53,8 +53,8 @@ refuses a tool answer whose request drops it. Every request that answers a tool 
 builds its entry through `as_message_call()`.
 
 **A tool-call piece ends the first-token limit**, as text does. A reply that is only tool
-calls would otherwise run on the first-token limit (180 s or more) throughout instead of switching to
-`IDLE_S` once it has started.
+calls would otherwise run on `first_token_limit(cfg)` throughout instead of switching to
+`idle_limit(cfg)` once it has started.
 
 ## The probe
 
@@ -107,8 +107,8 @@ else says nothing about tool support and is a 502 that stores nothing:
 
 - Each call holds one of the provider's shared slots (`llm_limiter`) and gets its client from
   `make_client`. The time limits are the chat's (`chat_runner.first_token_limit(cfg)` and
-  `IDLE_S`), so a slow model with a longer provider `timeout_s` gets the same first-token
-  wait during probes as during a chat reply.
+  `chat_runner.idle_limit(cfg)`), so a slow model with a longer provider `timeout_s` gets the
+  same first-token and idle waits during probes as during a chat reply.
   The provider snapshot is `chat_runner.provider_snapshot`.
 - Each call is recorded in `llm_usage` under the rule a reply follows: once the server
   accepted it, once text arrived, or, for a billed provider, once it was sent and not
@@ -119,7 +119,7 @@ else says nothing about tool support and is a 502 that stores nothing:
 - Error text goes through `chat_runner.scrub`, so the key never reaches the response.
 - A second probe of the same model while one runs is a 409. The guard is taken before the
   first await, the budget read, so a double-click cannot slip a second probe in.
-- **The whole probe has a deadline**, `PROBE_TOTAL_S` (300 s), past which it ends with no
+- **The whole probe has a deadline**, `max(PROBE_TOTAL_S, cfg.timeout_s)` (`PROBE_TOTAL_S = 300 s`), past which it ends with no
   verdict. The chat's limits are per chunk, and a reasoning model's hidden thinking
   arrives as chunks that are not text, so they never stop it. On 2026-11-19, with the GPU
   fully loaded by other work, Qwen 3.8 27B in LM Studio ran 723 s and reached no verdict.

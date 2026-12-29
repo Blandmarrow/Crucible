@@ -6,10 +6,10 @@ Configure the start form for an automated run: caption and export settings, pre-
 
 Enabling **Caption** or **Export** reveals the same controls found on the Captioning and Export pages so you can configure them for this run:
 
-- **Caption:** model selection (for LM Studio or another provider, choose from its model list), prompt or saved prompt preset, style, target resolution, handling of existing captions, quality filters, and post-processing options.
-- **Export:** format, output folder, concept and repeats, caption file format, filters, resize, image format, metadata stripping, and captions-only mode.
+- **Caption:** model selection (for LM Studio or another provider, choose from its model list), prompt or saved prompt preset, style, OpenAI-compatible **Temperature** and **Disable thinking**, target resolution, handling of existing captions, quality filters, and post-processing options.
+- **Export:** format, output folder, concept and repeats, caption file format, filters, resize, image format, **JPEG quality**, metadata stripping, and captions-only mode.
 
-The export **Has caption** filter starts checked so uncaptioned images are excluded by default. A custom resize takes a whole number from `1` to `16384` px (longest side); leaving it blank defaults to `1024` px.
+The export **Has caption** filter starts checked so uncaptioned images are excluded by default. A custom resize takes a whole number from `64` to `8192` px (longest side); leaving it blank defaults to `1024` px.
 
 Each section includes a **Fill from the Captioning page** or **Fill from the Export page** button that copies what that page last used, which you can then adjust. If **Include current caption** was checked on the Captioning page, the copied prompt already includes `{previous_caption}` (see [Building on the current caption](caption-models.md#building-on-the-current-caption)). Otherwise, the form starts from defaults. Once started, a run locks in its settings so later changes on other pages do not affect it.
 

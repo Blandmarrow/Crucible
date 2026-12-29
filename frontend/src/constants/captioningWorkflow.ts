@@ -22,6 +22,8 @@ export interface StepConfig {
   dedupeTags: boolean;
   targetWidth: number | null;
   targetHeight: number | null;
+  temperature?: number | null;
+  disableThinking?: boolean;
 }
 
 export interface CaptioningWorkflow {
@@ -34,6 +36,8 @@ export interface CaptioningWorkflow {
   wd14Threshold: number;
   targetWidth: number | null;
   targetHeight: number | null;
+  temperature: number | null;
+  disableThinking: boolean;
   scope: Scope;
   delimiterMode: DelimiterMode;
   delimiterParts: string[];
@@ -60,6 +64,8 @@ export const CAPTIONING_WORKFLOW_DEFAULTS: CaptioningWorkflow = {
   wd14Threshold: 0.35,
   targetWidth: null,
   targetHeight: null,
+  temperature: null,
+  disableThinking: false,
   scope: "uncaptioned",
   delimiterMode: "overwrite",
   delimiterParts: [",", " "],

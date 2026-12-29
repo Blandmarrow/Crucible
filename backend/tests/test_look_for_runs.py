@@ -26,7 +26,7 @@ from backend.workers.job_queue import job_queue
 MODEL = "fake-vision"
 
 
-async def _provider(env, *, probe_ok=True) -> str:
+async def _provider(env, *, probe_ok=True, vision_ok: bool | None = True) -> str:
     r = await env.client.post(f"{API}/providers/", json={
         "name": "p", "base_url": "http://localhost:9/v1", "api_key": "sk-test",
         "default_model": MODEL, "max_concurrent": 1, "send_images": True})
@@ -36,6 +36,9 @@ async def _provider(env, *, probe_ok=True) -> str:
         row = await db.get(OpenAIProvider, pid)
         row.logprobs_probe = {MODEL: {"ok": probe_ok, "checked_at": "2026-12-15T00:00:00+00:00",
                                       "detail": "test", "thinking": "off"}}
+        if vision_ok is not None:
+            row.vision_probe = {MODEL: {"ok": vision_ok, "checked_at": "2026-12-15T00:00:00+00:00",
+                                        "detail": "test"}}
         await db.commit()
     return pid
 
@@ -462,7 +465,7 @@ def test_the_measured_logodds_are_kept(fake_llm, tmp_path):
                 row = await db.get(LookForResult, (run_id, ids[0]))
                 assert row.answer == "yes" and row.logodds > 0 and row.answered_at is not None
                 run_row = await db.get(LookForRun, run_id)
-                assert run_row.config == f"{MODEL} · thinking off · 768px"
+                assert run_row.config == f"{MODEL} · thinking off · 1024px"
                 assert math.isfinite(row.logodds)
     run(scenario())
 

@@ -61,6 +61,7 @@ logger = logging.getLogger(__name__)
 JOB_TYPE = "visual_audit"
 AUDIT_BATCH_MODES = ("auto", "1x1", "multi_part")
 _ACTIVE_JOB_STATUSES = ("pending", "running")
+MIN_IMAGE_PX = 128
 
 RETRY_CAP_FACTOR = 4
 MAX_429_RETRIES = 4
@@ -139,6 +140,7 @@ class _CallOutcome:
     fatal_error: bool = False
     rate_limited: bool = False
     skip_fallback: bool = False
+    payload_rejected: bool = False
 
 
 class _AuditCaller:
@@ -161,6 +163,8 @@ class _AuditCaller:
         self.job_id = job_id
         self.plan_id = plan_id
         self.source = "plan_job" if plan_id else "batch_job"
+        raw_max_tokens = getattr(cfg, "max_tokens", None)
+        self.ceiling = max(1, int(raw_max_tokens) if raw_max_tokens is not None else 1)
         self.body_off = False
         self.schema_rejected = False
         self.adaptive_concurrency = llm_limiter.clamp(cfg.max_concurrent)
@@ -241,9 +245,9 @@ class _AuditCaller:
                     if response_format is not None:
                         self.schema_rejected = True
                         return _CallOutcome(rejected_schema=True, error=detail)
-                    return _CallOutcome(error=f"Rejected (HTTP {status}): {detail}")
+                    return _CallOutcome(error=f"Rejected (HTTP {status}): {detail}", payload_rejected=True)
                 if status == 413:
-                    return _CallOutcome(error=f"Payload too large (HTTP 413): {detail}")
+                    return _CallOutcome(error=f"Payload too large (HTTP 413): {detail}", payload_rejected=True)
                 if status in (401, 403):
                     return _CallOutcome(
                         error=f"Auth error (HTTP {status}): {detail}",
@@ -327,7 +331,7 @@ class _AuditCaller:
         cap: int,
         est_in_tokens: int,
     ) -> tuple[dict[str, Any], _CallOutcome]:
-        used_cap = cap
+        used_cap = min(max(1, cap), self.ceiling)
         outcome = await self._raw_request(
             messages, used_cap, response_format=None, est_in_tokens=est_in_tokens
         )
@@ -335,17 +339,29 @@ class _AuditCaller:
             return {"valid": False, "error": outcome.error, "cells": {}, "cell_errors": {}}, outcome
 
         if outcome.finish_reason == "length":
-            used_cap = cap * RETRY_CAP_FACTOR
-            outcome = await self._raw_request(
-                messages, used_cap, response_format=None, est_in_tokens=est_in_tokens
-            )
-            if outcome.error:
-                return {"valid": False, "error": outcome.error, "cells": {}, "cell_errors": {}}, outcome
+            next_cap = min(used_cap * RETRY_CAP_FACTOR, self.ceiling)
+            if next_cap > used_cap:
+                used_cap = next_cap
+                outcome = await self._raw_request(
+                    messages, used_cap, response_format=None, est_in_tokens=est_in_tokens
+                )
+                if outcome.error:
+                    return {"valid": False, "error": outcome.error, "cells": {}, "cell_errors": {}}, outcome
 
         parsed = vision_batching.parse_structured_response(
             outcome.content, rubric, cell_keys, task="visual_audit"
         )
-        if parsed["valid"] or self.schema_rejected:
+        if parsed["valid"]:
+            return parsed, outcome
+        if outcome.finish_reason == "length" and used_cap >= self.ceiling:
+            cutoff_msg = (
+                f"Reply was cut off at the provider's {self.ceiling}-token limit; "
+                "raise Max tokens in Settings → LLM Providers."
+            )
+            outcome.error = cutoff_msg
+            outcome.skip_fallback = True
+            return {**parsed, "valid": False, "error": cutoff_msg}, outcome
+        if self.schema_rejected:
             return parsed, outcome
 
         schema_fmt = vision_batching.build_json_schema(rubric, cell_keys, task="visual_audit")
@@ -357,16 +373,19 @@ class _AuditCaller:
         if outcome2.rejected_schema or outcome2.error:
             return parsed, outcome
         if outcome2.finish_reason == "length":
-            outcome2 = await self._raw_request(
-                messages,
-                used_cap * RETRY_CAP_FACTOR,
-                response_format=schema_fmt,
-                est_in_tokens=est_in_tokens,
-            )
-            if outcome2.fatal_error or (outcome2.skip_fallback and not outcome2.rejected_schema):
-                return parsed, outcome2
-            if outcome2.error:
-                return parsed, outcome
+            next_cap = min(used_cap * RETRY_CAP_FACTOR, self.ceiling)
+            if next_cap > used_cap:
+                used_cap = next_cap
+                outcome2 = await self._raw_request(
+                    messages,
+                    used_cap,
+                    response_format=schema_fmt,
+                    est_in_tokens=est_in_tokens,
+                )
+                if outcome2.fatal_error or (outcome2.skip_fallback and not outcome2.rejected_schema):
+                    return parsed, outcome2
+                if outcome2.error:
+                    return parsed, outcome
 
         parsed2 = vision_batching.parse_structured_response(
             outcome2.content, rubric, cell_keys, task="visual_audit"
@@ -376,7 +395,16 @@ class _AuditCaller:
         valid = ("_single" in merged_cells) if cell_keys is None else all(
             k in merged_cells for k in cell_keys
         )
-        return {**parsed2, "cells": merged_cells, "valid": valid}, outcome2
+        merged = {**parsed2, "cells": merged_cells, "valid": valid}
+        if not valid and outcome2.finish_reason == "length" and used_cap >= self.ceiling:
+            cutoff_msg = (
+                f"Reply was cut off at the provider's {self.ceiling}-token limit; "
+                "raise Max tokens in Settings → LLM Providers."
+            )
+            outcome2.error = cutoff_msg
+            outcome2.skip_fallback = True
+            merged["error"] = cutoff_msg
+        return merged, outcome2
 
 
 # ── Scope loading & estimation ─────────────────────────────────────────────────
@@ -438,30 +466,128 @@ async def _in_flight(db: AsyncSession, audit_run_id: str) -> str | None:
     )
 
 
+def _parse_config_image_px(cfg: dict[str, Any] | None) -> int | None:
+    if not isinstance(cfg, dict):
+        return None
+    raw = cfg.get("image_px")
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= MIN_IMAGE_PX:
+        return raw
+    return None
+
+
+def _parse_config_lossless_images(cfg: dict[str, Any] | None) -> bool:
+    if isinstance(cfg, dict) and isinstance(cfg.get("lossless_images"), bool):
+        return cfg["lossless_images"]
+    return True
+
+
+def _validate_image_px(image_px: int | None) -> int | None:
+    if image_px is None:
+        return None
+    if isinstance(image_px, bool) or not isinstance(image_px, int) or image_px < MIN_IMAGE_PX:
+        raise VisualAuditError(f"image_px must be an integer >= {MIN_IMAGE_PX}.", 400)
+    return image_px
+
+
+def resolve_audit_sizing(
+    provider: OpenAIProvider | None,
+    resolved_arm: str,
+    image_px: int | None = None,
+) -> tuple[int, int, int]:
+    """Return `(single_px, cell_px, effective_px)` clamped to `provider.max_image_px`.
+
+    `1x1` mode and `multi_part` per-cell `1x1` fallback use `single_px` (following
+    `provider.max_image_px` directly unless overridden via `image_px`). `multi_part`
+    retains `DEFAULT_CELL_PX` (512 px) per frame unless overridden, clamped to
+    `provider.max_image_px`.
+    """
+    prov_max_px = max(
+        1,
+        int(getattr(provider, "max_image_px", None) or analyst_images.DEFAULT_IMAGE_PX),
+    )
+    single_px = min(image_px, prov_max_px) if image_px else prov_max_px
+    cell_px = min(image_px or vision_batching.DEFAULT_CELL_PX, prov_max_px)
+    effective_px = cell_px if resolved_arm == "multi_part" else single_px
+    return single_px, cell_px, effective_px
+
+
+async def resolve_run_sent_px(
+    db: AsyncSession, run: VisualAuditRun
+) -> tuple[int | None, int | None]:
+    """Resolve `(image_px_override, sent_image_px)` for a `VisualAuditRun` from its
+    latest `BackgroundJob` config/result, returning `None` when nothing was recorded
+    (legacy runs or swept job rows) so the UI never invents a size that was not sent."""
+    image_px: int | None = None
+    recorded_sent: int | None = None
+    if run.last_job_id:
+        job = await db.get(BackgroundJob, run.last_job_id)
+        if job is not None:
+            image_px = _parse_config_image_px(job.config)
+            if isinstance(job.result_data, dict):
+                raw_sent = job.result_data.get("sent_image_px")
+                if isinstance(raw_sent, int) and not isinstance(raw_sent, bool) and raw_sent > 0:
+                    recorded_sent = raw_sent
+    return image_px, recorded_sent
+
+
+async def resolve_run_lossless_images(db: AsyncSession, run: VisualAuditRun) -> bool | None:
+    """Resolve `lossless_images` for a `VisualAuditRun` from its latest `BackgroundJob`
+    config/result, returning `None` when nothing was recorded (legacy runs or swept job rows)."""
+    if run.last_job_id:
+        job = await db.get(BackgroundJob, run.last_job_id)
+        if job is not None:
+            if isinstance(job.config, dict) and isinstance(job.config.get("lossless_images"), bool):
+                return job.config["lossless_images"]
+            if isinstance(job.result_data, dict) and isinstance(
+                job.result_data.get("lossless_images"), bool
+            ):
+                return job.result_data["lossless_images"]
+    return None
+
+
+async def resolve_run_jpeg_fallback_count(db: AsyncSession, run: VisualAuditRun) -> int:
+    """Return how many images fell back from lossless PNG to JPEG (q=90) in the latest job."""
+    if run.last_job_id:
+        job = await db.get(BackgroundJob, run.last_job_id)
+        if job is not None and isinstance(job.result_data, dict):
+            raw = job.result_data.get("jpeg_fallback_count")
+            if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+                return raw
+    return 0
+
+
 def _estimate_tokens_for_audit(
     provider: OpenAIProvider,
     model: str,
     arm: str,
     n_images: int,
     audit_goal: str,
+    *,
+    image_px: int | None = None,
 ) -> tuple[int, int, int]:
     """Return `(estimated_batches, estimated_tokens_in, estimated_tokens_out)`."""
     if n_images <= 0:
         return 0, 0, 0
     batch_size, _, _ = vision_batching.arm_geometry(arm)
     n_batches = (n_images + batch_size - 1) // batch_size
-    prov_max_px = int(provider.max_image_px or analyst_images.DEFAULT_IMAGE_PX)
-    px = min(vision_batching.DEFAULT_CELL_PX, prov_max_px) if arm == "multi_part" else min(1024, prov_max_px)
-    tok_img = attribute_tagger._provider_image_tokens_at(provider, model, px)
+    single_px, cell_px, _effective_px = resolve_audit_sizing(provider, arm, image_px)
+    tok_single = attribute_tagger._provider_image_tokens_at(provider, model, single_px)
+    tok_cell = attribute_tagger._provider_image_tokens_at(provider, model, cell_px)
     rubric = {"audit_goal": audit_goal}
     sys_p, usr_p = vision_batching.build_prompt(
         rubric,
-        None if arm == "1x1" else vision_batching.grid_cell_labels(1, min(batch_size, n_images)),
+        None if (arm == "1x1" or n_images == 1) else vision_batching.grid_cell_labels(1, min(batch_size, n_images)),
         task="visual_audit",
-        arm=arm,
+        arm="1x1" if (arm == "1x1" or n_images == 1) else arm,
     )
     prompt_toks = chat_runner.estimate_tokens(len(sys_p) + len(usr_p))
-    est_in = n_batches * prompt_toks + n_images * tok_img
+    if arm == "multi_part":
+        single_imgs = 1 if (n_images % batch_size == 1) else 0
+        multi_imgs = n_images - single_imgs
+        img_toks = multi_imgs * tok_cell + single_imgs * tok_single
+    else:
+        img_toks = n_images * tok_single
+    est_in = n_batches * prompt_toks + img_toks
     est_out = n_images * PER_ITEM_OUT_TOKENS
     return n_batches, est_in, est_out
 
@@ -477,13 +603,16 @@ async def estimate_audit_run(
     source_set_part: str | None = "keep",
     image_ids: Sequence[str] | None = None,
     batch_mode: str = "auto",
+    image_px: int | None = None,
     max_tokens_budget: int | None = None,
 ) -> dict[str, Any]:
+    clean_image_px = _validate_image_px(image_px)
     if await db.get(Dataset, dataset_id) is None:
         raise VisualAuditError("Dataset not found.", 404)
     prov = await _check_eligible(db, provider_id, model)
     clean_model = (model or "").strip()
     arm = resolve_audit_batch_mode(batch_mode, prov, clean_model)
+    _single_px, _cell_px, effective_px = resolve_audit_sizing(prov, arm, clean_image_px)
     ids = await _load_target_image_ids(
         db,
         dataset_id,
@@ -492,7 +621,7 @@ async def estimate_audit_run(
         image_ids=image_ids,
     )
     est_batches, est_in, est_out = _estimate_tokens_for_audit(
-        prov, clean_model, arm, len(ids), audit_goal
+        prov, clean_model, arm, len(ids), audit_goal, image_px=clean_image_px
     )
     est_total = est_in + est_out
     billed = provider_is_billed(prov)
@@ -501,6 +630,8 @@ async def estimate_audit_run(
     daily_used = await chat_runner.billed_used(db) if billed else 0
     return {
         "resolved_batch_mode": arm,
+        "image_px": clean_image_px,
+        "effective_image_px": effective_px,
         "images_to_audit": len(ids),
         "estimated_batches": est_batches,
         "estimated_tokens_in": est_in,
@@ -530,12 +661,15 @@ async def start_run(
     source_set_part: str | None = "keep",
     image_ids: Sequence[str] | None = None,
     batch_mode: str = "auto",
+    image_px: int | None = None,
+    lossless_images: bool = True,
     max_tokens_budget: int | None = None,
     plan_id: str | None = None,
     label: str | None = None,
     label_prefix: str = "",
     extra_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    clean_image_px = _validate_image_px(image_px)
     if max_tokens_budget is not None and max_tokens_budget < 1:
         raise VisualAuditError("max_tokens_budget must be at least 1.", 400)
     if source_set_id and image_ids is not None:
@@ -576,6 +710,8 @@ async def start_run(
         db,
         run,
         ids,
+        image_px=clean_image_px,
+        lossless_images=bool(lossless_images),
         label=label,
         label_prefix=label_prefix,
         extra_config=extra_config,
@@ -590,10 +726,13 @@ async def resume_run(
     max_tokens_budget: int | None = None,
     clear_tokens_budget: bool = False,
     batch_mode: str | None = None,
+    image_px: int | None = None,
+    lossless_images: bool | None = None,
     label: str | None = None,
     label_prefix: str = "",
     extra_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    clean_image_px = _validate_image_px(image_px)
     if max_tokens_budget is not None and clear_tokens_budget:
         raise VisualAuditError(
             "Provide either max_tokens_budget or clear_tokens_budget, not both.", 400
@@ -661,6 +800,19 @@ async def resume_run(
             await db.commit()
             return {"run_id": run.id, "job_id": None, "total": 0, "message": "All images already audited."}
 
+        last_job_cfg = None
+        if run.last_job_id and (clean_image_px is None or lossless_images is None):
+            last_job = await db.get(BackgroundJob, run.last_job_id)
+            last_job_cfg = last_job.config if last_job is not None else None
+        effective_image_px = (
+            clean_image_px if clean_image_px is not None else _parse_config_image_px(last_job_cfg)
+        )
+        effective_lossless = (
+            bool(lossless_images)
+            if lossless_images is not None
+            else _parse_config_lossless_images(last_job_cfg)
+        )
+
         run.status = "running"
         run.pause_reason = None
         run.error_msg = None
@@ -670,6 +822,8 @@ async def resume_run(
             db,
             run,
             remaining,
+            image_px=effective_image_px,
+            lossless_images=effective_lossless,
             label=label,
             label_prefix=label_prefix,
             extra_config=extra_config,
@@ -684,6 +838,8 @@ async def _enqueue_audit_job(
     run: VisualAuditRun,
     image_ids: list[str],
     *,
+    image_px: int | None = None,
+    lossless_images: bool = True,
     label: str | None = None,
     label_prefix: str = "",
     extra_config: dict[str, Any] | None = None,
@@ -693,6 +849,8 @@ async def _enqueue_audit_job(
     job_cfg: dict[str, Any] = {
         "audit_run_id": run.id,
         "batch_mode": run.batch_mode,
+        "lossless_images": bool(lossless_images),
+        **({"image_px": image_px} if image_px is not None else {}),
         **(extra_config or {}),
     }
     if run.plan_id and "analyst_plan_id" not in job_cfg:
@@ -711,7 +869,14 @@ async def _enqueue_audit_job(
     run.last_job_id = job.id
     await db.commit()
 
-    await job_queue.enqueue(job, _run_audit_job, audit_run_id=run.id, image_ids=list(image_ids))
+    await job_queue.enqueue(
+        job,
+        _run_audit_job,
+        audit_run_id=run.id,
+        image_ids=list(image_ids),
+        image_px=image_px,
+        lossless_images=bool(lossless_images),
+    )
     return job.id
 
 
@@ -768,8 +933,10 @@ async def reconcile_interrupted_visual_audits(db: AsyncSession) -> int:
 # ── Job execution loop ─────────────────────────────────────────────────────────
 
 
-def _encode_image_for_audit(path: str, max_px: int) -> str:
-    return vision_batching.encode_multi_part_urls([path], max_px=max_px)[0]
+def _encode_image_for_audit(path: str, max_px: int, lossless_images: bool = True) -> str:
+    return vision_batching.encode_multi_part_urls(
+        [path], max_px=max_px, lossless=lossless_images
+    )[0]
 
 
 async def _refresh_run_counts(s: AsyncSession, run: VisualAuditRun) -> None:
@@ -804,6 +971,8 @@ async def _run_audit_job(
     job_id: str,
     audit_run_id: str,
     image_ids: list[str],
+    image_px: int | None = None,
+    lossless_images: bool | None = None,
 ) -> None:
     from backend.database import AsyncSessionLocal
     from backend.workers.progress import broadcaster
@@ -840,9 +1009,19 @@ async def _run_audit_job(
         model = run.model
         plan_id = run.plan_id
         audit_goal = run.audit_goal
-        prov_max_px = int(prov.max_image_px or analyst_images.DEFAULT_IMAGE_PX)
-        cell_px = min(vision_batching.DEFAULT_CELL_PX, prov_max_px)
-        single_px = min(1024, prov_max_px)
+        effective_override_px = image_px
+        effective_lossless = lossless_images
+        if effective_override_px is None or effective_lossless is None:
+            job_row_init = await s.get(BackgroundJob, job_id)
+            init_cfg = job_row_init.config if job_row_init is not None else None
+            if effective_override_px is None:
+                effective_override_px = _parse_config_image_px(init_cfg)
+            if effective_lossless is None:
+                effective_lossless = _parse_config_lossless_images(init_cfg)
+        effective_lossless = bool(effective_lossless)
+        single_px, cell_px, sent_px = resolve_audit_sizing(
+            prov, resolved_arm, effective_override_px
+        )
         tok_cell = attribute_tagger._provider_image_tokens_at(prov, model, cell_px)
         tok_single = attribute_tagger._provider_image_tokens_at(prov, model, single_px)
         plan_has_budget = False
@@ -877,6 +1056,8 @@ async def _run_audit_job(
             audit_goal=audit_goal,
             cell_px=cell_px,
             single_px=single_px,
+            sent_px=sent_px,
+            lossless_images=effective_lossless,
             tok_cell=tok_cell,
             tok_single=tok_single,
             has_budget_cap=has_budget_cap,
@@ -904,6 +1085,8 @@ async def _execute_audit_waves(
     audit_goal: str,
     cell_px: int,
     single_px: int,
+    sent_px: int,
+    lossless_images: bool = True,
     tok_cell: int,
     tok_single: int,
     has_budget_cap: bool,
@@ -926,6 +1109,7 @@ async def _execute_audit_waves(
     failed_this_job = 0
     skipped_this_job = 0
     fallback_this_job = 0
+    jpeg_fallback_this_job = 0
     consecutive_errors = 0
     failed_details: list[dict[str, str]] = []
     ds_root = Path(settings.datasets_dir)
@@ -940,6 +1124,8 @@ async def _execute_audit_waves(
             "audit_run_id": audit_run_id,
             "run_status": run_live.status,
             "resolved_batch_mode": resolved_arm,
+            "sent_image_px": sent_px,
+            "lossless_images": lossless_images,
             "audited": audited_this_job,
             "keep_count": run_live.keep_count,
             "drop_count": run_live.drop_count,
@@ -947,6 +1133,7 @@ async def _execute_audit_waves(
             "failed_count": failed_this_job,
             "skipped": skipped_this_job,
             "fallback_cells": fallback_this_job,
+            "jpeg_fallback_count": jpeg_fallback_this_job,
             "calls": caller.calls,
             "rate_limited": caller.rate_limited_events,
             "tokens_in": caller.tokens_in,
@@ -1070,6 +1257,7 @@ async def _execute_audit_waves(
             item_errors[iid] = ("Image file is missing on disk.", True)
 
         fallback_count = 0
+        jpeg_fallback_count = 0
         batch_fatal = False
         fatal_error: str | None = None
         cancelled = False
@@ -1080,6 +1268,7 @@ async def _execute_audit_waves(
                 "resolved": resolved,
                 "item_errors": item_errors,
                 "fallback_count": fallback_count,
+                "jpeg_fallback_count": jpeg_fallback_count,
                 "batch_fatal": batch_fatal,
                 "fatal_error": fatal_error,
                 "cancelled": cancelled,
@@ -1095,7 +1284,9 @@ async def _execute_audit_waves(
                     cancelled = True
                     break
                 try:
-                    url = await loop.run_in_executor(None, _encode_image_for_audit, fpath, single_px)
+                    url = await loop.run_in_executor(
+                        None, _encode_image_for_audit, fpath, single_px, lossless_images
+                    )
                 except Exception as exc:
                     item_errors[iid] = (f"Could not encode image: {exc}", True)
                     continue
@@ -1103,14 +1294,37 @@ async def _execute_audit_waves(
                     rubric, None, task="visual_audit", arm="1x1"
                 )
                 msgs = vision_batching.build_messages([url], None, sys_p, usr_p, arm="1x1")
+                cap = min(MIN_COMPLETION_CAP, caller.ceiling)
                 est_in = chat_runner.estimate_tokens(len(sys_p) + len(usr_p)) + tok_single
                 try:
                     parsed, outcome = await caller.call_and_parse(
-                        msgs, rubric, None, cap=MIN_COMPLETION_CAP, est_in_tokens=est_in
+                        msgs, rubric, None, cap=cap, est_in_tokens=est_in
                     )
                 except llm_limiter.SlotSkipped:
                     cancelled = True
                     break
+                if (
+                    lossless_images
+                    and outcome.payload_rejected
+                    and not outcome.fatal_error
+                    and not (parsed.get("valid") and "_single" in (parsed.get("cells") or {}))
+                ):
+                    try:
+                        jpeg_url = await loop.run_in_executor(
+                            None, _encode_image_for_audit, fpath, single_px, False
+                        )
+                        jpeg_msgs = vision_batching.build_messages(
+                            [jpeg_url], None, sys_p, usr_p, arm="1x1"
+                        )
+                        parsed, outcome = await caller.call_and_parse(
+                            jpeg_msgs, rubric, None, cap=cap, est_in_tokens=est_in
+                        )
+                        jpeg_fallback_count += 1
+                    except llm_limiter.SlotSkipped:
+                        cancelled = True
+                        break
+                    except Exception:
+                        pass
                 if outcome.fatal_error:
                     batch_fatal = True
                     fatal_error = outcome.error
@@ -1131,7 +1345,9 @@ async def _execute_audit_waves(
                 urls = await loop.run_in_executor(
                     None,
                     lambda: vision_batching.encode_multi_part_urls(
-                        [p for _, p in valid_pairs], max_px=cell_px
+                        [p for _, p in valid_pairs],
+                        max_px=cell_px,
+                        lossless=lossless_images,
                     ),
                 )
             except Exception:
@@ -1149,12 +1365,41 @@ async def _execute_audit_waves(
                 msgs = vision_batching.build_messages(
                     urls, labels, sys_p, usr_p, arm="multi_part"
                 )
-                cap = max(MIN_COMPLETION_CAP, PER_ITEM_OUT_TOKENS * len(valid_pairs) + 64)
+                cap = min(
+                    max(MIN_COMPLETION_CAP, PER_ITEM_OUT_TOKENS * len(valid_pairs) + 64),
+                    caller.ceiling,
+                )
                 est_in = chat_runner.estimate_tokens(len(sys_p) + len(usr_p)) + tok_cell * len(valid_pairs)
                 try:
                     parsed, outcome = await caller.call_and_parse(
                         msgs, rubric, labels, cap=cap, est_in_tokens=est_in
                     )
+                    if (
+                        lossless_images
+                        and outcome.payload_rejected
+                        and not outcome.fatal_error
+                        and not (parsed.get("cells") or {})
+                    ):
+                        try:
+                            jpeg_urls = await loop.run_in_executor(
+                                None,
+                                lambda: vision_batching.encode_multi_part_urls(
+                                    [p for _, p in valid_pairs],
+                                    max_px=cell_px,
+                                    lossless=False,
+                                ),
+                            )
+                            jpeg_msgs = vision_batching.build_messages(
+                                jpeg_urls, labels, sys_p, usr_p, arm="multi_part"
+                            )
+                            parsed, outcome = await caller.call_and_parse(
+                                jpeg_msgs, rubric, labels, cap=cap, est_in_tokens=est_in
+                            )
+                            jpeg_fallback_count += len(valid_pairs)
+                        except llm_limiter.SlotSkipped:
+                            raise
+                        except Exception:
+                            pass
                 except llm_limiter.SlotSkipped:
                     cancelled = True
                     missing_labels = []
@@ -1187,7 +1432,9 @@ async def _execute_audit_waves(
                     break
                 iid, fpath = label_to_pair[lbl]
                 try:
-                    url = await loop.run_in_executor(None, _encode_image_for_audit, fpath, single_px)
+                    url = await loop.run_in_executor(
+                        None, _encode_image_for_audit, fpath, single_px, lossless_images
+                    )
                 except Exception as exc:
                     item_errors[iid] = (f"Could not encode image: {exc}", True)
                     continue
@@ -1195,14 +1442,37 @@ async def _execute_audit_waves(
                     rubric, None, task="visual_audit", arm="1x1"
                 )
                 msgs = vision_batching.build_messages([url], None, sys_p, usr_p, arm="1x1")
+                fb_cap = min(MIN_COMPLETION_CAP, caller.ceiling)
                 est_in = chat_runner.estimate_tokens(len(sys_p) + len(usr_p)) + tok_single
                 try:
                     parsed1, outcome1 = await caller.call_and_parse(
-                        msgs, rubric, None, cap=MIN_COMPLETION_CAP, est_in_tokens=est_in
+                        msgs, rubric, None, cap=fb_cap, est_in_tokens=est_in
                     )
                 except llm_limiter.SlotSkipped:
                     cancelled = True
                     break
+                if (
+                    lossless_images
+                    and outcome1.payload_rejected
+                    and not outcome1.fatal_error
+                    and not (parsed1.get("valid") and "_single" in (parsed1.get("cells") or {}))
+                ):
+                    try:
+                        jpeg_url = await loop.run_in_executor(
+                            None, _encode_image_for_audit, fpath, single_px, False
+                        )
+                        jpeg_msgs = vision_batching.build_messages(
+                            [jpeg_url], None, sys_p, usr_p, arm="1x1"
+                        )
+                        parsed1, outcome1 = await caller.call_and_parse(
+                            jpeg_msgs, rubric, None, cap=fb_cap, est_in_tokens=est_in
+                        )
+                        jpeg_fallback_count += 1
+                    except llm_limiter.SlotSkipped:
+                        cancelled = True
+                        break
+                    except Exception:
+                        pass
                 if outcome1.fatal_error:
                     batch_fatal = True
                     fatal_error = outcome1.error
@@ -1220,6 +1490,7 @@ async def _execute_audit_waves(
             "resolved": resolved,
             "item_errors": item_errors,
             "fallback_count": fallback_count,
+            "jpeg_fallback_count": jpeg_fallback_count,
             "batch_fatal": batch_fatal,
             "fatal_error": fatal_error,
             "cancelled": cancelled,
@@ -1285,6 +1556,7 @@ async def _execute_audit_waves(
                     skipped_this_job += res["live_skipped"]
                     done_count += res["live_skipped"]
                     fallback_this_job += res["fallback_count"]
+                    jpeg_fallback_this_job += res.get("jpeg_fallback_count", 0)
 
                     for iid, (cell_data, used_fb) in res["resolved"].items():
                         verdict = cell_data["verdict"]

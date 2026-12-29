@@ -121,6 +121,47 @@ def vision_verdict(row: object, model: str | None) -> bool | None:
     return entry["ok"]
 
 
+def _current_probe_px(row: object) -> int:
+    """The probe size Check vision draws for `row.max_image_px` (clamped 128..4096)."""
+    raw = getattr(row, "max_image_px", None)
+    try:
+        px = int(raw) if raw is not None else 1024
+    except (TypeError, ValueError):
+        px = 1024
+    if px <= 0:
+        px = 1024
+    return max(128, min(4096, px))
+
+
+def vision_probe_capped_px(row: object, model: str | None) -> tuple[int, int] | None:
+    """Return `(failed_px, probe_px)` when `model` only passed Check vision via the
+    256 px fallback AND `failed_px` still matches the provider's current probe size.
+    Otherwise return None."""
+    if not model:
+        return None
+    entry = _vision_dict(row).get(model)
+    if not isinstance(entry, dict) or entry.get("ok") is not True:
+        return None
+    if entry.get("capped_by_probe") is not True:
+        return None
+    failed_px = entry.get("failed_px")
+    if isinstance(failed_px, bool) or not isinstance(failed_px, int) or failed_px <= 0:
+        return None
+    if failed_px != _current_probe_px(row):
+        return None
+    probe_px = entry.get("probe_px")
+    if isinstance(probe_px, bool) or not isinstance(probe_px, int) or probe_px <= 0:
+        probe_px = 256
+    return failed_px, probe_px
+
+
+def vision_capped_error(model: str, failed_px: int, probe_px: int = 256) -> str:
+    return (
+        f"{model} only passed Check vision at {probe_px} px (failed at {failed_px:,} px). "
+        "Lower Max image size in Settings → LLM Providers and check again."
+    )
+
+
 class ToolProbeEntry(BaseModel):
     ok: bool
     checked_at: str
@@ -142,13 +183,22 @@ class VisionProbeEntry(ToolProbeEntry):
     image_tokens_512: int | None = None
     vision_regime: str | None = None
     recommended_batch_mode: str | None = None
+    # Set when `max_image_px` (> 256) failed and the 256 px fallback passed (N14).
+    probe_px: int | None = None
+    capped_by_probe: bool = False
+    failed_px: int | None = None
 
-    @field_validator("image_tokens", "max_image_px", "image_tokens_512", mode="before")
+    @field_validator("image_tokens", "max_image_px", "image_tokens_512", "probe_px", "failed_px", mode="before")
     @classmethod
     def _strict_optional_int(cls, v):
         if isinstance(v, bool) or not isinstance(v, int):
             return None
         return v
+
+    @field_validator("capped_by_probe", mode="before")
+    @classmethod
+    def _strict_bool(cls, v):
+        return v if isinstance(v, bool) else False
 
     @field_validator("vision_regime", mode="before")
     @classmethod

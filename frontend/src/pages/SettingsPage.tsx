@@ -58,6 +58,8 @@ const DEFAULTS: Thresholds = {
   comfy_workflow_dir: "",
   llm_gpu_handoff: false,
   ollama_max_concurrent: 1,
+  ollama_image_max_px: 1024,
+  ollama_timeout_s: 300,
   analyst_chat_budget_tokens: 200_000,
   analyst_daily_budget_tokens: 1_000_000,
   analyst_dataset_notes_chars: 4000,
@@ -93,7 +95,7 @@ const FIELDS: ThresholdField[] = [
     description: "Flags images below this sharpness value as blurry. Higher = stricter.",
     tip: "Measured with Laplacian variance. Higher values flag slightly softer images as blurry.",
     step: "1",
-    min: "0",
+    min: "1",
   },
   {
     key: "noise_threshold",
@@ -101,7 +103,7 @@ const FIELDS: ThresholdField[] = [
     description: "Flags images above this grain level as noisy. Lower = stricter.",
     tip: "Measured from standard deviation in smooth regions of the image.",
     step: "0.1",
-    min: "0",
+    min: "0.1",
   },
   {
     key: "uniformity_threshold",
@@ -109,7 +111,7 @@ const FIELDS: ThresholdField[] = [
     description: "Flags flat or near-blank images below this contrast value. Higher = stricter.",
     tip: "Measured from grayscale standard deviation. Useful for catching blank frames or solid-color renders.",
     step: "0.1",
-    min: "0",
+    min: "0.1",
   },
   {
     key: "duplicate_threshold",
@@ -272,19 +274,13 @@ export default function SettingsPage() {
     },
   });
 
-  function handleSave() {
+  function handleSaveQuality() {
     if (!thresholds) return;
     const changed: Partial<Thresholds> = {};
     for (const field of FIELDS) {
       if (form[field.key] !== thresholds[field.key]) {
         (changed as Record<string, unknown>)[field.key] = form[field.key];
       }
-    }
-    if (form.versioning_mode !== thresholds.versioning_mode) {
-      changed.versioning_mode = form.versioning_mode;
-    }
-    if (form.auto_rescan_on_open !== thresholds.auto_rescan_on_open) {
-      changed.auto_rescan_on_open = form.auto_rescan_on_open;
     }
     if (form.auto_unload_after_scoring !== thresholds.auto_unload_after_scoring) {
       changed.auto_unload_after_scoring = form.auto_unload_after_scoring;
@@ -296,16 +292,64 @@ export default function SettingsPage() {
     mutation.mutate(changed);
   }
 
-  function handleReset() {
-    setForm(DEFAULTS);
+  function handleResetQuality() {
+    setForm((prev) => {
+      const next: Record<string, unknown> = {
+        ...prev,
+        auto_unload_after_scoring: DEFAULTS.auto_unload_after_scoring,
+      };
+      for (const field of FIELDS) {
+        next[field.key] = DEFAULTS[field.key];
+      }
+      return next as unknown as Thresholds;
+    });
   }
 
-  const isChanged =
+  const isQualityChanged = Boolean(
     thresholds &&
-    (FIELDS.some((f) => form[f.key] !== thresholds[f.key]) ||
-      form.versioning_mode !== thresholds.versioning_mode ||
-      form.auto_rescan_on_open !== thresholds.auto_rescan_on_open ||
-      form.auto_unload_after_scoring !== thresholds.auto_unload_after_scoring);
+      (FIELDS.some((f) => form[f.key] !== thresholds[f.key]) ||
+        form.auto_unload_after_scoring !== thresholds.auto_unload_after_scoring),
+  );
+
+  function handleSaveVersioning() {
+    if (!thresholds) return;
+    if (form.versioning_mode === thresholds.versioning_mode) {
+      toast("No changes to save");
+      return;
+    }
+    mutation.mutate({ versioning_mode: form.versioning_mode });
+  }
+
+  function handleResetVersioning() {
+    setForm((prev) => ({ ...prev, versioning_mode: DEFAULTS.versioning_mode }));
+  }
+
+  const isVersioningChanged = Boolean(
+    thresholds && form.versioning_mode !== thresholds.versioning_mode,
+  );
+
+  function handleSaveOllama() {
+    if (!thresholds) return;
+    const changed: Partial<Thresholds> = {};
+    if (form.ollama_max_concurrent !== thresholds.ollama_max_concurrent) {
+      changed.ollama_max_concurrent = form.ollama_max_concurrent;
+    }
+    if (form.ollama_image_max_px !== thresholds.ollama_image_max_px) {
+      changed.ollama_image_max_px = form.ollama_image_max_px;
+    }
+    if (form.ollama_timeout_s !== thresholds.ollama_timeout_s) {
+      changed.ollama_timeout_s = form.ollama_timeout_s;
+    }
+    if (Object.keys(changed).length === 0) return;
+    mutation.mutate(changed);
+  }
+
+  const isOllamaChanged = Boolean(
+    thresholds &&
+      (form.ollama_max_concurrent !== thresholds.ollama_max_concurrent ||
+        form.ollama_image_max_px !== thresholds.ollama_image_max_px ||
+        form.ollama_timeout_s !== thresholds.ollama_timeout_s),
+  );
 
   type SettingsTab = "gallery" | "captioning" | "labels" | "ui" | "quality" | "versioning" | "providers" | "analyst" | "comfyui" | "secrets";
   const VALID_TABS: readonly SettingsTab[] = ["gallery", "captioning", "labels", "ui", "quality", "versioning", "providers", "analyst", "comfyui", "secrets"];
@@ -1280,12 +1324,12 @@ export default function SettingsPage() {
                 <div style={{ display: "flex", gap: 8 }}>
                   <button
                     className="btn primary"
-                    onClick={handleSave}
-                    disabled={mutation.isPending || !isChanged}
+                    onClick={handleSaveQuality}
+                    disabled={mutation.isPending || !isQualityChanged}
                   >
                     {mutation.isPending ? "Saving…" : "Save"}
                   </button>
-                  <button className="btn ghost" onClick={handleReset}>
+                  <button className="btn ghost" onClick={handleResetQuality}>
                     Reset to defaults
                   </button>
                 </div>
@@ -1341,12 +1385,12 @@ export default function SettingsPage() {
                 <div style={{ display: "flex", gap: 8 }}>
                   <button
                     className="btn primary"
-                    onClick={handleSave}
-                    disabled={mutation.isPending || !isChanged}
+                    onClick={handleSaveVersioning}
+                    disabled={mutation.isPending || !isVersioningChanged}
                   >
                     {mutation.isPending ? "Saving…" : "Save"}
                   </button>
-                  <button className="btn ghost" onClick={handleReset}>
+                  <button className="btn ghost" onClick={handleResetVersioning}>
                     Reset to defaults
                   </button>
                 </div>
@@ -1390,7 +1434,11 @@ export default function SettingsPage() {
                       {p.is_remote ? "Remote" : "Local"}
                     </span>
                     {p.sends_images && (
-                      <span className="badge" style={{ fontSize: 10 }} title="The caption check may send this provider images">
+                      <span
+                        className="badge"
+                        style={{ fontSize: 10 }}
+                        title="Images may be sent to this provider (Captioning, Analyst chat, Checks, Attribute Tagger, and Visual Audit)"
+                      >
                         Sends images
                       </span>
                     )}
@@ -1446,9 +1494,11 @@ export default function SettingsPage() {
                     <label style={{ fontSize: 12.5, minWidth: 120 }}>Base URL</label>
                     <input className="input" placeholder="http://localhost:1234/v1" value={providerForm.base_url} onChange={(e) => setProviderForm((f) => ({ ...f, base_url: e.target.value }))} style={{ flex: 1 }} />
                   </div>
-                  {providerForm.base_url && !/localhost|127\.0\.0\.1/.test(providerForm.base_url) && (
+                  {providerForm.base_url && providerUrlIsRemote(providerForm.base_url) && (
                     <p style={{ fontSize: 11.5, color: "var(--warn)", margin: "0 0 4px" }}>
-                      Remote URL — images will be sent to this server during captioning.
+                      {sendImagesShown()
+                        ? "Remote URL — images may be sent to this server when using Captioning or other vision features."
+                        : "Remote URL — Send images is off by default; turn it on below to use this provider for Captioning or other image features."}
                     </p>
                   )}
                   <div className="form-row" style={{ gap: 8 }}>
@@ -1503,9 +1553,17 @@ export default function SettingsPage() {
                       size above is typed too. */}
                   <div className="form-row" style={{ gap: 8 }}>
                     <div style={{ minWidth: 120 }}>
-                      <label style={{ fontSize: 12.5 }}>Max tokens</label>
+                      <div style={{ display: "inline-flex", alignItems: "center" }}>
+                        <label style={{ fontSize: 12.5 }}>Max tokens</label>
+                        <HelpTip label="How Max tokens works" title="Max tokens">
+                          Hard upper limit on output tokens across all features (Captioning, Analyst
+                          chat, Checks, Attribute Tagger, Visual Audit, and ComfyUI prompts). Short
+                          yes/no and JSON tasks may request fewer tokens for speed and never exceed
+                          this limit.
+                        </HelpTip>
+                      </div>
                       <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>
-                        Max output tokens per reply. Raise for reasoning models that spend tokens on thinking.
+                        Hard upper limit per reply across all features. Short yes/no and JSON tasks may request fewer tokens for speed and never exceed this limit.
                       </p>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -1621,10 +1679,10 @@ export default function SettingsPage() {
                         checked={sendImagesShown()}
                         onChange={(e) => setProviderForm((f) => ({ ...f, send_images: e.target.checked }))}
                       />
-                      Allow sending images in Analyst chat and Caption check
+                      Allow sending images to this provider
                     </label>
                     <span style={{ fontSize: 11.5, color: "var(--fg-dim)" }}>
-                      On by default for local servers, off for remote APIs. Does not affect batch Captioning.
+                      On by default for local servers, off for remote APIs. Required for Captioning, Analyst chat, Checks, Attribute Tagger, and Visual Audit.
                     </span>
                   </div>
                   <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
@@ -1641,17 +1699,20 @@ export default function SettingsPage() {
       )}
 
       {activeTab === "providers" && (
-        <div className="panel" style={{ marginTop: 16 }}>
+        <div className="panel" style={{ marginTop: 16 }} data-testid="ollama-settings-panel">
           <div className="panel-h">
             <h3>Ollama</h3>
           </div>
-          <div className="panel-b">
-            <div style={{ fontWeight: 500, fontSize: 13, marginBottom: 6 }}>Max concurrent requests</div>
-            <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
-              How many images a caption job sends Ollama at once. Raise it only if Ollama runs with OLLAMA_NUM_PARALLEL above 1.
-            </p>
-            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div className="panel-b" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <div>
+              <label htmlFor="ollama-max-concurrent" style={{ display: "block", fontWeight: 500, fontSize: 13, marginBottom: 6 }}>
+                Max concurrent requests
+              </label>
+              <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 8px" }}>
+                How many images a caption job sends Ollama at once. Raise it only if Ollama runs with OLLAMA_NUM_PARALLEL above 1.
+              </p>
               <NumberField
+                id="ollama-max-concurrent"
                 className="input"
                 min={1} max={16}
                 value={form.ollama_max_concurrent ?? 1}
@@ -1659,12 +1720,57 @@ export default function SettingsPage() {
                 onCommit={(n) => setForm((prev) => ({ ...prev, ollama_max_concurrent: n }))}
                 style={{ width: 140 }}
               />
+            </div>
+
+            <div>
+              <label htmlFor="ollama-image-max-px" style={{ display: "block", fontWeight: 500, fontSize: 13, marginBottom: 6 }}>
+                Max image size
+              </label>
+              <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 8px" }}>
+                Resizes the longest edge (JPEG) before sending to Ollama. Min 128 px; no upper limit. Overrides <code style={{ fontSize: 11 }}>OLLAMA_IMAGE_MAX_PX</code> in <code style={{ fontSize: 11 }}>.env</code>.
+              </p>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <NumberField
+                  id="ollama-image-max-px"
+                  className="input"
+                  min={128}
+                  value={form.ollama_image_max_px ?? 1024}
+                  clamp={(n) => Math.min(2 ** 31 - 1, Math.max(128, Math.round(n)))}
+                  onCommit={(n) => setForm((prev) => ({ ...prev, ollama_image_max_px: n }))}
+                  style={{ width: 140 }}
+                />
+                <span className="mono" style={{ fontSize: 12, color: "var(--fg-mute)" }}>px</span>
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="ollama-timeout-s" style={{ display: "block", fontWeight: 500, fontSize: 13, marginBottom: 6 }}>
+                Timeout
+              </label>
+              <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 8px" }}>
+                Max seconds to wait for a single Ollama caption response (10–3600).
+              </p>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <NumberField
+                  id="ollama-timeout-s"
+                  className="input"
+                  min={10} max={3600}
+                  value={form.ollama_timeout_s ?? 300}
+                  clamp={(n) => Math.min(3600, Math.max(10, Math.round(n)))}
+                  onCommit={(n) => setForm((prev) => ({ ...prev, ollama_timeout_s: n }))}
+                  style={{ width: 140 }}
+                />
+                <span className="mono" style={{ fontSize: 12, color: "var(--fg-mute)" }}>s</span>
+              </div>
+            </div>
+
+            <div>
               <button
                 className="btn primary"
-                onClick={() => mutation.mutate({ ollama_max_concurrent: form.ollama_max_concurrent })}
-                disabled={!thresholds || mutation.isPending || form.ollama_max_concurrent === thresholds.ollama_max_concurrent}
+                onClick={handleSaveOllama}
+                disabled={!thresholds || mutation.isPending || !isOllamaChanged}
               >
-                Save
+                {mutation.isPending ? "Saving…" : "Save"}
               </button>
             </div>
           </div>

@@ -2,6 +2,7 @@ import logging
 
 from backend.ml.image_utils import preprocess_for_caption
 from backend.ml import device as _device
+from backend.ml.openai_compat_captioner import CaptionResult, hit_token_limit
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +39,7 @@ def infer_sync(
     prompt: str,
     target_w: int | None = None,
     target_h: int | None = None,
-) -> str:
+) -> CaptionResult:
     import torch
     model = model_entry.model
     processor = model_entry.processor
@@ -56,6 +57,16 @@ def infer_sync(
                 pixel_values=inputs.get("pixel_values"),
                 **_GENERATE_KWARGS,
             )
+        eos_id = getattr(getattr(processor, "tokenizer", None), "eos_token_id", None)
+        if eos_id is None:
+            eos_id = getattr(getattr(model, "config", None), "eos_token_id", None)
+        max_new = _GENERATE_KWARGS["max_new_tokens"]
+        truncated = hit_token_limit(generated_ids, max_new, eos_id)
+        if truncated:
+            logger.warning(
+                "Florence-2 hit max_new_tokens=%d without EOS; caption may be truncated (%s).",
+                max_new, image_path,
+            )
         generated_text = processor.batch_decode(generated_ids, skip_special_tokens=False)[0]
         parsed = processor.post_process_generation(
             generated_text,
@@ -65,7 +76,7 @@ def infer_sync(
         result = parsed.get(prompt, "")
         if isinstance(result, dict):
             result = str(result)
-        return str(result).strip()
+        return CaptionResult(text=str(result).strip(), truncated=truncated)
     except (torch.cuda.OutOfMemoryError, RuntimeError) as _e:
         if not _device.is_oom_error(_e):
             raise
@@ -79,7 +90,7 @@ async def caption_image(
     style: str = "detailed",
     target_w: int | None = None,
     target_h: int | None = None,
-) -> str:
+) -> CaptionResult:
     prompt = STYLE_PROMPTS.get(style, STYLE_PROMPTS["detailed"])
     return await _device.run_on_gpu(infer_sync, image_path, model_entry, prompt, target_w, target_h)
 
@@ -162,7 +173,8 @@ async def caption_batch(
 
     for i, path in enumerate(image_paths):
         try:
-            caption = await caption_image(path, model_entry, style, target_w, target_h)
+            res = await caption_image(path, model_entry, style, target_w, target_h)
+            caption = res.text if isinstance(res, CaptionResult) else res
         except Exception as e:
             logger.error("Florence-2 failed on %s: %s", path, e)
             caption = ""

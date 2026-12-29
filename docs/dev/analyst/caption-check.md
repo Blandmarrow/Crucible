@@ -101,14 +101,16 @@ and the behavioural tests.
 
 ## Which providers may receive images
 
-`openai_providers.send_images` is the per-provider switch of ruling 6: NULL follows the URL,
+`openai_providers.send_images` is the per-provider switch of ruling 6 (and Decision 28): NULL follows the URL,
 on for a local server and off for a remote one (`not _is_remote`), and it resets to NULL when
 the provider's server changes, unless the same edit sets it. `provider_sends_images(row)` reads
-it. The caption check runs only on providers with it on. It stays apart from
-`analyst_privacy`, whose defaults key on `billed`, not on remoteness: since batch F1 that
-column's `images` category is the user's word on whether the chat may send images, and the
-chat reads this switch as a gate on top of it ([images.md](images.md) § The gates). It does
-**not** govern captioning, which sends images to whatever provider the user picks, as before.
+it. Captioning (`/run`, `/pipeline`), the caption check, Look for, Attribute Tagger, Visual
+Audit, and Analyst Chat (`images.md` § The gates) all refuse providers with it off. It stays
+apart from `analyst_privacy`, whose defaults key on `billed`, not on remoteness: since batch
+F1 that column's `images` category is the user's word on whether the chat may send images, and
+the chat reads this switch as a gate on top of it ([images.md](images.md) § The gates).
+Vision jobs also refuse models whose `vision_probe` only passed the `256 px` fallback while
+`failed_px` still matches the provider's current probe size (`vision_probe_capped_px`).
 
 ## The findings
 

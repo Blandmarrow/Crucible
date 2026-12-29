@@ -6,8 +6,14 @@
 import type { DelimiterMode } from "../../api/captioning";
 import type { RunCaptionSettings, RunExportSettings } from "../../api/runs";
 import { CAPTIONING_WORKFLOW_DEFAULTS } from "../../constants/captioningWorkflow";
+import { coerceStyleForModel } from "../../constants/captionStyles";
 import {
-  EXPORT_FILTERS_DEFAULTS, EXPORT_WORKFLOW_DEFAULTS, type CaptionFmt, type Format,
+  clampExportJpegQuality,
+  EXPORT_FILTERS_DEFAULTS,
+  EXPORT_JPEG_QUALITY_MAX,
+  EXPORT_JPEG_QUALITY_MIN,
+  EXPORT_WORKFLOW_DEFAULTS,
+  type CaptionFmt, type Format,
 } from "../../constants/exportWorkflow";
 
 /** What the caption fields edit: the Captioning page's own shape, so "Fill from the
@@ -33,6 +39,8 @@ export interface CaptionForm {
   renameOnCaption: boolean;
   minAesthetic: string;
   excludeFlags: string[];
+  temperature: string;
+  disableThinking: boolean;
 }
 
 const D = CAPTIONING_WORKFLOW_DEFAULTS;
@@ -58,6 +66,8 @@ export const CAPTION_FORM_DEFAULTS: CaptionForm = {
   renameOnCaption: D.renameOnCaption,
   minAesthetic: "",
   excludeFlags: [],
+  temperature: D.temperature == null ? "" : String(D.temperature),
+  disableThinking: D.disableThinking,
 };
 
 /** The model id the job takes: a provider's base id gets its chosen model appended. */
@@ -67,10 +77,13 @@ export function captionModelId(f: CaptionForm): string {
 
 export function toCaptionSettings(f: CaptionForm): RunCaptionSettings {
   const isWd14 = f.base.startsWith("wd14:");
+  const isOAI = f.base.startsWith("openai_compat:");
   const min = parseFloat(f.minAesthetic);
+  const temp = f.temperature.trim() === "" ? NaN : parseFloat(f.temperature);
+  const resolvedModel = captionModelId(f);
   return {
-    model: captionModelId(f),
-    style: isWd14 ? "tags" : f.style,
+    model: resolvedModel,
+    style: isWd14 ? "tags" : coerceStyleForModel(resolvedModel, f.style),
     custom_prompt: f.customPrompt,
     overwrite: f.overwrite,
     // Both or neither, as the Captioning page sends them.
@@ -88,6 +101,8 @@ export function toCaptionSettings(f: CaptionForm): RunCaptionSettings {
     delimiter: f.delimiterParts.join(""),
     min_aesthetic_score: Number.isFinite(min) ? min : null,
     exclude_flags: f.excludeFlags.length > 0 ? f.excludeFlags : null,
+    temperature: isOAI && Number.isFinite(temp) ? Math.min(2, Math.max(0, temp)) : null,
+    disable_thinking: isOAI ? f.disableThinking : false,
   };
 }
 
@@ -100,6 +115,7 @@ export interface ExportForm {
   nRepeats: number;
   conceptToken: string;
   outputImgFmt: string;
+  jpegQuality: number;
   resizeTo: number | null;
   customResize: boolean;
   customResizeVal: string;
@@ -122,6 +138,7 @@ export const EXPORT_FORM_DEFAULTS: ExportForm = {
   nRepeats: W.nRepeats,
   conceptToken: W.conceptToken,
   outputImgFmt: W.outputImgFmt,
+  jpegQuality: W.jpegQuality,
   resizeTo: W.resizeTo,
   customResize: W.customResize,
   customResizeVal: W.customResizeVal,
@@ -137,9 +154,10 @@ export const EXPORT_FORM_DEFAULTS: ExportForm = {
 };
 
 /** The server's bounds on `resize_to` (RunExportSettings): outside them the start 422s. */
-export const EXPORT_RESIZE_MIN = 1;
-export const EXPORT_RESIZE_MAX = 16384;
+export const EXPORT_RESIZE_MIN = 64;
+export const EXPORT_RESIZE_MAX = 8192;
 export const clampExportResize = (n: number) => Math.min(EXPORT_RESIZE_MAX, Math.max(EXPORT_RESIZE_MIN, Math.round(n)));
+export { clampExportJpegQuality, EXPORT_JPEG_QUALITY_MAX, EXPORT_JPEG_QUALITY_MIN };
 
 /** The custom resize the field shows and the run sends: one parse for both, so the
  *  box never reads a value the start would not use. A blank, non-numeric or
@@ -148,7 +166,8 @@ export const clampExportResize = (n: number) => Math.min(EXPORT_RESIZE_MAX, Math
 export const DEFAULT_CUSTOM_RESIZE = 1024;
 export function customResizeValue(f: ExportForm): number {
   const n = parseInt(f.customResizeVal, 10);
-  return Number.isFinite(n) && n >= EXPORT_RESIZE_MIN && n <= EXPORT_RESIZE_MAX ? n : DEFAULT_CUSTOM_RESIZE;
+  if (!Number.isFinite(n) || n < EXPORT_RESIZE_MIN) return DEFAULT_CUSTOM_RESIZE;
+  return clampExportResize(n);
 }
 
 export function exportResizeTo(f: ExportForm): number | null {
@@ -165,7 +184,7 @@ export function toExportSettings(f: ExportForm): RunExportSettings {
     concept_name: f.conceptToken,
     caption_format: f.captionFmt,
     output_format: f.outputImgFmt,
-    jpeg_quality: 95,
+    jpeg_quality: clampExportJpegQuality(f.jpegQuality),
     resize_to: f.captionsOnly ? null : exportResizeTo(f),
     aesthetic_min: f.filterAesthetic ? f.aestheticMin : null,
     captioned_only: f.filterCaptioned,

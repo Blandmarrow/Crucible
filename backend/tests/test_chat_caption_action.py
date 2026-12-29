@@ -110,7 +110,7 @@ def test_remote_and_billed_providers_are_warned_about_and_a_provider_without_a_d
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, _prov, chat_id = await _setup(env)
-            cloud = await _provider(env, "cloud", "https://api.example.com/v1", "vision-1")
+            cloud = await _provider(env, "cloud", "https://api.example.com/v1", "vision-1", send_images=True)
             lan_paid = await _provider(env, "lan", "http://localhost:5000/v1", "local-1", billed=True)
             await _provider(env, "bare", "http://localhost:6000/v1", "")
             # Saved with a model of its own: offered beside the default, and started on.
@@ -275,7 +275,7 @@ def test_a_style_with_no_prompt_of_its_own_says_so(fake_llm, tmp_path):
             (a,) = await _propose(env, fake_llm, chat_id, "caption_uncaptioned uncaptioned")
             opts = _options(await _preview(env, chat_id, a["id"]))
             assert opts[f"openai_compat:{prov['id']}:fake-chat"]["note"] == (
-                "Style: danbooru. It has no danbooru prompt, so it is asked with the detailed one.")
+                "Style: detailed, since it has no danbooru style.")
             # JoyCaption has a danbooru style of its own; Florence-2 does not.
             assert opts["florence2_large"]["note"] == "Style: short, since it has no danbooru style."
 

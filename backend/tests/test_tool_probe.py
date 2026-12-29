@@ -461,7 +461,7 @@ def test_probe_round_honors_first_token_limit(monkeypatch):
     monkeypatch.setattr(probe_round, "stream_chat", fake_stream_chat)
     monkeypatch.setattr(probe_round, "_record_usage", noop_record)
 
-    for timeout_s, want in ((420, 420.0), (60, float(chat_runner.FIRST_TOKEN_S))):
+    for timeout_s, want in ((420, 420.0), (60, 60.0), (0, float(chat_runner.FIRST_TOKEN_S))):
         seen.clear()
         cfg = NS(id="p1", base_url="http://localhost:9/v1", api_key="k",
                  max_tokens=64, max_concurrent=1, timeout_s=timeout_s, billed=False)

@@ -1,6 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Trash2, X, Sparkles, Star, FolderInput, ArrowRightFromLine, ScanSearch, Pencil, Maximize2, Palette, Copy, Combine, Crop, ScrollText, Scissors, RefreshCw, Tags, Eraser, SquareSplitHorizontal, ScanEye, MessageSquarePlus, Layers, SlidersHorizontal } from "lucide-react";
+import { Trash2, X, Sparkles, Star, FolderInput, ArrowRightFromLine, ScanSearch, Pencil, Maximize2, Palette, Copy, Combine, Crop, ScrollText, Scissors, RefreshCw, Tags, Eraser, SquareSplitHorizontal, ScanEye, MessageSquarePlus, Layers, SlidersHorizontal, ChevronDown, ChevronUp } from "lucide-react";
 import { useOpenBeside } from "../../hooks/useOpenBeside";
 import { useOpenChatBeside } from "../../hooks/useOpenChatBeside";
 import { MAX_ATTACHED, useChatStore } from "../../store/chatStore";
@@ -23,6 +23,10 @@ import { imagesApi, keptImagesMessage, type ProvenanceEdit } from "../../api/ima
 import { labelsApi } from "../../api/labels";
 import { datasetsApi } from "../../api/datasets";
 import { captioningApi, type DelimiterMode } from "../../api/captioning";
+import { CAPTIONING_WORKFLOW_PATH, appDataApi } from "../../api/appData";
+import { settingsApi } from "../../api/settings";
+import { serverWritesSettled } from "../../utils/serverWriter";
+import { CAPTIONING_WORKFLOW_DEFAULTS } from "../../constants/captioningWorkflow";
 import { tagConsolidationApi } from "../../api/tagConsolidation";
 import DelimiterControls from "../caption/DelimiterControls";
 import { qualityApi } from "../../api/quality";
@@ -49,8 +53,8 @@ import ResolutionPicker from "../caption/ResolutionPicker";
 import type { ContentSummary } from "../../api/contentGroups";
 import type { SubfolderInfo } from "../../types";
 import ModelPicker from "../providers/ModelPicker";
-import { STYLE_LABELS, modelType } from "../../constants/captionStyles";
-import { captionBackend, captionModelIds } from "../../constants/captionModels";
+import { STYLE_LABELS, coerceStyleForModel, modelType } from "../../constants/captionStyles";
+import { captionBackend, captionModelIds, takesPrompt } from "../../constants/captionModels";
 import { SUBFOLDER_RENAME_KEY } from "../../constants/storage";
 import { DETECTION_MODELS, detectionModelFamily } from "../../constants/detectionModels";
 import StyleReferencePicker from "../quality/StyleReferencePicker";
@@ -126,6 +130,20 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
   const [captionWd14Threshold, setCaptionWd14Threshold] = useState(0.35);
   const [captionTargetWidth, setCaptionTargetWidth] = useState<number | null>(null);
   const [captionTargetHeight, setCaptionTargetHeight] = useState<number | null>(null);
+  const [captionStripRefusals, setCaptionStripRefusals] = useState(CAPTIONING_WORKFLOW_DEFAULTS.stripRefusals);
+  const [captionStripThinking, setCaptionStripThinking] = useState(CAPTIONING_WORKFLOW_DEFAULTS.stripThinking);
+  const [captionStripUnderscores, setCaptionStripUnderscores] = useState(CAPTIONING_WORKFLOW_DEFAULTS.stripUnderscores);
+  const [captionStripHedges, setCaptionStripHedges] = useState(CAPTIONING_WORKFLOW_DEFAULTS.stripHedges);
+  const [captionDedupeTags, setCaptionDedupeTags] = useState(CAPTIONING_WORKFLOW_DEFAULTS.dedupeTags);
+  const [captionSaveBackup, setCaptionSaveBackup] = useState(false);
+  const [captionTemperature, setCaptionTemperature] = useState(
+    CAPTIONING_WORKFLOW_DEFAULTS.temperature == null ? "" : String(CAPTIONING_WORKFLOW_DEFAULTS.temperature),
+  );
+  const [captionDisableThinking, setCaptionDisableThinking] = useState(
+    Boolean(CAPTIONING_WORKFLOW_DEFAULTS.disableThinking),
+  );
+  const [showCaptionPost, setShowCaptionPost] = useState(false);
+  const captionWorkflowSeededRef = useRef(false);
   const [runAesthetic, setRunAesthetic] = useState(true);
   const [runTechnical, setRunTechnical] = useState(true);
   const [runWatermark, setRunWatermark] = useState(false);
@@ -257,6 +275,49 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
     enabled: showCaption,
   });
 
+  const { data: thresholds } = useQuery({
+    queryKey: ["settings", "thresholds"],
+    queryFn: settingsApi.getThresholds,
+    staleTime: 60_000,
+    enabled: showCaption,
+  });
+
+  const {
+    data: savedCaptionWorkflow,
+    isFetchedAfterMount: captionWorkflowFetchedAfterMount,
+    isFetching: captionWorkflowFetching,
+  } = useQuery({
+    queryKey: ["app-data", "captioning-workflow", "toolbar-seed"],
+    queryFn: async () => {
+      await serverWritesSettled(CAPTIONING_WORKFLOW_PATH);
+      return appDataApi.getCaptioningWorkflow().catch(() => null);
+    },
+    staleTime: 0,
+    gcTime: 0,
+    enabled: showCaption,
+  });
+
+  useEffect(() => {
+    if (!showCaption) {
+      captionWorkflowSeededRef.current = false;
+      qc.removeQueries({ queryKey: ["app-data", "captioning-workflow", "toolbar-seed"], exact: true });
+      return;
+    }
+    if (!captionWorkflowFetchedAfterMount || captionWorkflowFetching || captionWorkflowSeededRef.current) return;
+    captionWorkflowSeededRef.current = true;
+    const w = { ...CAPTIONING_WORKFLOW_DEFAULTS, ...(savedCaptionWorkflow ?? {}) };
+    setCaptionStripRefusals(w.stripRefusals);
+    setCaptionStripThinking(w.stripThinking);
+    setCaptionStripUnderscores(w.stripUnderscores);
+    setCaptionStripHedges(w.stripHedges);
+    setCaptionDedupeTags(w.dedupeTags);
+    // Keep .txt.bak backup off by default outside the Captioning page; users can
+    // still tick it manually inside Post-processing.
+    setCaptionSaveBackup(false);
+    setCaptionTemperature(w.temperature == null ? "" : String(w.temperature));
+    setCaptionDisableThinking(Boolean(w.disableThinking));
+  }, [showCaption, captionWorkflowFetchedAfterMount, captionWorkflowFetching, savedCaptionWorkflow, qc]);
+
   const { data: allDatasets } = useQuery({
     queryKey: ["datasets"],
     queryFn: datasetsApi.list,
@@ -322,6 +383,19 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
   const providers = modelsData?.openai_compat_models ?? [];
   const type = modelType(captionModel);
   const availableStyles = type ? (STYLE_LABELS[type] ?? []) : [];
+  const captionSelectedProvider = captionModel.startsWith("openai_compat:")
+    ? providers.find((p) => captionModel === `openai_compat:${p.id}` || captionModel.startsWith(`openai_compat:${p.id}:`))
+    : undefined;
+  const captionMaxImagePx = captionModel.startsWith("openai_compat:")
+    ? (captionSelectedProvider?.max_image_px ?? null)
+    : captionModel.startsWith("ollama:")
+      ? (thresholds?.ollama_image_max_px ?? null)
+      : null;
+  const captionCapSourceLabel = captionModel.startsWith("openai_compat:")
+    ? (captionSelectedProvider?.name || "this provider")
+    : captionModel.startsWith("ollama:")
+      ? "Ollama"
+      : undefined;
 
   // The preset loader below sets the model, so a preset saved against a model the
   // backend no longer accepts puts a 422 id into this modal. `captionBackend` — not
@@ -329,6 +403,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
   // for that; membership in `offeredIds` is informational only, since an absent model
   // may just mean Ollama is down. See `constants/captionModels.ts`.
   const captionBlocked = !!captionModel && captionBackend(captionModel) === null;
+  const captionSendImagesBlocked = Boolean(captionSelectedProvider && !captionSelectedProvider.sends_images);
   const captionOfferedIds = captionModelIds(modelsData, providers);
   const captionUnlisted = !!modelsData && !!captionModel && !captionBlocked
     && !captionOfferedIds.includes(captionModel);
@@ -497,13 +572,25 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
         dataset_id: datasetId,
         image_ids: ids,
         model: resolveModelId(captionModel, captionProviderModel),
-        style: captionStyle,
+        style: captionModel.startsWith("wd14:") ? "tags" : coerceStyleForModel(captionModel, captionStyle),
         overwrite: true,
-        custom_prompt: captionCustomPrompt,
-        ...(captionTargetWidth && captionTargetHeight ? { target_width: captionTargetWidth, target_height: captionTargetHeight } : {}),
+        custom_prompt: takesPrompt(captionModel) ? captionCustomPrompt : "",
+        ...(!captionModel.startsWith("wd14:") && captionTargetWidth && captionTargetHeight ? { target_width: captionTargetWidth, target_height: captionTargetHeight } : {}),
         ...(captionModel.startsWith("wd14:") ? { wd14_threshold: captionWd14Threshold } : {}),
+        strip_refusals: captionStripRefusals,
+        strip_thinking: captionStripThinking,
+        strip_underscores: captionStripUnderscores,
+        strip_hedges: captionStripHedges,
+        dedupe_tags: captionDedupeTags,
+        save_backup: captionSaveBackup,
         delimiter_mode: captionDelimiterMode,
         delimiter: captionDelimiterParts.join(""),
+        ...(captionModel.startsWith("openai_compat:") ? {
+          ...(captionTemperature.trim() !== "" && Number.isFinite(Number(captionTemperature))
+            ? { temperature: Math.min(2, Math.max(0, Number(captionTemperature))) }
+            : {}),
+          disable_thinking: captionDisableThinking,
+        } : {}),
       }),
     onSuccess: (data) => {
       setShowCaption(false);
@@ -514,7 +601,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
         toast("All images already captioned — enable overwrite to re-caption");
       }
     },
-    onError: () => toast.error("Failed to start captioning"),
+    onError: (err) => toast.error(apiErrorDetail(err, "Failed to start captioning")),
   });
 
   const scoreMutation = useMutation({
@@ -984,7 +1071,11 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
             )}
             {localModels.map(m => {
               const isSelected = captionModel === m.id;
-              const select = () => { setCaptionModel(m.id); setCaptionStyle("detailed"); setCaptionProviderModel(""); };
+              const select = () => {
+                setCaptionModel(m.id);
+                setCaptionStyle((prev) => coerceStyleForModel(m.id, prev, captionModel));
+                setCaptionProviderModel("");
+              };
               return (
                 <div
                   key={m.id}
@@ -1011,7 +1102,11 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                 <p className="text-xs text-fg-dim pt-1">Ollama</p>
                 {ollamaModels.map(m => {
                   const isSelected = captionModel === m.id;
-                  const select = () => { setCaptionModel(m.id); setCaptionStyle("detailed"); setCaptionProviderModel(""); };
+                  const select = () => {
+                    setCaptionModel(m.id);
+                    setCaptionStyle((prev) => coerceStyleForModel(m.id, prev));
+                    setCaptionProviderModel("");
+                  };
                   return (
                     <div
                       key={m.id}
@@ -1036,7 +1131,11 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                 <p className="text-xs text-fg-dim pt-1">Tagger</p>
                 {wd14Models.map(m => {
                   const isSelected = captionModel === m.id;
-                  const select = () => { setCaptionModel(m.id); setCaptionStyle("detailed"); setCaptionProviderModel(""); };
+                  const select = () => {
+                    setCaptionModel(m.id);
+                    setCaptionStyle("tags");
+                    setCaptionProviderModel("");
+                  };
                   return (
                     <div
                       key={m.id}
@@ -1065,20 +1164,41 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                 {providers.filter(p => !p.is_remote).map(p => {
                   const baseId = `openai_compat:${p.id}`;
                   const isSelected = captionModel.startsWith(baseId);
-                  const select = () => { setCaptionModel(baseId); setCaptionProviderModel(p.default_model); };
+                  const blocked = !p.sends_images;
+                  const select = () => {
+                    if (blocked) return;
+                    setCaptionModel(baseId);
+                    setCaptionStyle((prev) => coerceStyleForModel(baseId, prev, captionModel));
+                    setCaptionProviderModel(p.default_model);
+                  };
                   return (
                     <div key={p.id}>
                       <div
                         role="button"
                         aria-pressed={isSelected}
+                        aria-disabled={blocked ? "true" : undefined}
                         tabIndex={0}
-                        className={`flex items-center gap-3 p-2.5 rounded border cursor-pointer transition-colors text-sm ${
-                          isSelected ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
+                        title={blocked ? "Send images is off for this provider. Enable it in Settings → LLM Providers." : undefined}
+                        className={`flex items-center gap-3 p-2.5 rounded border transition-colors text-sm ${
+                          blocked
+                            ? "border-line-2 opacity-55 cursor-not-allowed"
+                            : isSelected
+                              ? "border-accent bg-accent/10 cursor-pointer"
+                              : "border-line-2 hover:border-fg-dim cursor-pointer"
                         }`}
                         onClick={select}
                         onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
                       >
-                        <div className="flex-1">{p.name}</div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span>{p.name}</span>
+                            {blocked && (
+                              <span className="badge text-[10px]" style={{ color: "var(--warn)" }}>
+                                Send images off — enable in Settings
+                              </span>
+                            )}
+                          </div>
+                        </div>
                         <span className="text-xs text-fg-dim truncate max-w-[120px]">{p.base_url}</span>
                       </div>
                       {isSelected && (
@@ -1103,20 +1223,41 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                 {providers.filter(p => p.is_remote).map(p => {
                   const baseId = `openai_compat:${p.id}`;
                   const isSelected = captionModel.startsWith(baseId);
-                  const select = () => { setCaptionModel(baseId); setCaptionProviderModel(p.default_model); };
+                  const blocked = !p.sends_images;
+                  const select = () => {
+                    if (blocked) return;
+                    setCaptionModel(baseId);
+                    setCaptionStyle((prev) => coerceStyleForModel(baseId, prev, captionModel));
+                    setCaptionProviderModel(p.default_model);
+                  };
                   return (
                     <div key={p.id}>
                       <div
                         role="button"
                         aria-pressed={isSelected}
+                        aria-disabled={blocked ? "true" : undefined}
                         tabIndex={0}
-                        className={`flex items-center gap-3 p-2.5 rounded border cursor-pointer transition-colors text-sm ${
-                          isSelected ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
+                        title={blocked ? "Send images is off for this provider. Enable it in Settings → LLM Providers." : undefined}
+                        className={`flex items-center gap-3 p-2.5 rounded border transition-colors text-sm ${
+                          blocked
+                            ? "border-line-2 opacity-55 cursor-not-allowed"
+                            : isSelected
+                              ? "border-accent bg-accent/10 cursor-pointer"
+                              : "border-line-2 hover:border-fg-dim cursor-pointer"
                         }`}
                         onClick={select}
                         onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
                       >
-                        <div className="flex-1">{p.name}</div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span>{p.name}</span>
+                            {blocked && (
+                              <span className="badge text-[10px]" style={{ color: "var(--warn)" }}>
+                                Send images off — enable in Settings
+                              </span>
+                            )}
+                          </div>
+                        </div>
                         <span className="text-xs text-fg-dim truncate max-w-[120px]">{p.base_url}</span>
                       </div>
                       {isSelected && (
@@ -1171,19 +1312,24 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                     </div>
                   )}
 
-                  <div>
-                    <label className="label">Custom Prompt (optional)</label>
-                    <textarea
-                      className="input h-16 resize-none"
-                      value={captionCustomPrompt}
-                      onChange={e => setCaptionCustomPrompt(e.target.value)}
-                      placeholder={
-                        captionModel.startsWith("ollama:") || captionModel.startsWith("openai_compat:")
-                          ? "Leave blank for style preset…"
-                          : "Override the default prompt for this style…"
-                      }
-                    />
-                  </div>
+                  {takesPrompt(captionModel) && (
+                    <div>
+                      <label className="label">Custom Prompt (optional)</label>
+                      <textarea
+                        className="input h-16 resize-none"
+                        value={captionCustomPrompt}
+                        onChange={e => setCaptionCustomPrompt(e.target.value)}
+                        placeholder={
+                          captionModel.startsWith("ollama:") || captionModel.startsWith("openai_compat:")
+                            ? "Leave blank for style preset…"
+                            : "Override the default prompt for this style…"
+                        }
+                      />
+                      <p className="text-xs text-fg-dim mt-1">
+                        Used by JoyCaption, Ollama, and OpenAI-compatible models.
+                      </p>
+                    </div>
+                  )}
 
                   <PromptPresetManager
                     currentModel={captionModel}
@@ -1191,7 +1337,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                     currentPrompt={captionCustomPrompt}
                     onLoad={(p) => {
                       setCaptionModel(p.model);
-                      setCaptionStyle(p.style);
+                      setCaptionStyle(coerceStyleForModel(p.model, p.style));
                       setCaptionCustomPrompt(p.prompt);
                     }}
                   />
@@ -1200,6 +1346,8 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                     targetWidth={captionTargetWidth}
                     targetHeight={captionTargetHeight}
                     onChange={(w, h) => { setCaptionTargetWidth(w); setCaptionTargetHeight(h); }}
+                    maxImagePx={captionMaxImagePx}
+                    capSourceLabel={captionCapSourceLabel}
                   />
                 </>
               )}
@@ -1209,9 +1357,83 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                 delimiterParts={captionDelimiterParts}
                 onChange={(m, parts) => { setCaptionDelimiterMode(m); setCaptionDelimiterParts(parts); }}
               />
+
+              {captionModel.startsWith("openai_compat:") && (
+                <div className="space-y-2 border-t border-line pt-2">
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="toolbar-caption-temp" className="text-xs text-fg-mute">Temperature</label>
+                    <input
+                      id="toolbar-caption-temp"
+                      type="number"
+                      className="input text-xs"
+                      style={{ width: 96, height: 26, padding: "0 6px" }}
+                      min={0}
+                      max={2}
+                      step="any"
+                      placeholder="Default"
+                      value={captionTemperature}
+                      onChange={(e) => setCaptionTemperature(e.target.value)}
+                    />
+                    <span className="text-[11px] text-fg-dim">0–2</span>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={captionDisableThinking}
+                      onChange={(e) => setCaptionDisableThinking(e.target.checked)}
+                    />
+                    <span>Disable thinking</span>
+                  </label>
+                </div>
+              )}
+
+              {(() => {
+                const postFlags = [
+                  { label: "Strip refusal phrases", val: captionStripRefusals, set: setCaptionStripRefusals },
+                  { label: "Strip thinking blocks", val: captionStripThinking, set: setCaptionStripThinking },
+                  { label: "Normalize underscores in prose", val: captionStripUnderscores, set: setCaptionStripUnderscores },
+                  { label: "Strip hedging phrases", val: captionStripHedges, set: setCaptionStripHedges },
+                  { label: "Merge redundant tags", val: captionDedupeTags, set: setCaptionDedupeTags },
+                  { label: "Save .txt.bak backup", val: captionSaveBackup, set: setCaptionSaveBackup },
+                ];
+                const activeCount = postFlags.filter((f) => f.val).length;
+                return (
+                  <div className="border-t border-line pt-2">
+                    <button
+                      type="button"
+                      data-testid="toolbar-caption-post-toggle"
+                      aria-expanded={showCaptionPost}
+                      className="flex items-center justify-between w-full text-xs font-medium text-fg-mute hover:text-fg transition-colors"
+                      onClick={() => setShowCaptionPost((v) => !v)}
+                    >
+                      <span>Post-processing ({activeCount}/{postFlags.length})</span>
+                      {showCaptionPost ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                    </button>
+                    {showCaptionPost && (
+                      <div className="mt-2 space-y-1.5">
+                        {postFlags.map((f) => (
+                          <label key={f.label} className="flex items-center gap-2 text-xs cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={f.val}
+                              onChange={(e) => f.set(e.target.checked)}
+                            />
+                            <span>{f.label}</span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </>
           )}
 
+          {captionSendImagesBlocked && (
+            <p className="text-xs text-warn" data-testid="toolbar-caption-send-images-warning">
+              “{captionSelectedProvider?.name}” has Send images turned off. Turn on Allow sending images to this provider in Settings → LLM Providers to caption with it.
+            </p>
+          )}
           {captionBlocked && (
             <p className="text-xs text-bad">
               “{captionModel}” is not a captioning model — captioning cannot run while it is selected.
@@ -1230,7 +1452,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
             <button
               className="btn-primary flex items-center gap-2"
               onClick={() => captionMutation.mutate()}
-              disabled={!captionModel || captionBlocked || captionMutation.isPending}
+              disabled={!captionModel || captionBlocked || captionSendImagesBlocked || captionMutation.isPending}
             >
               <Sparkles size={14} /> Start Captioning
             </button>

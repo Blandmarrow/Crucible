@@ -31,7 +31,7 @@ from pathlib import Path
 
 from backend.config import settings
 from backend.ml import device as _device
-from backend.utils import image_save_kwargs, normalize_image_format
+from backend.utils import image_save_kwargs, is_lossless_webp, normalize_image_format
 
 logger = logging.getLogger(__name__)
 
@@ -208,7 +208,7 @@ def inpaint_image_sync(
 
     replace=True  → overwrites src in place; dest is ignored.
     replace=False → writes to dest (must be provided).
-    Returns {width, height, file_size_bytes, format, phash, out_path}.
+    Returns {width, height, file_size_bytes, format, phash, out_path, oom_downscaled}.
 
     `out_path` is the path actually written, which is **not** the one asked for
     when `normalize_image_format` falls back to PNG (.bmp/.gif/.tiff/.avif, all
@@ -309,6 +309,7 @@ def inpaint_image_sync(
     # raises a plain RuntimeError, so anything that is not an OOM re-raises
     # untouched. `empty_cache()` first — the retry needs the failed attempt's
     # fragments released or it fails identically.
+    oom_downscaled = False
     try:
         out_arr = _run_at(_CROP_MAX_SIDE)
     except (torch.cuda.OutOfMemoryError, RuntimeError) as _e:
@@ -321,6 +322,7 @@ def inpaint_image_sync(
         )
         try:
             out_arr = _run_at(_OOM_RETRY_SIDE)
+            oom_downscaled = True
         except (torch.cuda.OutOfMemoryError, RuntimeError) as _e2:
             if not _device.is_oom_error(_e2):
                 raise
@@ -351,7 +353,8 @@ def inpaint_image_sync(
 
     out_path = src if replace else dest
     fmt, out_path = normalize_image_format(Path(src).suffix, out_path)
-    save_kwargs = image_save_kwargs(fmt)
+    lossless = fmt == "WEBP" and is_lossless_webp(src)
+    save_kwargs = image_save_kwargs(fmt, lossless_webp=lossless)
 
     phash_str = str(imagehash.phash(result))
     result.save(out_path, format=fmt, **save_kwargs)
@@ -365,4 +368,5 @@ def inpaint_image_sync(
         "format": fmt,
         "phash": phash_str,
         "out_path": out_path,
+        "oom_downscaled": oom_downscaled,
     }

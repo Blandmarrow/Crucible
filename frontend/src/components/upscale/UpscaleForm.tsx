@@ -17,6 +17,7 @@ interface Props {
   selectionDatasetIds?: string[];
   subfolder?: string;
   qualityFlags?: string[];
+  disabled?: boolean;
   onSuccess?: () => void;
   onCancel?: () => void;
   /** Told whenever a started job begins or stops running — the same moment Cancel
@@ -41,7 +42,7 @@ function resultToast(result: Record<string, unknown>) {
   else toast.success(msg);
 }
 
-export default function UpscaleForm({ datasetId, imageIds, selectionDatasetIds, subfolder, qualityFlags, onSuccess, onCancel, onRunningChange }: Props) {
+export default function UpscaleForm({ datasetId, imageIds, selectionDatasetIds, subfolder, qualityFlags, disabled, onSuccess, onCancel, onRunningChange }: Props) {
   const qc = useQueryClient();
 
   const [modelPath, setModelPath] = useState("");
@@ -163,7 +164,7 @@ export default function UpscaleForm({ datasetId, imageIds, selectionDatasetIds, 
 
       {/* Target resolution */}
       <div>
-        <label className="label">Target resolution <span style={{ color: "var(--fg-dim)", fontWeight: 400 }}>(optional — upscale then resize down)</span></label>
+        <label className="label">Target resolution <span style={{ color: "var(--fg-dim)", fontWeight: 400 }}>(optional — fit within W×H after upscaling)</span></label>
         <div className="flex items-center gap-2">
           <input
             type="number"
@@ -220,7 +221,7 @@ export default function UpscaleForm({ datasetId, imageIds, selectionDatasetIds, 
         <button
           className="btn-primary flex items-center gap-2"
           onClick={() => runMutation.mutate()}
-          disabled={!modelPath || running || runMutation.isPending}
+          disabled={disabled || !modelPath || running || runMutation.isPending}
         >
           <Maximize2 size={14} /> {running ? "Upscaling…" : "Run Upscale"}
         </button>

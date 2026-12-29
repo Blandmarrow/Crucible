@@ -8,16 +8,20 @@ Diversity strategy: callers generate in small batches and pass everything
 already generated/queued as `existing` — the LLM is explicitly instructed to
 diverge from it. One big single-call list collapses into near-duplicates.
 """
+import asyncio
 import contextlib
 import json
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import NamedTuple
 
+from backend.ml import openai_compat_captioner
 from backend.services import llm_limiter
 
 logger = logging.getLogger(__name__)
+
+_MAX_EXISTING_CONTEXT = 40
 
 _SYSTEM = (
     "You generate image-generation prompts (for Stable Diffusion / ComfyUI). "
@@ -125,7 +129,46 @@ def _with_standing(system: str, instructions: str, lead: str) -> str:
     return f"{lead}\n{instructions}\n\n{system}" if instructions else system
 
 
-def parse_prompts(raw: str) -> ParsedPrompts:
+def _extract_complete_json_strings(text: str) -> list[str]:
+    """Salvage complete JSON string elements from a truncated JSON array or
+    `{"prompts": [...]}` payload without falling back to line splitting."""
+    if not text:
+        return []
+    m = re.search(r'"prompts"\s*:\s*\[', text)
+    if m:
+        pos = m.end()
+    else:
+        arr_start = text.find("[")
+        if arr_start < 0:
+            return []
+        pos = arr_start + 1
+
+    decoder = json.JSONDecoder()
+    out: list[str] = []
+    n = len(text)
+    while pos < n:
+        while pos < n and text[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= n or text[pos] == "]":
+            break
+        if text[pos] != '"':
+            break
+        try:
+            val, next_pos = decoder.raw_decode(text, pos)
+        except ValueError:
+            break
+        if not isinstance(val, str):
+            break
+        # Ensure the string actually closed before EOF (raw_decode only succeeds
+        # on a closed JSON string, so `val` is complete).
+        cleaned = val.strip()
+        if cleaned:
+            out.append(cleaned)
+        pos = next_pos
+    return out
+
+
+def parse_prompts(raw: str, *, truncated: bool = False) -> ParsedPrompts:
     """Parse LLM output into prompts + a dropped-line count.
 
     Strips inline <think> blocks (thinking models that don't separate
@@ -133,6 +176,11 @@ def parse_prompts(raw: str) -> ParsedPrompts:
     the structured-output shape {"prompts": [...]}, possibly wrapped in
     markdown fences or surrounding prose — falling back to line splitting with
     list-marker and commentary stripping.
+
+    When `truncated=True` (`finish_reason == "length"`), never falls back to line
+    splitting: only a valid JSON payload or complete closed JSON strings from a
+    truncated array are accepted, so JSON punctuation (`{`, `"prompts": [`) is
+    never saved as prompts.
     """
     text = _strip_reasoning(raw)
     candidate = text
@@ -147,6 +195,8 @@ def parse_prompts(raw: str) -> ParsedPrompts:
             return ParsedPrompts([str(p).strip() for p in parsed if str(p).strip()], 0)
     except ValueError:
         pass
+    if truncated:
+        return ParsedPrompts(_extract_complete_json_strings(text), 0)
     return _split_lines(text)
 
 
@@ -162,6 +212,103 @@ def _slot_ctx(
     return llm_limiter.slot(
         provider_id, max_concurrent, base_url=base_url, priority=priority, stop=stop,
     )
+
+
+def _make_client(base_url: str, api_key: str, timeout_s: float):
+    """Build an `AsyncOpenAI` client via the shared factory (`max_retries=0`, testable via
+    `fake_llm`). Raises if the `openai` package is unavailable."""
+    client = openai_compat_captioner.make_client(base_url, api_key, timeout_s)
+    if client is None:
+        raise RuntimeError("The openai package is not installed on this server.")
+    return client
+
+
+async def _record_call_usage(
+    *,
+    provider_id: str | None,
+    billed: bool,
+    source: str,
+    job_id: str | None,
+    response,
+    est_in_chars: int,
+) -> None:
+    """Record one completion call to `llm_usage` (`source="batch_job"`, `chat_id=None`),
+    shielded from cancellation and falling back to character-based token estimates when the
+    server omits `usage` (matching `yes_no_call.py` / `attribute_tagger.py`)."""
+    from backend.ml.chat_stream import cached_tokens, usage_tokens
+    from backend.services import chat_runner
+
+    raw_usage = getattr(response, "usage", None) if response is not None else None
+    tin, tout = usage_tokens(raw_usage) if raw_usage is not None else (None, None)
+    tcached = cached_tokens(raw_usage) if raw_usage is not None else None
+    estimated = tin is None or tout is None
+    content_len = 0
+    if response is not None and getattr(response, "choices", None):
+        msg = getattr(response.choices[0], "message", None)
+        content_len = len(getattr(msg, "content", None) or "")
+    rec_in = tin if tin is not None else max(1, chat_runner.estimate_tokens(est_in_chars))
+    rec_out = tout if tout is not None else max(1, chat_runner.estimate_tokens(content_len))
+    try:
+        await asyncio.shield(
+            chat_runner.record_llm_usage(
+                provider_id=provider_id,
+                tokens_in=rec_in,
+                tokens_out=rec_out,
+                tokens_cached=tcached,
+                estimated=estimated,
+                billed=billed,
+                source=source,
+                chat_id=None,
+                job_id=job_id,
+            )
+        )
+    except Exception:  # noqa: BLE001 — never mask the call's own outcome
+        logger.error(
+            "prompt_generator: could not record LlmUsage for provider %s",
+            provider_id,
+            exc_info=True,
+        )
+
+
+async def _call_completion(
+    client,
+    kwargs: dict,
+    *,
+    provider_id: str | None,
+    base_url: str,
+    max_concurrent: int,
+    priority: int,
+    stop: Callable[[], bool] | None,
+    billed: bool,
+    record_usage: bool,
+    usage_source: str,
+    job_id: str | None,
+):
+    """Send one chat completion under the provider limiter and record `LlmUsage` in
+    `finally:` when `record_usage=True` (any reply, or a billed in-flight non-4xx error)."""
+    est_in_chars = sum(len(str(m.get("content") or "")) for m in kwargs.get("messages", ()))
+    resp = None
+    sent = False
+    refused = False
+    try:
+        async with _slot_ctx(provider_id, base_url, max_concurrent, priority, stop):
+            sent = True
+            resp = await client.chat.completions.create(**kwargs)
+        return resp
+    except Exception as exc:
+        status = _status(exc)
+        refused = status is not None and 400 <= status < 500
+        raise
+    finally:
+        if record_usage and (resp is not None or (billed and sent and not refused)):
+            await _record_call_usage(
+                provider_id=provider_id,
+                billed=billed,
+                source=usage_source,
+                job_id=job_id,
+                response=resp,
+                est_in_chars=est_in_chars,
+            )
 
 
 async def generate_prompts(
@@ -180,6 +327,10 @@ async def generate_prompts(
     max_concurrent: int = 1,
     priority: int = llm_limiter.BACKGROUND,
     stop: Callable[[], bool] | None = None,
+    billed: bool = False,
+    record_usage: bool = False,
+    usage_source: str = "batch_job",
+    job_id: str | None = None,
 ) -> ParsedPrompts:
     """One chat-completion call → one batch of prompts. Raises on provider errors.
 
@@ -189,8 +340,6 @@ async def generate_prompts(
     the per-call ask (WHAT to generate). `existing` prompts are anti-similarity
     context: the model is told they already exist and to diverge.
     """
-    from openai import AsyncOpenAI
-
     system = _with_standing(
         _SYSTEM.format(count=batch_size), system_instructions,
         "Follow these standing instructions for how every prompt must be written:",
@@ -198,23 +347,23 @@ async def generate_prompts(
 
     user = f"Generate {batch_size} prompts.\n\nRequest: {instruction.strip()}"
     if existing:
-        joined = "\n".join(f"- {e}" for e in existing[-40:])
+        shown = existing[-_MAX_EXISTING_CONTEXT:]
+        joined = "\n".join(f"- {e}" for e in shown)
+        cap_note = (
+            f" (Showing the {len(shown)} most recent of {len(existing)} existing prompts.)"
+            if len(existing) > _MAX_EXISTING_CONTEXT
+            else ""
+        )
         user += (
-            "\n\nThese prompts ALREADY EXIST. Match their general style and format, but make "
+            f"\n\nThese prompts ALREADY EXIST.{cap_note} Match their general style and format, but make "
             f"the new prompts clearly different from all of them in subject, setting, and "
             f"composition:\n{joined}"
         )
 
-    # max_retries=0: the SDK default of 2 retries timeouts, making the configured
-    # timeout a silent 3x ceiling. Losing automatic 429/5xx backoff is acceptable —
-    # a failed generation surfaces its error and the user re-runs it.
-    client = AsyncOpenAI(base_url=base_url, api_key=api_key or "none", timeout=timeout_s, max_retries=0)
+    client = _make_client(base_url, api_key, timeout_s)
     kwargs = dict(
         model=model_name,
-        # Thinking models (Qwen3, R1, o-series) spend most of the budget on
-        # reasoning tokens before the answer — the provider's captioning-tuned
-        # max_tokens (default 2048) truncates them mid-think, so give headroom.
-        max_tokens=max(max_tokens, 8192),
+        max_tokens=max(1, int(max_tokens)),
         temperature=temperature,
         messages=[
             {"role": "system", "content": system},
@@ -240,24 +389,39 @@ async def generate_prompts(
     def _extract(resp) -> tuple[ParsedPrompts, str | None]:
         choice = resp.choices[0] if resp.choices else None
         raw = (choice.message.content or "") if choice else ""
-        return parse_prompts(raw), (choice.finish_reason if choice else None)
+        reason = choice.finish_reason if choice else None
+        return parse_prompts(raw, truncated=(reason == "length")), reason
 
+    call_meta = dict(
+        provider_id=provider_id,
+        base_url=base_url,
+        max_concurrent=max_concurrent,
+        priority=priority,
+        stop=stop,
+        billed=billed,
+        record_usage=record_usage,
+        usage_source=usage_source,
+        job_id=job_id,
+    )
     parsed = ParsedPrompts([], 0)
     finish_reason: str | None = None
     try:
-        async with _slot_ctx(provider_id, base_url, max_concurrent, priority, stop):
-            resp = await client.chat.completions.create(
-                **kwargs, response_format={"type": "json_schema", "json_schema": schema}
+        try:
+            resp = await _call_completion(
+                client,
+                {**kwargs, "response_format": {"type": "json_schema", "json_schema": schema}},
+                **call_meta,
             )
-        parsed, finish_reason = _extract(resp)
-    except llm_limiter.SlotSkipped:
-        raise
-    except Exception as e:
-        logger.info("prompt_generator: json_schema attempt failed (%s) — falling back to plain", e)
-    if not parsed.prompts:
-        async with _slot_ctx(provider_id, base_url, max_concurrent, priority, stop):
-            resp = await client.chat.completions.create(**kwargs)
-        parsed, finish_reason = _extract(resp)
+            parsed, finish_reason = _extract(resp)
+        except llm_limiter.SlotSkipped:
+            raise
+        except Exception as e:
+            logger.info("prompt_generator: json_schema attempt failed (%s) — falling back to plain", e)
+        if not parsed.prompts and finish_reason != "length":
+            resp = await _call_completion(client, kwargs, **call_meta)
+            parsed, finish_reason = _extract(resp)
+    finally:
+        await client.close()
 
     if not parsed.prompts and finish_reason == "length":
         raise RuntimeError(
@@ -436,6 +600,10 @@ async def generate_outline(
     max_concurrent: int = 1,
     priority: int = llm_limiter.BACKGROUND,
     stop: Callable[[], bool] | None = None,
+    billed: bool = False,
+    record_usage: bool = False,
+    usage_source: str = "batch_job",
+    job_id: str | None = None,
 ) -> dict:
     """One outline call: a brief → a draft blueprint dict. Raises when none comes back.
 
@@ -444,18 +612,16 @@ async def generate_outline(
     prompts are written; they shape the templates and are never written to here.
     Same structured-then-plain fallback as `generate_prompts`, for the same reason.
     """
-    from openai import AsyncOpenAI
-
     system = _outline_system(system_instructions)
     user = (
         f"Brief: {brief.strip()}\n\n"
         "Write each descriptor so it can be pasted verbatim into any prompt that names it."
     )
 
-    client = AsyncOpenAI(base_url=base_url, api_key=api_key or "none", timeout=timeout_s, max_retries=0)
+    client = _make_client(base_url, api_key, timeout_s)
     kwargs = dict(
         model=model_name,
-        max_tokens=max(max_tokens, 8192),
+        max_tokens=max(1, int(max_tokens)),
         temperature=temperature,
         messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
     )
@@ -465,22 +631,36 @@ async def generate_outline(
         raw = (choice.message.content or "") if choice else ""
         return parse_outline(raw), (choice.finish_reason if choice else None)
 
+    call_meta = dict(
+        provider_id=provider_id,
+        base_url=base_url,
+        max_concurrent=max_concurrent,
+        priority=priority,
+        stop=stop,
+        billed=billed,
+        record_usage=record_usage,
+        usage_source=usage_source,
+        job_id=job_id,
+    )
     outline: dict | None = None
     finish_reason: str | None = None
     try:
-        async with _slot_ctx(provider_id, base_url, max_concurrent, priority, stop):
-            resp = await client.chat.completions.create(
-                **kwargs, response_format={"type": "json_schema", "json_schema": _OUTLINE_SCHEMA}
+        try:
+            resp = await _call_completion(
+                client,
+                {**kwargs, "response_format": {"type": "json_schema", "json_schema": _OUTLINE_SCHEMA}},
+                **call_meta,
             )
-        outline, finish_reason = _extract(resp)
-    except llm_limiter.SlotSkipped:
-        raise
-    except Exception as e:
-        logger.info("prompt_generator: outline json_schema attempt failed (%s) — falling back to plain", e)
-    if outline is None:
-        async with _slot_ctx(provider_id, base_url, max_concurrent, priority, stop):
-            resp = await client.chat.completions.create(**kwargs)
-        outline, finish_reason = _extract(resp)
+            outline, finish_reason = _extract(resp)
+        except llm_limiter.SlotSkipped:
+            raise
+        except Exception as e:
+            logger.info("prompt_generator: outline json_schema attempt failed (%s) — falling back to plain", e)
+        if outline is None:
+            resp = await _call_completion(client, kwargs, **call_meta)
+            outline, finish_reason = _extract(resp)
+    finally:
+        await client.close()
 
     if outline is None:
         if finish_reason == "length":
@@ -618,26 +798,37 @@ class RewriteSession:
         max_requests: int | None = None, client=None,
         provider_id: str | None = None, max_concurrent: int = 1,
         priority: int = llm_limiter.BACKGROUND, stop: Callable[[], bool] | None = None,
+        billed: bool = False, record_usage: bool = False,
+        usage_source: str = "batch_job", job_id: str | None = None,
+        before_request: Callable[[], Awaitable[None]] | None = None,
     ):
+        self._owns_client = client is None
         if client is None:
-            from openai import AsyncOpenAI
-
-            # max_retries=0, as everywhere here: the pass owns its retries, so the
-            # provider's timeout stays the real ceiling of one request.
-            client = AsyncOpenAI(base_url=base_url, api_key=api_key or "none", timeout=timeout_s, max_retries=0)
+            client = _make_client(base_url, api_key, timeout_s)
         self._client = client
         self._base_url = base_url
         self._provider_id = provider_id
         self._max_concurrent = max_concurrent
         self._priority = priority
         self._stop = stop
+        self._billed = billed
+        self._record_usage = record_usage
+        self._usage_source = usage_source
+        self._job_id = job_id
+        self._before_request = before_request
         self._model = model_name
         self._instructions = system_instructions
         self._temperature = temperature
-        self._max_tokens = max(max_tokens, 8192)
+        self._max_tokens = max(1, int(max_tokens))
         self.max_requests = max_requests
         self.mode: str | None = None
         self.requests = 0
+
+    async def close(self) -> None:
+        if self._owns_client and self._client is not None:
+            close_fn = getattr(self._client, "close", None)
+            if close_fn is not None:
+                await close_fn()
 
     def _messages(self, templates: list[str], descriptors: list[str]) -> list[dict]:
         system = _with_standing(
@@ -655,17 +846,39 @@ class RewriteSession:
     async def _send(self, messages: list[dict], schema: bool) -> tuple[list[str] | None, str | None]:
         if self.max_requests is not None and self.requests >= self.max_requests:
             raise BudgetExhausted()
+        if self._before_request is not None:
+            await self._before_request()
         kwargs = dict(
             model=self._model, max_tokens=self._max_tokens, temperature=self._temperature,
             messages=messages,
         )
         if schema:
             kwargs["response_format"] = {"type": "json_schema", "json_schema": _REWRITE_SCHEMA}
-        async with _slot_ctx(
-            self._provider_id, self._base_url, self._max_concurrent, self._priority, self._stop,
-        ):
-            self.requests += 1
-            resp = await self._client.chat.completions.create(**kwargs)
+        est_in_chars = sum(len(str(m.get("content") or "")) for m in messages)
+        resp = None
+        sent = False
+        refused = False
+        try:
+            async with _slot_ctx(
+                self._provider_id, self._base_url, self._max_concurrent, self._priority, self._stop,
+            ):
+                self.requests += 1
+                sent = True
+                resp = await self._client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            status = _status(exc)
+            refused = status is not None and 400 <= status < 500
+            raise
+        finally:
+            if self._record_usage and (resp is not None or (self._billed and sent and not refused)):
+                await _record_call_usage(
+                    provider_id=self._provider_id,
+                    billed=self._billed,
+                    source=self._usage_source,
+                    job_id=self._job_id,
+                    response=resp,
+                    est_in_chars=est_in_chars,
+                )
         choice = resp.choices[0] if resp.choices else None
         raw = (choice.message.content or "") if choice else ""
         return parse_rewrite(raw), (choice.finish_reason if choice else None)

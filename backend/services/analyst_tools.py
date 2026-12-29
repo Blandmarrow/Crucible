@@ -1554,6 +1554,11 @@ async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx:
     One call may use all images remaining in the reply's budget. The result names each
     image; the pixels are `ImageItem`s, which `render_tool_result` lets through only while
     every image gate is open, and the loop sends after the results."""
+    if ctx.in_wakeup:
+        return _fail(
+            "Image viewing is not available during automatic plan wakeups; "
+            "summarize from the step results."
+        )
     sort_refusal = _sort_privacy_refusal(args.sort_by, ctx.privacy)
     if sort_refusal:
         return _fail(sort_refusal)

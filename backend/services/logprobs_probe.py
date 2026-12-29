@@ -43,12 +43,30 @@ from backend.services.threshold_service import get_thresholds
 logger = logging.getLogger(__name__)
 
 PROBE_CAPTION = "a red circle"
-# What one call may take, whatever the provider's Max tokens: the cap, the question, and a
+# What one call may take: the cap (clamped to cfg.max_tokens), the question, and a
 # generous allowance for the image's tokens.
 _IMAGE_TOKENS = yes_no_call.IMAGE_TOKENS
 # The most the whole probe may take (a reasoning model given room to think is slow). A
-# module constant so a test can shorten it.
-PROBE_TOTAL_S = 300.0
+# module constant so a test can shorten it; otherwise scales up with `cfg.timeout_s`.
+_DEFAULT_PROBE_TOTAL_S = 300.0
+PROBE_TOTAL_S = _DEFAULT_PROBE_TOTAL_S
+
+
+def _probe_total_s(cfg) -> float:
+    """Effective total probe timeout: honors shortened monkeypatched values in tests,
+    otherwise uses `max(PROBE_TOTAL_S, float(cfg.timeout_s))`."""
+    if PROBE_TOTAL_S < _DEFAULT_PROBE_TOTAL_S:
+        return float(PROBE_TOTAL_S)
+    return max(float(PROBE_TOTAL_S), float(getattr(cfg, "timeout_s", 0.0) or 0.0))
+
+
+def _caps(cfg) -> tuple[int, int]:
+    """(off_cap, think_cap) clamped to the provider's `max_tokens` ceiling."""
+    ceiling = max(1, int(cfg.max_tokens))
+    return (
+        min(yes_no_logprobs.CAP_OFF, ceiling),
+        min(yes_no_logprobs.CAP_THINKING, ceiling),
+    )
 
 _probing: set[tuple[str, str]] = set()
 
@@ -94,18 +112,19 @@ def _has_logprobs(choice) -> bool:
 
 async def _verdict(cfg, model: str) -> tuple[bool, str, str | None]:
     """Run the attempts; (ok, detail, thinking) for a verdict, or `ProbeInconclusive`."""
+    off_cap, think_cap = _caps(cfg)
     url = _probe_image_url()
     thinking = "off"
     try:
         try:
-            choice = await _ask(cfg, model, url, yes_no_logprobs.THINKING_OFF, yes_no_logprobs.CAP_OFF)
+            choice = await _ask(cfg, model, url, yes_no_logprobs.THINKING_OFF, off_cap)
         except yes_no_call.Rejected:
             # The server may not know the thinking-off fields; the plain request is the test.
-            choice = await _ask(cfg, model, url, None, yes_no_logprobs.CAP_OFF)
+            choice = await _ask(cfg, model, url, None, off_cap)
         result = yes_no_logprobs.read_yes_no(choice)
         if yes_no_logprobs.thinking_seen(result):
             thinking = "on"
-            choice = await _ask(cfg, model, url, None, yes_no_logprobs.CAP_THINKING)
+            choice = await _ask(cfg, model, url, None, think_cap)
             result = yes_no_logprobs.read_yes_no(choice)
     except yes_no_call.Rejected as exc:
         return False, f"The server rejected the request: {exc}", None
@@ -113,8 +132,12 @@ async def _verdict(cfg, model: str) -> tuple[bool, str, str | None]:
         p_yes = 1 / (1 + math.exp(-result.logodds))
         return True, f"P(yes) {p_yes:.2f}, thinking {thinking}", thinking
     if result.finish == "length":
+        if think_cap < yes_no_logprobs.CAP_THINKING:
+            raise ProbeInconclusive(
+                f"The reply was still cut off after {think_cap} tokens (capped by the provider's Max tokens). "
+                "Raise Max tokens and check again, or use a model that answers without thinking.")
         raise ProbeInconclusive(
-            f"The reply was still cut off after {yes_no_logprobs.CAP_THINKING} tokens of thinking. "
+            f"The reply was still cut off after {think_cap} tokens of thinking. "
             "Check again, or use a model that answers without thinking.")
     if not _has_logprobs(choice):
         return False, "The server returned no logprobs.", thinking
@@ -152,7 +175,8 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Logpro
     try:
         if cfg.billed:
             # Three calls at most: two short, one with room to think.
-            estimate = 3 * _IMAGE_TOKENS + 2 * yes_no_logprobs.CAP_OFF + yes_no_logprobs.CAP_THINKING
+            off_cap, think_cap = _caps(cfg)
+            estimate = 3 * _IMAGE_TOKENS + 2 * off_cap + think_cap
             settings = await get_thresholds(db)
             used = await chat_runner.billed_used(db)
             if used + estimate > settings.analyst_daily_budget_tokens:
@@ -163,11 +187,12 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Logpro
         # End the read transaction: the calls can take minutes.
         await db.commit()
         await llm_server.prepare_gpu_for_local_llm(cfg.base_url)
+        total_s = _probe_total_s(cfg)
         try:
-            ok, detail, thinking = await asyncio.wait_for(_verdict(cfg, model), PROBE_TOTAL_S)
+            ok, detail, thinking = await asyncio.wait_for(_verdict(cfg, model), total_s)
         except asyncio.TimeoutError:
             raise ProbeInconclusive(
-                f"The model took longer than {PROBE_TOTAL_S:g} s. Check again when the server is less busy."
+                f"The model took longer than {total_s:g} s. Check again when the server is less busy."
             ) from None
     except ProbeInconclusive as exc:
         logger.info("Logprobs probe: provider %s, model %s: no verdict", cfg.id, model)

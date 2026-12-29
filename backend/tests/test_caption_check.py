@@ -29,7 +29,8 @@ def _yes(p=0.9):
         {"token": "yes", "logprob": math.log(p)}, {"token": "no", "logprob": math.log(1 - p)}]}]
 
 
-async def _provider(env, *, send_images=None, probe="off", max_concurrent=1, max_image_px=None, name="p") -> str:
+async def _provider(env, *, send_images=None, probe="off", vision_ok: bool | None = True,
+                    max_concurrent=1, max_image_px=None, name="p") -> str:
     body = {"name": name, "base_url": "http://localhost:9/v1", "api_key": "sk-test",
             "default_model": MODEL, "max_concurrent": max_concurrent}
     if send_images is not None:
@@ -40,15 +41,19 @@ async def _provider(env, *, send_images=None, probe="off", max_concurrent=1, max
     assert r.status_code == 201, r.text
     pid = r.json()["id"]
     if probe is not None:
-        await _set_probe(env, pid, ok=True, thinking=probe)
+        await _set_probe(env, pid, ok=True, thinking=probe, vision_ok=vision_ok)
     return pid
 
 
-async def _set_probe(env, pid, *, ok=True, thinking="off"):
+async def _set_probe(env, pid, *, ok=True, thinking="off", vision_ok: bool | None = True):
     async with env.Session() as db:
         row = await db.get(OpenAIProvider, pid)
         row.logprobs_probe = {MODEL: {"ok": ok, "checked_at": "2026-12-07T00:00:00+00:00",
                                       "detail": "test", "thinking": thinking}}
+        row.vision_probe = (
+            {MODEL: {"ok": vision_ok, "checked_at": "2026-12-07T00:00:00+00:00", "detail": "test"}}
+            if vision_ok is not None else {}
+        )
         await db.commit()
 
 
@@ -130,7 +135,7 @@ def test_verdicts_and_logodds_come_from_the_answers(fake_llm, tmp_path):
             assert no_row.caption_match_verdict == "no" and no_row.caption_match_logodds < 0
             for row in (yes_row, no_row):
                 assert row.caption_match_hash == caption_hash(row.caption_text) == row.caption_hash
-                assert row.caption_match_model == f"{MODEL} · thinking off · 768px"
+                assert row.caption_match_model == f"{MODEL} · thinking off · 1024px"
                 assert row.caption_match_at is not None
             data = job["result_data"]
             assert (data["checked"], data["yes"], data["no"], data["calls"], data["failed_count"]) == (2, 1, 1, 2, 0)
@@ -138,8 +143,8 @@ def test_verdicts_and_logodds_come_from_the_answers(fake_llm, tmp_path):
             reqs = _chat(fake_llm)
             assert all(r["logprobs"] is True and r["max_tokens"] == yes_no_logprobs.CAP_OFF for r in reqs)
             assert all(r["chat_template_kwargs"] == {"enable_thinking": False} for r in reqs)
-            # The measured side: the long side shrinks to 768, the aspect kept.
-            assert _image_size(reqs[0]) == (768, 432)
+            # Follows provider.max_image_px (default 1024): long side shrinks to 1024, aspect kept.
+            assert _image_size(reqs[0]) == (1024, 576)
     run(scenario())
 
 
@@ -264,8 +269,9 @@ def test_a_model_that_thinks_gets_room_and_no_thinking_off_fields(fake_llm, tmp_
             ds, ids = await _dataset(env, ["one"])
             await _check(env, ds, pid)
             req = _chat(fake_llm)[0]
-            assert req["max_tokens"] == yes_no_logprobs.CAP_THINKING and "chat_template_kwargs" not in req
-            assert (await _rows(env, ids))[0].caption_match_model == f"{MODEL} · thinking on · 768px"
+            # Clamped to provider.max_tokens (default 2048) rather than overshooting to CAP_THINKING (4096).
+            assert req["max_tokens"] == min(yes_no_logprobs.CAP_THINKING, 2048) and "chat_template_kwargs" not in req
+            assert (await _rows(env, ids))[0].caption_match_model == f"{MODEL} · thinking on · 1024px"
     run(scenario())
 
 

@@ -433,7 +433,7 @@ def test_ollama_requests_follow_the_app_wide_setting(tmp_path, monkeypatch):
 
 
 def test_an_ollama_timeout_under_concurrency_says_to_lower_the_setting(tmp_path, monkeypatch):
-    """`ollama_captioner` turns a timeout into "", so the empty reason carries the hint."""
+    """Ollama timeouts now surface as real timeouts, carrying the concurrency hint when bound > 1."""
     from backend.ml import ollama_captioner
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -445,13 +445,20 @@ def test_an_ollama_timeout_under_concurrency_says_to_lower_the_setting(tmp_path,
             monkeypatch.setattr(ollama_captioner, "_HTTP_TRANSPORT", httpx.MockTransport(handler))
 
             job = await wait_for_job(env, await _start(env, ds["id"], "ollama:llava"))
-            errors = [f["error"] for f in job["result_data"]["failed"]]
-            assert errors == ["the Ollama request returned no caption text"] * 2
+            data = job["result_data"]
+            assert data["timed_out"] == 2
+            assert data["empty"] == 0
+            assert "provider 'Ollama' did not respond within 300s" in data["failure_summary"]
+            errors = [f["error"] for f in data["failed"]]
+            assert errors == ["queued too long"] * 2
 
             r = await env.client.patch(f"{API}/settings/thresholds", json={"ollama_max_concurrent": 2})
             assert r.status_code == 200, r.text
             job = await wait_for_job(env, await _start(env, ds["id"], "ollama:llava"))
-            errors = [f["error"] for f in job["result_data"]["failed"]]
+            data = job["result_data"]
+            assert data["timed_out"] == 2
+            assert "provider 'Ollama' did not respond within 300s" in data["failure_summary"]
+            errors = [f["error"] for f in data["failed"]]
             assert len(errors) == 2
             assert all("lower it in Settings" in e for e in errors), errors
     run(go())

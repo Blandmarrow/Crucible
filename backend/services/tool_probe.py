@@ -81,8 +81,17 @@ PASSED = "Passed: the model called the tool and used its answer."
 # model's hidden thinking arrives as chunks that are not text, so without this a slow
 # model keeps a "Check tool support" click waiting until Max tokens runs out: Qwen 3.8
 # 27B on a busy GPU took 723 s and still reached no verdict (2026-11-19). A module
-# constant so a test can shorten it.
-PROBE_TOTAL_S = 300.0
+# constant so a test can shorten it; otherwise scales up with `cfg.timeout_s`.
+_DEFAULT_PROBE_TOTAL_S = 300.0
+PROBE_TOTAL_S = _DEFAULT_PROBE_TOTAL_S
+
+
+def _probe_total_s(cfg) -> float:
+    """Effective total probe timeout: honors shortened monkeypatched values in tests,
+    otherwise uses `max(PROBE_TOTAL_S, float(cfg.timeout_s))`."""
+    if PROBE_TOTAL_S < _DEFAULT_PROBE_TOTAL_S:
+        return float(PROBE_TOTAL_S)
+    return max(float(PROBE_TOTAL_S), float(getattr(cfg, "timeout_s", 0.0) or 0.0))
 
 # (provider id, model) pairs being probed, so a double-click runs one probe, not two.
 _probing: set[tuple[str, str]] = set()
@@ -206,11 +215,12 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> ToolPr
         # End the read transaction: the calls can take minutes.
         await db.commit()
         await llm_server.prepare_gpu_for_local_llm(cfg.base_url)
+        total_s = _probe_total_s(cfg)
         try:
-            ok, detail = await asyncio.wait_for(_verdict(cfg, model), PROBE_TOTAL_S)
+            ok, detail = await asyncio.wait_for(_verdict(cfg, model), total_s)
         except asyncio.TimeoutError:
             raise ProbeInconclusive(
-                f"The model took longer than {PROBE_TOTAL_S:g} s. If it is a reasoning model, "
+                f"The model took longer than {total_s:g} s. If it is a reasoning model, "
                 "it may still handle tools: check again when the server is less busy.") from None
     except ProbeInconclusive as exc:
         logger.info("Tool probe: provider %s, model %s: no verdict", cfg.id, model)

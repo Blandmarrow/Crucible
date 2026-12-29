@@ -16,9 +16,8 @@ import type { ModelInfo, OllamaModel, Wd14ModelInfo } from "../types";
  *
  * Deliberately NOT `modelType` from `captionStyles.ts`, and the two must stay
  * separate: `modelType` answers "which STYLE_LABELS vocabulary does this model
- * offer", so it returns null for `wd14:` and `openai_compat:` (neither has a
- * style list) — both of which are perfectly runnable. Gating Run on `modelType`
- * would disable the two most-used backends.
+ * offer", so it returns null for `wd14:` (no style list) — which is perfectly
+ * runnable. Gating Run on `modelType` would disable WD14 taggers.
  */
 export function captionBackend(model: string): string | null {
   if (model.startsWith("florence2")) return "florence2";

@@ -40,9 +40,9 @@ class KohyaExportRequest(BaseModel):
     concept_token: str = "concept"
     image_ids: list[str] | None = None
     output_format: str = "original"
-    jpeg_quality: int = 95
+    jpeg_quality: int = Field(default=95, ge=1, le=100)
     caption_format: str = "txt"
-    resize_to: int | None = None
+    resize_to: int | None = Field(default=None, ge=64, le=8192)
     aesthetic_min: float | None = None
     captioned_only: bool = False
     exclude_flags: str = ""   # comma-separated flag names
@@ -85,9 +85,9 @@ class AIToolkitExportRequest(BaseModel):
     concept_name: str = "concept"
     image_ids: list[str] | None = None
     output_format: str = "original"
-    jpeg_quality: int = 95
+    jpeg_quality: int = Field(default=95, ge=1, le=100)
     caption_format: str = "txt"
-    resize_to: int | None = None
+    resize_to: int | None = Field(default=None, ge=64, le=8192)
     aesthetic_min: float | None = None
     captioned_only: bool = False
     exclude_flags: str = ""
@@ -129,8 +129,8 @@ class PlainExportRequest(BaseModel):
     output_dir: str
     image_ids: list[str] | None = None
     output_format: str = "original"
-    jpeg_quality: int = 95
-    resize_to: int | None = None
+    jpeg_quality: int = Field(default=95, ge=1, le=100)
+    resize_to: int | None = Field(default=None, ge=64, le=8192)
     aesthetic_min: float | None = None
     captioned_only: bool = False
     exclude_flags: str = ""

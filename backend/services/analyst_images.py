@@ -36,12 +36,12 @@ from backend.config import settings
 from backend.ml import openai_compat_captioner
 from backend.models import Image
 from backend.schemas.chat import MAX_ATTACHED_IMAGES
-from backend.schemas.openai_provider import provider_sends_images, vision_verdict
+from backend.schemas.openai_provider import provider_sends_images, vision_probe_capped_px, vision_verdict
 from backend.utils import contained_path
 
 logger = logging.getLogger(__name__)
 
-ImageGateReason = Literal["no_provider", "privacy", "send_images", "unchecked", "failed"]
+ImageGateReason = Literal["no_provider", "privacy", "send_images", "unchecked", "failed", "capped_by_probe"]
 
 # Default per-image token count when no matching Check vision measurement is stored,
 # and the resolution up to which it stays flat. The caption check's figure,
@@ -173,6 +173,7 @@ NOT_SHOWN = {
     "send_images": "this provider is not set to receive images",
     "unchecked": "this model has not passed Crucible's vision check",
     "failed": "this model failed Crucible's vision check",
+    "capped_by_probe": "this model only passed Check vision at 256 px — lower Max image size in Settings and check again",
 }
 
 
@@ -190,6 +191,8 @@ def image_gate(provider, model: str | None, privacy: dict[str, bool]) -> ImageGa
         return "unchecked"
     if verdict is False:
         return "failed"
+    if vision_probe_capped_px(provider, model) is not None:
+        return "capped_by_probe"
     return None
 
 

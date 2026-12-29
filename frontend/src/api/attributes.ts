@@ -106,6 +106,7 @@ export interface AttributeTagEstimateRequest {
   overwrite_manual?: boolean;
   overwrite_fresh?: boolean;
   include_uncertain?: boolean;
+  image_px?: number | null;
   max_tokens_budget?: number | null;
   image_ids?: string[] | null;
   scope_spec?: Record<string, unknown> | null;
@@ -118,6 +119,11 @@ export interface AttributeTagEstimateOut {
   mode: TagRunMode;
   requested_batch_mode: string;
   resolved_batch_mode: string;
+  image_px?: number | null;
+  effective_image_px?: number;
+  single_px?: number;
+  cell_px?: number;
+  sheet_px?: number;
   vision_regime?: string | null;
   recommended_batch_mode?: string | null;
   total_in_scope: number;
@@ -169,6 +175,7 @@ export interface AttributeTagRun {
   overwrite_manual: boolean;
   overwrite_fresh: boolean;
   include_uncertain: boolean;
+  image_px?: number | null;
   calibration_size: number;
   max_tokens_budget?: number | null;
   last_job_id?: string | null;
@@ -387,6 +394,7 @@ export const attributesApi = {
       max_tokens_budget?: number | null;
       clear_tokens_budget?: boolean;
       batch_mode?: BatchMode | null;
+      image_px?: number | null;
     },
   ) =>
     client
@@ -404,6 +412,7 @@ export const attributesApi = {
       clear_tokens_budget?: boolean;
       batch_mode?: BatchMode | null;
       include_uncertain?: boolean | null;
+      image_px?: number | null;
       label?: string | null;
     },
   ) =>

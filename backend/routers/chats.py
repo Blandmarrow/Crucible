@@ -4,7 +4,7 @@ docs/dev/analyst/sending.md.
 """
 import json
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select
@@ -91,7 +91,9 @@ def _out(chat: Chat, count: int) -> ChatOut:
 
 
 def _serialize_message(
-    m: ChatMessage, tokens_by_plan_id: dict[str, int] | None = None
+    m: ChatMessage,
+    tokens_by_plan_id: dict[str, int] | None = None,
+    providers_by_id: dict[str, Any] | None = None,
 ) -> ChatMessageOut:
     out = ChatMessageOut.model_validate(m)
     if out.plans and getattr(m, "plans", None):
@@ -102,19 +104,26 @@ def _serialize_message(
             orm_plan = plans_by_id.get(plan_out.id)
             if orm_plan is not None:
                 tok = tokens_by_plan_id.get(plan_out.id) if tokens_by_plan_id is not None else None
-                analyst_plan_service.enrich_plan_out(orm_plan, plan_out, tokens_used=tok)
+                prov = providers_by_id.get(orm_plan.provider_id) if (providers_by_id and orm_plan.provider_id) else None
+                analyst_plan_service.enrich_plan_out(orm_plan, plan_out, tokens_used=tok, provider=prov)
     return out
 
 
 async def _plan_tokens_for_messages(
     db: AsyncSession, messages: list[ChatMessage]
-) -> dict[str, int]:
+) -> tuple[dict[str, int], dict[str, Any]]:
     plans = [p for m in messages for p in (getattr(m, "plans", None) or ())]
     if not plans:
-        return {}
+        return {}, {}
     from backend.services import analyst_plan_service
 
-    return await analyst_plan_service.plan_tokens_used(db, plans)
+    prov_ids = {p.provider_id for p in plans if p.provider_id}
+    provs_by_id: dict[str, Any] = {}
+    if prov_ids:
+        rows = (await db.execute(select(OpenAIProvider).where(OpenAIProvider.id.in_(prov_ids)))).scalars().all()
+        provs_by_id = {pr.id: pr for pr in rows}
+    tokens = await analyst_plan_service.plan_tokens_used(db, plans, providers_by_id=provs_by_id)
+    return tokens, provs_by_id
 
 
 @router.get("/datasets/{dataset_id}/chats", response_model=list[ChatOut])
@@ -148,9 +157,9 @@ async def get_chat(chat_id: str, db: AsyncSession = Depends(get_db)):
     )).scalars().all())
     base = _out(chat, len(messages))
     refs = await analyst_refs.chat_refs(db, chat.id, chat.dataset_id)
-    tokens_by_plan_id = await _plan_tokens_for_messages(db, messages)
+    tokens_by_plan_id, provs_by_id = await _plan_tokens_for_messages(db, messages)
     return ChatDetail(**base.model_dump(),
-                      messages=[_serialize_message(m, tokens_by_plan_id) for m in messages],
+                      messages=[_serialize_message(m, tokens_by_plan_id, provs_by_id) for m in messages],
                       refs=ChatRefsOut.model_validate(refs))
 
 
@@ -280,8 +289,8 @@ async def resume_stream(chat_id: str, message_id: int, db: AsyncSession = Depend
     # The run may have ended during the read above: read the row again, as it is now.
     db.expire_all()
     msg = await _get_message(db, chat_id, message_id)
-    tokens_by_plan_id = await _plan_tokens_for_messages(db, [msg])
-    final = _serialize_message(msg, tokens_by_plan_id).model_dump(mode="json")
+    tokens_by_plan_id, provs_by_id = await _plan_tokens_for_messages(db, [msg])
+    final = _serialize_message(msg, tokens_by_plan_id, provs_by_id).model_dump(mode="json")
     start = {"chat_id": chat_id, "message_id": msg.id, "user_message_id": None, "content": msg.content,
              "tool_calls": final["tool_calls"]}
 
@@ -326,8 +335,8 @@ async def cancel_message(chat_id: str, message_id: int, db: AsyncSession = Depen
     await chat_runner.cancel(message_id)
     db.expire_all()
     msg = await _get_message(db, chat_id, message_id)
-    tokens_by_plan_id = await _plan_tokens_for_messages(db, [msg])
-    return _serialize_message(msg, tokens_by_plan_id)
+    tokens_by_plan_id, provs_by_id = await _plan_tokens_for_messages(db, [msg])
+    return _serialize_message(msg, tokens_by_plan_id, provs_by_id)
 
 
 async def _get_action(db: AsyncSession, chat: Chat, action_id: int) -> ChatAction:

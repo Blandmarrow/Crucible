@@ -7,18 +7,27 @@ from uuid import uuid4
 from PIL import Image, ImageOps
 
 from backend.services.comfy_metadata import COMFY_PARSER_VERSION, parse_comfy_prompt
-from backend.utils import image_save_kwargs
+from backend.utils import image_save_kwargs, is_lossless_webp
 
 
-def _save_kwargs(path: str) -> dict:
+def _save_kwargs(dest_path: str, src_path: str | None = None) -> dict:
     """PIL save() kwargs for an in-place save, keyed off the file extension.
 
-    JPEG destinations get quality=95 + no chroma subsampling (via utils.image_save_kwargs)
-    so re-encoding on resize/crop doesn't silently drop to Pillow's default quality 75.
-    Other formats keep their defaults. Deliberately keyed on the existing suffix — these
-    are in-place saves whose filename is recorded in the DB, so the extension must not change.
+    JPEG destinations get quality=95 + no chroma subsampling, and WebP destinations
+    preserve lossless encoding when ``src_path`` is a lossless WebP (otherwise
+    quality=95, method=6), via ``utils.image_save_kwargs`` so re-encoding on
+    resize/crop doesn't silently drop to Pillow's lossy defaults (JPEG 75 / WebP 80).
+    Other formats keep their defaults. Deliberately keyed on the existing suffix —
+    these are in-place saves whose filename is recorded in the DB, so the extension
+    must not change.
     """
-    return image_save_kwargs("JPEG") if Path(path).suffix.lower() in (".jpg", ".jpeg") else {}
+    ext = Path(dest_path).suffix.lower()
+    if ext in (".jpg", ".jpeg"):
+        return image_save_kwargs("JPEG")
+    if ext == ".webp":
+        lossless = is_lossless_webp(src_path) if src_path else False
+        return image_save_kwargs("WEBP", lossless_webp=lossless)
+    return {}
 
 
 RESAMPLE_MAP = {
@@ -437,18 +446,21 @@ def decode_for_ingest(src_path: str, thumb_path: str, size: int = 256) -> Ingest
     return IngestRead(info, gen_meta, embedded)
 
 
-def _save_measured(img: Image.Image, dest_path: str) -> dict:
+def _save_measured(img: Image.Image, dest_path: str, *, src_path: str | None = None) -> dict:
     """Save ``img`` to ``dest_path`` and describe what was written.
 
     The row fields an in-place edit must refresh — geometry, format, size and
     pHash — measured from the output itself, so a resized or cropped image never
     keeps the pre-edit ``file_size_bytes``/``phash`` (GPT-016). The pHash comes
     from the in-memory pixels, before the save, matching every other derivative.
+    ``_save_kwargs`` inspects ``src_path`` before saving ``dest_path`` so an
+    in-place lossless WebP overwrite still sees the source header.
     """
     import imagehash  # lazy: pulls scipy/PyWavelets; keep out of the module import graph
 
     phash_str = str(imagehash.phash(img))
-    img.save(dest_path, **_save_kwargs(dest_path))
+    save_kwargs = _save_kwargs(dest_path, src_path)
+    img.save(dest_path, **save_kwargs)
     return {
         "width": img.width,
         "height": img.height,
@@ -503,7 +515,7 @@ def resize_image(
 
     resized = img.resize((new_w, new_h), resampler)
     img.close()
-    return _save_measured(resized, dest_path)
+    return _save_measured(resized, dest_path, src_path=src_path)
 
 
 def crop_image_to_dest(
@@ -529,7 +541,7 @@ def crop_image_to_dest(
     elif output_height is not None:
         ow = max(1, round(cropped.width * (output_height / cropped.height)))
         cropped = cropped.resize((ow, output_height), Image.Resampling.LANCZOS)
-    return _save_measured(cropped, dest_path)
+    return _save_measured(cropped, dest_path, src_path=src_path)
 
 
 def aspect_crop_rect(

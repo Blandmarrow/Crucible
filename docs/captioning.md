@@ -15,11 +15,11 @@ The page reopens in the mode you used last.
 
 Settings are grouped into collapsible sections on the left. Click any section title to collapse or expand it. A collapsed section displays a one-line summary of its current setting and stays collapsed the next time you visit. **Write captions** has six sections:
 
-- **Model and prompt**: Choose the model, caption style, and custom prompt. Your saved prompt presets appear as chips right above the prompt box — click one to load its prompt and style.
+- **Model and prompt**: Choose the model, caption style, and custom prompt. **Ollama** and **OpenAI-compatible** models offer `detailed`, `short`, `tags`, and `booru` styles (switching models automatically adjusts incompatible styles). The custom prompt box is shown for **JoyCaption**, **Ollama**, and **OpenAI-compatible** models (hidden for Florence-2, PaliGemma-2, and WD14, which do not take free-form prompts). Your saved prompt presets appear as chips right above the prompt box — click one to load its prompt and style. For **OpenAI-compatible** models, optional **Temperature** (`0`–`2`, blank uses the server default) and **Disable thinking** (sends thinking-off parameters, retrying without them if the server rejects them) controls appear in this section and in each OpenAI-compatible pipeline step. OpenAI-compatible providers (local or remote) require **Allow sending images to this provider** enabled in Settings → [LLM Providers](llm-providers.md#llm-providers); providers with **Send images** off are blocked with a prompt to enable it there. On billed providers, captioning and pipeline jobs count toward the daily billed token budget in Settings → [Analyst](llm-providers.md#analyst) and stop cleanly before the next image if the daily cap is reached.
 - **Which images**: See [Scope and filters](#scope-and-filters).
 - **Existing captions**: See [Delimiter mode](#delimiter-mode).
 - **Post-processing**: See [Post-processing options](#post-processing-options).
-- **More**: Set target resolution, the WD14 tag threshold, or Florence-2 object detection (**Run Detection**). The last two are grayed out unless the selected model supports them.
+- **More**: Set target resolution (hidden for WD14, which ignores it; shows an amber warning when the chosen size exceeds the OpenAI-compatible provider's or Ollama's **Max image size** cap), the WD14 tag threshold, or Florence-2 object detection (**Run Detection**). The last two are grayed out unless the selected model supports them.
 - **Pipeline**: Chain additional captioning steps after the first. See [Caption Pipeline](#caption-pipeline).
 
 The right-hand column shows how many images **Run captioning** will process, updating live as you adjust scope, filters, or **Existing captions**. Below the count are the optional job label, **Run captioning** (or **Run Pipeline (N steps)** when pipeline steps are added), live job progress, and a summary of the last caption run on this dataset. This column stays visible as you scroll, or moves above the settings in narrow windows.
@@ -31,18 +31,19 @@ Crucible saves your model, prompts, options, and pipeline steps in the app as yo
 ## Post-processing options
 
 - **Strip refusal phrases & identity guesses** — removes boilerplate refusals ("I'm sorry, I can't…") and speculative name-guessing.
-- **Strip thinking blocks** — removes `<think>…</think>` spans and reasoning preambles that reasoning-capable models output before the caption.
-- **Normalize underscores in prose** — turns `word_word` into `word word` for prose styles only, leaving booru tags untouched.
+- **Strip thinking blocks** — removes `<think>…</think>` spans (including unclosed `<think>`), reasoning preambles, and channel markers (`to=user<|message|>`, Harmony `<|channel|>final<|message|>`) that reasoning-capable models output before the caption.
+- **Normalize underscores in prose** — turns `word_word` into `word word` for prose styles only, leaving booru/tag styles untouched.
 - **Strip hedging phrases** — simplifies hedged wording such as "It appears to be a cat" to "a cat".
 - **Merge redundant tags** — removes tags contained inside a longer tag in the same caption (such as `tail` when `long tail` is present) and collapses exact duplicates; applies to tag styles only → [details](tag-consolidation.md).
-- **Save backup of previous caption to `.caption.bak`** — saves a backup copy of the existing `.txt` sidecar before overwriting.
+- **Save backup of previous caption to `.txt.bak`** — saves a backup copy of the existing `.txt` sidecar to `.txt.bak` before overwriting.
 - **Rename files using subfolder name and increment** — renames each image after saving its caption to `{subfolder_slug}_{NNN}.ext` (or `image_{NNN}.ext` in the dataset root) for consistent dataset filenames.
 - The backup and rename options apply to single-model runs only; adding a pipeline step grays them out.
-- **Target resolution preprocessing** — when you set a target width and height under **More**, each image is center-cropped to that aspect ratio and scaled in memory before being sent to the model. No files on disk are modified.
+- **Image Detail & gallery toolbar controls** — the gallery selection bar's **Caption** dialog and **Image Detail**'s AI Generate / Fix panel both include a collapsible **Post-processing** section (seeding cleanup flags from your saved Captioning defaults, while keeping **Save `.txt.bak` backup** off by default so you opt in per run) plus OpenAI-compatible **Temperature** and **Disable thinking** controls.
+- **Target resolution preprocessing** — when you set a target width and height under **More** (not shown for WD14), each image is center-cropped to that aspect ratio and scaled in memory before being sent to the model. No files on disk are modified. If the target exceeds the provider's or Ollama's **Max image size**, an inline warning shows the actual downscaled long edge that will be sent.
 
 ### The AI artifacts flag
 
-Whenever a generated caption contains a thinking block or hedging phrase, Crucible flags the image with `has_ai_artifacts` — **whether or not** the matching strip option is checked. Keeping the flag even after cleanup lets you locate and re-caption those images later. Clearing the caption clears the flag.
+Whenever a generated caption contains a thinking block, hedging phrase, or was truncated at the model's token limit (OpenAI-compatible `finish_reason="length"` or a local ML captioner hitting `max_new_tokens` without EOS), Crucible flags the image with `has_ai_artifacts` — **whether or not** the matching strip option is checked. Keeping the flag even after cleanup lets you locate and re-caption those images later. Clearing the caption clears the flag.
 
 Unlike other quality flags, scoring never sets **AI artifacts**. It appears alongside scoring flags in dataset flag counts, gallery filters, and **Skip images flagged as** → [details](reading-scores.md#quality-flags).
 

@@ -462,7 +462,7 @@ def test_the_fixture_routes_make_client_to_the_fake(fake_llm, tmp_path):
     Image.new("RGB", (16, 16), (200, 30, 30)).save(path)
     caption = asyncio.run(openai_compat_captioner.caption_image(
         str(path), base_url="http://ignored/v1", api_key="k", model_name="fake-vision"))
-    assert caption == FAKE_REPLY
+    assert caption == openai_compat_captioner.CaptionResult(FAKE_REPLY, truncated=False)
     (req,) = fake_llm.requests
     parts = req["json"]["messages"][0]["content"]
     assert parts[0]["type"] == "image_url"

@@ -86,9 +86,11 @@ def test_look_for_writes_batch_job_llm_usage(fake_llm, tmp_path):
                 "billed": True,
                 "send_images": True,
             })).json()
-            # Pass logprobs probe for look-for eligibility.
+            # Pass logprobs and vision probes for look-for eligibility.
             probe_r = await env.client.post(f"{API}/providers/{p['id']}/probe-logprobs", json={})
             assert probe_r.status_code == 200 and probe_r.json()["ok"] is True
+            vprobe_r = await env.client.post(f"{API}/providers/{p['id']}/probe-vision", json={})
+            assert vprobe_r.status_code == 200 and vprobe_r.json()["ok"] is True
 
             ds = (await env.client.post(f"{API}/datasets/", json={"name": "lf-ds"})).json()
             for i in range(2):

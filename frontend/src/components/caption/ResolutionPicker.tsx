@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 interface ResolutionPickerProps {
   targetWidth: number | null;
   targetHeight: number | null;
   onChange: (w: number | null, h: number | null) => void;
+  maxImagePx?: number | null;
+  capSourceLabel?: string;
 }
 
 interface Preset {
@@ -28,6 +30,14 @@ const PRESETS: Preset[] = [
 
 const CUSTOM_SENTINEL = "__custom__";
 
+const PRESET_KEYS = new Set(
+  PRESETS.filter((p) => p.w !== null && p.h !== null).map((p) => `${p.w}x${p.h}`)
+);
+
+function isCustomPair(w: number | null, h: number | null): boolean {
+  return w !== null && h !== null && w > 0 && h > 0 && !PRESET_KEYS.has(`${w}x${h}`);
+}
+
 function selectValue(w: number | null, h: number | null, isCustom: boolean): string {
   if (isCustom) return CUSTOM_SENTINEL;
   if (w === null || h === null) return "original";
@@ -49,10 +59,45 @@ function aspectLabel(w: number, h: number): string {
   return `${w / d}:${h / d}`;
 }
 
-export default function ResolutionPicker({ targetWidth, targetHeight, onChange }: ResolutionPickerProps) {
-  const [isCustom, setIsCustom] = useState(false);
+export default function ResolutionPicker({
+  targetWidth,
+  targetHeight,
+  onChange,
+  maxImagePx,
+  capSourceLabel,
+}: ResolutionPickerProps) {
+  const [isCustom, setIsCustom] = useState(() => isCustomPair(targetWidth, targetHeight));
   const [customW, setCustomW] = useState(targetWidth ?? 512);
   const [customH, setCustomH] = useState(targetHeight ?? 512);
+  const lastEmittedRef = useRef<[number | null, number | null] | null>(null);
+
+  // Sync internal custom state when parent props change externally (e.g. Reset to
+  // defaults or Fill from the Captioning page), without collapsing "Custom…" when
+  // the user selects it or types a preset pair themselves.
+  useEffect(() => {
+    const emitted = lastEmittedRef.current;
+    if (emitted && emitted[0] === targetWidth && emitted[1] === targetHeight) {
+      lastEmittedRef.current = null;
+      return;
+    }
+    lastEmittedRef.current = null;
+    if (targetWidth === null || targetHeight === null) {
+      setIsCustom(false);
+    } else if (isCustomPair(targetWidth, targetHeight)) {
+      setIsCustom(true);
+      setCustomW(targetWidth);
+      setCustomH(targetHeight);
+    } else {
+      setIsCustom(false);
+      setCustomW(targetWidth);
+      setCustomH(targetHeight);
+    }
+  }, [targetWidth, targetHeight]);
+
+  function emit(w: number | null, h: number | null) {
+    lastEmittedRef.current = [w, h];
+    onChange(w, h);
+  }
 
   const currentValue = selectValue(targetWidth, targetHeight, isCustom);
 
@@ -60,30 +105,36 @@ export default function ResolutionPicker({ targetWidth, targetHeight, onChange }
     const val = e.target.value;
     if (val === CUSTOM_SENTINEL) {
       setIsCustom(true);
-      onChange(customW, customH);
+      emit(customW, customH);
     } else if (val === "original") {
       setIsCustom(false);
-      onChange(null, null);
+      emit(null, null);
     } else {
       setIsCustom(false);
       const [w, h] = val.split("x").map(Number);
-      onChange(w, h);
+      emit(w, h);
     }
   }
 
   function handleCustomW(e: React.ChangeEvent<HTMLInputElement>) {
     const w = parseInt(e.target.value) || 0;
     setCustomW(w);
-    if (w > 0 && customH > 0) onChange(w, customH);
+    if (w > 0 && customH > 0) emit(w, customH);
   }
 
   function handleCustomH(e: React.ChangeEvent<HTMLInputElement>) {
     const h = parseInt(e.target.value) || 0;
     setCustomH(h);
-    if (customW > 0 && h > 0) onChange(customW, h);
+    if (customW > 0 && h > 0) emit(customW, h);
   }
 
   const showAR = targetWidth && targetHeight;
+  const exceedsCap =
+    maxImagePx != null &&
+    maxImagePx > 0 &&
+    targetWidth != null &&
+    targetHeight != null &&
+    Math.max(targetWidth, targetHeight) > maxImagePx;
 
   return (
     <div className="space-y-2">
@@ -142,6 +193,17 @@ export default function ResolutionPicker({ targetWidth, targetHeight, onChange }
       {(targetWidth || targetHeight) && (
         <p className="text-xs text-fg-dim">
           Images will be center-cropped to this aspect ratio before captioning.
+        </p>
+      )}
+
+      {exceedsCap && (
+        <p
+          data-testid="resolution-cap-warning"
+          className="text-xs"
+          style={{ color: "var(--warn)" }}
+        >
+          Image will be downscaled to {maxImagePx} px on its long edge by{" "}
+          {capSourceLabel ?? "the provider"} before sending.
         </p>
       )}
     </div>

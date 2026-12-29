@@ -4,7 +4,7 @@ import { ScanEye } from "lucide-react";
 import toast from "react-hot-toast";
 import { captioningApi } from "../../api/captioning";
 import { jobsApi } from "../../api/jobs";
-import { useCheckChoice } from "../../hooks/useCheckChoice";
+import { missingChecksMessage, useCheckChoice } from "../../hooks/useCheckChoice";
 import { usePaneNavigate } from "../../hooks/usePaneNavigate";
 import { useJobSSE } from "../../hooks/useSSE";
 import { useJobStore } from "../../store/jobStore";
@@ -70,7 +70,11 @@ export default function CaptionCheckButton({ datasetId, imageId, hasCaption, dir
     const { provider, model, ready, remembered, options } = choice;
     if (!options) return;
     if (!remembered || !ready || !provider) {
-      toCaptioning("Pick a model for the caption check first");
+      toCaptioning(
+        remembered && provider
+          ? missingChecksMessage(choice, "run")
+          : "Pick a model for the caption check first",
+      );
       return;
     }
     setStarting(true);
@@ -82,8 +86,11 @@ export default function CaptionCheckButton({ datasetId, imageId, hasCaption, dir
       else setJob({ imageId, jobId: data.job_id });
     } catch (err) {
       const status409 = (err as { response?: { status?: number } })?.response?.status === 409;
-      if (status409) toCaptioning("Pick a model for the caption check first");
-      else toast.error(apiErrorDetail(err, "The check could not start."));
+      if (status409) {
+        toCaptioning(apiErrorDetail(err, missingChecksMessage(choice, "run")));
+      } else {
+        toast.error(apiErrorDetail(err, "The check could not start."));
+      }
     } finally {
       setStarting(false);
     }
@@ -111,8 +118,10 @@ export default function CaptionCheckButton({ datasetId, imageId, hasCaption, dir
       disabled={dirty || starting || !choice.options}
       title={dirty ? "Save the caption first"
         : choice.remembered && choice.ready && choice.provider
-          ? `Ask ${choice.provider.name} · ${choice.model} whether this caption describes the image`
-          : "Pick a model for the caption check on the Captioning page"}
+          ? `Ask ${choice.provider.name} · ${choice.model} (${choice.provider.side} px) whether this caption describes the image`
+          : choice.remembered && choice.provider
+            ? missingChecksMessage(choice, "run")
+            : "Pick a model for the caption check on the Captioning page"}
       onClick={run}
     >
       <ScanEye size={14} /> {hasCurrentVerdict ? "Check again" : "Check this caption"}

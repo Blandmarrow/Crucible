@@ -92,15 +92,43 @@ export default function VisualAuditReviewModal({ datasetId, auditRunId, onClose 
                 data-testid="audit-batch-mode-badge"
                 title={
                   run.batch_mode === "multi_part"
-                    ? "Audited as 4 separate frames per request (never contact sheets)"
-                    : "Audited 1 frame per request"
+                    ? `Audited as 4 separate frames per request${run.sent_image_px ? ` at ${run.sent_image_px} px each` : ""} (never contact sheets)`
+                    : `Audited 1 frame per request${run.sent_image_px ? ` at ${run.sent_image_px} px` : ""}`
                 }
               >
                 {run.batch_mode === "multi_part"
-                  ? "4×1 frames"
+                  ? run.sent_image_px
+                    ? `4×1 frames (4 × ${run.sent_image_px} px)`
+                    : "4×1 frames"
                   : run.batch_mode === "1x1"
-                    ? "1×1 frames"
-                    : run.batch_mode}
+                    ? run.sent_image_px
+                      ? `1×1 frames (${run.sent_image_px} px)`
+                      : "1×1 frames"
+                    : run.sent_image_px
+                      ? `${run.batch_mode} (${run.sent_image_px} px)`
+                      : run.batch_mode}
+              </span>
+            )}
+            {run && run.lossless_images != null && (
+              <span
+                className="badge"
+                data-testid="audit-encoding-badge"
+                title={
+                  run.lossless_images
+                    ? "Sent as lossless PNG so compression-artifact checks inspect real pixels"
+                    : "Sent as lower-quality JPEG (q=90) for smaller payloads"
+                }
+              >
+                {run.lossless_images ? "PNG (lossless)" : "JPEG (q=90)"}
+              </span>
+            )}
+            {run && (run.jpeg_fallback_count ?? 0) > 0 && (
+              <span
+                style={{ fontSize: 11.5, color: "var(--warn)" }}
+                data-testid="audit-jpeg-fallback-note"
+                title="Provider rejected lossless PNG payloads for these images, so Crucible retried once as JPEG (q=90)."
+              >
+                {run.jpeg_fallback_count} retried as JPEG
               </span>
             )}
             {run && run.fallback_cells > 0 && (

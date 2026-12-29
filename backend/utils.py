@@ -1227,10 +1227,43 @@ def normalize_image_format(suffix: str, out_path: str) -> tuple[str, str]:
     return fmt, out_path
 
 
-def image_save_kwargs(fmt: str) -> dict:
+def is_lossless_webp(path: str | Path) -> bool:
+    """Return True if ``path`` is a lossless WebP (``VP8L`` chunk), else False.
+
+    Pillow does not populate ``img.info["lossless"]`` when opening WebP files, so
+    preserving lossless WebP across in-place edits and exports requires inspecting
+    the RIFF chunk headers directly. Walks at most 64 chunks via ``seek()`` without
+    reading chunk payloads into memory, handling simple (``VP8L``/``VP8 ``) and
+    extended (``VP8X`` with ``EXIF``/``ICCP``/``ALPH``/etc.) WebP containers.
+    Returns False for non-WebP files, malformed containers, or ``OSError``.
+    """
+    try:
+        with open(path, "rb") as f:
+            header = f.read(12)
+            if len(header) < 12 or header[:4] != b"RIFF" or header[8:12] != b"WEBP":
+                return False
+            for _ in range(64):
+                chunk_hdr = f.read(8)
+                if len(chunk_hdr) < 8:
+                    return False
+                fourcc = chunk_hdr[:4]
+                if fourcc == b"VP8L":
+                    return True
+                if fourcc == b"VP8 ":
+                    return False
+                size = int.from_bytes(chunk_hdr[4:8], "little")
+                f.seek(size + (size & 1), os.SEEK_CUR)
+    except OSError:
+        return False
+    return False
+
+
+def image_save_kwargs(fmt: str, *, lossless_webp: bool = False) -> dict:
     """Return PIL save() kwargs for the given format."""
     if fmt == "JPEG":
         return {"quality": 95, "subsampling": 0}
+    if fmt == "WEBP":
+        return {"lossless": True} if lossless_webp else {"quality": 95, "method": 6}
     return {}
 
 

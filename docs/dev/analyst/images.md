@@ -97,27 +97,32 @@ model it was meant to fail sees colours fine wherever an image has contrast
   (`_probe_512_tokens`) requires `drawn_px > 512`, distinguishing `flat_cost`
   (`contact_sheet`) from `area_scaled` (`multi_part`) alongside `low_ceiling` (`1x1`) and
   `single_point` (`1x1`) (no DB migration; older entries omit them and malformed values
-  coerce to `None`). `_probe_512_tokens` is capped at the time remaining before the outer
-  `PROBE_TOTAL_S` deadline minus a safety margin (and skipped if too little remains) so a
-  slow primary pass is never lost to a `502`; if the secondary `512 px` call fails or times
-  out, the primary pass is kept intact and degrades safely to `low_ceiling` (when `<= 450`)
-  or `single_point` (`1x1`). Because the `256 px` fallback and `512 px` second point are
-  mutually exclusive, the billed budget pre-check covers at most two calls. Editing
-  `max_image_px` keeps the vision pass (`ok: true`) so the user is not blocked from
-  sending images; `image_tokens_for` ignores the stale count until re-checked, and
-  `VisionCheck.tsx` (in both Settings and `ContextDialog.tsx` for the chat's own model,
-  default or not, while images are sendable) displays a small re-measure hint when
-  `verdict.max_image_px !== clampProbePx(provider.max_image_px)`.
+  coerce to `None`).
+- **Secondary `512 px` deadline scaling & stale-resolution hint.** `_probe_total_s(cfg)`
+  scales the total probe deadline with `max(PROBE_TOTAL_S, cfg.timeout_s)`, and
+  `_probe_512_tokens` is capped at `min(total_s / 2, avail)` (minus a safety margin, and
+  skipped if too little remains) so a slow primary pass is never lost to a `502`. If the
+  secondary `512 px` call fails or times out, the primary pass is kept intact and degrades
+  safely to `low_ceiling` (when `<= 450`) or `single_point` (`1x1`). Because the `256 px`
+  fallback and `512 px` second point are mutually exclusive, the billed budget pre-check
+  covers at most two calls. Editing `max_image_px` keeps the vision pass (`ok: true`) so
+  the user is not blocked from sending images; `image_tokens_for` ignores the stale count
+  until re-checked, and `VisionCheck.tsx` (in both Settings and `ContextDialog.tsx` for the
+  chat's own model, default or not, while images are sendable) displays a small re-measure
+  hint when `verdict.max_image_px !== clampProbePx(provider.max_image_px)`.
 - **256 px retry when a large probe image fails.** Because Crucible never upscales smaller
   dataset images, a high `max_image_px` (up to `4096` px) with small images is a supported
   setup. If a check drawn larger than `SIZE` (`256` px) fails with `rejected` or `context`,
   `_verdict` retries once at `256` px. If that retry passes, Check vision stores `ok: true`
-  with no `image_tokens`/`max_image_px` measurement (falling back to
-  `fallback_image_tokens` without leaving a stale-resolution nag), so a server that cannot
-  fit a `4096` px probe neither blocks a never-checked model nor overwrites an earlier pass.
-  Only if the `256` px retry is also `rejected` (or answers wrong/empty) does Check vision
-  store `ok: false`; any other retry failure (including `context`) raises `502` and leaves
-  any earlier pass untouched.
+  with `probe_px: 256`, `capped_by_probe: true`, and `failed_px: <drawn_px>` (and no
+  `image_tokens`/`max_image_px` measurement, falling back to `fallback_image_tokens`), so
+  `VisionCheck.tsx` displays an amber resolution warning prompting the user to lower
+  `max_image_px` and re-check, and downstream vision jobs (`caption_check`, `look_for`,
+  `attribute_tagger`, `visual_audit`, and `analyst_images.image_gate`) refuse to run while
+  `failed_px` still matches the provider's current probe size (`vision_probe_capped_px`).
+  Only if the `256` px retry is also `rejected` (or answers wrong/empty)
+  does Check vision store `ok: false`; any other retry failure (including `context`) raises
+  `502` and leaves any earlier pass untouched.
 - **Thinking written inline is cut first** (`yes_no_logprobs.answer_after_thinking`, the
   caption check's cut): only the text past the last `</think>` or channel marker is read,
   and a reply still thinking when Max tokens ran out is the 502 case, not a wrong answer.
@@ -128,7 +133,7 @@ model it was meant to fail sees colours fine wherever an image has contrast
   `vision_regime`, and `recommended_batch_mode`), a wrong or empty
   answer, and a `rejected` 4xx, often a server saying the model takes no images; the detail
   carries its scrubbed message. **Not stored** (502): any other failure, a reply cut off at
-  Max tokens before it answered, or `PROBE_TOTAL_S` (300 s).
+  Max tokens before it answered, or the probe deadline `max(PROBE_TOTAL_S, cfg.timeout_s)` (`PROBE_TOTAL_S = 300 s`).
 - **Refused (409)** when Send images is off, while a check of the same model runs (the
   `_probing` guard, taken before the first await), and for a billed provider when today's
   budget could not cover the check: the primary call (`cfg.image_tokens`, the prompt, and a
@@ -159,20 +164,31 @@ square size (`>= 64` px), so unit tests and e2e see a real pass at any `max_imag
 `encode_for_chat(row, provider)` proves the stored path inside the datasets folder with
 `utils.contained_path` before it reads a byte, since the bytes leave the machine, and
 returns None for a path outside it. `encode_data_url` then runs on the default pool (CPU
-work, never the GPU thread): `open_rgb` applies EXIF orientation, the image is shrunk to
-the provider's `max_image_px` on its long side (never enlarged) and re-encoded as a JPEG
-that carries no metadata, so no EXIF or GPS block goes with it. `image_part` wraps the URL
-as a content part. Pixels go out only through `build_context` and `render_tool_result`,
-the analyst's first invariant (`docs/dev/analyst.md` § Invariants); a text tool item may
-not carry the Images category.
+work, never the GPU thread): `open_rgb` applies EXIF orientation, the image is shrunk with
+`Image.Resampling.LANCZOS` to the provider's `max_image_px` on its long side (never
+enlarged), and re-encoded as a JPEG (`quality=90`) that carries no metadata, so no EXIF or
+GPS block goes with it. `image_part` wraps the URL as a content part. Pixels go out only
+through `build_context` and `render_tool_result`, the analyst's first invariant
+(`docs/dev/analyst.md` § Invariants); a text tool item may not carry the Images category.
+During `chat_runner.run_plan_wakeup`, the tool list is kept identical to interactive turns
+to preserve the server's KV-cache prefix, while the wakeup prompt forbids `view_images` and
+`analyst_tools._view_images` refuses any call with `ctx.in_wakeup=True`.
+
+**Visual Audit encoding & `1×1` sizing.** Unlike chat and batch tagging (JPEG `q=90`),
+`visual_audit_service.py` defaults to lossless PNG (`lossless_images=True`,
+`compress_level=1` in `_encode_image_for_audit` and
+`vision_batching.encode_multi_part_urls(..., lossless=True)`) so compression-artifact
+audits inspect real pixels; `PlanApproveRequest` / `PlanResumeRequest` expose an opt-in
+`visual_audit_lossless_images=false` toggle to switch to JPEG `q=90`. Its `1×1` mode and
+per-cell `1×1` fallback follow `provider.max_image_px` directly (Decision 28), while `4×1`
+keeps its `512 px` per-cell default clamped by `provider.max_image_px`.
 
 A file that cannot be read raises as `open_rgb` does; a caller sending several images
 catches it per image, so one bad file does not fail the turn.
 
 **Per-model token resolution (`image_tokens_for` and `image_tokens_for_size`).**
-`IMAGE_TOKENS` (`1,000`, equal to `yes_no_call.IMAGE_TOKENS`, which stays unchanged because
-caption check and look-for cap at `768` px) is the flat fallback up to `DEFAULT_IMAGE_PX`
-(`1024`). `image_tokens_for(provider, model)` returns the passing vision check's measured
+`IMAGE_TOKENS` (`1,000`, equal to `yes_no_call.IMAGE_TOKENS`) is the flat fallback up to
+`DEFAULT_IMAGE_PX` (`1024`). `image_tokens_for(provider, model)` returns the passing vision check's measured
 `image_tokens` when `entry.max_image_px == probe_image_px(provider.max_image_px)` (clamped
 to `128..4096` so uncapped values stay usable), and otherwise falls back to
 `fallback_image_tokens(max_image_px)`: `1,000` at `<= 1024` px and linear upward scaling

@@ -2,7 +2,7 @@ import logging
 import re
 from pathlib import Path
 
-from backend.utils import normalize_image_format, image_save_kwargs
+from backend.utils import image_save_kwargs, is_lossless_webp, normalize_image_format
 from backend.ml import device as _device
 
 logger = logging.getLogger(__name__)
@@ -128,7 +128,8 @@ def upscale_image_sync(
 
     out_path = src if replace else dest
     fmt, out_path = normalize_image_format(Path(src).suffix, out_path)
-    save_kwargs = image_save_kwargs(fmt)
+    lossless = fmt == "WEBP" and is_lossless_webp(src)
+    save_kwargs = image_save_kwargs(fmt, lossless_webp=lossless)
 
     phash_str = str(imagehash.phash(result_img))
     result_img.save(out_path, format=fmt, **save_kwargs)
@@ -283,9 +284,9 @@ def _resize_to_target(img, target_width: int | None, target_height: int | None):
     w, h = img.size
     if target_width and target_height:
         scale = min(target_width / w, target_height / h)
-        img = img.resize((round(w * scale), round(h * scale)), Image.LANCZOS)
+        img = img.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.LANCZOS)
     elif target_width:
-        img = img.resize((target_width, round(h * target_width / w)), Image.LANCZOS)
+        img = img.resize((max(1, target_width), max(1, round(h * target_width / w))), Image.LANCZOS)
     elif target_height:
-        img = img.resize((round(w * target_height / h), target_height), Image.LANCZOS)
+        img = img.resize((max(1, round(w * target_height / h)), max(1, target_height)), Image.LANCZOS)
     return img

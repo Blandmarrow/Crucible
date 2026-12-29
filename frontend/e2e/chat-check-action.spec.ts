@@ -33,6 +33,8 @@ test('analyst chat: a confirmed check action writes verdicts, and restores', asy
   try {
     const probe = await request.post(`/api/v1/providers/${providerId}/probe-logprobs`, { data: { model: 'fake-chat' } })
     expect(probe.status(), await probe.text()).toBe(200)
+    const vprobe = await request.post(`/api/v1/providers/${providerId}/probe-vision`, { data: { model: 'fake-chat' } })
+    expect(vprobe.status(), await vprobe.text()).toBe(200)
 
     const ds = await createDatasetViaApi(request, name)
     for (const n of ['a1.png', 'a2.png']) await uploadViaApi(request, ds.id, n)
@@ -72,7 +74,7 @@ test('analyst chat: a confirmed check action writes verdicts, and restores', asy
     await expect(card.getByRole('combobox')).toHaveValue(`${providerId}:fake-chat`)
     // It starts on the configuration that made the dataset's one current verdict (ruling 15).
     await expect(card.getByTestId('action-option-note')).toHaveText(
-      'Writes verdicts as fake-chat · thinking off · 768px. Made 1 current verdict.')
+      'Writes verdicts as fake-chat · thinking off · 1024px. Made 1 current verdict.')
     await expect(card.getByTestId('action-option-warning')).toHaveCount(0)
 
     await card.getByRole('button', { name: 'Confirm' }).click()

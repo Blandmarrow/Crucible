@@ -110,6 +110,7 @@ class PlanApproveRequest(BaseModel):
     max_tokens_budget: int | None = Field(default=None, ge=1, le=2_147_483_647)
     provider_id: str | None = None
     model: str | None = Field(default=None, max_length=255)
+    visual_audit_lossless_images: bool | None = None
 
 
 class PlanResumeRequest(BaseModel):
@@ -117,6 +118,7 @@ class PlanResumeRequest(BaseModel):
     clear_tokens_budget: bool = False
     skip_failed_step: bool = False
     promote_calibration: bool = False
+    visual_audit_lossless_images: bool | None = None
 
 
 class VisualAuditResultOut(BaseModel):
@@ -140,6 +142,10 @@ class VisualAuditRunOut(BaseModel):
     model: str = ""
     audit_goal: str = ""
     batch_mode: str = "auto"
+    image_px: int | None = None
+    sent_image_px: int | None = None
+    lossless_images: bool | None = None
+    jpeg_fallback_count: int = 0
     status: str
     max_tokens_budget: int | None = None
     last_job_id: str | None = None

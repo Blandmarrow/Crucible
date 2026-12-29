@@ -83,7 +83,7 @@ async def round_trip(cfg, model: str, messages: list[dict], *, tools: list[dict]
             try:
                 result = await stream_chat(
                     client, model=model, messages=messages, max_tokens=cfg.max_tokens,
-                    first_token_s=wait_s, idle_s=chat_runner.IDLE_S,
+                    first_token_s=wait_s, idle_s=chat_runner.idle_limit(cfg),
                     on_text=parts.append, on_open=on_open, on_send=on_send, tools=tools,
                 )
             finally:

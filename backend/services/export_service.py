@@ -38,6 +38,7 @@ from backend.utils import (
     FileInUseError,
     chunked,
     is_locked_error,
+    is_lossless_webp,
     replace_retrying,
     require_free_space,
     safe_external_url,
@@ -135,6 +136,37 @@ def _unique_stem(stem: str, used: set[str]) -> str:
         i += 1
 
 
+_EXPORT_FORMAT_ALIASES = {"JPG": "JPEG", "JFIF": "JPEG", "TIF": "TIFF"}
+
+
+def _prepare_for_jpeg(img: PilImage.Image) -> PilImage.Image:
+    """Convert an image into a JPEG-safe mode (`RGB` or `L`), scaling 16-bit / 32-bit
+    greyscale down to 8-bit instead of letting Pillow clip values above 255 to white."""
+    if img.mode in ("RGB", "L"):
+        return img
+    if img.mode in ("I;16", "I;16L", "I;16B", "I;16N"):
+        import numpy as np
+
+        arr = np.asarray(img, dtype=np.uint16)
+        return PilImage.fromarray((arr >> 8).astype(np.uint8), mode="L")
+    if img.mode in ("I", "F"):
+        import numpy as np
+
+        arr = np.asarray(img, dtype=np.float64)
+        lo = float(np.nanmin(arr)) if arr.size else 0.0
+        hi = float(np.nanmax(arr)) if arr.size else 0.0
+        if hi <= 255.0 and lo >= 0.0:
+            scaled = np.clip(np.nan_to_num(arr, nan=0.0), 0.0, 255.0)
+        elif hi <= 65535.0 and lo >= 0.0:
+            scaled = np.clip(np.nan_to_num(arr, nan=0.0) / 257.0, 0.0, 255.0)
+        elif hi > lo:
+            scaled = np.clip((np.nan_to_num(arr, nan=lo) - lo) / (hi - lo) * 255.0, 0.0, 255.0)
+        else:
+            scaled = np.zeros_like(arr)
+        return PilImage.fromarray(np.rint(scaled).astype(np.uint8), mode="L")
+    return img.convert("RGB")
+
+
 def _write_image(
     src: Path,
     dest_img: Path,
@@ -174,22 +206,37 @@ def _write_image(
 
         if resize_to and max(img.size) > resize_to:
             ratio = resize_to / max(img.size)
-            img = img.resize((int(img.width * ratio), int(img.height * ratio)), PilImage.Resampling.LANCZOS)
+            new_w = max(1, int(img.width * ratio))
+            new_h = max(1, int(img.height * ratio))
+            img = img.resize((new_w, new_h), PilImage.Resampling.LANCZOS)
         final_size = img.size
 
         if output_format == "jpeg":
-            if img.mode in ("RGBA", "P"):
-                img = img.convert("RGB")
-            img.save(dest_img, "JPEG", quality=jpeg_quality)
+            converted = _prepare_for_jpeg(img)
+            try:
+                converted.save(dest_img, "JPEG", quality=jpeg_quality, subsampling=0)
+            finally:
+                if converted is not img:
+                    converted.close()
         elif output_format == "png":
             img.save(dest_img, "PNG")
         else:
             fmt = src.suffix.lstrip(".").upper()
-            if fmt == "JPG":
-                fmt = "JPEG"
-            if fmt == "JPEG" and img.mode in ("RGBA", "P"):
-                img = img.convert("RGB")
-            img.save(dest_img, fmt, quality=jpeg_quality)
+            fmt = _EXPORT_FORMAT_ALIASES.get(fmt, fmt)
+            if fmt == "JPEG":
+                converted = _prepare_for_jpeg(img)
+                try:
+                    converted.save(dest_img, "JPEG", quality=jpeg_quality, subsampling=0)
+                finally:
+                    if converted is not img:
+                        converted.close()
+            elif fmt == "WEBP":
+                if is_lossless_webp(src):
+                    img.save(dest_img, "WEBP", lossless=True)
+                else:
+                    img.save(dest_img, "WEBP", quality=jpeg_quality, method=6)
+            else:
+                img.save(dest_img, fmt)
         return final_size
     finally:
         img.close()

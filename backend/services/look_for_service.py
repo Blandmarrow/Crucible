@@ -3,7 +3,7 @@
 
 - **One start path.** `start_run` serves the gallery's dialog and the analyst's `look_for`
   action (G2c). It checks the provider as the caption check does (`check_eligible`: send
-  images on, the model through the logprobs probe), pins the run's images and their order
+  images on, the model through both the logprobs and vision probes and not `capped_by_probe`), pins the run's images and their order
   in `look_for_results`, and queues the trial: the first `trial_size` rows (ruling 13).
   `queue_answers` asks the rows with no answer yet, or a failed one: "Run the rest", and a
   retry of a stopped job, which keeps that job's limit.
@@ -291,6 +291,11 @@ async def _run_job(job_id: str, run_id: str, items: list[tuple[str, str]]) -> No
         provider_name = row.name
         thinking = caption_check.needs_thinking(row, model)
         side = caption_check.image_side(row)
+        live_config = caption_check.config_label(model, thinking, side)[:255]
+        if run.config != live_config:
+            run.config = live_config
+            await s.commit()
+    current_config = live_config
 
     await llm_server.prepare_gpu_for_local_llm(cfg.base_url)
     client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, cfg.timeout_s)
@@ -384,6 +389,13 @@ async def _run_job(job_id: str, run_id: str, items: list[tuple[str, str]]) -> No
                     logodds = out[1].reading.logodds
                     answer = answer_of(logodds)
                     await _write(session, img_id, answer, logodds)
+                    if out[1].thought:
+                        observed_config = caption_check.config_label(model, True, side)[:255]
+                        if observed_config != current_config:
+                            await session.execute(
+                                update(LookForRun).where(LookForRun.id == run_id).values(config=observed_config)
+                            )
+                            current_config = observed_config
                     tally["asked"] += 1
                     tally[answer] += 1
                 await session.execute(
@@ -417,7 +429,9 @@ async def _run_job(job_id: str, run_id: str, items: list[tuple[str, str]]) -> No
                 **tally,
                 "failed_count": failed_count,
                 "failure_summary": caption_check.failure_headline(
-                    tally, provider_name, cfg.timeout_s, asker.retry_cap),
+                    tally, provider_name, cfg.timeout_s, asker.retry_cap,
+                    cut_hit_ceiling=asker.cut_hit_ceiling,
+                ),
                 "failed": failed,
             }
             await session.commit()

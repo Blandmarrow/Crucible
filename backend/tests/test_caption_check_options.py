@@ -19,11 +19,17 @@ async def _provider(env, name, base_url, **body) -> str:
     return r.json()["id"]
 
 
-async def _probe(env, pid, entries: dict):
+async def _probe(env, pid, entries: dict, *, vision: bool = True):
     async with env.Session() as db:
-        (await db.get(OpenAIProvider, pid)).logprobs_probe = {
+        row = await db.get(OpenAIProvider, pid)
+        row.logprobs_probe = {
             model: {"ok": ok, "checked_at": "2026-12-08T00:00:00+00:00", "detail": "d", "thinking": thinking}
             for model, (ok, thinking) in entries.items()}
+        if vision:
+            row.vision_probe = {
+                model: {"ok": True, "checked_at": "2026-12-08T00:00:00+00:00", "detail": "d"}
+                for model, (ok, _thinking) in entries.items() if ok
+            }
         await db.commit()
 
 
@@ -59,7 +65,7 @@ def test_the_options_list_only_providers_that_send_images(tmp_path):
             assert o["warning"] == ("Sends the images to api.example.com, off this machine, "
                                     "and each image is a paid call.")
             assert o["models"] == []
-            assert lo["warning"] is None and lo["side"] == MEASURED_SIDE and lo["default_model"] == "m"
+            assert lo["warning"] is None and lo["side"] == 1024 and lo["default_model"] == "m"
             # Passed first, measured first among them, then by name; a failure is still listed.
             assert [(m["model"], m["ok"], m["measured"]) for m in lo["models"]] == [
                 ("gemma-4-31b-it", True, True), ("alpha", True, False), ("zeta", False, False)]

@@ -86,10 +86,11 @@ from backend.services.tool_leak_guard import ToolCallLeakFilter
 
 logger = logging.getLogger(__name__)
 
-# How long the first text may take (a long prompt on a slow local model), and how long
-# the stream may then go quiet. Module constants so a test can shorten them.
+# How long the first text may take when a provider has no positive `timeout_s`, and how
+# long the stream may then go quiet by default. Module constants so a test can shorten them.
 FIRST_TOKEN_S = 180.0
-IDLE_S = 60.0
+_DEFAULT_IDLE_S = 60.0
+IDLE_S = _DEFAULT_IDLE_S
 # How often the reply so far is written to its row while it streams.
 FLUSH_EVERY_S = 1.0
 # The Related findings strip: the model's valid references first, then the most severe
@@ -702,10 +703,25 @@ async def _record_round(
 
 
 def first_token_limit(cfg: _Provider) -> float:
-    """How long the first text or tool-call piece may take: at least `FIRST_TOKEN_S`
-    (covering prompt evaluation on a slow local model) and never shorter than the
-    provider's own `timeout_s`."""
-    return max(FIRST_TOKEN_S, float(cfg.timeout_s))
+    """How long the first text or tool-call piece may take: the provider's configured
+    `timeout_s` directly when positive, falling back to `FIRST_TOKEN_S` otherwise."""
+    timeout_s = float(getattr(cfg, "timeout_s", 0.0) or 0.0)
+    return timeout_s if timeout_s > 0 else float(FIRST_TOKEN_S)
+
+
+def idle_limit(cfg: _Provider) -> float:
+    """How long an active stream may go quiet between chunks.
+
+    Honors test monkeypatches of `IDLE_S` (anything != 60.0). Otherwise scales smoothly
+    with `cfg.timeout_s`: capped at `timeout_s` for short timeouts (< 60 s), 60 s for
+    60..120 s, and `timeout_s / 2` for long timeouts (> 120 s) so reasoning pauses do
+    not time out prematurely."""
+    if IDLE_S != _DEFAULT_IDLE_S:
+        return float(IDLE_S)
+    timeout_s = float(getattr(cfg, "timeout_s", 0.0) or 0.0)
+    if timeout_s <= 0:
+        return float(IDLE_S)
+    return min(timeout_s, max(float(IDLE_S), timeout_s / 2.0))
 
 
 # Cap the output-token reserve used when sizing remaining `view_images` room:
@@ -1104,7 +1120,7 @@ async def _execute(
                             # and leak raw tags instead (Decision 25 Step 1 `--probe-wrapup`).
                             result = await stream_chat(
                                 client, model=model, messages=messages, max_tokens=cfg.max_tokens,
-                                first_token_s=wait_s, idle_s=IDLE_S, on_text=leak_guard.feed, on_open=on_open,
+                                first_token_s=wait_s, idle_s=idle_limit(cfg), on_text=leak_guard.feed, on_open=on_open,
                                 on_send=on_send, tools=tools or None, tool_choice="auto",
                             )
                         finally:
@@ -1448,7 +1464,8 @@ async def _finish(
                 for plan_out in out_msg.plans:
                     orm_plan = plans_by_id.get(plan_out.id)
                     if orm_plan is not None:
-                        analyst_plan_service.enrich_plan_out(orm_plan, plan_out)
+                        plan_prov = await s.get(OpenAIProvider, orm_plan.provider_id) if orm_plan.provider_id else None
+                        analyst_plan_service.enrich_plan_out(orm_plan, plan_out, provider=plan_prov)
             payload = out_msg.model_dump(mode="json")
     run.final = ("error" if status == "error" else "done", payload)
     run.emit(*run.final)
@@ -1555,6 +1572,7 @@ def _build_wakeup_prompt(reason: str, summary_lines: list[str]) -> str:
     header = (
         f"[Crucible Plan Update: {reason}]\n"
         "Summarize the plan results concisely for the user using the exact [[filter:N]] references below. "
+        "Do not call view_images during this automatic wakeup; summarize from the step results. "
         "If destructive or generative follow-up actions (such as move_to_rejects, delete_duplicate_copies, "
         "upscale, or recaption) are warranted, you may propose them as normal manual crucible-actions cards.\n"
     )
@@ -1988,7 +2006,7 @@ async def run_plan_wakeup(
                             messages=messages,
                             max_tokens=cfg.max_tokens,
                             first_token_s=wait_s,
-                            idle_s=IDLE_S,
+                            idle_s=idle_limit(cfg),
                             on_text=round_leak_guard.feed,
                             on_open=_on_open,
                             on_send=_on_send,

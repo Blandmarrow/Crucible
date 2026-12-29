@@ -34,12 +34,20 @@ def _resize_for_ollama(
     target_h: int | None = None,
 ) -> str:
     img = preprocess_for_caption(path, target_w, target_h)
-    if max(img.width, img.height) > max_px:
-        ratio = max_px / max(img.width, img.height)
-        img = img.resize((int(img.width * ratio), int(img.height * ratio)), Image.Resampling.LANCZOS)
-    buf = __import__("io").BytesIO()
-    img.save(buf, format="JPEG", quality=90)
-    img.close()
+    try:
+        max_side = max(1, int(max_px))
+        if max(img.width, img.height) > max_side:
+            ratio = max_side / max(img.width, img.height)
+            resized = img.resize(
+                (max(1, int(img.width * ratio)), max(1, int(img.height * ratio))),
+                Image.Resampling.LANCZOS,
+            )
+            img.close()
+            img = resized
+        buf = __import__("io").BytesIO()
+        img.save(buf, format="JPEG", quality=90)
+    finally:
+        img.close()
     return base64.b64encode(buf.getvalue()).decode()
 
 
@@ -60,9 +68,9 @@ async def list_vision_models() -> list[dict]:
     return []
 
 
-def make_client() -> httpx.AsyncClient:
+def make_client(timeout_s: float = CAPTION_TIMEOUT_S) -> httpx.AsyncClient:
     """One client for a whole caption job (M10 T2); the caller closes it."""
-    return httpx.AsyncClient(timeout=CAPTION_TIMEOUT_S, transport=_HTTP_TRANSPORT)
+    return httpx.AsyncClient(timeout=timeout_s, transport=_HTTP_TRANSPORT)
 
 
 async def caption_image(
@@ -73,36 +81,41 @@ async def caption_image(
     target_w: int | None = None,
     target_h: int | None = None,
     client: httpx.AsyncClient | None = None,
+    max_px: int | None = None,
+    timeout_s: float | None = None,
 ) -> str:
     """Caption one image. `client` is the job's shared client from `make_client`;
     without one, a client is built for this call and closed after it.
 
-    Every failure is logged and returned as "", which the router reports as an
-    empty caption. A cancel is not an `Exception`, so it still propagates.
+    Timeout, HTTP status, and connection errors propagate to the caller so caption
+    jobs can diagnose and report them instead of treating failures as empty captions.
     """
     prompt = custom_prompt or STYLE_PROMPTS.get(style, STYLE_PROMPTS["detailed"])
+    effective_max_px = settings.ollama_image_max_px if max_px is None else max_px
     b64 = await asyncio.get_running_loop().run_in_executor(
-        None, _resize_for_ollama, image_path, settings.ollama_image_max_px, target_w, target_h
+        None, _resize_for_ollama, image_path, effective_max_px, target_w, target_h
     )
 
     own_client = client is None
     if own_client:
-        client = make_client()
+        client = make_client(CAPTION_TIMEOUT_S if timeout_s is None else timeout_s)
     try:
-        resp = await client.post(
-            f"{settings.ollama_base_url}/api/generate",
-            json={
+        post_kwargs: dict = {
+            "json": {
                 "model": model_name,
                 "prompt": prompt,
                 "images": [b64],
                 "stream": False,
             },
+        }
+        if timeout_s is not None and not own_client:
+            post_kwargs["timeout"] = timeout_s
+        resp = await client.post(
+            f"{settings.ollama_base_url}/api/generate",
+            **post_kwargs,
         )
         resp.raise_for_status()
         return resp.json().get("response", "").strip()
-    except Exception as e:
-        logger.error("Ollama error on %s: %r", image_path, e, exc_info=True)
-        return ""
     finally:
         if own_client:
             await client.aclose()

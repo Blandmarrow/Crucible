@@ -1,20 +1,12 @@
 import { providersApi, type VisionProbe } from "../../api/providers";
 import ProbeCheck from "./ProbeCheck";
-import { isVisionResolutionStale, VISION_VERDICT } from "./probeVerdicts";
-
-const REGIME_LABELS: Record<string, string> = {
-  flat_cost: "Flat cost",
-  area_scaled: "Area-scaled",
-  low_ceiling: "Low token ceiling",
-  single_point: "Single-point",
-  unmeasured: "Unmeasured",
-};
-
-const BATCH_MODE_LABELS: Record<string, string> = {
-  contact_sheet: "2×2 contact sheets",
-  multi_part: "4×1 multi-part",
-  "1x1": "1×1 single-image",
-};
+import {
+  BATCH_MODE_LABELS,
+  isVisionResolutionStale,
+  VISION_REGIME_LABELS,
+  VISION_REGIME_TOOLTIPS,
+  VISION_VERDICT,
+} from "./probeVerdicts";
 
 /** Whether one model on one provider can see images, and the button that checks it
  *  (`POST /providers/{id}/probe-vision`). Used on Settings → LLM Providers for a
@@ -44,16 +36,21 @@ export default function VisionCheck({ providerId, model, verdict, compact, maxIm
         mutationKey={["probe-vision", providerId, model]}
         mutationFn={() => providersApi.probeVision(providerId, model)}
         // A new verdict changes whether a chat on this provider and model may send images,
-        // updates the per-image token estimate in the preview, and changes eligible tagger models.
-        invalidates={[["providers"], ["chat-preview"], ["attributes"]]}
+        // updates the per-image token estimate in the preview, and changes eligible tagger,
+        // caption-check, look-for, and analyst action models.
+        invalidates={[["providers"], ["chat-preview"], ["attributes"], ["caption-check-options"], ["chat-action-preview"]]}
       />
       {regime && (
         <div
           style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: 11.5, color: "var(--fg-dim)", marginTop: 4 }}
           data-testid="vision-regime-badge"
         >
-          <span className="badge info" style={{ fontSize: 10.5 }}>
-            {REGIME_LABELS[regime] ?? regime}
+          <span
+            className="badge info"
+            style={{ fontSize: 10.5, cursor: VISION_REGIME_TOOLTIPS[regime] ? "help" : undefined }}
+            title={VISION_REGIME_TOOLTIPS[regime]}
+          >
+            {VISION_REGIME_LABELS[regime] ?? regime}
           </span>
           {recMode && (
             <span>
@@ -65,6 +62,17 @@ export default function VisionCheck({ providerId, model, verdict, compact, maxIm
               ({verdict.image_tokens_512.toLocaleString()} tok @ 512px → {verdict.image_tokens.toLocaleString()} tok @ {verdict.max_image_px ?? "?"}px)
             </span>
           )}
+        </div>
+      )}
+      {verdict?.ok && verdict.capped_by_probe && (
+        <div
+          style={{ fontSize: 11.5, color: "var(--warn)", marginTop: 4 }}
+          data-testid="vision-check-capped-warning"
+        >
+          Vision only passed at {(verdict.probe_px ?? 256).toLocaleString()} px
+          {(verdict.failed_px ?? maxImagePx) != null
+            ? ` (${(verdict.failed_px ?? maxImagePx)!.toLocaleString()} px failed)`
+            : ""}. Lower Max image size and re-check so jobs do not send oversized images.
         </div>
       )}
       {staleResolution && (

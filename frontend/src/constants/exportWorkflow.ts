@@ -16,6 +16,13 @@ export const FORMAT_LABELS: Record<Format, string> = {
   plain: "plain folder",
 };
 
+export const EXPORT_JPEG_QUALITY_MIN = 1;
+export const EXPORT_JPEG_QUALITY_MAX = 100;
+export function clampExportJpegQuality(n: number): number {
+  if (!Number.isFinite(n)) return 95;
+  return Math.min(EXPORT_JPEG_QUALITY_MAX, Math.max(EXPORT_JPEG_QUALITY_MIN, Math.round(n)));
+}
+
 export interface ExportWorkflow {
   format: Format;
   captionFmt: CaptionFmt;
@@ -23,6 +30,7 @@ export interface ExportWorkflow {
   nRepeats: number;
   conceptToken: string;
   outputImgFmt: string;
+  jpegQuality: number;
   resizeTo: ResizeTo;
   customResize: boolean;
   customResizeVal: string;
@@ -40,6 +48,7 @@ export const EXPORT_WORKFLOW_DEFAULTS: ExportWorkflow = {
   nRepeats: 10,
   conceptToken: "concept",
   outputImgFmt: "original",
+  jpegQuality: 95,
   resizeTo: null,
   customResize: false,
   customResizeVal: "",

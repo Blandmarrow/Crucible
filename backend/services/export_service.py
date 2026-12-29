@@ -38,6 +38,7 @@ from backend.utils import (
     FileInUseError,
     chunked,
     is_locked_error,
+    is_lossless_webp,
     replace_retrying,
     require_free_space,
     safe_external_url,
@@ -135,6 +136,9 @@ def _unique_stem(stem: str, used: set[str]) -> str:
         i += 1
 
 
+_EXPORT_FORMAT_ALIASES = {"JPG": "JPEG", "JFIF": "JPEG", "TIF": "TIFF"}
+
+
 def _write_image(
     src: Path,
     dest_img: Path,
@@ -174,22 +178,31 @@ def _write_image(
 
         if resize_to and max(img.size) > resize_to:
             ratio = resize_to / max(img.size)
-            img = img.resize((int(img.width * ratio), int(img.height * ratio)), PilImage.Resampling.LANCZOS)
+            new_w = max(1, int(img.width * ratio))
+            new_h = max(1, int(img.height * ratio))
+            img = img.resize((new_w, new_h), PilImage.Resampling.LANCZOS)
         final_size = img.size
 
         if output_format == "jpeg":
-            if img.mode in ("RGBA", "P"):
+            if img.mode not in ("RGB", "L"):
                 img = img.convert("RGB")
-            img.save(dest_img, "JPEG", quality=jpeg_quality)
+            img.save(dest_img, "JPEG", quality=jpeg_quality, subsampling=0)
         elif output_format == "png":
             img.save(dest_img, "PNG")
         else:
             fmt = src.suffix.lstrip(".").upper()
-            if fmt == "JPG":
-                fmt = "JPEG"
-            if fmt == "JPEG" and img.mode in ("RGBA", "P"):
-                img = img.convert("RGB")
-            img.save(dest_img, fmt, quality=jpeg_quality)
+            fmt = _EXPORT_FORMAT_ALIASES.get(fmt, fmt)
+            if fmt == "JPEG":
+                if img.mode not in ("RGB", "L"):
+                    img = img.convert("RGB")
+                img.save(dest_img, "JPEG", quality=jpeg_quality, subsampling=0)
+            elif fmt == "WEBP":
+                if is_lossless_webp(src):
+                    img.save(dest_img, "WEBP", lossless=True)
+                else:
+                    img.save(dest_img, "WEBP", quality=jpeg_quality, method=6)
+            else:
+                img.save(dest_img, fmt)
         return final_size
     finally:
         img.close()

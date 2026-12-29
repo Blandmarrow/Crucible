@@ -7,7 +7,12 @@ import type { DelimiterMode } from "../../api/captioning";
 import type { RunCaptionSettings, RunExportSettings } from "../../api/runs";
 import { CAPTIONING_WORKFLOW_DEFAULTS } from "../../constants/captioningWorkflow";
 import {
-  EXPORT_FILTERS_DEFAULTS, EXPORT_WORKFLOW_DEFAULTS, type CaptionFmt, type Format,
+  clampExportJpegQuality,
+  EXPORT_FILTERS_DEFAULTS,
+  EXPORT_JPEG_QUALITY_MAX,
+  EXPORT_JPEG_QUALITY_MIN,
+  EXPORT_WORKFLOW_DEFAULTS,
+  type CaptionFmt, type Format,
 } from "../../constants/exportWorkflow";
 
 /** What the caption fields edit: the Captioning page's own shape, so "Fill from the
@@ -100,6 +105,7 @@ export interface ExportForm {
   nRepeats: number;
   conceptToken: string;
   outputImgFmt: string;
+  jpegQuality: number;
   resizeTo: number | null;
   customResize: boolean;
   customResizeVal: string;
@@ -122,6 +128,7 @@ export const EXPORT_FORM_DEFAULTS: ExportForm = {
   nRepeats: W.nRepeats,
   conceptToken: W.conceptToken,
   outputImgFmt: W.outputImgFmt,
+  jpegQuality: W.jpegQuality,
   resizeTo: W.resizeTo,
   customResize: W.customResize,
   customResizeVal: W.customResizeVal,
@@ -137,9 +144,10 @@ export const EXPORT_FORM_DEFAULTS: ExportForm = {
 };
 
 /** The server's bounds on `resize_to` (RunExportSettings): outside them the start 422s. */
-export const EXPORT_RESIZE_MIN = 1;
-export const EXPORT_RESIZE_MAX = 16384;
+export const EXPORT_RESIZE_MIN = 64;
+export const EXPORT_RESIZE_MAX = 8192;
 export const clampExportResize = (n: number) => Math.min(EXPORT_RESIZE_MAX, Math.max(EXPORT_RESIZE_MIN, Math.round(n)));
+export { clampExportJpegQuality, EXPORT_JPEG_QUALITY_MAX, EXPORT_JPEG_QUALITY_MIN };
 
 /** The custom resize the field shows and the run sends: one parse for both, so the
  *  box never reads a value the start would not use. A blank, non-numeric or
@@ -165,7 +173,7 @@ export function toExportSettings(f: ExportForm): RunExportSettings {
     concept_name: f.conceptToken,
     caption_format: f.captionFmt,
     output_format: f.outputImgFmt,
-    jpeg_quality: 95,
+    jpeg_quality: clampExportJpegQuality(f.jpegQuality),
     resize_to: f.captionsOnly ? null : exportResizeTo(f),
     aesthetic_min: f.filterAesthetic ? f.aestheticMin : null,
     captioned_only: f.filterCaptioned,

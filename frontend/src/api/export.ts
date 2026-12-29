@@ -3,6 +3,7 @@ import type { AttrFilterClause } from "./attributes";
 
 interface ExportFilters {
   caption_format?: string;
+  jpeg_quality?: number;
   resize_to?: number | null;
   aesthetic_min?: number | null;
   captioned_only?: boolean;

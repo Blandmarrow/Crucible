@@ -2,7 +2,7 @@ import logging
 import re
 from pathlib import Path
 
-from backend.utils import normalize_image_format, image_save_kwargs
+from backend.utils import image_save_kwargs, is_lossless_webp, normalize_image_format
 from backend.ml import device as _device
 
 logger = logging.getLogger(__name__)
@@ -128,7 +128,8 @@ def upscale_image_sync(
 
     out_path = src if replace else dest
     fmt, out_path = normalize_image_format(Path(src).suffix, out_path)
-    save_kwargs = image_save_kwargs(fmt)
+    lossless = fmt == "WEBP" and is_lossless_webp(src)
+    save_kwargs = image_save_kwargs(fmt, lossless_webp=lossless)
 
     phash_str = str(imagehash.phash(result_img))
     result_img.save(out_path, format=fmt, **save_kwargs)

@@ -151,7 +151,7 @@ class ExportSettings(BaseModel):
     caption_format: Literal["txt", "caption", "jsonl"] = "txt"
     output_format: str = Field(default="original", max_length=20)
     jpeg_quality: int = Field(default=95, ge=1, le=100)
-    resize_to: int | None = Field(default=None, ge=1, le=16384)
+    resize_to: int | None = Field(default=None, ge=64, le=8192)
     aesthetic_min: float | None = None
     captioned_only: bool = False
     exclude_flags: list[str] = Field(default_factory=lambda: ["is_duplicate", "gate_rejected"])

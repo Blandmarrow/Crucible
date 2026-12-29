@@ -15,7 +15,7 @@ import {
   type RunRecipe, type RunRewriteSettings, type RunStageKey,
 } from "../../api/runs";
 import {
-  CAPTION_FORM_DEFAULTS, EXPORT_FORM_DEFAULTS, toCaptionSettings, toExportSettings,
+  CAPTION_FORM_DEFAULTS, clampExportJpegQuality, EXPORT_FORM_DEFAULTS, toCaptionSettings, toExportSettings,
   type CaptionForm, type ExportForm,
 } from "./runForms";
 import {
@@ -214,6 +214,7 @@ export function fromExportSettings(s: RunExportSettings): ExportForm {
     nRepeats: s.n_repeats,
     conceptToken: s.concept_token,
     outputImgFmt: s.output_format,
+    jpegQuality: clampExportJpegQuality(s.jpeg_quality ?? EXPORT_FORM_DEFAULTS.jpegQuality),
     resizeTo: preset ? s.resize_to : null,
     customResize: !preset,
     customResizeVal: preset ? "" : String(s.resize_to),

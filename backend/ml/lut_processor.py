@@ -3,7 +3,7 @@ from pathlib import Path
 
 import numpy as np
 
-from backend.utils import normalize_image_format, image_save_kwargs
+from backend.utils import image_save_kwargs, is_lossless_webp, normalize_image_format
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +231,8 @@ def apply_lut_sync(
 
     out_path = src if replace else dest
     fmt, out_path = normalize_image_format(Path(src).suffix, out_path)
-    save_kwargs = image_save_kwargs(fmt)
+    lossless = fmt == "WEBP" and is_lossless_webp(src)
+    save_kwargs = image_save_kwargs(fmt, lossless_webp=lossless)
 
     phash_str = str(imagehash.phash(result_img))
     result_img.save(out_path, format=fmt, **save_kwargs)

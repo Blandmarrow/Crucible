@@ -1675,11 +1675,43 @@ async def set_rows_subfolder(
     return {"updated": updated}
 
 
+async def _check_daily_billed_budget(db: AsyncSession, provider) -> str | None:
+    """Return an explanation when `provider` is billed and today's billed token total
+    has reached `analyst_daily_budget_tokens`; otherwise None."""
+    from backend.schemas.openai_provider import provider_is_billed
+    from backend.services import chat_runner
+
+    if not provider_is_billed(provider):
+        return None
+    thresholds = await get_thresholds(db)
+    budget = int(thresholds.analyst_daily_budget_tokens)
+    used = await chat_runner.billed_used(db)
+    if used >= budget:
+        return (
+            f"Daily billed token budget reached ({used:,} / {budget:,} tokens). "
+            "Raise the daily budget in Settings → Analyst, switch to a local provider, "
+            "or try again tomorrow."
+        )
+    return None
+
+
+async def _check_daily_billed_budget_fresh(provider) -> str | None:
+    """Fresh-session wrapper around `_check_daily_billed_budget` for mid-job checks."""
+    from backend.database import AsyncSessionLocal
+    from backend.schemas.openai_provider import provider_is_billed
+
+    if not provider_is_billed(provider):
+        return None
+    async with AsyncSessionLocal() as s:
+        return await _check_daily_billed_budget(s, provider)
+
+
 @router.post("/generate-prompts")
 async def generate_prompts_endpoint(body: GeneratePromptsRequest, db: AsyncSession = Depends(get_db)):
     """One LLM batch call → {prompts}. The client loops for 'generate until N'."""
     from backend.ml.prompt_generator import generate_prompts
     from backend.models.openai_provider import OpenAIProvider
+    from backend.schemas.openai_provider import provider_is_billed
 
     provider = await db.get(OpenAIProvider, body.provider_id)
     if not provider:
@@ -1687,6 +1719,9 @@ async def generate_prompts_endpoint(body: GeneratePromptsRequest, db: AsyncSessi
     model_name = body.model_name.strip() or provider.default_model
     if not model_name:
         raise HTTPException(400, "No model given and the provider has no default model")
+    budget_err = await _check_daily_billed_budget(db, provider)
+    if budget_err:
+        raise HTTPException(409, budget_err)
     from backend.services import llm_limiter, llm_server
 
     gpu_busy = await llm_server.active_exclusive_gpu_reason_if_enabled(provider.base_url, db)
@@ -1696,6 +1731,7 @@ async def generate_prompts_endpoint(body: GeneratePromptsRequest, db: AsyncSessi
             f"{provider.name} is temporarily unloaded while {gpu_busy} is using the GPU. "
             "Wait for it to finish, or choose another provider.",
         )
+    billed = provider_is_billed(provider)
     try:
         await llm_server.prepare_gpu_for_local_llm(provider.base_url)
         parsed = await generate_prompts(
@@ -1712,6 +1748,10 @@ async def generate_prompts_endpoint(body: GeneratePromptsRequest, db: AsyncSessi
             provider_id=provider.id,
             max_concurrent=provider.max_concurrent,
             priority=llm_limiter.INTERACTIVE,
+            billed=billed,
+            record_usage=True,
+            usage_source="batch_job",
+            job_id=None,
         )
     except Exception as e:
         raise HTTPException(502, f"Prompt generation failed: {e}")
@@ -1746,6 +1786,9 @@ async def generate_prompts_job(
         raise HTTPException(404, "Provider not found")
     if not (body.model_name.strip() or provider.default_model):
         raise HTTPException(400, "No model given and the provider has no default model")
+    budget_err = await _check_daily_billed_budget(db, provider)
+    if budget_err:
+        raise HTTPException(409, budget_err)
 
     # One prompt-generation job at a time per plan (mirrors the run guard).
     # Held to the job's commit, like the run's guard, against a blueprint Apply.
@@ -1856,13 +1899,20 @@ async def generate_prompts_job(
             # configured timeout (default 300 s): this is the
             # first event carrying plan_id, and TopBar's invalidation needs it.
             await _emit(0, f"Generating prompts (0/{total})")
+            from backend.schemas.openai_provider import provider_is_billed
             from backend.services import llm_limiter, llm_server
 
+            billed = provider_is_billed(prov)
             await llm_server.prepare_gpu_for_local_llm(prov.base_url)
 
             while created < total and calls < max_calls:
                 if job_queue.cancel_requested(job_id):
                     stop_reason = "cancelled"
+                    break
+                budget_err = await _check_daily_billed_budget_fresh(prov)
+                if budget_err:
+                    stop_reason = "daily_budget"
+                    error_note = budget_err
                     break
                 calls += 1
                 context = (existing if use_existing_context else []) + generated
@@ -1882,6 +1932,10 @@ async def generate_prompts_job(
                         max_concurrent=prov.max_concurrent,
                         priority=llm_limiter.BACKGROUND,
                         stop=lambda: job_queue.cancel_requested(job_id),
+                        billed=billed,
+                        record_usage=True,
+                        usage_source="batch_job",
+                        job_id=job_id,
                     )
                 except llm_limiter.SlotSkipped:
                     calls -= 1
@@ -1935,7 +1989,7 @@ async def generate_prompts_job(
 
             job_row = await session.get(BackgroundJob, job_id)
             if job_row:
-                job_row.result_data = {
+                result_data = {
                     "created": created,
                     "requested": total,
                     "filtered": filtered_total,
@@ -1943,6 +1997,9 @@ async def generate_prompts_job(
                     "stop_reason": stop_reason,
                     "plan_id": plan_id,
                 }
+                if error_note:
+                    result_data["error"] = error_note
+                job_row.result_data = result_data
                 # The worker re-reads total_items after _run and emits it as both
                 # done and total; leaving it at the request would render 20/20
                 # for a run that made 7. The shortfall lives in result_data.
@@ -1965,6 +2022,7 @@ async def generate_prompts_job(
                               "or lowering the temperature",
                     "call_cap": f"the model kept returning duplicates ({calls} calls, no new prompts)",
                     "provider_error": error_note,
+                    "daily_budget": error_note,
                 }
                 raise RuntimeError(
                     f"Prompt generation failed: {reasons.get(stop_reason) or 'no prompts were generated'}"
@@ -2286,6 +2344,9 @@ async def outline_blueprint(plan_id: str, body: OutlineRequest, db: AsyncSession
         raise HTTPException(404, "Provider not found")
     if not (body.model_name.strip() or provider.default_model):
         raise HTTPException(400, "No model given and the provider has no default model")
+    budget_err = await _check_daily_billed_budget(db, provider)
+    if budget_err:
+        raise HTTPException(409, budget_err)
 
     async with _plan_lock(plan_id):
         if await _plan_job_active(db, plan_id, ("comfy_outline",)):
@@ -2334,6 +2395,12 @@ async def outline_blueprint(plan_id: str, body: OutlineRequest, db: AsyncSession
             if not model_name:
                 raise RuntimeError("The provider no longer has a default model")
             instructions = ((plan_row.gen_settings or {}).get("instructions") or "").strip()
+            from backend.schemas.openai_provider import provider_is_billed
+
+            billed = provider_is_billed(prov)
+            budget_err = await _check_daily_billed_budget(session, prov)
+            if budget_err:
+                raise RuntimeError(f"Blueprint draft failed: {budget_err}")
             base_url, api_key = prov.base_url, prov.api_key
             max_tokens, timeout_s = prov.max_tokens, prov.timeout_s
             max_concurrent = prov.max_concurrent
@@ -2356,6 +2423,10 @@ async def outline_blueprint(plan_id: str, body: OutlineRequest, db: AsyncSession
                 provider_id=provider_id, max_concurrent=max_concurrent,
                 priority=llm_limiter.BACKGROUND,
                 stop=lambda: job_queue.cancel_requested(job_id),
+                billed=billed,
+                record_usage=True,
+                usage_source="batch_job",
+                job_id=job_id,
             )
         except llm_limiter.SlotSkipped:
             job_queue.raise_if_cancelled(job_id)
@@ -2440,6 +2511,9 @@ async def rewrite_blueprint(plan_id: str, body: RewriteRequest, db: AsyncSession
         raise HTTPException(404, "Provider not found")
     if not (body.model_name.strip() or provider.default_model):
         raise HTTPException(400, "No model given and the provider has no default model")
+    budget_err = await _check_daily_billed_budget(db, provider)
+    if budget_err:
+        raise HTTPException(409, budget_err)
 
     async with _plan_lock(plan_id):
         if await _plan_job_active(db, plan_id, _ROW_JOB_TYPES):
@@ -2496,6 +2570,13 @@ async def start_rewrite_job(
     )
     if not est["rows"]:
         return {"job_id": None, "total": 0, "budget": 0}
+    from backend.models.openai_provider import OpenAIProvider
+
+    prov_check = await db.get(OpenAIProvider, provider_id)
+    if prov_check is not None:
+        budget_err = await _check_daily_billed_budget(db, prov_check)
+        if budget_err:
+            raise HTTPException(409, budget_err)
     if confirm_budget is not None and est["budget"] != confirm_budget:
         raise HTTPException(
             409, f"The rewrite now needs up to {est['budget']} LLM calls, not the {confirm_budget} you reviewed — review it again"
@@ -2555,6 +2636,12 @@ async def start_rewrite_job(
             targets = await blueprint_rewrite.select_targets(session, plan_id, alias, reviewed, row_ids=only)
             if not targets:
                 raise RuntimeError("Prompt rewrite failed: no rows wait for a rewrite any more")
+            from backend.schemas.openai_provider import provider_is_billed
+
+            billed = provider_is_billed(prov)
+            budget_err = await _check_daily_billed_budget(session, prov)
+            if budget_err:
+                raise RuntimeError(f"Prompt rewrite failed: {budget_err}")
             base_url, api_key = prov.base_url, prov.api_key
             max_tokens, timeout_s = prov.max_tokens, prov.timeout_s
             max_concurrent = prov.max_concurrent
@@ -2562,6 +2649,7 @@ async def start_rewrite_job(
         # Rows may have gone while the job waited; never spend more than was confirmed.
         budget = min(confirmed_budget, blueprint_rewrite.estimate(targets, batch_size)["budget"])
         requested = sum(len(t.rows) for t in targets)
+        budget_hit: dict[str, str | None] = {"error": None}
 
         async def _emit(done: int, message: str) -> None:
             await broadcaster.emit(job_id, {
@@ -2581,6 +2669,12 @@ async def start_rewrite_job(
                 await s.commit()
             return written
 
+        async def _before_request() -> None:
+            err = await _check_daily_billed_budget_fresh(prov)
+            if err:
+                budget_hit["error"] = err
+                raise prompt_generator.BudgetExhausted()
+
         async def _on_batch(r, path: str) -> None:
             await _emit(r.rewritten, f"Rewrote {r.rewritten}/{requested} prompts ({path})")
             # What has been spent so far, in case the job dies before its final write.
@@ -2589,22 +2683,40 @@ async def start_rewrite_job(
                 if job_row is not None:
                     job_row.result_data = {**(job_row.result_data or {}), "calls": llm.requests}
                     await s.commit()
+                if billed and budget_hit["error"] is None:
+                    err = await _check_daily_billed_budget(s, prov)
+                    if err:
+                        budget_hit["error"] = err
 
         from backend.services import llm_limiter, llm_server
 
         await llm_server.prepare_gpu_for_local_llm(base_url)
+        stop_fn = lambda: job_queue.cancel_requested(job_id) or budget_hit["error"] is not None  # noqa: E731
         llm = prompt_generator.RewriteSession(
             base_url=base_url, api_key=api_key, model_name=model_name,
             system_instructions=instructions, temperature=temperature,
             max_tokens=max_tokens, timeout_s=timeout_s, max_requests=budget,
             provider_id=provider_id, max_concurrent=max_concurrent,
             priority=llm_limiter.BACKGROUND,
-            stop=lambda: job_queue.cancel_requested(job_id),
+            stop=stop_fn,
+            billed=billed,
+            record_usage=True,
+            usage_source="batch_job",
+            job_id=job_id,
+            before_request=_before_request if billed else None,
         )
-        result = await blueprint_rewrite.run_pass(
-            targets, session=llm, write=_write, batch_size=batch_size,
-            cancelled=lambda: job_queue.cancel_requested(job_id), on_batch=_on_batch,
-        )
+        try:
+            result = await blueprint_rewrite.run_pass(
+                targets, session=llm, write=_write, batch_size=batch_size,
+                cancelled=stop_fn, on_batch=_on_batch,
+            )
+        finally:
+            close_fn = getattr(llm, "close", None)
+            if close_fn is not None:
+                await close_fn()
+        if budget_hit["error"] is not None:
+            result.stop_reason = "daily_budget"
+            result.error = budget_hit["error"]
 
         async with AsyncSessionLocal() as session:
             job_row = await session.get(BackgroundJob, job_id)
@@ -2631,7 +2743,7 @@ async def start_rewrite_job(
         # user's cancel with "completed".
         if result.stop_reason == "cancelled":
             job_queue.raise_if_cancelled(job_id)
-        if sit_out_failures and result.stop_reason not in ("provider_error", "write_error"):
+        if sit_out_failures and result.stop_reason not in ("provider_error", "write_error", "daily_budget"):
             # Inside a run, folders that failed sit out the pass; the run reads the
             # result and goes on, and its next pass retries them.
             return

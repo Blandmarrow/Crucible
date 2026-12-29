@@ -482,7 +482,10 @@ def test_length_cutoff_retries_at_4x_cap_and_429_backs_off(fake_llm, tmp_path, m
 
             reqs = [r["json"] for r in fake_llm.requests if r["path"].endswith("/chat/completions")]
             assert len(reqs) == 3
-            assert reqs[2]["max_tokens"] == reqs[1]["max_tokens"] * attribute_tagger.RETRY_CAP_FACTOR
+            # 4x length retry is clamped to the provider's max_tokens ceiling (512).
+            assert reqs[2]["max_tokens"] == min(
+                reqs[1]["max_tokens"] * attribute_tagger.RETRY_CAP_FACTOR, 512
+            )
 
     run(scenario())
 

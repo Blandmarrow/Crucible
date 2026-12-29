@@ -1021,6 +1021,8 @@ class _BatchCaller:
         self.job_id = job_id
         self.plan_id = plan_id
         self.source = "plan_job" if plan_id else "batch_job"
+        raw_max_tokens = getattr(cfg, "max_tokens", None)
+        self.ceiling = max(1, int(raw_max_tokens) if raw_max_tokens is not None else 1)
         self.body_off = False
         self.schema_rejected = False
         self.adaptive_concurrency = llm_limiter.clamp(cfg.max_concurrent)
@@ -1189,20 +1191,22 @@ class _BatchCaller:
         include_uncertain: bool,
         est_in_tokens: int,
     ) -> tuple[dict[str, Any], _CallOutcome]:
-        """Prompt-only call with length retry (`RETRY_CAP_FACTOR`) and automatic
-        `json_schema` retry on parse/OOV/missing-cell errors."""
-        used_cap = cap
+        """Prompt-only call with length retry (`RETRY_CAP_FACTOR`, clamped to `cfg.max_tokens`)
+        and automatic `json_schema` retry on parse/OOV/missing-cell errors."""
+        used_cap = min(max(1, cap), self.ceiling)
         outcome = await self._raw_request(messages, used_cap, response_format=None, est_in_tokens=est_in_tokens)
         if outcome.error:
             return {"valid": False, "error": outcome.error, "cells": {}, "cell_errors": {}}, outcome
 
         if outcome.finish_reason == "length":
-            used_cap = cap * RETRY_CAP_FACTOR
-            outcome = await self._raw_request(
-                messages, used_cap, response_format=None, est_in_tokens=est_in_tokens
-            )
-            if outcome.error:
-                return {"valid": False, "error": outcome.error, "cells": {}, "cell_errors": {}}, outcome
+            next_cap = min(used_cap * RETRY_CAP_FACTOR, self.ceiling)
+            if next_cap > used_cap:
+                used_cap = next_cap
+                outcome = await self._raw_request(
+                    messages, used_cap, response_format=None, est_in_tokens=est_in_tokens
+                )
+                if outcome.error:
+                    return {"valid": False, "error": outcome.error, "cells": {}, "cell_errors": {}}, outcome
 
         parsed = vision_batching.parse_structured_response(
             outcome.content, rubric, cell_keys, task="attributes", include_uncertain=include_uncertain
@@ -1222,13 +1226,15 @@ class _BatchCaller:
         if outcome2.rejected_schema or outcome2.error:
             return parsed, outcome
         if outcome2.finish_reason == "length":
-            outcome2 = await self._raw_request(
-                messages, used_cap * RETRY_CAP_FACTOR, response_format=schema_fmt, est_in_tokens=est_in_tokens
-            )
-            if outcome2.fatal_error or (outcome2.skip_fallback and not outcome2.rejected_schema):
-                return parsed, outcome2
-            if outcome2.error:
-                return parsed, outcome
+            next_cap = min(used_cap * RETRY_CAP_FACTOR, self.ceiling)
+            if next_cap > used_cap:
+                outcome2 = await self._raw_request(
+                    messages, next_cap, response_format=schema_fmt, est_in_tokens=est_in_tokens
+                )
+                if outcome2.fatal_error or (outcome2.skip_fallback and not outcome2.rejected_schema):
+                    return parsed, outcome2
+                if outcome2.error:
+                    return parsed, outcome
 
         parsed2 = vision_batching.parse_structured_response(
             outcome2.content, rubric, cell_keys, task="attributes", include_uncertain=include_uncertain
@@ -2331,7 +2337,7 @@ async def _run_tag_job(
         if n_valid > 0 and not stop():
             effective_arm = "1x1" if n_valid == 1 else resolved_arm
             batch_cap = min(
-                max(cfg.max_tokens, MIN_BATCH_OUTPUT_CAP),
+                caller.ceiling,
                 max(MIN_BATCH_OUTPUT_CAP, n_valid * DEFAULT_MAX_TOKENS_PER_ITEM),
             )
             cell_keys: list[str] | None = None
@@ -2424,7 +2430,7 @@ async def _run_tag_job(
                                 item_errors[fb_it["id"]] = (err_msg, False)
                         else:
                             fb_cap = min(
-                                max(cfg.max_tokens, MIN_BATCH_OUTPUT_CAP),
+                                caller.ceiling,
                                 max(MIN_BATCH_OUTPUT_CAP, len(axes_subset) * 64),
                             )
                             fb_sys, fb_usr = vision_batching.build_prompt(

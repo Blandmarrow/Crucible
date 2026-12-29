@@ -88,6 +88,11 @@ export default function CheckCaptionsDialog({ datasetId, imageIds, overlayClassN
               {changing ? "Done" : "Change"}
             </button>
           </div>
+          {provider && (
+            <p className="text-xs text-fg-dim" style={{ margin: 0 }} data-testid="check-dialog-resolution">
+              Sending images at {provider.side} px
+            </p>
+          )}
           {provider && !ready && model && !changing && (
             <p style={{ margin: 0, color: "var(--warn)" }}>
               {missingChecksMessage(choice, "banner")}

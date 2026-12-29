@@ -140,6 +140,8 @@ class VisualAuditRunOut(BaseModel):
     model: str = ""
     audit_goal: str = ""
     batch_mode: str = "auto"
+    image_px: int | None = None
+    sent_image_px: int | None = None
     status: str
     max_tokens_budget: int | None = None
     last_job_id: str | None = None

@@ -264,6 +264,7 @@ async def estimate_tag_run(
         overwrite_manual=body.overwrite_manual,
         overwrite_fresh=body.overwrite_fresh,
         include_uncertain=body.include_uncertain,
+        image_px=body.image_px,
         max_tokens_budget=body.max_tokens_budget,
         image_ids=body.image_ids,
         scope_spec=body.scope_spec,
@@ -305,6 +306,7 @@ async def start_tag_run(
         overwrite_manual=body.overwrite_manual,
         overwrite_fresh=body.overwrite_fresh,
         include_uncertain=body.include_uncertain,
+        image_px=body.image_px,
         max_tokens_budget=body.max_tokens_budget,
         image_ids=body.image_ids,
         scope_spec=body.scope_spec,
@@ -340,6 +342,7 @@ async def estimate_resume_tag_run(
         max_tokens_budget=req.max_tokens_budget,
         clear_tokens_budget=req.clear_tokens_budget,
         batch_mode=req.batch_mode,
+        image_px=req.image_px,
     )
     return AttributeTagResumeEstimateOut.model_validate(res)
 
@@ -362,6 +365,7 @@ async def resume_tag_run(
         clear_tokens_budget=req.clear_tokens_budget,
         batch_mode=req.batch_mode,
         include_uncertain=req.include_uncertain,
+        image_px=req.image_px,
         label=req.label,
     )
     return AttributeTagStartOut.model_validate(res)

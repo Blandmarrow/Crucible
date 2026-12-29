@@ -92,15 +92,21 @@ export default function VisualAuditReviewModal({ datasetId, auditRunId, onClose 
                 data-testid="audit-batch-mode-badge"
                 title={
                   run.batch_mode === "multi_part"
-                    ? "Audited as 4 separate frames per request (never contact sheets)"
-                    : "Audited 1 frame per request"
+                    ? `Audited as 4 separate frames per request${run.sent_image_px ? ` at ${run.sent_image_px} px each` : ""} (never contact sheets)`
+                    : `Audited 1 frame per request${run.sent_image_px ? ` at ${run.sent_image_px} px` : ""}`
                 }
               >
                 {run.batch_mode === "multi_part"
-                  ? "4×1 frames"
+                  ? run.sent_image_px
+                    ? `4×1 frames (4 × ${run.sent_image_px} px)`
+                    : "4×1 frames"
                   : run.batch_mode === "1x1"
-                    ? "1×1 frames"
-                    : run.batch_mode}
+                    ? run.sent_image_px
+                      ? `1×1 frames (${run.sent_image_px} px)`
+                      : "1×1 frames"
+                    : run.sent_image_px
+                      ? `${run.batch_mode} (${run.sent_image_px} px)`
+                      : run.batch_mode}
               </span>
             )}
             {run && run.fallback_cells > 0 && (

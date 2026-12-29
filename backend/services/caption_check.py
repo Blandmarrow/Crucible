@@ -13,8 +13,8 @@ it goes stale is in docs/dev/analyst/caption-check.md; this module fills those c
   stale one), or every captioned image with `recheck_all`, less those answered since
   `checked_before` when a retry resumes a re-check. `image_ids` narrows it; an empty list is
   nothing, never the dataset.
-- **The image sent** is made as the measurement made it (`encode_data_url`, long side
-  `MEASURED_SIDE` or the provider's `max_image_px` when smaller), and only from a path the
+- **The image sent** is made via `encode_data_url` with long side `provider.max_image_px`
+  (falling back to `MEASURED_SIDE` when missing/invalid), and only from a path the
   containment gate proves inside the datasets folder: the bytes leave the machine.
 - **Asking** is `services/yes_no_image.py`'s, shared with the look-for job: thinking off
   or on as the probe found the model, the thinking-off fields dropped for a server that
@@ -145,10 +145,10 @@ def _name_key(model: str) -> str:
 
 def is_measured(model: str, thinking: str | None, side: int) -> bool:
     """Whether this is a configuration the measurement passed: the model, thinking off or
-    on as measured, and the measured image side. A name heuristic: servers spell one
-    model many ways, so a different model whose name holds the same fragment would be
-    marked too. It only marks a recommendation; it never decides who may run."""
-    if side != MEASURED_SIDE:
+    on as measured, and an image side at least `MEASURED_SIDE`. A name heuristic: servers
+    spell one model many ways, so a different model whose name holds the same fragment
+    would be marked too. It only marks a recommendation; it never decides who may run."""
+    if side < MEASURED_SIDE:
         return False
     key = _name_key(model)
     return any(frag in key and thinking == mode for frag, mode in MEASURED)
@@ -201,11 +201,14 @@ def needs_thinking(row: OpenAIProvider, model: str) -> bool:
 
 
 def image_side(row: OpenAIProvider) -> int:
+    raw = getattr(row, "max_image_px", None)
     try:
-        max_px = int(row.max_image_px or MEASURED_SIDE)
+        max_px = int(raw) if raw is not None else MEASURED_SIDE
     except (TypeError, ValueError):
         max_px = MEASURED_SIDE
-    return max(1, min(MEASURED_SIDE, max_px))
+    if max_px <= 0:
+        max_px = MEASURED_SIDE
+    return max(1, max_px)
 
 
 def _now() -> datetime:

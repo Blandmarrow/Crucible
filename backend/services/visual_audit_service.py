@@ -61,6 +61,7 @@ logger = logging.getLogger(__name__)
 JOB_TYPE = "visual_audit"
 AUDIT_BATCH_MODES = ("auto", "1x1", "multi_part")
 _ACTIVE_JOB_STATUSES = ("pending", "running")
+MIN_IMAGE_PX = 128
 
 RETRY_CAP_FACTOR = 4
 MAX_429_RETRIES = 4
@@ -438,30 +439,103 @@ async def _in_flight(db: AsyncSession, audit_run_id: str) -> str | None:
     )
 
 
+def _parse_config_image_px(cfg: dict[str, Any] | None) -> int | None:
+    if not isinstance(cfg, dict):
+        return None
+    raw = cfg.get("image_px")
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= MIN_IMAGE_PX:
+        return raw
+    return None
+
+
+def _validate_image_px(image_px: int | None) -> int | None:
+    if image_px is None:
+        return None
+    if isinstance(image_px, bool) or not isinstance(image_px, int) or image_px < MIN_IMAGE_PX:
+        raise VisualAuditError(f"image_px must be an integer >= {MIN_IMAGE_PX}.", 400)
+    return image_px
+
+
+def resolve_audit_sizing(
+    provider: OpenAIProvider | None,
+    resolved_arm: str,
+    image_px: int | None = None,
+) -> tuple[int, int, int]:
+    """Return `(single_px, cell_px, effective_px)` clamped to `provider.max_image_px`.
+
+    `1x1` mode and `multi_part` per-cell `1x1` fallback use `single_px` (following
+    `provider.max_image_px` directly unless overridden via `image_px`). `multi_part`
+    retains `DEFAULT_CELL_PX` (512 px) per frame unless overridden, clamped to
+    `provider.max_image_px`.
+    """
+    prov_max_px = max(
+        1,
+        int(getattr(provider, "max_image_px", None) or analyst_images.DEFAULT_IMAGE_PX),
+    )
+    single_px = min(image_px, prov_max_px) if image_px else prov_max_px
+    cell_px = min(image_px or vision_batching.DEFAULT_CELL_PX, prov_max_px)
+    effective_px = cell_px if resolved_arm == "multi_part" else single_px
+    return single_px, cell_px, effective_px
+
+
+async def resolve_run_sent_px(
+    db: AsyncSession, run: VisualAuditRun
+) -> tuple[int | None, int | None]:
+    """Resolve `(image_px_override, sent_image_px)` for a `VisualAuditRun` from its
+    latest `BackgroundJob` config/result (falling back to provider `max_image_px`)."""
+    image_px: int | None = None
+    recorded_sent: int | None = None
+    if run.last_job_id:
+        job = await db.get(BackgroundJob, run.last_job_id)
+        if job is not None:
+            image_px = _parse_config_image_px(job.config)
+            if isinstance(job.result_data, dict):
+                raw_sent = job.result_data.get("sent_image_px")
+                if isinstance(raw_sent, int) and not isinstance(raw_sent, bool) and raw_sent > 0:
+                    recorded_sent = raw_sent
+    if recorded_sent is not None:
+        return image_px, recorded_sent
+    prov = await db.get(OpenAIProvider, run.provider_id) if run.provider_id else None
+    try:
+        arm = resolve_audit_batch_mode(run.batch_mode, prov, run.model)
+    except VisualAuditError:
+        arm = "1x1"
+    _single_px, _cell_px, effective_px = resolve_audit_sizing(prov, arm, image_px)
+    return image_px, effective_px
+
+
 def _estimate_tokens_for_audit(
     provider: OpenAIProvider,
     model: str,
     arm: str,
     n_images: int,
     audit_goal: str,
+    *,
+    image_px: int | None = None,
 ) -> tuple[int, int, int]:
     """Return `(estimated_batches, estimated_tokens_in, estimated_tokens_out)`."""
     if n_images <= 0:
         return 0, 0, 0
     batch_size, _, _ = vision_batching.arm_geometry(arm)
     n_batches = (n_images + batch_size - 1) // batch_size
-    prov_max_px = int(provider.max_image_px or analyst_images.DEFAULT_IMAGE_PX)
-    px = min(vision_batching.DEFAULT_CELL_PX, prov_max_px) if arm == "multi_part" else min(1024, prov_max_px)
-    tok_img = attribute_tagger._provider_image_tokens_at(provider, model, px)
+    single_px, cell_px, _effective_px = resolve_audit_sizing(provider, arm, image_px)
+    tok_single = attribute_tagger._provider_image_tokens_at(provider, model, single_px)
+    tok_cell = attribute_tagger._provider_image_tokens_at(provider, model, cell_px)
     rubric = {"audit_goal": audit_goal}
     sys_p, usr_p = vision_batching.build_prompt(
         rubric,
-        None if arm == "1x1" else vision_batching.grid_cell_labels(1, min(batch_size, n_images)),
+        None if (arm == "1x1" or n_images == 1) else vision_batching.grid_cell_labels(1, min(batch_size, n_images)),
         task="visual_audit",
-        arm=arm,
+        arm="1x1" if (arm == "1x1" or n_images == 1) else arm,
     )
     prompt_toks = chat_runner.estimate_tokens(len(sys_p) + len(usr_p))
-    est_in = n_batches * prompt_toks + n_images * tok_img
+    if arm == "multi_part":
+        single_imgs = 1 if (n_images % batch_size == 1) else 0
+        multi_imgs = n_images - single_imgs
+        img_toks = multi_imgs * tok_cell + single_imgs * tok_single
+    else:
+        img_toks = n_images * tok_single
+    est_in = n_batches * prompt_toks + img_toks
     est_out = n_images * PER_ITEM_OUT_TOKENS
     return n_batches, est_in, est_out
 
@@ -477,13 +551,16 @@ async def estimate_audit_run(
     source_set_part: str | None = "keep",
     image_ids: Sequence[str] | None = None,
     batch_mode: str = "auto",
+    image_px: int | None = None,
     max_tokens_budget: int | None = None,
 ) -> dict[str, Any]:
+    clean_image_px = _validate_image_px(image_px)
     if await db.get(Dataset, dataset_id) is None:
         raise VisualAuditError("Dataset not found.", 404)
     prov = await _check_eligible(db, provider_id, model)
     clean_model = (model or "").strip()
     arm = resolve_audit_batch_mode(batch_mode, prov, clean_model)
+    _single_px, _cell_px, effective_px = resolve_audit_sizing(prov, arm, clean_image_px)
     ids = await _load_target_image_ids(
         db,
         dataset_id,
@@ -492,7 +569,7 @@ async def estimate_audit_run(
         image_ids=image_ids,
     )
     est_batches, est_in, est_out = _estimate_tokens_for_audit(
-        prov, clean_model, arm, len(ids), audit_goal
+        prov, clean_model, arm, len(ids), audit_goal, image_px=clean_image_px
     )
     est_total = est_in + est_out
     billed = provider_is_billed(prov)
@@ -501,6 +578,8 @@ async def estimate_audit_run(
     daily_used = await chat_runner.billed_used(db) if billed else 0
     return {
         "resolved_batch_mode": arm,
+        "image_px": clean_image_px,
+        "effective_image_px": effective_px,
         "images_to_audit": len(ids),
         "estimated_batches": est_batches,
         "estimated_tokens_in": est_in,
@@ -530,12 +609,14 @@ async def start_run(
     source_set_part: str | None = "keep",
     image_ids: Sequence[str] | None = None,
     batch_mode: str = "auto",
+    image_px: int | None = None,
     max_tokens_budget: int | None = None,
     plan_id: str | None = None,
     label: str | None = None,
     label_prefix: str = "",
     extra_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    clean_image_px = _validate_image_px(image_px)
     if max_tokens_budget is not None and max_tokens_budget < 1:
         raise VisualAuditError("max_tokens_budget must be at least 1.", 400)
     if source_set_id and image_ids is not None:
@@ -576,6 +657,7 @@ async def start_run(
         db,
         run,
         ids,
+        image_px=clean_image_px,
         label=label,
         label_prefix=label_prefix,
         extra_config=extra_config,
@@ -590,10 +672,12 @@ async def resume_run(
     max_tokens_budget: int | None = None,
     clear_tokens_budget: bool = False,
     batch_mode: str | None = None,
+    image_px: int | None = None,
     label: str | None = None,
     label_prefix: str = "",
     extra_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    clean_image_px = _validate_image_px(image_px)
     if max_tokens_budget is not None and clear_tokens_budget:
         raise VisualAuditError(
             "Provide either max_tokens_budget or clear_tokens_budget, not both.", 400
@@ -661,6 +745,13 @@ async def resume_run(
             await db.commit()
             return {"run_id": run.id, "job_id": None, "total": 0, "message": "All images already audited."}
 
+        effective_image_px = clean_image_px
+        if effective_image_px is None and run.last_job_id:
+            last_job = await db.get(BackgroundJob, run.last_job_id)
+            effective_image_px = _parse_config_image_px(
+                last_job.config if last_job is not None else None
+            )
+
         run.status = "running"
         run.pause_reason = None
         run.error_msg = None
@@ -670,6 +761,7 @@ async def resume_run(
             db,
             run,
             remaining,
+            image_px=effective_image_px,
             label=label,
             label_prefix=label_prefix,
             extra_config=extra_config,
@@ -684,6 +776,7 @@ async def _enqueue_audit_job(
     run: VisualAuditRun,
     image_ids: list[str],
     *,
+    image_px: int | None = None,
     label: str | None = None,
     label_prefix: str = "",
     extra_config: dict[str, Any] | None = None,
@@ -693,6 +786,7 @@ async def _enqueue_audit_job(
     job_cfg: dict[str, Any] = {
         "audit_run_id": run.id,
         "batch_mode": run.batch_mode,
+        **({"image_px": image_px} if image_px is not None else {}),
         **(extra_config or {}),
     }
     if run.plan_id and "analyst_plan_id" not in job_cfg:
@@ -711,7 +805,13 @@ async def _enqueue_audit_job(
     run.last_job_id = job.id
     await db.commit()
 
-    await job_queue.enqueue(job, _run_audit_job, audit_run_id=run.id, image_ids=list(image_ids))
+    await job_queue.enqueue(
+        job,
+        _run_audit_job,
+        audit_run_id=run.id,
+        image_ids=list(image_ids),
+        image_px=image_px,
+    )
     return job.id
 
 
@@ -804,6 +904,7 @@ async def _run_audit_job(
     job_id: str,
     audit_run_id: str,
     image_ids: list[str],
+    image_px: int | None = None,
 ) -> None:
     from backend.database import AsyncSessionLocal
     from backend.workers.progress import broadcaster
@@ -840,9 +941,15 @@ async def _run_audit_job(
         model = run.model
         plan_id = run.plan_id
         audit_goal = run.audit_goal
-        prov_max_px = int(prov.max_image_px or analyst_images.DEFAULT_IMAGE_PX)
-        cell_px = min(vision_batching.DEFAULT_CELL_PX, prov_max_px)
-        single_px = min(1024, prov_max_px)
+        effective_override_px = image_px
+        if effective_override_px is None:
+            job_row_init = await s.get(BackgroundJob, job_id)
+            effective_override_px = _parse_config_image_px(
+                job_row_init.config if job_row_init is not None else None
+            )
+        single_px, cell_px, sent_px = resolve_audit_sizing(
+            prov, resolved_arm, effective_override_px
+        )
         tok_cell = attribute_tagger._provider_image_tokens_at(prov, model, cell_px)
         tok_single = attribute_tagger._provider_image_tokens_at(prov, model, single_px)
         plan_has_budget = False
@@ -877,6 +984,7 @@ async def _run_audit_job(
             audit_goal=audit_goal,
             cell_px=cell_px,
             single_px=single_px,
+            sent_px=sent_px,
             tok_cell=tok_cell,
             tok_single=tok_single,
             has_budget_cap=has_budget_cap,
@@ -904,6 +1012,7 @@ async def _execute_audit_waves(
     audit_goal: str,
     cell_px: int,
     single_px: int,
+    sent_px: int,
     tok_cell: int,
     tok_single: int,
     has_budget_cap: bool,
@@ -940,6 +1049,7 @@ async def _execute_audit_waves(
             "audit_run_id": audit_run_id,
             "run_status": run_live.status,
             "resolved_batch_mode": resolved_arm,
+            "sent_image_px": sent_px,
             "audited": audited_this_job,
             "keep_count": run_live.keep_count,
             "drop_count": run_live.drop_count,

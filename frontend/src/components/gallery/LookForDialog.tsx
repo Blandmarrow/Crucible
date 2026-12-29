@@ -166,6 +166,11 @@ export default function LookForDialog({ datasetId, selectedIds, filterParams, in
                   {changing ? "Done" : "Change"}
                 </button>
               </div>
+              {provider && (
+                <p className="text-xs text-fg-dim" style={{ margin: 0 }} data-testid="look-for-resolution">
+                  Sending images at {provider.side} px
+                </p>
+              )}
               {provider && !ready && model && !changing && (
                 <p style={{ margin: 0, color: "var(--warn)" }}>
                   {missingChecksMessage(choice, "banner")}

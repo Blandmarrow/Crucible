@@ -56,6 +56,7 @@ from backend.schemas.openai_provider import provider_is_billed
 from backend.services import (
     analyst_actions,
     analyst_context,
+    analyst_images,
     analyst_refs,
     attribute_service,
     attribute_tagger,
@@ -328,6 +329,7 @@ class _TagAttributesParams(_StrictModel):
     from_step: int | None = Field(default=None, ge=0, le=MAX_PLAN_STEPS - 1)
     filter_number: int | None = Field(default=None, ge=1, le=1_000_000)
     batch_mode: Literal["auto", "1x1", "multi_part", "sheet_2x2", "sheet_3x3"] = "auto"
+    image_px: int | None = Field(default=None, ge=128, le=2**31 - 1)
     calibration_size: int = Field(default=30, ge=1, le=200)
     force_full: bool = False
     overwrite_manual: bool = False
@@ -400,6 +402,7 @@ class _VisualAuditParams(_StrictModel):
     from_step: int | None = Field(default=None, ge=0, le=MAX_PLAN_STEPS - 1)
     filter_number: int | None = Field(default=None, ge=1, le=1_000_000)
     batch_mode: Literal["auto", "1x1", "multi_part"] = "auto"
+    image_px: int | None = Field(default=None, ge=128, le=2**31 - 1)
 
     @model_validator(mode="after")
     def _check(self):
@@ -865,12 +868,14 @@ async def validate_and_dry_run_plan(
             est_tokens = _estimate_vision_step_tokens(
                 provider, model, est_images, n_axes=n_axes, task="attributes",
                 batch_mode=str(params.get("batch_mode") or "auto"),
+                image_px=params.get("image_px"),
             )
             if cal_first:
                 cal_n = min(est_images, int(params.get("calibration_size") or 30))
                 cal_tokens = _estimate_vision_step_tokens(
                     provider, model, cal_n, n_axes=n_axes, task="attributes",
                     batch_mode=str(params.get("batch_mode") or "auto"),
+                    image_px=params.get("image_px"),
                 )
                 warnings.append(
                     f"Step {idx + 1} (tag_attributes) targets ~{est_images:,} images (> {CALIBRATION_AUTO_THRESHOLD}), "
@@ -936,6 +941,7 @@ async def validate_and_dry_run_plan(
             est_tokens = _estimate_vision_step_tokens(
                 provider, model, est_images, n_axes=1, task="visual_audit",
                 batch_mode=str(params.get("batch_mode") or "auto"),
+                image_px=params.get("image_px"),
             )
 
         elif kind == "backfill_quota":
@@ -1118,9 +1124,18 @@ def _estimate_vision_step_tokens(
     n_axes: int,
     task: str,
     batch_mode: str = "auto",
+    image_px: int | None = None,
 ) -> int:
     if image_count <= 0:
         return 0
+    prov_max_px = max(
+        1,
+        int(getattr(provider, "max_image_px", None) or analyst_images.DEFAULT_IMAGE_PX),
+    )
+    single_px = min(image_px, prov_max_px) if image_px else prov_max_px
+    cell_px = min(image_px or vision_batching.DEFAULT_CELL_PX, prov_max_px)
+    sheet_px = min(image_px or vision_batching.DEFAULT_SHEET_PX, prov_max_px)
+
     if task == "visual_audit":
         arm = visual_audit_service.resolve_audit_batch_mode(
             batch_mode if batch_mode in visual_audit_service.AUDIT_BATCH_MODES else "auto",
@@ -1128,13 +1143,20 @@ def _estimate_vision_step_tokens(
             model or None,
         )
         batch_size = 4 if arm == "multi_part" else 1
-        tok_per_img = (
-            attribute_tagger._provider_image_tokens_at(provider, model, vision_batching.DEFAULT_CELL_PX)
-            if provider is not None and model
-            else 258
-        )
+        if provider is not None and model:
+            tok_cell = attribute_tagger._provider_image_tokens_at(provider, model, cell_px)
+            tok_single = attribute_tagger._provider_image_tokens_at(provider, model, single_px)
+        else:
+            tok_cell = 258
+            tok_single = analyst_images.fallback_image_tokens(single_px)
+        if arm == "multi_part":
+            single_imgs = 1 if (image_count % batch_size == 1) else 0
+            multi_imgs = image_count - single_imgs
+            img_tokens = multi_imgs * tok_cell + single_imgs * tok_single
+        else:
+            img_tokens = image_count * tok_single
         batches = math.ceil(image_count / batch_size)
-        return image_count * (tok_per_img + 48) + batches * 240
+        return img_tokens + image_count * 48 + batches * 240
 
     # `attributes`
     try:
@@ -1144,11 +1166,23 @@ def _estimate_vision_step_tokens(
     bs, _cols, _rows = vision_batching.arm_geometry(arm)
     batches = math.ceil(image_count / max(1, bs))
     if provider is not None and model:
-        tok_cell = attribute_tagger._provider_image_tokens_at(provider, model, vision_batching.DEFAULT_CELL_PX)
-        tok_sheet = attribute_tagger._provider_image_tokens_at(provider, model, vision_batching.DEFAULT_SHEET_PX)
+        tok_single = attribute_tagger._provider_image_tokens_at(provider, model, single_px)
+        tok_cell = attribute_tagger._provider_image_tokens_at(provider, model, cell_px)
+        tok_sheet = attribute_tagger._provider_image_tokens_at(provider, model, sheet_px)
     else:
-        tok_cell, tok_sheet = 258, 512
-    img_tokens = (batches * tok_sheet) if arm in ("sheet_2x2", "sheet_3x3") else (image_count * tok_cell)
+        tok_single = analyst_images.fallback_image_tokens(single_px)
+        tok_cell = 258
+        tok_sheet = 512
+    if arm in ("sheet_2x2", "sheet_3x3"):
+        single_batches = 1 if (image_count % bs == 1) else 0
+        sheet_batches = batches - single_batches
+        img_tokens = sheet_batches * tok_sheet + single_batches * tok_single
+    elif arm == "multi_part":
+        single_imgs = 1 if (image_count % bs == 1) else 0
+        multi_imgs = image_count - single_imgs
+        img_tokens = multi_imgs * tok_cell + single_imgs * tok_single
+    else:
+        img_tokens = image_count * tok_single
     prompt_tokens = batches * (180 + n_axes * 45)
     out_tokens = image_count * (20 + n_axes * 12)
     return img_tokens + prompt_tokens + out_tokens
@@ -1266,6 +1300,9 @@ def describe_plan_step(plan: AnalystPlan, step: AnalystPlanStep) -> list[str]:
         bm = params.get("batch_mode")
         if bm and bm != "auto":
             lines.append(f"Batch mode: {bm}")
+        img_px = params.get("image_px")
+        if isinstance(img_px, int) and not isinstance(img_px, bool):
+            lines.append(f"Image resolution: {img_px} px")
         return lines
 
     if kind == "solve_quota":
@@ -1301,6 +1338,9 @@ def describe_plan_step(plan: AnalystPlan, step: AnalystPlanStep) -> list[str]:
         bm = params.get("batch_mode")
         if bm and bm != "auto":
             lines.append(f"Batch mode: {bm}")
+        img_px = params.get("image_px")
+        if isinstance(img_px, int) and not isinstance(img_px, bool):
+            lines.append(f"Image resolution: {img_px} px")
         return lines
 
     if kind == "create_axes":
@@ -2590,6 +2630,7 @@ async def _exec_tag_attributes(
         overwrite_manual=bool(params.get("overwrite_manual", False)),
         overwrite_fresh=bool(params.get("overwrite_fresh", False)),
         include_uncertain=bool(params.get("include_uncertain", False)),
+        image_px=params.get("image_px"),
         image_ids=image_ids,
         scope_spec=scope_spec,
         extra_config=extra_cfg,
@@ -2829,6 +2870,7 @@ async def _exec_visual_audit(
         source_set_part=source_set_part,
         image_ids=image_ids,
         batch_mode=str(params.get("batch_mode") or "auto"),
+        image_px=params.get("image_px"),
         plan_id=plan.id,
         label_prefix="Plan: ",
         extra_config=extra_cfg,

@@ -465,7 +465,7 @@ def test_the_measured_logodds_are_kept(fake_llm, tmp_path):
                 row = await db.get(LookForResult, (run_id, ids[0]))
                 assert row.answer == "yes" and row.logodds > 0 and row.answered_at is not None
                 run_row = await db.get(LookForRun, run_id)
-                assert run_row.config == f"{MODEL} · thinking off · 768px"
+                assert run_row.config == f"{MODEL} · thinking off · 1024px"
                 assert math.isfinite(row.logodds)
     run(scenario())
 

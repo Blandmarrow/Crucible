@@ -228,7 +228,14 @@ export default function ResumeTagRunModal({
                 </span>
               </span>
               <span className="mono">
-                {estimate.estimated_batches.toLocaleString()} calls ({estimate.resolved_batch_mode})
+                {estimate.estimated_batches.toLocaleString()} calls ({estimate.resolved_batch_mode}
+                {estimate.effective_image_px != null
+                  ? estimate.resolved_batch_mode === "multi_part"
+                    ? ` · 4 × ${estimate.effective_image_px} px`
+                    : estimate.resolved_batch_mode === "sheet_2x2" || estimate.resolved_batch_mode === "sheet_3x3"
+                      ? ` · ${estimate.effective_image_px} px sheet`
+                      : ` · ${estimate.effective_image_px} px`
+                  : ""})
               </span>
             </div>
 

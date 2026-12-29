@@ -23,7 +23,7 @@ import Composer from "../components/chat/Composer";
 import ChatStatusStrip from "../components/chat/ChatStatusStrip";
 import { imagesReasonWords } from "../components/chat/imagesReason";
 import ContextDialog from "../components/chat/ContextDialog";
-import DocViewerModal, { type DocViewerTarget } from "../components/chat/DocViewerModal";
+import { useDocViewerStore } from "../store/docViewerStore";
 import PageGuide from "../components/common/PageGuide";
 import MessageList from "../components/chat/MessageList";
 import { useFindingActions } from "../components/health/useFindingActions";
@@ -230,9 +230,8 @@ function ChatView({ chat, datasetId, providers, threadsOpen, onToggleThreads, on
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showContentGroups, setShowContentGroups] = useState(false);
   const [reflagCheck, setReflagCheck] = useState<ReflagCheckKey | null>(null);
-  const [openDoc, setOpenDoc] = useState<DocViewerTarget | null>(null);
   const handleOpenDoc = useCallback((slug: string, anchor?: string) => {
-    setOpenDoc({ slug, anchor });
+    useDocViewerStore.getState().openDoc({ slug, anchor });
   }, []);
   // A finding's images, or an action card's scope as it is now.
   const [showing, setShowing] = useState<{ title: string; filter_spec: FilterSpec | null } | null>(null);
@@ -547,13 +546,6 @@ function ChatView({ chat, datasetId, providers, threadsOpen, onToggleThreads, on
           datasetId={datasetId}
           checks={[reflagCheck]}
           onClose={() => setReflagCheck(null)}
-        />
-      )}
-      {openDoc && (
-        <DocViewerModal
-          key={`${openDoc.slug}#${openDoc.anchor ?? ""}`}
-          initial={openDoc}
-          onClose={() => setOpenDoc(null)}
         />
       )}
     </>

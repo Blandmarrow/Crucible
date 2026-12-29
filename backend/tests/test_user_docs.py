@@ -417,6 +417,44 @@ def test_docs_rest_api_list_get_and_404(tmp_path):
     run(scenario())
 
 
+def test_docs_rest_api_search(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            r_hit = await env.client.get(f"{API}/docs/search", params={"q": "delimiter mode", "limit": 10})
+            assert r_hit.status_code == 200, r_hit.text
+            data = r_hit.json()
+            assert data["query"] == "delimiter mode"
+            assert len(data["hits"]) >= 1
+            assert any(
+                h["slug"] == "captioning" and h["anchor"] == "delimiter-mode" and h["excerpt"]
+                for h in data["hits"]
+            ), data["hits"]
+
+            # `limit` caps the returned hits.
+            r_one = await env.client.get(f"{API}/docs/search", params={"q": "caption", "limit": 1})
+            assert r_one.status_code == 200, r_one.text
+            assert len(r_one.json()["hits"]) == 1
+
+            # `docs/dev/` content is never indexed or exposed through search.
+            r_dev = await env.client.get(f"{API}/docs/search", params={"q": "postmortems tool-registry"})
+            assert r_dev.status_code == 200, r_dev.text
+            for h in r_dev.json()["hits"]:
+                assert "/" not in h["slug"] and not h["slug"].startswith("dev"), h
+
+            # Blank or whitespace queries return an empty list cleanly (200, not 422).
+            for blank in ("", "   "):
+                r_blank = await env.client.get(f"{API}/docs/search", params={"q": blank})
+                assert r_blank.status_code == 200, (blank, r_blank.text)
+                assert r_blank.json()["hits"] == []
+
+            # Bounds validation on `limit` and `q` length.
+            assert (await env.client.get(f"{API}/docs/search", params={"q": "caption", "limit": 0})).status_code == 422
+            assert (await env.client.get(f"{API}/docs/search", params={"q": "caption", "limit": 100})).status_code == 422
+            assert (await env.client.get(f"{API}/docs/search", params={"q": "a" * 201})).status_code == 422
+
+    run(scenario())
+
+
 def test_missing_docs_dir_returns_empty_cleanly(tmp_path):
     missing = tmp_path / "does-not-exist"
     idx = user_docs_service.get_index(missing)

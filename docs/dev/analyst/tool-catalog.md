@@ -309,8 +309,8 @@ its own privacy category so with Numbers alone it still answers with counts:
     ahead of long lists/tables, and splitting inside a fenced code block line-by-line only
     when a single fence exceeds the page limit.
 - **User-doc REST API, citation validation, and digest (`backend/routers/docs.py`,
-  `chat_runner.py`, `analyst_context.py`):** `GET /api/v1/docs` and
-  `GET /api/v1/docs/{slug:path}` expose the same allowlisted index (using `{slug:path}` so
+  `chat_runner.py`, `analyst_context.py`):** `GET /api/v1/docs`,
+  `GET /api/v1/docs/search`, and `GET /api/v1/docs/{slug:path}` expose the same allowlisted index (using `{slug:path}` so
   multi-segment or encoded traversal paths like `dev/tool-registry` or `..%2FCLAUDE` return
   404 JSON rather than falling through to `spa_fallback` 200 HTML when `frontend/dist`
   exists). `chat_runner.DOC_REF_RE` matches `[[doc:...]]` case-insensitively (accepting an

@@ -18,7 +18,8 @@ The sidebar adapts between **Global** pages (`/datasets`, `/booru`, `/file-brows
 
 ## In-app help and guides
 
-- **`? Guide` popover** — Every main feature page has a **`? Guide`** button in its header (Image Detail, Video Detail, and Logs omit it). Click it for a plain-language overview of what the page does, key workflow tips, and suggested next steps. Press `Esc` or click outside to close it.
+- **Documentation browser** — Click the **book** icon on the right side of the top bar (beside Keyboard shortcuts) to open the in-app documentation browser. It opens to the guide for the page you are currently viewing, with a collapsible grouped sidebar of all guides, full-text search across every topic and section, a section jump dropdown, and Back history.
+- **`? Guide` popover** — Every main feature page has a **`? Guide`** button in its header. Click it for a plain-language overview of what the page does, key workflow tips, suggested next steps, and a **Read full documentation** button that opens that page's full guide in the documentation browser. Press `Esc` or click outside to close it.
 - **Inline `?` help tips** — Technical settings and controls across the app (such as quality thresholds, token budgets, scoring modes, and run limits) include a small **`?`** button beside the label. Click it for a short explanation without leaving the page.
 - **Reopening Getting started** — On the **Datasets** page, click **`? Guide`** and choose **Show getting started checklist** to bring back the 4-step workflow checklist anytime after dismissing it ([Datasets](datasets.md#creating-and-managing-datasets)).
 
@@ -43,6 +44,7 @@ The center of the top bar shows live job status:
 - **Uploading files** — Drag-and-drop uploads display a separate pill with a file count that turns amber if any file fails, staying visible if you navigate away mid-upload.
 - **Paused runs, Analyst Plan & GPU status pills** — Appear only when needed: an amber **Run paused** / **N runs paused** pill for paused [automated ComfyUI runs](runs.md#paused-runs-and-locked-actions) (links to **Runs** for one dataset, or opens a dataset picker when paused runs span datasets); an amber **Plan paused · {reason}** pill (opens that plan's chat) or **N plans paused** pill (opens **Runs → Analyst Plans** for one dataset, or a dataset picker across datasets) when an [Analyst plan](analyst-plan-and-run.md) awaits calibration, audit review, budget, or error handling; a subtle **Plan running · Step X/Y** pill while executing; and a provider-agnostic **GPU busy · {job}** or **Waiting for LLM slot** pill only during active local GPU handoff contention or slot waits (completely hidden when idle or using remote APIs).
 - **Ready** — Shown when no jobs, active plans, or GPU waits are active.
+- **Documentation** — Click the book icon on the right to open the in-app documentation browser for the current page or search all guides.
 - **Keyboard shortcuts** — Click the keyboard icon on the right (or press `?` anywhere outside a text field) to open the [Keyboard Shortcuts](keyboard-shortcuts.md) reference.
 
 Jobs run one at a time in submission order, so queuing several runs back to back is the standard workflow.

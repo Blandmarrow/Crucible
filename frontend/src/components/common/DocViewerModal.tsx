@@ -1,17 +1,20 @@
-import { isValidElement, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { isValidElement, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowLeft, BookOpen, X } from "lucide-react";
-import ModalShell from "../common/ModalShell";
+import { ArrowLeft, BookOpen, PanelLeft, Search, X } from "lucide-react";
+import ModalShell from "./ModalShell";
 import {
   docsApi,
   parseDocHref,
   userDocKey,
-  useUserDocsIndex,
+  userDocsSearchKey,
+  useUserDocsList,
   type DocViewerTarget,
   type UserDocSection,
 } from "../../api/docs";
+import { groupUserDocs } from "../../constants/docsCatalog";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { apiErrorDetail } from "../../utils/apiError";
 
 export type { DocViewerTarget };
@@ -20,6 +23,8 @@ interface Props {
   initial: DocViewerTarget;
   onClose: () => void;
 }
+
+const NARROW_VIEWPORT_PX = 720;
 
 function extractText(node: ReactNode): string {
   if (typeof node === "string" || typeof node === "number") return String(node);
@@ -79,18 +84,38 @@ interface NavState {
   tick: number;
 }
 
-/** In-app viewer for Crucible's built-in user documentation (`docs/*.md`), opened from
- *  `[[doc:slug#anchor]]` chips in analyst replies. Uses `ModalShell` (`closeOnBackdrop`)
- *  and safe `react-markdown` + `remark-gfm` (no `rehype-raw`, no remote images). */
+/** App-wide in-app documentation browser for Crucible's built-in guides (`docs/*.md`),
+ *  opened from TopBar, `? Guide` popovers, and `[[doc:slug#anchor]]` chips in Analyst replies.
+ *  Uses `ModalShell` (`closeOnBackdrop`) and safe `react-markdown` + `remark-gfm`
+ *  (no `rehype-raw`, no remote images). */
 export default function DocViewerModal({ initial, onClose }: Props) {
   const [nav, setNav] = useState<NavState>(() => ({ current: initial, history: [], tick: 0 }));
   const { current, history, tick: navTick } = nav;
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(
+    () => typeof window === "undefined" || window.innerWidth >= NARROW_VIEWPORT_PX,
+  );
+  const [searchText, setSearchText] = useState("");
+  const trimmedSearch = searchText.trim();
+  const debouncedSearch = useDebouncedValue(trimmedSearch, 180);
 
-  const docsIndex = useUserDocsIndex();
+  const sidebarId = useId();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const activeNavRef = useRef<HTMLButtonElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const { docsIndex, isLoading: docsListLoading, error: docsListError } = useUserDocsList();
+  const navGroups = useMemo(() => groupUserDocs(docsIndex), [docsIndex]);
+
   const { data: doc, isLoading, error } = useQuery({
     queryKey: userDocKey(current.slug),
     queryFn: () => docsApi.get(current.slug),
+    staleTime: 5 * 60_000,
+  });
+
+  const searchQuery = useQuery({
+    queryKey: userDocsSearchKey(debouncedSearch),
+    queryFn: () => docsApi.search(debouncedSearch, 15),
+    enabled: debouncedSearch.length > 0,
     staleTime: 5 * 60_000,
   });
 
@@ -104,6 +129,19 @@ export default function DocViewerModal({ initial, onClose }: Props) {
       tick: s.tick + 1,
     }));
   }, []);
+
+  const navigateFromSidebar = useCallback(
+    (next: DocViewerTarget) => {
+      navigate(next);
+      if (typeof window !== "undefined" && window.innerWidth < NARROW_VIEWPORT_PX) {
+        setSidebarOpen(false);
+        // Move focus into the reading pane immediately so unmounting the sidebar button
+        // never drops focus to <body> while an uncached doc is loading or if it errors.
+        scrollRef.current?.focus({ preventScroll: true });
+      }
+    },
+    [navigate],
+  );
 
   const goBack = useCallback(() => {
     setNav((s) => {
@@ -120,6 +158,12 @@ export default function DocViewerModal({ initial, onClose }: Props) {
     () => (doc ? mapHeadingLinesToAnchors(doc.markdown, doc.sections) : new Map<number, string>()),
     [doc],
   );
+
+  // Keep the active guide visible in the sidebar list when opening or switching guides.
+  useEffect(() => {
+    if (!sidebarOpen || trimmedSearch.length > 0) return;
+    activeNavRef.current?.scrollIntoView({ block: "nearest" });
+  }, [sidebarOpen, trimmedSearch, current.slug, navGroups.length]);
 
   // Scroll to the requested anchor once the document is rendered, and briefly highlight it.
   useEffect(() => {
@@ -157,6 +201,7 @@ export default function DocViewerModal({ initial, onClose }: Props) {
         }
       }
       if (!target) {
+        container.scrollTop = 0;
         if (navTick > 0 && focusFellOut()) {
           container.focus({ preventScroll: true });
         }
@@ -288,6 +333,8 @@ export default function DocViewerModal({ initial, onClose }: Props) {
   }, [current.slug, doc, docsIndex, headingAnchorByLine, navigate]);
 
   const title = doc?.title ?? docsIndex.get(current.slug)?.title ?? current.slug;
+  const searchPending = trimmedSearch.length > 0 && (debouncedSearch !== trimmedSearch || searchQuery.isFetching);
+  const searchHits = trimmedSearch.length > 0 && debouncedSearch.length > 0 ? searchQuery.data?.hits ?? [] : [];
 
   return (
     <ModalShell
@@ -295,8 +342,9 @@ export default function DocViewerModal({ initial, onClose }: Props) {
       onClose={onClose}
       closeOnBackdrop
       style={{
-        width: "min(860px, 94vw)",
+        width: "min(1100px, 94vw)",
         maxWidth: "94vw",
+        height: "min(820px, 88vh)",
         maxHeight: "88vh",
         display: "flex",
         flexDirection: "column",
@@ -320,6 +368,19 @@ export default function DocViewerModal({ initial, onClose }: Props) {
             flexShrink: 0,
           }}
         >
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setSidebarOpen((v) => !v)}
+            aria-label={sidebarOpen ? "Hide guides list" : "Show guides list"}
+            aria-expanded={sidebarOpen}
+            aria-controls={sidebarId}
+            title={sidebarOpen ? "Hide guides list" : "Show guides list"}
+            data-testid="doc-viewer-sidebar-toggle"
+            style={{ color: sidebarOpen ? "var(--accent-text)" : undefined }}
+          >
+            <PanelLeft size={16} />
+          </button>
           {history.length > 0 && (
             <button
               type="button"
@@ -383,34 +444,196 @@ export default function DocViewerModal({ initial, onClose }: Props) {
           </button>
         </div>
 
-        <div
-          ref={scrollRef}
-          tabIndex={-1}
-          data-testid="doc-viewer-body"
-          style={{
-            flex: 1,
-            minHeight: 160,
-            overflowY: "auto",
-            padding: "18px 22px",
-            color: "var(--fg)",
-            fontSize: 13.5,
-            lineHeight: 1.6,
-            outline: "none",
-          }}
-        >
-          {doc ? (
-            <div className="chat-md doc-viewer-md">
-              <Markdown remarkPlugins={[remarkGfm]} components={components}>
-                {doc.markdown}
-              </Markdown>
-            </div>
-          ) : isLoading ? (
-            <div style={{ color: "var(--fg-mute)", fontSize: 13 }}>Loading guide…</div>
-          ) : error ? (
-            <div style={{ color: "var(--bad)", fontSize: 13 }}>
-              {apiErrorDetail(error, "Could not load this guide.")}
-            </div>
-          ) : null}
+        <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
+          {sidebarOpen && (
+            <aside
+              id={sidebarId}
+              aria-label="Documentation guides"
+              data-testid="doc-viewer-sidebar"
+              style={{
+                width: 264,
+                maxWidth: "42vw",
+                flexShrink: 0,
+                display: "flex",
+                flexDirection: "column",
+                minHeight: 0,
+                borderRight: "1px solid var(--line)",
+                background: "var(--surface-2)",
+              }}
+            >
+              <div style={{ padding: "10px 10px 8px", borderBottom: "1px solid var(--line)", flexShrink: 0 }}>
+                <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
+                  <Search
+                    size={14}
+                    aria-hidden="true"
+                    style={{
+                      position: "absolute",
+                      left: 9,
+                      color: "var(--fg-dim)",
+                      pointerEvents: "none",
+                    }}
+                  />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    className="input"
+                    maxLength={200}
+                    value={searchText}
+                    onChange={(e) => setSearchText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && searchText.length > 0) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setSearchText("");
+                      }
+                    }}
+                    placeholder="Search docs…"
+                    aria-label="Search documentation"
+                    data-testid="doc-viewer-search"
+                    style={{
+                      width: "100%",
+                      fontSize: 12.5,
+                      height: 30,
+                      paddingLeft: 28,
+                      paddingRight: searchText ? 26 : 10,
+                    }}
+                  />
+                  {searchText && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label="Clear search"
+                      title="Clear search"
+                      onClick={() => {
+                        setSearchText("");
+                        searchInputRef.current?.focus();
+                      }}
+                      style={{
+                        position: "absolute",
+                        right: 3,
+                        width: 22,
+                        height: 22,
+                      }}
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "8px 8px 14px" }}>
+                {trimmedSearch.length > 0 ? (
+                  <div data-testid="doc-viewer-search-results" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    {searchQuery.error ? (
+                      <div style={{ padding: "8px 6px", fontSize: 12, color: "var(--bad)" }}>
+                        {apiErrorDetail(searchQuery.error, "Could not search documentation.")}
+                      </div>
+                    ) : searchHits.length > 0 ? (
+                      searchHits.map((hit) => {
+                        const isActive =
+                          hit.slug === current.slug && (hit.anchor ?? undefined) === current.anchor;
+                        const hitLabel = hit.anchor ? `${hit.title} · ${hit.heading}` : hit.title;
+                        return (
+                          <button
+                            key={`${hit.slug}#${hit.anchor ?? ""}`}
+                            type="button"
+                            className={isActive ? "doc-search-hit active focus-inset" : "doc-search-hit focus-inset"}
+                            aria-current={isActive ? "page" : undefined}
+                            onClick={() =>
+                              navigateFromSidebar({
+                                slug: hit.slug,
+                                anchor: hit.anchor ?? undefined,
+                              })
+                            }
+                          >
+                            <span className="doc-search-hit-title">{hitLabel}</span>
+                            {hit.excerpt && <span className="doc-search-hit-excerpt">{hit.excerpt}</span>}
+                          </button>
+                        );
+                      })
+                    ) : searchPending ? (
+                      <div style={{ padding: "8px 6px", fontSize: 12, color: "var(--fg-mute)" }}>
+                        Searching…
+                      </div>
+                    ) : (
+                      <div style={{ padding: "8px 6px", fontSize: 12, color: "var(--fg-mute)" }}>
+                        No guides matched “{debouncedSearch}”.
+                      </div>
+                    )}
+                  </div>
+                ) : navGroups.length > 0 ? (
+                  <nav aria-label="Guide topics" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                    {navGroups.map((group) => (
+                      <div key={group.id}>
+                        <div className="doc-nav-group">{group.label}</div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                          {group.docs.map((item) => {
+                            const isActive = item.slug === current.slug;
+                            return (
+                              <button
+                                key={item.slug}
+                                ref={isActive ? activeNavRef : undefined}
+                                type="button"
+                                className={isActive ? "doc-nav-item active focus-inset" : "doc-nav-item focus-inset"}
+                                aria-current={isActive ? "page" : undefined}
+                                data-testid={`doc-viewer-nav-${item.slug}`}
+                                onClick={() => navigateFromSidebar({ slug: item.slug })}
+                              >
+                                {item.title}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </nav>
+                ) : docsListError ? (
+                  <div style={{ padding: "8px 6px", fontSize: 12, color: "var(--bad)" }}>
+                    {apiErrorDetail(docsListError, "Could not load guides.")}
+                  </div>
+                ) : docsListLoading ? (
+                  <div style={{ padding: "8px 6px", fontSize: 12, color: "var(--fg-mute)" }}>
+                    Loading guides…
+                  </div>
+                ) : (
+                  <div style={{ padding: "8px 6px", fontSize: 12, color: "var(--fg-mute)" }}>
+                    No guides available.
+                  </div>
+                )}
+              </div>
+            </aside>
+          )}
+
+          <div
+            ref={scrollRef}
+            tabIndex={-1}
+            data-testid="doc-viewer-body"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              minHeight: 160,
+              overflowY: "auto",
+              padding: "18px 24px",
+              color: "var(--fg)",
+              fontSize: 13.5,
+              lineHeight: 1.6,
+              outline: "none",
+            }}
+          >
+            {doc ? (
+              <div className="chat-md doc-viewer-md">
+                <Markdown remarkPlugins={[remarkGfm]} components={components}>
+                  {doc.markdown}
+                </Markdown>
+              </div>
+            ) : isLoading ? (
+              <div style={{ color: "var(--fg-mute)", fontSize: 13 }}>Loading guide…</div>
+            ) : error ? (
+              <div style={{ color: "var(--bad)", fontSize: 13 }}>
+                {apiErrorDetail(error, "Could not load this guide.")}
+              </div>
+            ) : null}
+          </div>
         </div>
 
         <div

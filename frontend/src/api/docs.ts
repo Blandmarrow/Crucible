@@ -23,6 +23,20 @@ export interface DocViewerTarget {
   anchor?: string;
 }
 
+export interface UserDocSearchHit {
+  slug: string;
+  title: string;
+  anchor: string | null;
+  heading: string;
+  excerpt: string;
+  score: number;
+}
+
+export interface UserDocSearchResult {
+  query: string;
+  hits: UserDocSearchHit[];
+}
+
 /** Parse a relative `.md` (optionally prefixed with `./` or `docs/`) or `#anchor` link into
  *  a guide target; returns null for external URLs, unsupported schemes, or paths outside the
  *  allowlisted top-level `docs/*.md` index. */
@@ -52,18 +66,29 @@ export function parseDocHref(
 
 export const USER_DOCS_KEY = ["user-docs"] as const;
 export const userDocKey = (slug: string) => ["user-doc", slug] as const;
+export const userDocsSearchKey = (q: string) => ["user-docs-search", q] as const;
 
 export const docsApi = {
   list: () => client.get<{ docs: UserDocSummary[] }>("/docs").then((r) => r.data.docs),
   get: (slug: string) => client.get<UserDocDetail>(`/docs/${encodeURIComponent(slug)}`).then((r) => r.data),
+  search: (q: string, limit = 15) =>
+    client
+      .get<UserDocSearchResult>("/docs/search", { params: { q: q.slice(0, 200), limit } })
+      .then((r) => r.data),
 };
 
-/** All indexed top-level Crucible user docs keyed by slug, for O(1) chip validation. */
-export function useUserDocsIndex(): Map<string, UserDocSummary> {
-  const { data } = useQuery({
+/** Full query state + O(1) slug map for the allowlisted top-level Crucible user docs. */
+export function useUserDocsList() {
+  const query = useQuery({
     queryKey: USER_DOCS_KEY,
     queryFn: docsApi.list,
     staleTime: Infinity,
   });
-  return useMemo(() => new Map((data ?? []).map((d) => [d.slug, d])), [data]);
+  const docsIndex = useMemo(() => new Map((query.data ?? []).map((d) => [d.slug, d])), [query.data]);
+  return { ...query, docsIndex };
+}
+
+/** All indexed top-level Crucible user docs keyed by slug, for O(1) chip validation. */
+export function useUserDocsIndex(): Map<string, UserDocSummary> {
+  return useUserDocsList().docsIndex;
 }

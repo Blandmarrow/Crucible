@@ -13,12 +13,14 @@ is `docs/analyst-chat.md`, and what it sends `docs/analyst-context.md`.
 
 | File | What |
 |---|---|
-| `frontend/src/pages/ChatPage.tsx` | The page: collapsible chat list (`@container (max-width: 560px)` behind the header **Chats** toggle `chat-threads-toggle`), a chat's header (title, provider, model, "What gets sent", delete), `ChatStatusStrip`, the empty state, `ContentGroupsModal` for `ActionList`'s `onEditContentGroups`, and `DocViewerModal` (`openDoc` state wired through `useChatRefIndex`'s `onOpenDoc`) |
+| `frontend/src/pages/ChatPage.tsx` | The page: collapsible chat list (`@container (max-width: 560px)` behind the header **Chats** toggle `chat-threads-toggle`), a chat's header (title, provider, model, "What gets sent", delete), `ChatStatusStrip`, the empty state, `ContentGroupsModal` for `ActionList`'s `onEditContentGroups`, and `useChatRefIndex`'s `onOpenDoc` wired to `useDocViewerStore` |
 | `frontend/src/components/chat/ChatStatusStrip.tsx` | Zero-noise status bar below `.chat-header` (returns `null` only when neither a local GPU state nor an active/paused plan is shown): on local providers, polls `PROVIDER_RUNTIME_KEY` for degraded handoff states (`SHRUNK`/`UNLOADING`/`UNLOADED`), `urgent_status`, stream `waitingReason`, or scoped `409` (`X-Crucible-Error-Code: gpu_busy`) `chatStore.gpuBusyNotice` (auto-clearing once `PROVIDER_RUNTIME_KEY` confirms no GPU hold remains); for **any** provider (local or remote), polls `planKey(chatId, trackedPlanId)` via `plansApi.get` for live `tokens_used` and displays a compact token budget meter for an active/paused plan |
 | `frontend/src/components/chat/MessageList.tsx` | The stored messages with the live reply laid over them, a reply's ending and cost, the related-findings strip |
 | `frontend/src/components/chat/ChatMarkdown.tsx` | A reply's text as markdown, with finding, image, filter, and user-doc (`DocRefChip`) reference chips |
-| `frontend/src/components/chat/DocViewerModal.tsx` | In-app viewer for Crucible's built-in `docs/*.md` guides (`ModalShell` with `closeOnBackdrop`, safe `react-markdown`/`remark-gfm`, line-matched deterministic `h2`/`h3` IDs, auto-scroll + brief highlight, section `<select>`, Back history, in-modal `.md`/`#anchor` links) |
-| `frontend/src/api/docs.ts` | User-doc REST client (`docsApi.list`/`get`), `USER_DOCS_KEY`/`userDocKey`, and `useUserDocsIndex()` (`staleTime: Infinity`) |
+| `frontend/src/components/common/DocViewerModal.tsx` | App-wide in-app documentation browser for Crucible's built-in `docs/*.md` guides (mounted in `AppShell` via `docViewerStore`, opened from TopBar, `PageGuide`, and `[[doc:...]]` chips; collapsible grouped sidebar via `docsCatalog.ts`, debounced full-text search via `docsApi.search`, `ModalShell` with `closeOnBackdrop`, safe `react-markdown`/`remark-gfm`, line-matched deterministic `h2`/`h3` IDs, auto-scroll + brief highlight, section `<select>`, Back history, in-modal `.md`/`#anchor` links) |
+| `frontend/src/store/docViewerStore.ts` | Shared Zustand store (`target`, `openNonce`, `openDoc`, `closeDoc`) for the single app-wide `DocViewerModal` instance |
+| `frontend/src/constants/docsCatalog.ts` | Workflow-grouped guide catalog (`DOC_NAV_GROUPS`, `groupUserDocs`) and page-to-guide resolver (`PAGE_DOC_TARGETS`, `resolveCurrentPageDoc`) |
+| `frontend/src/api/docs.ts` | User-doc REST client (`docsApi.list`/`get`/`search`), `USER_DOCS_KEY`/`userDocKey`/`userDocsSearchKey`, and `useUserDocsIndex()` (`staleTime: Infinity`) |
 | `frontend/src/components/chat/ProposalList.tsx` | A reply's suggested notes: [proposals.md](proposals.md) § The page |
 | `frontend/src/components/chat/ActionList.tsx` | A reply's suggested actions: [action-card.md](action-card.md) § The card |
 | `frontend/src/components/chat/PlanCard.tsx` | A reply's Plan-and-Run card (approval, Tier 1 opt-in, live progress, calibration/audit review, pause/resume, emitted sets, Undo): [plan-and-run.md](plan-and-run.md) |
@@ -62,10 +64,11 @@ Query keys, from `api/chats.ts`:
   by a plan step (`step.chat_action_id`) so Tier 1 Undo lives inside `PlanCard` without
   duplicating an `ActionCard`.
 
-- `USER_DOCS_KEY`, `["user-docs"]`, and `userDocKey(slug)`, `["user-doc", slug]` (from
+- `USER_DOCS_KEY`, `["user-docs"]`, `userDocKey(slug)`, `["user-doc", slug]`, and `userDocsSearchKey(q)`, `["user-docs-search", q]` (from
   `api/docs.ts`): `useUserDocsIndex()` loads the allowlisted `docs/*.md` summary list with
-  `staleTime: Infinity` for O(1) `DocRefChip` validation; `DocViewerModal` fetches individual
-  docs via `userDocKey(slug)` (`staleTime: 5 * 60_000`).
+  `staleTime: Infinity` for O(1) `DocRefChip` validation and sidebar grouping; `DocViewerModal`
+  fetches individual docs via `userDocKey(slug)` and full-text search results via
+  `userDocsSearchKey(q)` (both `staleTime: 5 * 60_000`).
 
 The findings come from the Health page's own query (`useHealthReport`, [ui.md](ui.md)), so a
 chat beside a Health pane shares one report.
@@ -179,8 +182,8 @@ an exact version (the user's ruling of 2026-11-18). Four rules:
     of dead new-tab URLs. Unknown `[[doc:...]]` slugs or anchors stay plain text (and
     `MessageList` surfaces them under `Unknown guide links (left unlinked)` separately from
     unissued image/filter numbers).
-  - Clicking a chip calls `ChatRefIndex.onOpenDoc` (`chatRefIndex.ts`), opening
-    `DocViewerModal` from `ChatView`. `DocViewerModal` renders inside `ModalShell`
+  - Clicking a chip calls `ChatRefIndex.onOpenDoc` (`chatRefIndex.ts`), opening the shared
+    app-wide `DocViewerModal` (mounted lazily in `AppShell` via `useDocViewerStore`). `DocViewerModal` renders inside `ModalShell`
     (`closeOnBackdrop`) with safe `react-markdown` + `remark-gfm` (no `rehype-raw`, images
     replaced with `[image not loaded]`), keeps its `doc` visible across failed background
     refetches (rendering `doc` before `error`), maps `##`/`###` line numbers to

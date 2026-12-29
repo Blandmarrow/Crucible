@@ -1025,6 +1025,77 @@
     margin-left: -6px;
     margin-right: -6px;
   }
+  .doc-nav-group {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+    color: var(--fg-dim);
+    padding: 4px 8px 4px;
+  }
+  .doc-nav-item {
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding: 5px 8px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--fg-mute);
+    font-size: 12.5px;
+    line-height: 1.35;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .doc-nav-item:hover {
+    background: var(--surface-3);
+    color: var(--fg);
+  }
+  .doc-nav-item.active {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+  .doc-search-hit {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+    text-align: left;
+    padding: 7px 8px;
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    background: transparent;
+    cursor: pointer;
+  }
+  .doc-search-hit:hover {
+    background: var(--surface-3);
+    border-color: var(--line);
+  }
+  .doc-search-hit.active {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+  .doc-search-hit-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--fg);
+    line-height: 1.3;
+  }
+  .doc-search-hit.active .doc-search-hit-title {
+    color: var(--accent-text);
+  }
+  .doc-search-hit-excerpt {
+    font-size: 11.5px;
+    color: var(--fg-mute);
+    line-height: 1.4;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
   .chat-cursor { display: inline-block; width: 7px; height: 14px; background: var(--fg-mute); vertical-align: text-bottom; animation: chat-blink 1s steps(1) infinite; }
   @keyframes chat-blink { 50% { opacity: 0; } }
   @media (prefers-reduced-motion: reduce) { .chat-cursor { animation: none; } }

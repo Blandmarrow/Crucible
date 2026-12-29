@@ -1,6 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Trash2, X, Sparkles, Star, FolderInput, ArrowRightFromLine, ScanSearch, Pencil, Maximize2, Palette, Copy, Combine, Crop, ScrollText, Scissors, RefreshCw, Tags, Eraser, SquareSplitHorizontal, ScanEye, MessageSquarePlus, Layers, SlidersHorizontal } from "lucide-react";
+import { Trash2, X, Sparkles, Star, FolderInput, ArrowRightFromLine, ScanSearch, Pencil, Maximize2, Palette, Copy, Combine, Crop, ScrollText, Scissors, RefreshCw, Tags, Eraser, SquareSplitHorizontal, ScanEye, MessageSquarePlus, Layers, SlidersHorizontal, ChevronDown, ChevronUp } from "lucide-react";
 import { useOpenBeside } from "../../hooks/useOpenBeside";
 import { useOpenChatBeside } from "../../hooks/useOpenChatBeside";
 import { MAX_ATTACHED, useChatStore } from "../../store/chatStore";
@@ -23,6 +23,8 @@ import { imagesApi, keptImagesMessage, type ProvenanceEdit } from "../../api/ima
 import { labelsApi } from "../../api/labels";
 import { datasetsApi } from "../../api/datasets";
 import { captioningApi, type DelimiterMode } from "../../api/captioning";
+import { appDataApi } from "../../api/appData";
+import { CAPTIONING_WORKFLOW_DEFAULTS } from "../../constants/captioningWorkflow";
 import { tagConsolidationApi } from "../../api/tagConsolidation";
 import DelimiterControls from "../caption/DelimiterControls";
 import { qualityApi } from "../../api/quality";
@@ -49,8 +51,8 @@ import ResolutionPicker from "../caption/ResolutionPicker";
 import type { ContentSummary } from "../../api/contentGroups";
 import type { SubfolderInfo } from "../../types";
 import ModelPicker from "../providers/ModelPicker";
-import { STYLE_LABELS, modelType } from "../../constants/captionStyles";
-import { captionBackend, captionModelIds } from "../../constants/captionModels";
+import { STYLE_LABELS, coerceStyleForModel, modelType } from "../../constants/captionStyles";
+import { captionBackend, captionModelIds, takesPrompt } from "../../constants/captionModels";
 import { SUBFOLDER_RENAME_KEY } from "../../constants/storage";
 import { DETECTION_MODELS, detectionModelFamily } from "../../constants/detectionModels";
 import StyleReferencePicker from "../quality/StyleReferencePicker";
@@ -126,6 +128,14 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
   const [captionWd14Threshold, setCaptionWd14Threshold] = useState(0.35);
   const [captionTargetWidth, setCaptionTargetWidth] = useState<number | null>(null);
   const [captionTargetHeight, setCaptionTargetHeight] = useState<number | null>(null);
+  const [captionStripRefusals, setCaptionStripRefusals] = useState(CAPTIONING_WORKFLOW_DEFAULTS.stripRefusals);
+  const [captionStripThinking, setCaptionStripThinking] = useState(CAPTIONING_WORKFLOW_DEFAULTS.stripThinking);
+  const [captionStripUnderscores, setCaptionStripUnderscores] = useState(CAPTIONING_WORKFLOW_DEFAULTS.stripUnderscores);
+  const [captionStripHedges, setCaptionStripHedges] = useState(CAPTIONING_WORKFLOW_DEFAULTS.stripHedges);
+  const [captionDedupeTags, setCaptionDedupeTags] = useState(CAPTIONING_WORKFLOW_DEFAULTS.dedupeTags);
+  const [captionSaveBackup, setCaptionSaveBackup] = useState(CAPTIONING_WORKFLOW_DEFAULTS.saveBackup);
+  const [showCaptionPost, setShowCaptionPost] = useState(false);
+  const captionWorkflowSeededRef = useRef(false);
   const [runAesthetic, setRunAesthetic] = useState(true);
   const [runTechnical, setRunTechnical] = useState(true);
   const [runWatermark, setRunWatermark] = useState(false);
@@ -256,6 +266,29 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
     queryFn: captioningApi.models,
     enabled: showCaption,
   });
+
+  const { data: savedCaptionWorkflow, isFetched: captionWorkflowFetched } = useQuery({
+    queryKey: ["app-data", "captioning-workflow"],
+    queryFn: () => appDataApi.getCaptioningWorkflow().catch(() => null),
+    staleTime: 30_000,
+    enabled: showCaption,
+  });
+
+  useEffect(() => {
+    if (!showCaption) {
+      captionWorkflowSeededRef.current = false;
+      return;
+    }
+    if (!captionWorkflowFetched || captionWorkflowSeededRef.current) return;
+    captionWorkflowSeededRef.current = true;
+    const w = { ...CAPTIONING_WORKFLOW_DEFAULTS, ...(savedCaptionWorkflow ?? {}) };
+    setCaptionStripRefusals(w.stripRefusals);
+    setCaptionStripThinking(w.stripThinking);
+    setCaptionStripUnderscores(w.stripUnderscores);
+    setCaptionStripHedges(w.stripHedges);
+    setCaptionDedupeTags(w.dedupeTags);
+    setCaptionSaveBackup(w.saveBackup);
+  }, [showCaption, captionWorkflowFetched, savedCaptionWorkflow]);
 
   const { data: allDatasets } = useQuery({
     queryKey: ["datasets"],
@@ -497,11 +530,17 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
         dataset_id: datasetId,
         image_ids: ids,
         model: resolveModelId(captionModel, captionProviderModel),
-        style: captionStyle,
+        style: captionModel.startsWith("wd14:") ? "tags" : coerceStyleForModel(captionModel, captionStyle),
         overwrite: true,
-        custom_prompt: captionCustomPrompt,
-        ...(captionTargetWidth && captionTargetHeight ? { target_width: captionTargetWidth, target_height: captionTargetHeight } : {}),
+        custom_prompt: takesPrompt(captionModel) ? captionCustomPrompt : "",
+        ...(!captionModel.startsWith("wd14:") && captionTargetWidth && captionTargetHeight ? { target_width: captionTargetWidth, target_height: captionTargetHeight } : {}),
         ...(captionModel.startsWith("wd14:") ? { wd14_threshold: captionWd14Threshold } : {}),
+        strip_refusals: captionStripRefusals,
+        strip_thinking: captionStripThinking,
+        strip_underscores: captionStripUnderscores,
+        strip_hedges: captionStripHedges,
+        dedupe_tags: captionDedupeTags,
+        save_backup: captionSaveBackup,
         delimiter_mode: captionDelimiterMode,
         delimiter: captionDelimiterParts.join(""),
       }),
@@ -984,7 +1023,11 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
             )}
             {localModels.map(m => {
               const isSelected = captionModel === m.id;
-              const select = () => { setCaptionModel(m.id); setCaptionStyle("detailed"); setCaptionProviderModel(""); };
+              const select = () => {
+                setCaptionModel(m.id);
+                setCaptionStyle((prev) => coerceStyleForModel(m.id, prev));
+                setCaptionProviderModel("");
+              };
               return (
                 <div
                   key={m.id}
@@ -1011,7 +1054,11 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                 <p className="text-xs text-fg-dim pt-1">Ollama</p>
                 {ollamaModels.map(m => {
                   const isSelected = captionModel === m.id;
-                  const select = () => { setCaptionModel(m.id); setCaptionStyle("detailed"); setCaptionProviderModel(""); };
+                  const select = () => {
+                    setCaptionModel(m.id);
+                    setCaptionStyle((prev) => coerceStyleForModel(m.id, prev));
+                    setCaptionProviderModel("");
+                  };
                   return (
                     <div
                       key={m.id}
@@ -1036,7 +1083,11 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                 <p className="text-xs text-fg-dim pt-1">Tagger</p>
                 {wd14Models.map(m => {
                   const isSelected = captionModel === m.id;
-                  const select = () => { setCaptionModel(m.id); setCaptionStyle("detailed"); setCaptionProviderModel(""); };
+                  const select = () => {
+                    setCaptionModel(m.id);
+                    setCaptionStyle("tags");
+                    setCaptionProviderModel("");
+                  };
                   return (
                     <div
                       key={m.id}
@@ -1065,7 +1116,11 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                 {providers.filter(p => !p.is_remote).map(p => {
                   const baseId = `openai_compat:${p.id}`;
                   const isSelected = captionModel.startsWith(baseId);
-                  const select = () => { setCaptionModel(baseId); setCaptionProviderModel(p.default_model); };
+                  const select = () => {
+                    setCaptionModel(baseId);
+                    setCaptionStyle((prev) => coerceStyleForModel(baseId, prev));
+                    setCaptionProviderModel(p.default_model);
+                  };
                   return (
                     <div key={p.id}>
                       <div
@@ -1103,7 +1158,11 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                 {providers.filter(p => p.is_remote).map(p => {
                   const baseId = `openai_compat:${p.id}`;
                   const isSelected = captionModel.startsWith(baseId);
-                  const select = () => { setCaptionModel(baseId); setCaptionProviderModel(p.default_model); };
+                  const select = () => {
+                    setCaptionModel(baseId);
+                    setCaptionStyle((prev) => coerceStyleForModel(baseId, prev));
+                    setCaptionProviderModel(p.default_model);
+                  };
                   return (
                     <div key={p.id}>
                       <div
@@ -1171,19 +1230,24 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                     </div>
                   )}
 
-                  <div>
-                    <label className="label">Custom Prompt (optional)</label>
-                    <textarea
-                      className="input h-16 resize-none"
-                      value={captionCustomPrompt}
-                      onChange={e => setCaptionCustomPrompt(e.target.value)}
-                      placeholder={
-                        captionModel.startsWith("ollama:") || captionModel.startsWith("openai_compat:")
-                          ? "Leave blank for style preset…"
-                          : "Override the default prompt for this style…"
-                      }
-                    />
-                  </div>
+                  {takesPrompt(captionModel) && (
+                    <div>
+                      <label className="label">Custom Prompt (optional)</label>
+                      <textarea
+                        className="input h-16 resize-none"
+                        value={captionCustomPrompt}
+                        onChange={e => setCaptionCustomPrompt(e.target.value)}
+                        placeholder={
+                          captionModel.startsWith("ollama:") || captionModel.startsWith("openai_compat:")
+                            ? "Leave blank for style preset…"
+                            : "Override the default prompt for this style…"
+                        }
+                      />
+                      <p className="text-xs text-fg-dim mt-1">
+                        Used by JoyCaption, Ollama, and OpenAI-compatible models.
+                      </p>
+                    </div>
+                  )}
 
                   <PromptPresetManager
                     currentModel={captionModel}
@@ -1191,7 +1255,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                     currentPrompt={captionCustomPrompt}
                     onLoad={(p) => {
                       setCaptionModel(p.model);
-                      setCaptionStyle(p.style);
+                      setCaptionStyle(coerceStyleForModel(p.model, p.style));
                       setCaptionCustomPrompt(p.prompt);
                     }}
                   />
@@ -1209,6 +1273,46 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                 delimiterParts={captionDelimiterParts}
                 onChange={(m, parts) => { setCaptionDelimiterMode(m); setCaptionDelimiterParts(parts); }}
               />
+
+              {(() => {
+                const postFlags = [
+                  { label: "Strip refusal phrases", val: captionStripRefusals, set: setCaptionStripRefusals },
+                  { label: "Strip thinking blocks", val: captionStripThinking, set: setCaptionStripThinking },
+                  { label: "Normalize underscores in prose", val: captionStripUnderscores, set: setCaptionStripUnderscores },
+                  { label: "Strip hedging phrases", val: captionStripHedges, set: setCaptionStripHedges },
+                  { label: "Merge redundant tags", val: captionDedupeTags, set: setCaptionDedupeTags },
+                  { label: "Save .txt.bak backup", val: captionSaveBackup, set: setCaptionSaveBackup },
+                ];
+                const activeCount = postFlags.filter((f) => f.val).length;
+                return (
+                  <div className="border-t border-line pt-2">
+                    <button
+                      type="button"
+                      data-testid="toolbar-caption-post-toggle"
+                      aria-expanded={showCaptionPost}
+                      className="flex items-center justify-between w-full text-xs font-medium text-fg-mute hover:text-fg transition-colors"
+                      onClick={() => setShowCaptionPost((v) => !v)}
+                    >
+                      <span>Post-processing ({activeCount}/{postFlags.length})</span>
+                      {showCaptionPost ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                    </button>
+                    {showCaptionPost && (
+                      <div className="mt-2 space-y-1.5">
+                        {postFlags.map((f) => (
+                          <label key={f.label} className="flex items-center gap-2 text-xs cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={f.val}
+                              onChange={(e) => f.set(e.target.checked)}
+                            />
+                            <span>{f.label}</span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </>
           )}
 

@@ -46,6 +46,8 @@ SETUP_DEFAULTS: dict = {
     "stripHedges": False,
     "dedupeTags": False,
     "saveBackup": False,
+    "temperature": None,
+    "disableThinking": False,
 }
 
 # `STYLE_LABELS`: the styles a model family offers, the first being the one the page
@@ -54,6 +56,8 @@ STYLE_LABELS: dict[str, tuple[str, ...]] = {
     "florence2": ("short", "detailed", "tags"),
     "florence2_promptgen": ("short", "detailed", "promptgen"),
     "paligemma2": ("short", "detailed", "tags", "booru"),
+    "ollama": ("detailed", "short", "tags", "booru"),
+    "openai_compat": ("detailed", "short", "tags", "booru"),
     "joycaption": (
         "descriptive", "casual", "straightforward", "sd_prompt", "midjourney",
         "danbooru", "e621", "rule34", "booru_like", "art_critic", "product", "social_media",
@@ -65,6 +69,8 @@ def style_family(model: str) -> str | None:
     """`modelType`: which `STYLE_LABELS` list a model offers, or None for one with none."""
     if model.startswith("ollama:"):
         return "ollama"
+    if model.startswith("openai_compat:"):
+        return "openai_compat"
     if model == "paligemma2":
         return "paligemma2"
     if model == "florence2_promptgen":
@@ -110,6 +116,8 @@ class Setup:
     strip_hedges: bool
     dedupe_tags: bool
     save_backup: bool
+    temperature: float | None = None
+    disable_thinking: bool = False
     extra_steps: int = 0
     ignored: list[str] = field(default_factory=list)  # keys whose saved value was the wrong type
 
@@ -121,7 +129,8 @@ class Setup:
             "target_height": self.target_height, "strip_refusals": self.strip_refusals,
             "strip_thinking": self.strip_thinking, "strip_underscores": self.strip_underscores,
             "strip_hedges": self.strip_hedges, "dedupe_tags": self.dedupe_tags,
-            "save_backup": self.save_backup, "extra_steps": self.extra_steps,
+            "save_backup": self.save_backup, "temperature": self.temperature,
+            "disable_thinking": self.disable_thinking, "extra_steps": self.extra_steps,
         }
 
 
@@ -136,6 +145,8 @@ def _typed(raw: dict, key: str, ignored: list[str]):
         ok = v is None or (isinstance(v, int) and not isinstance(v, bool) and v > 0)
     elif key == "wd14Threshold":
         ok = isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1
+    elif key == "temperature":
+        ok = v is None or (isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 2)
     elif key == "delimiterParts":
         ok = isinstance(v, list) and all(isinstance(p, str) for p in v)
     else:
@@ -156,6 +167,7 @@ def parse_setup(raw) -> Setup:
     if model.startswith("openai_compat:") and provider_model:
         model = f"{model}:{provider_model}"
     steps = raw.get("additionalSteps")
+    raw_temp = g("temperature")
     return Setup(
         saved=saved, model=model, style=g("style"), custom_prompt=g("customPrompt"),
         wd14_threshold=float(g("wd14Threshold")),
@@ -164,6 +176,8 @@ def parse_setup(raw) -> Setup:
         strip_refusals=g("stripRefusals"), strip_thinking=g("stripThinking"),
         strip_underscores=g("stripUnderscores"), strip_hedges=g("stripHedges"),
         dedupe_tags=g("dedupeTags"), save_backup=g("saveBackup"),
+        temperature=float(raw_temp) if raw_temp is not None else None,
+        disable_thinking=g("disableThinking"),
         extra_steps=len(steps) if isinstance(steps, list) else 0,
         ignored=ignored,
     )
@@ -210,6 +224,9 @@ def request_fields(setup: Setup, model: str) -> dict:
         fields["target_width"], fields["target_height"] = setup.target_width, setup.target_height
     if model.startswith("wd14:"):
         fields["wd14_threshold"] = setup.wd14_threshold
+    if model.startswith("openai_compat:"):
+        fields["temperature"] = setup.temperature
+        fields["disable_thinking"] = setup.disable_thinking
     return fields
 
 

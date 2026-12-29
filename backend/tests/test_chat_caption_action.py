@@ -275,7 +275,7 @@ def test_a_style_with_no_prompt_of_its_own_says_so(fake_llm, tmp_path):
             (a,) = await _propose(env, fake_llm, chat_id, "caption_uncaptioned uncaptioned")
             opts = _options(await _preview(env, chat_id, a["id"]))
             assert opts[f"openai_compat:{prov['id']}:fake-chat"]["note"] == (
-                "Style: danbooru. It has no danbooru prompt, so it is asked with the detailed one.")
+                "Style: detailed, since it has no danbooru style.")
             # JoyCaption has a danbooru style of its own; Florence-2 does not.
             assert opts["florence2_large"]["note"] == "Style: short, since it has no danbooru style."
 

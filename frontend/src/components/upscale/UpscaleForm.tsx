@@ -164,7 +164,7 @@ export default function UpscaleForm({ datasetId, imageIds, selectionDatasetIds, 
 
       {/* Target resolution */}
       <div>
-        <label className="label">Target resolution <span style={{ color: "var(--fg-dim)", fontWeight: 400 }}>(optional — upscale then resize down)</span></label>
+        <label className="label">Target resolution <span style={{ color: "var(--fg-dim)", fontWeight: 400 }}>(optional — fit within W×H after upscaling)</span></label>
         <div className="flex items-center gap-2">
           <input
             type="number"

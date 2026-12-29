@@ -22,7 +22,9 @@ def _encode_image(image_path: str, max_px: int, target_w: int | None, target_h: 
     try:
         if max(img.width, img.height) > max_px:
             ratio = max_px / max(img.width, img.height)
-            resized = img.resize((int(img.width * ratio), int(img.height * ratio)), Image.Resampling.LANCZOS)
+            new_w = max(1, int(img.width * ratio))
+            new_h = max(1, int(img.height * ratio))
+            resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
             img.close()
             img = resized
         buf = __import__("io").BytesIO()
@@ -73,10 +75,32 @@ def make_client(base_url: str, api_key: str, timeout_s: float):
 
 @dataclass(frozen=True)
 class CaptionResult:
-    """Structured output from an OpenAI-compatible caption call (PM-005 safe)."""
+    """Structured output from a caption call (PM-005 safe)."""
 
     text: str
     truncated: bool = False
+
+
+def hit_token_limit(token_ids, max_new_tokens: int, eos_token_id=None) -> bool:
+    """True when a local captioner's generated sequence reached `max_new_tokens`
+    without ending on `eos_token_id` (when available). Works with torch tensors,
+    numpy arrays, and plain Python sequences."""
+    if hasattr(token_ids, "ndim"):
+        seq = token_ids[0] if token_ids.ndim > 1 else token_ids
+    elif isinstance(token_ids, (list, tuple)) and token_ids and isinstance(token_ids[0], (list, tuple)):
+        seq = token_ids[0]
+    else:
+        seq = token_ids
+    gen_len = int(seq.shape[-1]) if hasattr(seq, "shape") else len(seq)
+    if gen_len < max_new_tokens:
+        return False
+    if eos_token_id is None or gen_len == 0:
+        return True
+    last = seq[-1]
+    last_id = int(last.item()) if hasattr(last, "item") else int(last)
+    if isinstance(eos_token_id, (list, tuple, set)):
+        return last_id not in eos_token_id
+    return last_id != int(eos_token_id)
 
 
 def _caption_text(resp, model_name: str) -> CaptionResult:
@@ -175,6 +199,8 @@ async def caption_image(
     record_usage: bool = False,
     usage_source: str = "batch_job",
     job_id: str | None = None,
+    temperature: float | None = None,
+    disable_thinking: bool = False,
 ) -> CaptionResult:
     """Caption one image. `client` is the job's shared client from `make_client`;
     without one, a client is built for this call and closed after it.
@@ -200,10 +226,9 @@ async def caption_image(
         b64 = await asyncio.get_running_loop().run_in_executor(
             None, _encode_image, image_path, max_px, target_w, target_h
         )
-        sent = True
-        resp = await client.chat.completions.create(
-            model=model_name,
-            messages=[
+        req_kwargs: dict = {
+            "model": model_name,
+            "messages": [
                 {
                     "role": "user",
                     "content": [
@@ -212,12 +237,34 @@ async def caption_image(
                     ],
                 }
             ],
-            max_tokens=max_tokens,
-        )
-    except Exception as exc:
-        status = _http_status(exc)
-        refused = status is not None and 400 <= status < 500
-        raise
+            "max_tokens": max_tokens,
+        }
+        if temperature is not None:
+            req_kwargs["temperature"] = temperature
+        extra_body = None
+        if disable_thinking:
+            from backend.ml import yes_no_logprobs
+
+            extra_body = yes_no_logprobs.THINKING_OFF
+        while True:
+            call_kwargs = dict(req_kwargs)
+            if extra_body is not None:
+                call_kwargs["extra_body"] = extra_body
+            try:
+                sent = True
+                resp = await client.chat.completions.create(**call_kwargs)
+                break
+            except Exception as exc:
+                status = _http_status(exc)
+                if extra_body is not None and status in (400, 422):
+                    logger.info(
+                        "Model '%s' rejected THINKING_OFF extra_body (HTTP %d); retrying without it",
+                        model_name, status,
+                    )
+                    extra_body = None
+                    continue
+                refused = status is not None and 400 <= status < 500
+                raise
     finally:
         try:
             if record_usage and (resp is not None or (billed and sent and not refused)):

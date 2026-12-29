@@ -95,7 +95,7 @@ const FIELDS: ThresholdField[] = [
     description: "Flags images below this sharpness value as blurry. Higher = stricter.",
     tip: "Measured with Laplacian variance. Higher values flag slightly softer images as blurry.",
     step: "1",
-    min: "0",
+    min: "1",
   },
   {
     key: "noise_threshold",
@@ -103,7 +103,7 @@ const FIELDS: ThresholdField[] = [
     description: "Flags images above this grain level as noisy. Lower = stricter.",
     tip: "Measured from standard deviation in smooth regions of the image.",
     step: "0.1",
-    min: "0",
+    min: "0.1",
   },
   {
     key: "uniformity_threshold",
@@ -111,7 +111,7 @@ const FIELDS: ThresholdField[] = [
     description: "Flags flat or near-blank images below this contrast value. Higher = stricter.",
     tip: "Measured from grayscale standard deviation. Useful for catching blank frames or solid-color renders.",
     step: "0.1",
-    min: "0",
+    min: "0.1",
   },
   {
     key: "duplicate_threshold",
@@ -1494,7 +1494,7 @@ export default function SettingsPage() {
                     <label style={{ fontSize: 12.5, minWidth: 120 }}>Base URL</label>
                     <input className="input" placeholder="http://localhost:1234/v1" value={providerForm.base_url} onChange={(e) => setProviderForm((f) => ({ ...f, base_url: e.target.value }))} style={{ flex: 1 }} />
                   </div>
-                  {providerForm.base_url && !/localhost|127\.0\.0\.1/.test(providerForm.base_url) && (
+                  {providerForm.base_url && providerUrlIsRemote(providerForm.base_url) && (
                     <p style={{ fontSize: 11.5, color: "var(--warn)", margin: "0 0 4px" }}>
                       {sendImagesShown()
                         ? "Remote URL — images may be sent to this server when using Captioning or other vision features."

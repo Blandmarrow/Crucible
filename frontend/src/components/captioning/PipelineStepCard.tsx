@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { ModelInfo, OllamaModel, Wd14ModelInfo } from "../../types";
 import type { ProviderOut } from "../../api/providers";
 import type { StepConfig } from "../../constants/captioningWorkflow";
-import { STYLE_LABELS, modelType } from "../../constants/captionStyles";
+import { STYLE_LABELS, coerceStyleForModel, modelType } from "../../constants/captionStyles";
 import { captionModelIds, resolveModelId, takesPrompt } from "../../constants/captionModels";
 import DelimiterControls from "../caption/DelimiterControls";
 import ResolutionPicker from "../caption/ResolutionPicker";
@@ -107,7 +107,7 @@ export default function PipelineStepCard({
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <StepModelPicker
                 selectedModel={step.model}
-                setSelectedModel={(v) => onChange({ model: v, style: "detailed", customPrompt: "" })}
+                setSelectedModel={(v) => onChange({ model: v, style: coerceStyleForModel(v, step.style), customPrompt: "" })}
                 providerModelInput={step.providerModelInput}
                 setProviderModelInput={(v) => onChange({ providerModelInput: v })}
                 localModels={localModels}
@@ -145,30 +145,28 @@ export default function PipelineStepCard({
             </div>
           )}
 
-          {!isStepWd14 && (
+          {takesPrompt(step.model) && (
             <div className="form-row">
               <div className="lbl-col">
                 <h4>Prompt</h4>
-                <p>Use <span className="mono" style={{ fontSize: 11 }}>{"{previous_caption}"}</span> to reference the previous step's output.</p>
+                <p>Used by JoyCaption, Ollama, and OpenAI-compatible models. Use <span className="mono" style={{ fontSize: 11 }}>{"{previous_caption}"}</span> to reference the previous step's output.</p>
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 <PresetChips
                   current={{ model: step.model, style: step.style, prompt: step.customPrompt }}
-                  onLoad={(p) => onChange({ customPrompt: p.prompt, style: p.style })}
+                  onLoad={(p) => onChange({ customPrompt: p.prompt, style: coerceStyleForModel(step.model, p.style) })}
                   // Mirrors `PromptPresetManager`: a preset with no model, loaded into a surface
                   // whose preset loader sets the model, hands that surface an id the backend refuses.
                   saveBlockedReason={step.model ? undefined : "Pick a model for this step first"}
                 />
-                {takesPrompt(step.model) && (
-                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, cursor: "pointer" }}>
-                    <input
-                      type="checkbox"
-                      checked={step.usePreviousCaption}
-                      onChange={(e) => onChange({ usePreviousCaption: e.target.checked })}
-                    />
-                    Include previous caption
-                  </label>
-                )}
+                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={step.usePreviousCaption}
+                    onChange={(e) => onChange({ usePreviousCaption: e.target.checked })}
+                  />
+                  Include previous caption
+                </label>
                 <textarea
                   className="input"
                   style={{ height: 80 }}
@@ -176,6 +174,49 @@ export default function PipelineStepCard({
                   onChange={(e) => onChange({ customPrompt: e.target.value })}
                   placeholder="Optional additional instructions…"
                 />
+              </div>
+            </div>
+          )}
+
+          {isStepOAI && (
+            <div className="form-row">
+              <div className="lbl-col">
+                <h4>Sampling &amp; reasoning</h4>
+                <p>Leave temperature blank for model default.</p>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <label style={{ fontSize: 12.5, color: "var(--fg-mute)" }} htmlFor={`step-${step.id}-temp`}>Temperature</label>
+                  <input
+                    id={`step-${step.id}-temp`}
+                    type="number"
+                    className="input"
+                    style={{ width: 110 }}
+                    min={0}
+                    max={2}
+                    step={0.1}
+                    placeholder="Model default"
+                    value={step.temperature == null ? "" : String(step.temperature)}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      if (!raw) {
+                        onChange({ temperature: null });
+                        return;
+                      }
+                      const n = parseFloat(raw);
+                      if (Number.isFinite(n)) onChange({ temperature: Math.min(2, Math.max(0, n)) });
+                    }}
+                  />
+                  <span style={{ fontSize: 11.5, color: "var(--fg-dim)" }}>0–2</span>
+                </div>
+                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(step.disableThinking)}
+                    onChange={(e) => onChange({ disableThinking: e.target.checked })}
+                  />
+                  Disable thinking (skip reasoning blocks when supported)
+                </label>
               </div>
             </div>
           )}

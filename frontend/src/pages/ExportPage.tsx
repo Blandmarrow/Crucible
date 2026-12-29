@@ -989,7 +989,7 @@ export default function ExportPage() {
                   {format === "kohya" && (
                     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                       <span style={{ fontSize: 11, color: "var(--fg-mute)" }}>Repeats</span>
-                      <input type="number" className="input" min={1} max={100} value={nRepeats} onChange={(e) => setNRepeats(Number(e.target.value))} style={{ width: 80 }} />
+                      <input type="number" className="input" min={1} max={1000} value={nRepeats} onChange={(e) => setNRepeats(Number(e.target.value))} style={{ width: 80 }} />
                     </div>
                   )}
                   <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>

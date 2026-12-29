@@ -44,6 +44,8 @@ export interface CaptionRunParams {
   label?: string;
   delimiter_mode?: DelimiterMode;
   delimiter?: string;
+  temperature?: number | null;
+  disable_thinking?: boolean;
 }
 
 export interface PipelineStep {
@@ -62,6 +64,8 @@ export interface PipelineStep {
   target_height?: number | null;
   delimiter_mode?: DelimiterMode;
   delimiter?: string;
+  temperature?: number | null;
+  disable_thinking?: boolean;
 }
 
 export interface CaptionPipelineParams {

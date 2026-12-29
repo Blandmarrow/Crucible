@@ -2,8 +2,11 @@ import logging
 
 from backend.ml.image_utils import preprocess_for_caption
 from backend.ml import device as _device
+from backend.ml.openai_compat_captioner import CaptionResult, hit_token_limit
 
 logger = logging.getLogger(__name__)
+
+_MAX_NEW_TOKENS = 512
 
 STYLE_PROMPTS = {
     "detailed": "<image>describe this image in detail",
@@ -19,7 +22,7 @@ def infer_sync(
     prompt: str,
     target_w: int | None = None,
     target_h: int | None = None,
-) -> str:
+) -> CaptionResult:
     import torch
     model = model_entry.model
     processor = model_entry.processor
@@ -33,14 +36,23 @@ def infer_sync(
         with torch.no_grad():
             generated_ids = model.generate(
                 **inputs,
-                max_new_tokens=512,
+                max_new_tokens=_MAX_NEW_TOKENS,
                 do_sample=False,
             )
         # Decode only the new tokens (skip the input prompt tokens)
         input_len = inputs["input_ids"].shape[-1]
-        generated_ids = generated_ids[:, input_len:]
-        result = processor.batch_decode(generated_ids, skip_special_tokens=True)[0]
-        return result.strip()
+        new_tokens = generated_ids[:, input_len:]
+        eos_id = getattr(getattr(processor, "tokenizer", None), "eos_token_id", None)
+        if eos_id is None:
+            eos_id = getattr(getattr(model, "config", None), "eos_token_id", None)
+        truncated = hit_token_limit(new_tokens, _MAX_NEW_TOKENS, eos_id)
+        if truncated:
+            logger.warning(
+                "PaliGemma-2 hit max_new_tokens=%d without EOS; caption may be truncated (%s).",
+                _MAX_NEW_TOKENS, image_path,
+            )
+        result = processor.batch_decode(new_tokens, skip_special_tokens=True)[0]
+        return CaptionResult(text=result.strip(), truncated=truncated)
     except (torch.cuda.OutOfMemoryError, RuntimeError) as _e:
         if not _device.is_oom_error(_e):
             raise
@@ -54,7 +66,7 @@ async def caption_image(
     style: str = "detailed",
     target_w: int | None = None,
     target_h: int | None = None,
-) -> str:
+) -> CaptionResult:
     prompt = STYLE_PROMPTS.get(style, STYLE_PROMPTS["detailed"])
     return await _device.run_on_gpu(infer_sync, image_path, model_entry, prompt, target_w, target_h)
 
@@ -76,7 +88,8 @@ async def caption_batch(
 
     for i, path in enumerate(image_paths):
         try:
-            caption = await caption_image(path, model_entry, style, target_w, target_h)
+            res = await caption_image(path, model_entry, style, target_w, target_h)
+            caption = res.text if isinstance(res, CaptionResult) else res
         except Exception as e:
             logger.error("PaliGemma-2 failed on %s: %s", path, e)
             caption = ""

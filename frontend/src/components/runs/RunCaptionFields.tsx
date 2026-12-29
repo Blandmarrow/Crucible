@@ -6,7 +6,7 @@ import { providersApi } from "../../api/providers";
 import { settingsApi } from "../../api/settings";
 import { appDataApi } from "../../api/appData";
 import { captionBackend, captionModelOptions, takesPrompt, withPreviousCaption } from "../../constants/captionModels";
-import { STYLE_LABELS, modelType } from "../../constants/captionStyles";
+import { STYLE_LABELS, coerceStyleForModel, modelType } from "../../constants/captionStyles";
 import { CAPTIONING_WORKFLOW_DEFAULTS } from "../../constants/captioningWorkflow";
 import { captionModelId, type CaptionForm } from "./runForms";
 import { FLAG_OPTIONS } from "../../constants/flags";
@@ -21,7 +21,7 @@ const OPTION_ROWS: { key: keyof CaptionForm; label: string }[] = [
   { key: "stripUnderscores", label: "Normalize underscores in prose (word_word → word word)" },
   { key: "stripHedges", label: "Strip hedging phrases (\"It appears to be…\" → \"…\")" },
   { key: "dedupeTags", label: "Merge redundant tags (drop \"tail\" when \"long tail\" present; tag styles only)" },
-  { key: "saveBackup", label: "Save backup of previous caption to .caption.bak" },
+  { key: "saveBackup", label: "Save backup of previous caption to .txt.bak" },
   { key: "renameOnCaption", label: "Rename files using subfolder name and increment" },
 ];
 
@@ -67,13 +67,11 @@ export default function RunCaptionFields({ value, onChange }: { value: CaptionFo
 
   function chooseModel(base: string) {
     const p = providers.find((pr) => base === `openai_compat:${pr.id}`);
-    const nextType = modelType(base);
-    const nextStyles = nextType ? (STYLE_LABELS[nextType] ?? []) : [];
     onChange({
       ...value,
       base,
       providerModel: p?.default_model ?? "",
-      style: nextStyles.length === 0 || nextStyles.includes(value.style) ? value.style : nextStyles[0],
+      style: coerceStyleForModel(base, value.style),
     });
   }
 
@@ -92,7 +90,7 @@ export default function RunCaptionFields({ value, onChange }: { value: CaptionFo
         ...value,
         base: w.selectedModel,
         providerModel: w.providerModelInput,
-        style: w.style,
+        style: coerceStyleForModel(w.selectedModel, w.style),
         // The page's step-1 "Include current caption" is a toggle there but has no field
         // here, so it is baked into the prompt the way the page itself sends it.
         customPrompt: withPreviousCaption(
@@ -111,6 +109,8 @@ export default function RunCaptionFields({ value, onChange }: { value: CaptionFo
         dedupeTags: w.dedupeTags,
         saveBackup: w.saveBackup,
         renameOnCaption: w.renameOnCaption,
+        temperature: w.temperature == null ? "" : String(w.temperature),
+        disableThinking: Boolean(w.disableThinking),
       });
       toast.success("Filled from the Captioning page");
     } catch {
@@ -194,9 +194,9 @@ export default function RunCaptionFields({ value, onChange }: { value: CaptionFo
         </div>
       )}
 
-      {!isWd14 && (
+      {takesPrompt(model) && (
         <div className="form-row">
-          <div className="lbl-col"><h4>Prompt</h4><p>Instructions for the model. Used by Ollama and OpenAI-compatible models.</p></div>
+          <div className="lbl-col"><h4>Prompt</h4><p>Instructions for the model. Used by JoyCaption, Ollama, and OpenAI-compatible models.</p></div>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <textarea className="input" style={{ height: 90 }} value={value.customPrompt}
               onChange={(e) => set("customPrompt", e.target.value)} placeholder="Leave blank to use the style preset prompt…" />
@@ -207,12 +207,48 @@ export default function RunCaptionFields({ value, onChange }: { value: CaptionFo
                 <span style={{ fontSize: 12, color: "var(--fg-mute)" }}>Presets:</span>
                 {presets.map((p) => (
                   <button key={p.id} className="btn ghost sm" title={p.prompt}
-                    onClick={() => onChange({ ...value, customPrompt: p.prompt, style: p.style })}>
+                    onClick={() => onChange({ ...value, customPrompt: p.prompt, style: coerceStyleForModel(model, p.style) })}>
                     {p.name}
                   </button>
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {value.base.startsWith("openai_compat:") && (
+        <div className="form-row">
+          <div className="lbl-col">
+            <h4>Sampling &amp; reasoning</h4>
+            <p>Optional provider overrides. Leave temperature blank to use the model default.</p>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <label style={{ fontSize: 12.5, color: "var(--fg-mute)" }} htmlFor="run-caption-temperature">Temperature</label>
+              <input
+                id="run-caption-temperature"
+                type="number"
+                className="input"
+                style={{ width: 110 }}
+                min={0}
+                max={2}
+                step={0.1}
+                placeholder="Model default"
+                value={value.temperature}
+                onChange={(e) => set("temperature", e.target.value)}
+              />
+              <span style={{ fontSize: 11.5, color: "var(--fg-dim)" }}>0–2</span>
+            </div>
+            <label className="row-flex" style={{ gap: 8 }}>
+              <input
+                type="checkbox"
+                className="checkbox"
+                checked={value.disableThinking}
+                onChange={(e) => set("disableThinking", e.target.checked)}
+              />
+              <span style={{ fontSize: 12.5 }}>Disable thinking (skip reasoning blocks when supported)</span>
+            </label>
           </div>
         </div>
       )}

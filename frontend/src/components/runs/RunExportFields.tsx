@@ -9,7 +9,16 @@ import {
   type CaptionFmt, type Format,
 } from "../../constants/exportWorkflow";
 import NumberField from "../common/NumberField";
-import { clampExportResize, customResizeValue, EXPORT_RESIZE_MAX, EXPORT_RESIZE_MIN, type ExportForm } from "./runForms";
+import {
+  clampExportJpegQuality,
+  clampExportResize,
+  customResizeValue,
+  EXPORT_JPEG_QUALITY_MAX,
+  EXPORT_JPEG_QUALITY_MIN,
+  EXPORT_RESIZE_MAX,
+  EXPORT_RESIZE_MIN,
+  type ExportForm,
+} from "./runForms";
 import { datasetScopedKey, loadPersisted } from "../../utils/persistentState";
 
 /** The export stage's settings on the Runs page. Loss masks, license and label filters
@@ -34,6 +43,7 @@ export default function RunExportFields({ value, onChange, datasetId }: {
       nRepeats: w.nRepeats,
       conceptToken: w.conceptToken,
       outputImgFmt: w.outputImgFmt,
+      jpegQuality: clampExportJpegQuality(w.jpegQuality),
       resizeTo: w.resizeTo,
       customResize: w.customResize,
       customResizeVal: w.customResizeVal,
@@ -48,6 +58,11 @@ export default function RunExportFields({ value, onChange, datasetId }: {
     });
     toast.success("Filled from the Export page");
   }
+
+  const showJpegQuality =
+    !value.captionsOnly &&
+    (value.outputImgFmt === "jpeg" ||
+      (value.outputImgFmt === "original" && (value.stripMetadata || value.resizeTo != null || value.customResize)));
 
   return (
     <>
@@ -175,6 +190,24 @@ export default function RunExportFields({ value, onChange, datasetId }: {
             <input type="checkbox" className="checkbox" checked={value.stripMetadata} onChange={(e) => set("stripMetadata", e.target.checked)} />
             <span style={{ fontSize: 12.5 }}>Strip generation metadata</span>
           </label>
+          {showJpegQuality && (
+            <label className="row-flex" style={{ gap: 8, alignItems: "center" }}>
+              <span style={{ fontSize: 12.5 }}>
+                {value.outputImgFmt === "jpeg" ? "JPEG quality" : "JPEG / lossy WebP quality"}
+              </span>
+              <NumberField
+                className="input"
+                aria-label="JPEG quality"
+                min={EXPORT_JPEG_QUALITY_MIN}
+                max={EXPORT_JPEG_QUALITY_MAX}
+                value={value.jpegQuality}
+                clamp={clampExportJpegQuality}
+                onCommit={(n) => set("jpegQuality", n)}
+                style={{ width: 72, textAlign: "center" }}
+              />
+              <span style={{ fontSize: 11.5, color: "var(--fg-mute)" }}>1–100</span>
+            </label>
+          )}
           <label className="row-flex" style={{ gap: 8 }}>
             <input type="checkbox" className="checkbox" checked={value.captionsOnly} onChange={(e) => set("captionsOnly", e.target.checked)} />
             <span style={{ fontSize: 12.5 }}>Captions only (no image files)</span>

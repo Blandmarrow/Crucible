@@ -18,6 +18,7 @@ import { useJobStore } from "../store/jobStore";
 import type { SubfolderInfo } from "../types";
 import DirPickerModal from "../components/common/DirPickerModal";
 import LabelPicker from "../components/common/LabelPicker";
+import NumberField from "../components/common/NumberField";
 import { FolderOpen } from "lucide-react";
 import { FLAG_OPTIONS } from "../constants/flags";
 import { LICENSE_OPTIONS, OTHER_PREFIX, isKnownLicenseValue } from "../constants/licenses";
@@ -31,7 +32,12 @@ import { buildSubfolderTree, subtreeTargets, tickState, withMissingAncestors, ty
 import { useDebouncedPersist } from "../hooks/useDebouncedPersist";
 
 import {
-  EXPORT_FILTERS_DEFAULTS, EXPORT_WORKFLOW_DEFAULTS, FORMAT_LABELS,
+  clampExportJpegQuality,
+  EXPORT_FILTERS_DEFAULTS,
+  EXPORT_JPEG_QUALITY_MAX,
+  EXPORT_JPEG_QUALITY_MIN,
+  EXPORT_WORKFLOW_DEFAULTS,
+  FORMAT_LABELS,
   type CaptionFmt, type Format, type MaskMissing, type ResizeTo,
 } from "../constants/exportWorkflow";
 
@@ -124,6 +130,7 @@ export default function ExportPage() {
   const [nRepeats, setNRepeats] = useState(workflow.nRepeats);
   const [conceptToken, setConceptToken] = useState(workflow.conceptToken);
   const [outputImgFmt, setOutputImgFmt] = useState(workflow.outputImgFmt);
+  const [jpegQuality, setJpegQuality] = useState(() => clampExportJpegQuality(workflow.jpegQuality));
   const [resizeTo, setResizeTo] = useState<ResizeTo>(workflow.resizeTo);
   const [customResize, setCustomResize] = useState(workflow.customResize);
   const [customResizeVal, setCustomResizeVal] = useState(workflow.customResizeVal);
@@ -330,7 +337,7 @@ export default function ExportPage() {
   // Persist the "workflow" config (format/output settings) — global, debounced.
   useDebouncedPersist(EXPORT_WORKFLOW_KEY, {
     format, captionFmt, outputDir, nRepeats, conceptToken, outputImgFmt,
-    resizeTo, customResize, customResizeVal, stripMetadata, captionsOnly,
+    jpegQuality, resizeTo, customResize, customResizeVal, stripMetadata, captionsOnly,
     exportMasks, maskInvert, maskMissing,
   });
 
@@ -386,6 +393,7 @@ export default function ExportPage() {
 
   const buildFilters = () => ({
     caption_format: captionFmt,
+    jpeg_quality: clampExportJpegQuality(jpegQuality),
     resize_to: captionsOnly ? null : (customResize ? (parseInt(customResizeVal, 10) || null) : resizeTo),
     aesthetic_min: filterAesthetic ? aestheticMin : null,
     captioned_only: filterCaptioned,
@@ -477,6 +485,7 @@ export default function ExportPage() {
     setNRepeats(EXPORT_WORKFLOW_DEFAULTS.nRepeats);
     setConceptToken(EXPORT_WORKFLOW_DEFAULTS.conceptToken);
     setOutputImgFmt(EXPORT_WORKFLOW_DEFAULTS.outputImgFmt);
+    setJpegQuality(EXPORT_WORKFLOW_DEFAULTS.jpegQuality);
     setResizeTo(EXPORT_WORKFLOW_DEFAULTS.resizeTo);
     setCustomResize(EXPORT_WORKFLOW_DEFAULTS.customResize);
     setCustomResizeVal(EXPORT_WORKFLOW_DEFAULTS.customResizeVal);
@@ -535,6 +544,10 @@ export default function ExportPage() {
       ? finishedJob.result_data.provenance_warning
       : undefined;
   const showConcept = format === "kohya" || format === "aitoolkit";
+  const showJpegQuality =
+    !captionsOnly &&
+    (outputImgFmt === "jpeg" ||
+      (outputImgFmt === "original" && (stripMetadata || resizeTo != null || customResize)));
 
 
   const exclusionRows = [
@@ -1101,6 +1114,24 @@ export default function ExportPage() {
                   <input type="checkbox" className="checkbox" checked={stripMetadata} onChange={(e) => setStripMetadata(e.target.checked)} />
                   <span style={{ fontSize: 12.5 }}>Strip generation metadata</span>
                 </label>
+                {showJpegQuality && (
+                  <label className="row-flex" style={{ gap: 8, alignItems: "center" }}>
+                    <span style={{ fontSize: 12.5 }}>
+                      {outputImgFmt === "jpeg" ? "JPEG quality" : "JPEG / lossy WebP quality"}
+                    </span>
+                    <NumberField
+                      className="input"
+                      aria-label="JPEG quality"
+                      min={EXPORT_JPEG_QUALITY_MIN}
+                      max={EXPORT_JPEG_QUALITY_MAX}
+                      value={jpegQuality}
+                      clamp={clampExportJpegQuality}
+                      onCommit={setJpegQuality}
+                      style={{ width: 72, textAlign: "center" }}
+                    />
+                    <span style={{ fontSize: 11.5, color: "var(--fg-mute)" }}>1–100 (default 95)</span>
+                  </label>
+                )}
               </div>
             </div>
           </div>

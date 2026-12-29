@@ -31,7 +31,7 @@ from pathlib import Path
 
 from backend.config import settings
 from backend.ml import device as _device
-from backend.utils import image_save_kwargs, normalize_image_format
+from backend.utils import image_save_kwargs, is_lossless_webp, normalize_image_format
 
 logger = logging.getLogger(__name__)
 
@@ -351,7 +351,8 @@ def inpaint_image_sync(
 
     out_path = src if replace else dest
     fmt, out_path = normalize_image_format(Path(src).suffix, out_path)
-    save_kwargs = image_save_kwargs(fmt)
+    lossless = fmt == "WEBP" and is_lossless_webp(src)
+    save_kwargs = image_save_kwargs(fmt, lossless_webp=lossless)
 
     phash_str = str(imagehash.phash(result))
     result.save(out_path, format=fmt, **save_kwargs)

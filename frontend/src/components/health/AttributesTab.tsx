@@ -182,9 +182,16 @@ export default function AttributesTab({ datasetId }: Props) {
   };
 
   const openAxisValue = (ax: AttributeAxis, valueKey: string) => {
+    const isUntagged = valueKey === "__untagged__";
     const encoded = encodeFilterLink({
-      label: `${ax.display_name}: ${valueKey}`,
-      spec: { attr_filter: JSON.stringify([{ axis: ax.key, op: "in", values: [valueKey] }]) },
+      label: `${ax.display_name}: ${isUntagged ? "untagged" : valueKey}`,
+      spec: {
+        attr_filter: JSON.stringify([
+          isUntagged
+            ? { axis: ax.key, op: "missing" as const }
+            : { axis: ax.key, op: "in" as const, values: [valueKey] },
+        ]),
+      },
     });
     go(`/datasets/${datasetId}/gallery?filter=${encodeURIComponent(encoded)}`, {
       page: "gallery",
@@ -221,6 +228,22 @@ export default function AttributesTab({ datasetId }: Props) {
   }, [axes, axesSearch, axesFilter]);
 
   const crosstab = summaryData?.crosstab ?? null;
+  const summaryAxes = summaryData?.axes ?? axes;
+  const crosstabAxisA = crosstab ? summaryAxes.find((a) => a.key === crosstab.axis_a) ?? null : null;
+  const crosstabAxisB = crosstab ? summaryAxes.find((a) => a.key === crosstab.axis_b) ?? null : null;
+  const crosstabHasMulti = crosstabAxisA?.kind === "multi" || crosstabAxisB?.kind === "multi";
+  const rowTotal = (rk: string): number => {
+    if (crosstabAxisA) {
+      return rk === "__untagged__" ? crosstabAxisA.untagged_count : (crosstabAxisA.value_counts[rk] ?? 0);
+    }
+    return crosstab ? crosstab.col_keys.reduce((s, ck) => s + (crosstab.matrix[rk]?.[ck] ?? 0), 0) : 0;
+  };
+  const colTotal = (ck: string): number => {
+    if (crosstabAxisB) {
+      return ck === "__untagged__" ? crosstabAxisB.untagged_count : (crosstabAxisB.value_counts[ck] ?? 0);
+    }
+    return crosstab ? crosstab.row_keys.reduce((s, rk) => s + (crosstab.matrix[rk]?.[ck] ?? 0), 0) : 0;
+  };
 
   const valueRowCount = crosstab
     ? crosstab.row_keys.filter((k) => k !== "__untagged__").length
@@ -874,57 +897,197 @@ export default function AttributesTab({ datasetId }: Props) {
                               {ck === "__untagged__" ? "(untagged)" : ck}
                             </th>
                           ))}
+                          <th
+                            scope="col"
+                            style={{ textAlign: "right", borderLeft: "1px solid var(--line-2)" }}
+                            title={
+                              crosstabHasMulti
+                                ? "Distinct images per row (multi-value cells in a row may overlap)"
+                                : "Total images in this row"
+                            }
+                          >
+                            Total
+                          </th>
                         </tr>
                       </thead>
                       <tbody>
-                        {visibleRows.map((rk) => (
-                          <tr key={rk}>
-                            <th scope="row">
-                              {rk === "__untagged__" ? "(untagged)" : rk}
-                            </th>
-                            {visibleCols.map((ck) => {
-                              const cnt = crosstab.matrix[rk]?.[ck] ?? 0;
-                              const isUntagged = rk === "__untagged__" || ck === "__untagged__";
-                              const cellClass =
-                                shadingOn && !isUntagged
-                                  ? cnt >= effectiveTarget
-                                    ? "matrix-cell-good"
-                                    : cnt > 0
-                                      ? "matrix-cell-warn"
-                                      : "matrix-cell-bad"
-                                  : undefined;
-                              return (
-                                <td key={ck} className={cellClass} style={{ textAlign: "right" }}>
-                                  {cnt > 0 ? (
-                                    <button
-                                      type="button"
-                                      className="btn ghost sm mono"
-                                      style={{
-                                        padding: "1px 6px",
-                                        marginRight: -7,
-                                        height: "auto",
-                                        fontSize: 12,
-                                        fontVariantNumeric: "tabular-nums",
-                                      }}
-                                      onClick={() => openFilteredCell(crosstab.axis_a, rk, crosstab.axis_b, ck)}
-                                      data-testid={`crosstab-cell-${rk}-${ck}`}
-                                    >
-                                      {cnt}
-                                    </button>
-                                  ) : (
-                                    <span
-                                      className="mono"
-                                      style={{ color: "var(--fg-mute)", fontVariantNumeric: "tabular-nums" }}
-                                    >
-                                      0
-                                    </span>
-                                  )}
-                                </td>
-                              );
-                            })}
-                          </tr>
-                        ))}
+                        {visibleRows.map((rk) => {
+                          const rTotal = rowTotal(rk);
+                          return (
+                            <tr key={rk}>
+                              <th scope="row">
+                                {rk === "__untagged__" ? "(untagged)" : rk}
+                              </th>
+                              {visibleCols.map((ck) => {
+                                const cnt = crosstab.matrix[rk]?.[ck] ?? 0;
+                                const isUntagged = rk === "__untagged__" || ck === "__untagged__";
+                                const cellClass =
+                                  shadingOn && !isUntagged
+                                    ? cnt >= effectiveTarget
+                                      ? "matrix-cell-good"
+                                      : cnt > 0
+                                        ? "matrix-cell-warn"
+                                        : "matrix-cell-bad"
+                                    : undefined;
+                                return (
+                                  <td key={ck} className={cellClass} style={{ textAlign: "right" }}>
+                                    {cnt > 0 ? (
+                                      <button
+                                        type="button"
+                                        className="btn ghost sm mono"
+                                        style={{
+                                          padding: "1px 6px",
+                                          marginRight: -7,
+                                          height: "auto",
+                                          fontSize: 12,
+                                          fontVariantNumeric: "tabular-nums",
+                                        }}
+                                        onClick={() => openFilteredCell(crosstab.axis_a, rk, crosstab.axis_b, ck)}
+                                        data-testid={`crosstab-cell-${rk}-${ck}`}
+                                      >
+                                        {cnt}
+                                      </button>
+                                    ) : (
+                                      <span
+                                        className="mono"
+                                        style={{ color: "var(--fg-mute)", fontVariantNumeric: "tabular-nums" }}
+                                      >
+                                        0
+                                      </span>
+                                    )}
+                                  </td>
+                                );
+                              })}
+                              <td
+                                style={{
+                                  textAlign: "right",
+                                  background: "var(--surface-2)",
+                                  borderLeft: "1px solid var(--line-2)",
+                                  fontWeight: 600,
+                                }}
+                                data-testid={`crosstab-row-total-${rk}`}
+                              >
+                                {rTotal > 0 && crosstabAxisA ? (
+                                  <button
+                                    type="button"
+                                    className="btn ghost sm mono"
+                                    style={{
+                                      padding: "1px 6px",
+                                      marginRight: -7,
+                                      height: "auto",
+                                      fontSize: 12,
+                                      fontWeight: 600,
+                                      color: "var(--fg)",
+                                      fontVariantNumeric: "tabular-nums",
+                                    }}
+                                    onClick={() => openAxisValue(crosstabAxisA, rk)}
+                                    title={
+                                      crosstabHasMulti
+                                        ? `Open ${rTotal} distinct images in Gallery (multi-value cells may overlap)`
+                                        : `Open ${rTotal} images in Gallery`
+                                    }
+                                  >
+                                    {rTotal}
+                                  </button>
+                                ) : (
+                                  <span
+                                    className="mono"
+                                    style={{ color: "var(--fg-mute)", fontVariantNumeric: "tabular-nums" }}
+                                  >
+                                    {rTotal}
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
+                      <tfoot>
+                        <tr>
+                          <th
+                            scope="row"
+                            style={{
+                              textAlign: "left",
+                              background: "var(--surface-2)",
+                              color: "var(--fg-mute)",
+                              fontWeight: 600,
+                              borderTop: "1px solid var(--line-2)",
+                              position: "sticky",
+                              left: 0,
+                              zIndex: 1,
+                            }}
+                            title={
+                              crosstabHasMulti
+                                ? "Distinct images per column (multi-value cells may overlap)"
+                                : "Total images per column"
+                            }
+                          >
+                            Total
+                          </th>
+                          {visibleCols.map((ck) => {
+                            const cTotal = colTotal(ck);
+                            return (
+                              <td
+                                key={ck}
+                                style={{
+                                  textAlign: "right",
+                                  background: "var(--surface-2)",
+                                  borderTop: "1px solid var(--line-2)",
+                                  fontWeight: 600,
+                                }}
+                                data-testid={`crosstab-col-total-${ck}`}
+                              >
+                                {cTotal > 0 && crosstabAxisB ? (
+                                  <button
+                                    type="button"
+                                    className="btn ghost sm mono"
+                                    style={{
+                                      padding: "1px 6px",
+                                      marginRight: -7,
+                                      height: "auto",
+                                      fontSize: 12,
+                                      fontWeight: 600,
+                                      color: "var(--fg)",
+                                      fontVariantNumeric: "tabular-nums",
+                                    }}
+                                    onClick={() => openAxisValue(crosstabAxisB, ck)}
+                                    title={
+                                      crosstabHasMulti
+                                        ? `Open ${cTotal} distinct images in Gallery (multi-value cells may overlap)`
+                                        : `Open ${cTotal} images in Gallery`
+                                    }
+                                  >
+                                    {cTotal}
+                                  </button>
+                                ) : (
+                                  <span
+                                    className="mono"
+                                    style={{ color: "var(--fg-mute)", fontVariantNumeric: "tabular-nums" }}
+                                  >
+                                    {cTotal}
+                                  </span>
+                                )}
+                              </td>
+                            );
+                          })}
+                          <td
+                            className="mono"
+                            style={{
+                              textAlign: "right",
+                              background: "var(--surface-2)",
+                              borderTop: "1px solid var(--line-2)",
+                              borderLeft: "1px solid var(--line-2)",
+                              fontWeight: 600,
+                              color: "var(--fg)",
+                              fontVariantNumeric: "tabular-nums",
+                            }}
+                            title="Total images in dataset"
+                            data-testid="crosstab-grand-total"
+                          >
+                            {crosstab.total_images}
+                          </td>
+                        </tr>
+                      </tfoot>
                     </table>
                   </div>
                 )}

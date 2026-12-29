@@ -75,4 +75,11 @@ deletes its entry below and adds a paragraph to the top of that record.
 - **Why here:** `docs/dev/gallery/filters.md` is at 3,509 / 3,500 words across two cleanly separated sections: Gallery filters (2,198 words, ~63% of budget) and Sorting (1,229 words, ~35% of budget), so moving § Sorting into the `docs/dev/gallery/` hub family gives both halves real headroom without touching `CLAUDE.md`
 - **Watch for:** update the `docs/dev/gallery.md` hub routing table (`SORT_OPTIONS`, `_ALLOWED_SORT_FIELDS`, `video_order`, `rowid` tiebreak) and check inbound links to `docs/dev/gallery/filters.md` § Sorting from `docs/dev/gallery/state.md`, `docs/dev/analyst/caption-check.md`, and `docs/dev/video/`
 
+## docs/dev/captioning/jobs.md
+
+- **Moves:** § Requests in flight (741 words), § Job queuing (115 words), § Which job the CaptioningPage panel shows (232 words), and § The page's two modes (535 words)
+- **New file:** docs/dev/captioning/execution.md
+- **Why here:** `docs/dev/captioning/jobs.md` reached 3,508 / 3,500 words; moving concurrency, queuing, and `CaptioningPage` UI/mode mechanics into a sibling file inside the `docs/dev/captioning/` hub family leaves `jobs.md` (~1,850 words, ~53%) focused on post-processing, `{previous_caption}`, artifacts/gates, and sidecar writes, and the new file (~1,650 words, ~47%) on execution and UI, both under 60% of budget without touching `CLAUDE.md`
+- **Watch for:** update `docs/dev/captioning.md`'s hub table and `Where things live` rows (`InOrderCalls`, `CaptioningPage.tsx`), and check inbound `§ Requests in flight` / `§ The page's two modes` pointers in `docs/dev/llm-providers.md`, `docs/dev/settings.md`, and `docs/dev/analyst/caption-check-panel.md`
+
 

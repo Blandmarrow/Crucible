@@ -20,11 +20,13 @@ check, one deadline, nothing stored when inconclusive, nothing stored if the ser
 meanwhile, and the column cleared with `tools_probe`. Two things differ:
 
 - **It refuses (409) unless `provider_sends_images`**, since the probe itself sends an image.
-- **Thinking.** It asks with thinking off first (`reasoning_effort: "none"` and
-  `chat_template_kwargs.enable_thinking: false`, cap 8 tokens), without that body if the
-  server rejects it, and with room to think (cap 4096) when the reply is cut off or shows
-  thinking; `thinking` records which mode answered. The measurement found models that ignore
-  every off switch (`caption-agreement.md`).
+- **Thinking & limits.** It asks with thinking off first (`reasoning_effort: "none"` and
+  `chat_template_kwargs.enable_thinking: false`, cap `min(8, cfg.max_tokens)`), without that
+  body if the server rejects it, and with room to think (`min(4096, cfg.max_tokens)`) when
+  the reply is cut off or shows thinking; `thinking` records which mode answered. Both caps
+  obey `cfg.max_tokens` (Decision 28), and the overall deadline scales with the provider's
+  timeout via `_probe_total_s(cfg)` (`max(PROBE_TOTAL_S, cfg.timeout_s)`). The measurement
+  found models that ignore every off switch (`caption-agreement.md`).
 
 `backend/ml/yes_no_logprobs.py` holds the question and the read, ported from the harness's
 `vqa_ask` for the probe and 5b-2's job to share: it drops tokens up to the last `</think>`,
@@ -64,13 +66,14 @@ possible.
 `answered_no`). `start_caption_check` is the one start path, for the route, the retry handler
 and the 5b-4 action.
 
-- **Who may run it.** `eligibility_error`: the provider's send-images switch is on and the
-  model passed the logprobs probe. The start refuses otherwise (409), and the job checks
-  **again when it starts running**: the queue is one at a time, and a URL change made while
-  it waited resets the switch and clears the probe. A job that fails this sends nothing.
-  Each image's question reads the provider again too, so a switch turned off or a probe
-  cleared **during** the check stops it: no new question goes out, the job fails saying
-  why, and the images it reached keep their verdicts.
+- **Who may run it.** `eligibility_error`: the provider's send-images switch is on, the
+  model passed the logprobs probe, **and** `vision_verdict(row, model) is True` (so blind
+  models that pass logprobs cannot run). The start refuses otherwise (409), and the job
+  checks **again when it starts running**: the queue is one at a time, and a URL change made
+  while it waited resets the switch and clears the probes. A job that fails this sends
+  nothing. Each image's question reads the provider again too, so a switch turned off or a
+  probe cleared **during** the check stops it: no new question goes out, the job fails
+  saying why, and the images it reached keep their verdicts.
 - **Scope.** Captioned images (`caption_text != ""`) narrowed as captioning narrows a caption
   job (review-pass ruling 5, 2026-12-09): `subfolder` an exact match and ignored when
   `image_ids` is given, `min_aesthetic_score` (an unscored image drops out) and
@@ -88,26 +91,31 @@ and the 5b-4 action.
   `answered_no` except when that current verdict is still "no" (a "yes" written since
   selection is left alone).
 - **The image sent** passes `utils.contained_path` first, since its bytes leave the machine:
-  an out-of-tree `file_path` fails with `OUT_OF_TREE_SEND_MSG`. Captioning has no such gate
-  today. `openai_compat_captioner.encode_data_url` makes it exactly as the measurement did
-  (`open_rgb`, `thumbnail`, JPEG 90), long side `MEASURED_SIDE` (768) or the provider's
-  `max_image_px` when smaller, in the default executor.
+  an out-of-tree `file_path` fails with `OUT_OF_TREE_SEND_MSG`. `openai_compat_captioner.encode_data_url`
+  encodes it (`open_rgb`, `Image.Resampling.LANCZOS` `thumbnail`, JPEG 90) at
+  `image_side(provider)` — which returns `max(1, provider.max_image_px)` directly (Decision
+  28, falling back to `MEASURED_SIDE = 768` only when unset/invalid) — in the default
+  executor. `is_measured()` checks `side >= MEASURED_SIDE` (768), noting the measurement was
+  taken at 768 px when sending larger.
 - **Asking** goes through `services/yes_no_image.py`'s `ImageAsker`, shared with the
   look-for job ([look-for.md](look-for.md)), and under it `services/yes_no_call.py`, shared
   with the probe: the provider's slot (`llm_limiter`), one client for the whole job (M10
   T2). Thinking is off
-  (`THINKING_OFF`, `CAP_OFF`) or on (no fields, `CAP_THINKING`) as the probe recorded; a
-  server that refuses the thinking-off fields with a 400 is asked without them for the rest
-  of the job, but only once that plain request goes through: a 400 about one image (a
-  caption past the context) must not turn the fields off for the rest. **No temperature is
-  sent**, so the server's own setting for the model applies (the user's ruling of
-  2026-12-10, in decision 21's amendment of that day): the score is read from the answer's
-  logprobs, which temperature does not move, and the measurement's fixed 0 only made a
-  thinking model think greedily, which Qwen's own guidance warns loops. **An answer cut off
-  is asked once more at `RETRY_CAP_FACTOR` (4) times the cap** (ruling 10); still cut off, it fails as `cut_off` and stays unchecked, so a re-run
-  asks it. The verdict is "no" only for a negative log-odds; `caption_match_model` is
-  `config_label`'s `"<model> · thinking off · 768px"`, thinking on when the probe said so or
-  the reply showed it.
+  (`THINKING_OFF`, `CAP_OFF`) or on (no fields, `CAP_THINKING`) as the probe recorded, with
+  initial `cap` and `retry_cap` (`cap * RETRY_CAP_FACTOR`) both clamped to `cfg.max_tokens`
+  (Decision 28); a server that refuses the thinking-off fields with a 400 is asked without
+  them for the rest of the job, but only once that plain request goes through: a 400 about
+  one image (a caption past the context) must not turn the fields off for the rest. **No
+  temperature is sent**, so the server's own setting for the model applies (the user's
+  ruling of 2026-12-10, in decision 21's amendment of that day): the score is read from the
+  answer's logprobs, which temperature does not move, and the measurement's fixed 0 only
+  made a thinking model think greedily, which Qwen's own guidance warns loops. **An answer
+  cut off is asked once more at `min(cap * RETRY_CAP_FACTOR, cfg.max_tokens)`** (ruling 10
+  + Decision 28); if already at the provider's `max_tokens` ceiling or still cut off, it
+  fails as `cut_off` and stays unchecked, so a re-run asks it. The verdict is "no" only for
+  a negative log-odds; `caption_match_model` is `config_label`'s
+  `"<model> · thinking off · <side>px"`, thinking on when the probe said so or the reply
+  showed it.
 - **The write is conditional** on the row's `updated_at` as read before the question. A row
   written while it was out (a caption edit, a pixel rewrite, but also a rating or a move) is
   left as it was and counted as `changed`; a re-run asks it. `updated_at`, not the hashes,

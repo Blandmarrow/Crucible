@@ -87,7 +87,7 @@ Filter params are debounced 350 ms on the frontend; the preview query (`GET /exp
 
 **Caption format** (`caption_format: "txt" | "caption" | "jsonl"`): controls sidecar extension for kohya/ai-toolkit; `"jsonl"` writes a single `captions.jsonl` in the output root instead of per-image sidecars. Hidden for plain folder (always writes `captions.jsonl`). JSONL entries are `{file, caption}` — the old per-tag `tags.csv` and the `tags` key in each JSONL entry were dropped along with the tags table.
 
-**Resize** (`resize_to: int | None`): after copying/converting, resizes the longest side to the given pixel count via Pillow (only downscales; originals untouched). Skips the PIL round-trip entirely when `resize_to=None`, `output_format="original"`, and `strip_metadata=False`.
+**Resize & format encoding** (`resize_to: int | None`, `ge=64, le=8192`; `jpeg_quality: int = 95`, `ge=1, le=100`, exposed in `ExportPage.tsx` and `RunExportFields.tsx`; Kohya `n_repeats` `1–1000`): after copying/converting, resizes the longest side via Pillow (downscale only; originals untouched). Skips PIL when `resize_to=None`, `output_format="original"`, and `strip_metadata=False`. `_write_image` maps `.tif`/`.tiff` → `"TIFF"` (`_EXPORT_FORMAT_ALIASES`), saves JPEG with `subsampling=0`, and preserves lossless `.webp` (`utils.is_lossless_webp` → `lossless=True`; lossy `.webp` → `quality=jpeg_quality, method=6`).
 
 **Strip metadata** (`strip_metadata: bool`, default `False`): when `True`, forces a PIL round-trip even for the "original format, no resize" case, which naturally discards PNG text chunks (A1111 `parameters`, ComfyUI `workflow`/`prompt`, etc.) and EXIF. The PIL paths (format conversion, resize) already strip metadata — this flag only affects the `shutil.copy2()` fast path.
 

@@ -239,20 +239,9 @@ Key rules:
 - **Stratified calibration sampler (`select_calibration_sample`):** deterministic cascade:
   CLIP farthest-point sampling (`clip_fps`) → video timeline stratification
   (`video_timeline`) → hash + aspect/subfolder bucketing (`hash_aspect`).
-- **Execution & retry contract:** re-reads live `Image` (`file_path`, `pixel_tag`) and
-  `AttributeTagResult` right before each batch so moved/deleted/already-tagged images are
-  never billed; sends `thinking=off` by default, retrying an HTTP `400`/`422` immediately
-  without the thinking-off fields and keeping them off for the rest of the job only once
-  that plain retry succeeds; `prompt`-only keyed JSON by default, `RETRY_CAP_FACTOR = 4` on
-  `finish_reason == "length"`, automatic `json_schema` retry on parse/OOV/missing-cell
-  errors, per-cell `1x1` fallback (`used_fallback=true`) for parse/OOV/missing-cell
-  failures, encoding errors, or HTTP `400`/`413`/`422` rejections (skipped on server/network
-  errors — 5xx, timeout, connection error, or exhausted 429 retries — so batch failures do
-  not fan out into `N` extra calls), bounded HTTP `429` exponential backoff lowering
-  job-local wave concurrency down to floor `1`, `contained_path` gate before pixels leave
-  the machine, and conditional `pixel_tag` guard before writing `image_attributes`.
+- **Execution, image sizing & retry contract:** `resolve_image_sizing(provider, resolved_arm, image_px)` lets `1×1` mode, `1×1` per-cell fallback, and 1-image tail batches use `provider.max_image_px` directly (Decision 28), while multi-image modes keep `512 px` (`4×1`) / `1024 px` (`2×2`/`3×3`) defaults clamped by `provider.max_image_px`; optional per-run `image_px` (`>= 128`, clamped to `max_image_px`, persisted in `BackgroundJob.config["image_px"]` across resume/promote) overrides either. Re-reads live `Image` (`file_path`, `pixel_tag`) and `AttributeTagResult` right before each batch so moved/deleted/already-tagged images are never billed; sends `thinking=off` by default, retrying an HTTP `400`/`422` immediately without the thinking-off fields and keeping them off for the rest of the job only once that plain retry succeeds; `prompt`-only keyed JSON by default, initial and `RETRY_CAP_FACTOR = 4` length-retry caps clamped to `cfg.max_tokens` (`self.ceiling`), automatic `json_schema` retry on parse/OOV/missing-cell errors, per-cell `1×1` fallback (`used_fallback=true`) for parse/OOV/missing-cell failures, encoding errors, or HTTP `400`/`413`/`422` rejections (skipped on server/network errors — 5xx, timeout, connection error, or exhausted 429 retries — so batch failures do not fan out into `N` extra calls), bounded HTTP `429` exponential backoff lowering job-local wave concurrency down to floor `1`, `contained_path` gate before pixels leave the machine, and conditional `pixel_tag` guard before writing `image_attributes`.
 - **Pausing, reconciliation, config key & `job_retry`:** `BackgroundJob.config` carries
-  `"tag_run_id"` (never `"run_id"`). Hitting `max_tokens_budget`, the owning plan's
+  `"tag_run_id"` (never `"run_id"`) and optional `"image_px"`. Hitting `max_tokens_budget`, the owning plan's
   `AnalystPlan.max_tokens_budget` (when run inside a plan), or (on billed providers only)
   `analyst_daily_budget_tokens` pauses cleanly as `paused_budget`; fatal auth errors,
   server shutdown (`job_queue.interrupted_by_stop`), or `MAX_CONSECUTIVE_ERRORS` (5) pause

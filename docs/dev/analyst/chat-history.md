@@ -97,9 +97,12 @@ The preview and the send both detect the window **before** `build_context` and p
 so the two size alike; the window is cached for 30 s, and if it changed between them, the
 stored manifest says what the send used.
 
-- **Unknown window**: a free provider keeps the fixed sizes, `HISTORY_MAX_CHARS`,
-  `TOOL_TURN_MAX_CHARS` (24,000 each) and `TOOL_RESULT_MAX_CHARS` (6,000), read at call time
-  (`default_sizing`), so a test that patches one changes the default. A billed provider takes
+- **Unknown window**: a free provider uses `default_sizing` (`HISTORY_MAX_CHARS` and
+  `TOOL_TURN_MAX_CHARS` = 24,000, `TOOL_RESULT_MAX_CHARS` = 6,000) when
+  `analyst_local_history_chars >= 24_000`; when the user sets `analyst_local_history_chars`
+  below `24_000`, `size_budgets` caps `history` to `local_cap` (reporting `sizing = "local ceiling"`)
+  and, when tools are offered, caps `tool_turn_chars` to `max(min(TOOL_TURN_MAX_CHARS, local_cap), TOOL_TURN_MIN_CHARS)`
+  and `tool_result_chars` to `max(turn // 4, TOOL_RESULT_MIN_CHARS)`. A billed provider takes
   the billed setting for history and the tool turn: most remote APIs report no window, and
   the setting would otherwise do nothing for them.
 - **Known window**: `USABLE_WINDOW_SHARE` (85%) of it is planned for, since the estimate

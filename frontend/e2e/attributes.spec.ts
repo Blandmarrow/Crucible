@@ -398,3 +398,76 @@ test('going Back from a cross-tab click returns to the Attributes tab', async ({
   await expect(page.getByTestId('health-attributes-tab')).toBeVisible()
   await expect(page.getByTestId('attr-crosstab-card')).toBeVisible()
 })
+
+test('QuotaSolverModal NumberFields allow clearing/typing without snapping and clamp out-of-range on blur', async ({ page, request }) => {
+  const { ds } = await createTaggedDataset(request, 'quota-numfield')
+  await page.goto(`/datasets/${ds.id}/health`)
+  await page.getByTestId('attributes-tab-btn').click()
+  await page.getByTestId('attr-quota-solver-btn').click()
+
+  const targetInput = page.getByTestId('quota-target-total')
+  await targetInput.click()
+  await targetInput.fill('')
+  await targetInput.pressSequentially('500')
+  await expect(targetInput).toHaveValue('500')
+
+  const dedupeInput = page.getByTestId('quota-dedupe-sim')
+  await dedupeInput.click()
+  await dedupeInput.fill('')
+  await dedupeInput.pressSequentially('0.85')
+  await expect(dedupeInput).toHaveValue('0.85')
+
+  // Out-of-range values clamp on blur.
+  await targetInput.fill('0')
+  await targetInput.blur()
+  await expect(targetInput).toHaveValue('1')
+
+  await targetInput.fill('200000')
+  await targetInput.blur()
+  await expect(targetInput).toHaveValue('100000')
+
+  await dedupeInput.fill('0.2')
+  await dedupeInput.blur()
+  await expect(dedupeInput).toHaveValue('0.5')
+
+  await dedupeInput.fill('1.5')
+  await dedupeInput.blur()
+  await expect(dedupeInput).toHaveValue('1')
+})
+
+test('QuotaSolverModal Add quota picks next unused pair, solves immediately with 200, disables when exhausted, and guards manual duplicates', async ({ page, request }) => {
+  const { ds } = await createTaggedDataset(request, 'quota-unused')
+  await page.goto(`/datasets/${ds.id}/health`)
+  await page.getByTestId('attributes-tab-btn').click()
+  await page.getByTestId('attr-quota-solver-btn').click()
+
+  const addBtn = page.getByTestId('quota-add-constraint')
+  const solveBtn = page.getByTestId('quota-solve-btn')
+
+  // Initial row covers subject=scenery; Add quota picks subject=character.
+  await expect(page.getByTestId('quota-row-0').locator('select').nth(1)).toHaveValue('scenery')
+  await expect(addBtn).toBeEnabled()
+  await addBtn.click()
+
+  await expect(page.getByTestId('quota-row-1').locator('select').nth(1)).toHaveValue('character')
+  // Both allowed values of the single axis are now covered -> Add quota disables with an explanatory title.
+  await expect(addBtn).toBeDisabled()
+  await expect(addBtn).toHaveAttribute('title', /All attribute values/)
+
+  // Solving immediately without touching dropdowns succeeds with HTTP 200.
+  const solveResp = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && r.url().includes(`/api/v1/datasets/${ds.id}/attributes/quota-solve`),
+  )
+  await solveBtn.click()
+  expect((await solveResp).status()).toBe(200)
+  await expect(page.getByTestId('quota-result-panel')).toBeVisible()
+
+  // Manually creating a duplicate via dropdown shows an inline warning and disables Solve until resolved.
+  await page.getByTestId('quota-row-1').locator('select').nth(1).selectOption('scenery')
+  await expect(page.getByTestId('quota-duplicate-warning')).toBeVisible()
+  await expect(solveBtn).toBeDisabled()
+
+  await page.getByTestId('quota-row-1').locator('select').nth(1).selectOption('character')
+  await expect(page.getByTestId('quota-duplicate-warning')).toHaveCount(0)
+  await expect(solveBtn).toBeEnabled()
+})

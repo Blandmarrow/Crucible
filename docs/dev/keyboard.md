@@ -73,7 +73,9 @@ hand-rolling tag checks:
     `[data-dataset-id]` cards/rows (computing live grid columns in grid view, ±1 in list view) plus
     the same idle-focus `ArrowRight`/`ArrowDown` entry fallback, and `ArrowUp`/`ArrowDown` across
     the category rail (`.ds-rail-row`).
-  - `Sidebar.tsx` handles `ArrowUp`/`ArrowDown`/`Home`/`End` (wrapping) across `nav a[href]` links.
+  - `Sidebar.tsx` handles `ArrowUp`/`ArrowDown`/`Home`/`End` (wrapping) across both `nav a[href]`
+    links and primary sidebar `<button>` controls (dataset switcher, version toggle, collapsible
+    Automate header), skipping overlaid secondary icon buttons (`data-sidebar-roving="skip"`).
 - **`FileBrowserPage`**:
   - Rows (`role="option"`, `data-testid="fs-row"`) use roving `tabIndex` inside the `role="listbox"`
     container. `ArrowUp`/`ArrowDown`/`Home`/`End` move focus and live-preview media files without

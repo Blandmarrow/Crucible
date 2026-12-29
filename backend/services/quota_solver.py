@@ -527,6 +527,8 @@ def solve_quota_sync(
                 preselected_set.add(idx)
                 _commit(idx, float(quality_scores[idx]))
 
+    pool_pos = np.full(n, -1, dtype=np.int32)
+
     def _score_pool(
         pool: np.ndarray,
         active_deficits: list[tuple[int, float]],
@@ -546,55 +548,57 @@ def solve_quota_sync(
 
         total = base + tie_noise[pool]
 
-        # Joint deficit bonus: reward candidates that satisfy additional scarce deficits.
-        if active_deficits:
-            # Map pool positions for O(|pool|) vectorized accumulation.
-            in_pool = np.full(n, -1, dtype=np.int32)
-            in_pool[pool] = np.arange(pool.size, dtype=np.int32)
-            for ci, weight in active_deficits:
-                pos = in_pool[c_members[ci]]
-                pos = pos[pos >= 0]
-                if pos.size:
-                    total[pos] += np.float32(weight)
-
-        # Cross-axis cap pressure penalty: steer picks away from cap room needed by other
-        # active deficits unless the candidate also satisfies one of those forcing deficits.
-        if cap_penalties:
-            in_pool_c = np.full(n, -1, dtype=np.int32)
-            in_pool_c[pool] = np.arange(pool.size, dtype=np.int32)
-            for cj, pen, exempt_cs in cap_penalties:
-                pos = in_pool_c[c_members[cj]]
-                pos = pos[pos >= 0]
-                if not pos.size:
-                    continue
-                if exempt_cs:
-                    pen_mask = np.zeros(pool.size, dtype=bool)
-                    pen_mask[pos] = True
-                    for ck in exempt_cs:
-                        epos = in_pool_c[c_members[ck]]
-                        epos = epos[epos >= 0]
-                        if epos.size:
-                            pen_mask[epos] = False
-                    if pen_mask.any():
-                        total[pen_mask] -= np.float32(pen)
-                else:
-                    total[pos] -= np.float32(pen)
-
-        # Soft axis-balance bonus: nudge picks toward under-represented values on `balance_axes`.
+        need_b: np.ndarray | None = None
+        pos_need: np.ndarray | None = None
         if num_b:
             b_t = b_int_targets.astype(np.float32)
             need_b = (b_t - b_counts.astype(np.float32)) / np.maximum(b_t, 1.0)
             if skip_balance_idx is not None:
                 need_b[skip_balance_idx] = 0.0
             pos_need = np.flatnonzero(need_b > 0.0)
-            if pos_need.size:
-                in_pool_b = np.full(n, -1, dtype=np.int32)
-                in_pool_b[pool] = np.arange(pool.size, dtype=np.int32)
-                for bi in pos_need.tolist():
-                    pos = in_pool_b[b_members[bi]]
-                    pos = pos[pos >= 0]
-                    if pos.size:
-                        total[pos] += np.float32(0.5 * float(need_b[bi]))
+
+        if active_deficits or cap_penalties or (pos_need is not None and pos_need.size):
+            # Map pool positions once into the preallocated scratch buffer for O(|pool|) accumulation.
+            pool_pos[pool] = np.arange(pool.size, dtype=np.int32)
+            try:
+                # Joint deficit bonus: reward candidates that satisfy additional scarce deficits.
+                if active_deficits:
+                    for ci, weight in active_deficits:
+                        pos = pool_pos[c_members[ci]]
+                        pos = pos[pos >= 0]
+                        if pos.size:
+                            total[pos] += np.float32(weight)
+
+                # Cross-axis cap pressure penalty: steer picks away from cap room needed by other
+                # active deficits unless the candidate also satisfies one of those forcing deficits.
+                if cap_penalties:
+                    for cj, pen, exempt_cs in cap_penalties:
+                        pos = pool_pos[c_members[cj]]
+                        pos = pos[pos >= 0]
+                        if not pos.size:
+                            continue
+                        if exempt_cs:
+                            pen_mask = np.zeros(pool.size, dtype=bool)
+                            pen_mask[pos] = True
+                            for ck in exempt_cs:
+                                epos = pool_pos[c_members[ck]]
+                                epos = epos[epos >= 0]
+                                if epos.size:
+                                    pen_mask[epos] = False
+                            if pen_mask.any():
+                                total[pen_mask] -= np.float32(pen)
+                        else:
+                            total[pos] -= np.float32(pen)
+
+                # Soft axis-balance bonus: nudge picks toward under-represented values on `balance_axes`.
+                if pos_need is not None and pos_need.size and need_b is not None:
+                    for bi in pos_need.tolist():
+                        pos = pool_pos[b_members[bi]]
+                        pos = pos[pos >= 0]
+                        if pos.size:
+                            total[pos] += np.float32(0.5 * float(need_b[bi]))
+            finally:
+                pool_pos[pool] = -1
 
         return total, base
 

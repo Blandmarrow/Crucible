@@ -554,3 +554,163 @@ def test_reserved_axis_key_uncertain_rejected_while_value_key_allowed(tmp_path):
             assert ok.status_code == 201, ok.text
 
     run(scenario())
+
+
+def test_tag_runs_endpoints_404_on_unknown_dataset(tmp_path):
+    """F-06: `POST /tag-runs/estimate` (even with >SELECT_ALL_ID_CAP image_ids) and
+    `GET /tag-runs` return 404 for an unknown `dataset_id`."""
+    from backend.services.image_filters import SELECT_ALL_ID_CAP
+
+    async def scenario():
+        async with api_env(tmp_path, foreign_keys=True) as env:
+            missing_ds = "00000000-0000-0000-0000-000000000404"
+
+            r_list = await env.client.get(f"{API}/datasets/{missing_ds}/attributes/tag-runs")
+            assert r_list.status_code == 404, r_list.text
+
+            r_est = await env.client.post(
+                f"{API}/datasets/{missing_ds}/attributes/tag-runs/estimate",
+                json={"provider_id": "prov-1", "model": "vision-model"},
+            )
+            assert r_est.status_code == 404, r_est.text
+
+            # Oversized image_ids list must still 404 (dataset existence check runs BEFORE cap check).
+            r_est_over = await env.client.post(
+                f"{API}/datasets/{missing_ds}/attributes/tag-runs/estimate",
+                json={
+                    "provider_id": "prov-1",
+                    "model": "vision-model",
+                    "image_ids": [f"img-{i}" for i in range(SELECT_ALL_ID_CAP + 1)],
+                },
+            )
+            assert r_est_over.status_code == 404, r_est_over.text
+
+    run(scenario())
+
+
+def test_create_and_update_axis_stats_in_multi_axis_dataset(tmp_path):
+    """F-06: `create_axis` (`is_new=True`) and `update_axis` (`is_new=False`) return
+    accurate single-axis stats isolated from other axes in a multi-axis dataset."""
+    async def scenario():
+        async with api_env(tmp_path, foreign_keys=True) as env:
+            ds_id = (await env.create_dataset("attr-multi-axis-stats"))["id"]
+            i1 = (await upload_image(env, ds_id, "a.png"))["id"]
+            i2 = (await upload_image(env, ds_id, "b.png"))["id"]
+            i3 = (await upload_image(env, ds_id, "c.png"))["id"]
+
+            # Create axis 1 and populate assignments (1 manual fresh, 1 model stale).
+            r_ax1 = await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/axes",
+                json={
+                    "key": "subject",
+                    "display_name": "Subject",
+                    "kind": "single",
+                    "allowed_values": [
+                        {"key": "char", "label": "Char"},
+                        {"key": "bg", "label": "BG"},
+                    ],
+                },
+            )
+            assert r_ax1.status_code == 201, r_ax1.text
+            ax1 = r_ax1.json()
+            assert ax1["value_counts"] == {}
+            assert ax1["tagged_count"] == 0
+            assert ax1["untagged_count"] == 3
+            assert ax1["stale_count"] == 0
+
+            await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/assign",
+                json={"image_ids": [i1], "axis_id": ax1["id"], "set_values": ["char"]},
+            )
+            async with env.Session() as db:
+                img2 = await db.get(Image, i2)
+                db.add(ImageAttribute(
+                    image_id=i2,
+                    axis_id=ax1["id"],
+                    value_key="bg",
+                    source="model",
+                    model="vision-m",
+                    rubric_hash="outdated-hash",
+                    pixel_tag=img2.pixel_tag,
+                ))
+                await db.commit()
+
+            # Create axis 2 while axis 1 already has assignments -> fresh empty stats.
+            r_ax2 = await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/axes",
+                json={
+                    "key": "lighting",
+                    "display_name": "Lighting",
+                    "kind": "multi",
+                    "allowed_values": [
+                        {"key": "day", "label": "Day"},
+                        {"key": "night", "label": "Night"},
+                        {"key": "neon", "label": "Neon"},
+                    ],
+                    "rubric": "Initial lighting rubric.",
+                },
+            )
+            assert r_ax2.status_code == 201, r_ax2.text
+            ax2 = r_ax2.json()
+            assert ax2["value_counts"] == {}
+            assert ax2["tagged_count"] == 0
+            assert ax2["untagged_count"] == 3
+            assert ax2["stale_count"] == 0
+
+            # Assign multi-valued manual tags on i1 (2 values on 1 image), plus 2 fresh model rows on i2 & i3.
+            await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/assign",
+                json={"image_ids": [i1], "axis_id": ax2["id"], "set_values": ["day", "neon"]},
+            )
+            async with env.Session() as db:
+                img2 = await db.get(Image, i2)
+                img3 = await db.get(Image, i3)
+                db.add_all([
+                    ImageAttribute(
+                        image_id=i2,
+                        axis_id=ax2["id"],
+                        value_key="day",
+                        source="model",
+                        model="vision-m",
+                        rubric_hash=ax2["rubric_hash"],
+                        pixel_tag=img2.pixel_tag,
+                    ),
+                    ImageAttribute(
+                        image_id=i3,
+                        axis_id=ax2["id"],
+                        value_key="night",
+                        source="model",
+                        model="vision-m",
+                        rubric_hash=ax2["rubric_hash"],
+                        pixel_tag=img3.pixel_tag,
+                    ),
+                ])
+                await db.commit()
+
+            # Update axis 2 rubric -> rotates rubric_hash so i2 & i3 become stale, i1 stays fresh.
+            r_up2 = await env.client.patch(
+                f"{API}/datasets/{ds_id}/attributes/axes/{ax2['id']}",
+                json={"rubric": "Revised lighting rubric."},
+            )
+            assert r_up2.status_code == 200, r_up2.text
+            up2 = r_up2.json()
+            assert up2["value_counts"] == {"day": 2, "neon": 1, "night": 1}
+            assert up2["tagged_count"] == 3
+            assert up2["untagged_count"] == 0
+            assert up2["stale_count"] == 2
+            assert up2["pruned_assignments"] == 0
+
+            # Update axis 1 display_name -> returns axis 1's own stats, isolated from axis 2.
+            r_up1 = await env.client.patch(
+                f"{API}/datasets/{ds_id}/attributes/axes/{ax1['id']}",
+                json={"display_name": "Primary Subject"},
+            )
+            assert r_up1.status_code == 200, r_up1.text
+            up1 = r_up1.json()
+            assert up1["value_counts"] == {"char": 1, "bg": 1}
+            assert up1["tagged_count"] == 2
+            assert up1["untagged_count"] == 1
+            assert up1["stale_count"] == 1
+            assert up1["pruned_assignments"] == 0
+
+    run(scenario())

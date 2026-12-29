@@ -332,16 +332,46 @@ async def list_axes(db: AsyncSession, dataset_id: str) -> list[AttributeAxis]:
     )).scalars().all())
 
 
-async def list_axes_with_stats(db: AsyncSession, dataset_id: str) -> tuple[list[dict], int]:
-    """Return `(axis_dicts_with_stats, total_images)` for `dataset_id`."""
-    axes = await list_axes(db, dataset_id)
-    total_images = int(await db.scalar(
-        select(func.count()).select_from(Image).where(Image.dataset_id == dataset_id)
-    ) or 0)
-    if not axes:
-        return [], total_images
+def _serialize_axis_stats(
+    axis: AttributeAxis,
+    *,
+    total_images: int,
+    value_counts: dict[str, int],
+    tagged_count: int,
+    stale_count: int,
+) -> dict:
+    return {
+        "id": axis.id,
+        "dataset_id": axis.dataset_id,
+        "key": axis.key,
+        "display_name": axis.display_name,
+        "kind": axis.kind,
+        "allowed_values": list(axis.allowed_values or []),
+        "rubric": axis.rubric or "",
+        "rubric_hash": axis.rubric_hash,
+        "sort_order": axis.sort_order,
+        "created_at": axis.created_at,
+        "updated_at": axis.updated_at,
+        "value_counts": dict(value_counts),
+        "tagged_count": tagged_count,
+        "untagged_count": max(0, total_images - tagged_count),
+        "stale_count": stale_count,
+    }
 
-    axis_ids = [a.id for a in axes]
+
+async def _load_axes_stats(
+    db: AsyncSession,
+    dataset_id: str,
+    axis_ids: Sequence[str],
+) -> tuple[dict[str, dict[str, int]], dict[str, int], dict[str, int]]:
+    if not axis_ids:
+        return {}, {}, {}
+    axis_filter = (
+        ImageAttribute.axis_id == axis_ids[0]
+        if len(axis_ids) == 1
+        else ImageAttribute.axis_id.in_(axis_ids)
+    )
+
     # Per-(axis, value_key) distinct image counts.
     val_rows = (await db.execute(
         select(
@@ -350,7 +380,7 @@ async def list_axes_with_stats(db: AsyncSession, dataset_id: str) -> tuple[list[
             func.count(func.distinct(ImageAttribute.image_id)),
         )
         .join(Image, Image.id == ImageAttribute.image_id)
-        .where(Image.dataset_id == dataset_id, ImageAttribute.axis_id.in_(axis_ids))
+        .where(Image.dataset_id == dataset_id, axis_filter)
         .group_by(ImageAttribute.axis_id, ImageAttribute.value_key)
     )).all()
     counts_by_axis: dict[str, dict[str, int]] = defaultdict(dict)
@@ -364,7 +394,7 @@ async def list_axes_with_stats(db: AsyncSession, dataset_id: str) -> tuple[list[
             func.count(func.distinct(ImageAttribute.image_id)),
         )
         .join(Image, Image.id == ImageAttribute.image_id)
-        .where(Image.dataset_id == dataset_id, ImageAttribute.axis_id.in_(axis_ids))
+        .where(Image.dataset_id == dataset_id, axis_filter)
         .group_by(ImageAttribute.axis_id)
     )).all()
     tagged_by_axis = {aid: int(cnt) for aid, cnt in tagged_rows}
@@ -379,34 +409,75 @@ async def list_axes_with_stats(db: AsyncSession, dataset_id: str) -> tuple[list[
         .join(AttributeAxis, AttributeAxis.id == ImageAttribute.axis_id)
         .where(
             Image.dataset_id == dataset_id,
-            ImageAttribute.axis_id.in_(axis_ids),
+            axis_filter,
             is_stale_attr_expr(),
         )
         .group_by(ImageAttribute.axis_id)
     )).all()
     stale_by_axis = {aid: int(cnt) for aid, cnt in stale_rows}
 
-    out: list[dict] = []
-    for axis in axes:
-        tagged = tagged_by_axis.get(axis.id, 0)
-        out.append({
-            "id": axis.id,
-            "dataset_id": axis.dataset_id,
-            "key": axis.key,
-            "display_name": axis.display_name,
-            "kind": axis.kind,
-            "allowed_values": list(axis.allowed_values or []),
-            "rubric": axis.rubric or "",
-            "rubric_hash": axis.rubric_hash,
-            "sort_order": axis.sort_order,
-            "created_at": axis.created_at,
-            "updated_at": axis.updated_at,
-            "value_counts": dict(counts_by_axis.get(axis.id, {})),
-            "tagged_count": tagged,
-            "untagged_count": max(0, total_images - tagged),
-            "stale_count": stale_by_axis.get(axis.id, 0),
-        })
+    return counts_by_axis, tagged_by_axis, stale_by_axis
+
+
+async def list_axes_with_stats(db: AsyncSession, dataset_id: str) -> tuple[list[dict], int]:
+    """Return `(axis_dicts_with_stats, total_images)` for `dataset_id`."""
+    axes = await list_axes(db, dataset_id)
+    total_images = int(await db.scalar(
+        select(func.count()).select_from(Image).where(Image.dataset_id == dataset_id)
+    ) or 0)
+    if not axes:
+        return [], total_images
+
+    counts_by_axis, tagged_by_axis, stale_by_axis = await _load_axes_stats(
+        db, dataset_id, [a.id for a in axes]
+    )
+    out = [
+        _serialize_axis_stats(
+            axis,
+            total_images=total_images,
+            value_counts=counts_by_axis.get(axis.id, {}),
+            tagged_count=tagged_by_axis.get(axis.id, 0),
+            stale_count=stale_by_axis.get(axis.id, 0),
+        )
+        for axis in axes
+    ]
     return out, total_images
+
+
+async def get_axis_with_stats(
+    db: AsyncSession,
+    dataset_id: str,
+    axis: AttributeAxis,
+    *,
+    is_new: bool = False,
+) -> dict:
+    """Return the stats-enriched dict for a single `AttributeAxis`.
+
+    When `is_new=True` (freshly created axis with zero assignments), runs only the
+    single `SELECT count(*) FROM images` query. Otherwise scopes the three
+    `ImageAttribute` aggregations strictly to `axis.id`.
+    """
+    total_images = int(await db.scalar(
+        select(func.count()).select_from(Image).where(Image.dataset_id == dataset_id)
+    ) or 0)
+    if is_new:
+        return _serialize_axis_stats(
+            axis,
+            total_images=total_images,
+            value_counts={},
+            tagged_count=0,
+            stale_count=0,
+        )
+    counts_by_axis, tagged_by_axis, stale_by_axis = await _load_axes_stats(
+        db, dataset_id, [axis.id]
+    )
+    return _serialize_axis_stats(
+        axis,
+        total_images=total_images,
+        value_counts=counts_by_axis.get(axis.id, {}),
+        tagged_count=tagged_by_axis.get(axis.id, 0),
+        stale_count=stale_by_axis.get(axis.id, 0),
+    )
 
 
 async def create_axis(

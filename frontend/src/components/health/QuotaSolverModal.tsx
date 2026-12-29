@@ -13,7 +13,12 @@ import { invalidateLabelScope } from "../../constants/queryKeys";
 import { usePaneNavigate } from "../../hooks/usePaneNavigate";
 import { encodeFilterLink } from "../../utils/filterLink";
 import ModalShell from "../common/ModalShell";
+import NumberField from "../common/NumberField";
 import { apiErrorDetail } from "../../utils/apiError";
+
+const MAX_CONSTRAINTS = 64;
+const clampTargetTotal = (n: number) => Math.min(100_000, Math.max(1, Math.round(n)));
+const clampDedupeSim = (n: number) => Math.min(1.0, Math.max(0.5, n));
 
 interface Props {
   datasetId: string;
@@ -30,6 +35,21 @@ interface ConstraintRow {
   maxVal: string;
 }
 
+function findNextUnusedPair(
+  axes: AttributeAxis[],
+  existing: ConstraintRow[],
+): { axis: string; value: string } | null {
+  const used = new Set(existing.map((r) => `${r.axis}\0${r.value}`));
+  for (const ax of axes) {
+    for (const v of ax.allowed_values) {
+      if (!used.has(`${ax.key}\0${v.key}`)) {
+        return { axis: ax.key, value: v.key };
+      }
+    }
+  }
+  return null;
+}
+
 export default function QuotaSolverModal({ datasetId, axes, totalImages, onClose }: Props) {
   const qc = useQueryClient();
   const { go } = usePaneNavigate();
@@ -37,8 +57,8 @@ export default function QuotaSolverModal({ datasetId, axes, totalImages, onClose
   const defaultTarget = Math.max(1, Math.min(200, totalImages || 50));
   const [targetTotal, setTargetTotal] = useState(defaultTarget);
   const [rows, setRows] = useState<ConstraintRow[]>(() => {
-    const first = axes[0];
-    if (!first || first.allowed_values.length === 0) return [];
+    const first = axes.find((a) => a.allowed_values.length > 0);
+    if (!first) return [];
     return [
       {
         axis: first.key,
@@ -121,13 +141,33 @@ export default function QuotaSolverModal({ datasetId, axes, totalImages, onClose
     onError: (err) => toast.error(apiErrorDetail(err, "Could not save label")),
   });
 
+  const nextUnusedPair = findNextUnusedPair(axes, rows);
+  const atConstraintLimit = rows.length >= MAX_CONSTRAINTS;
+  const addDisabled = !nextUnusedPair || atConstraintLimit;
+  const addDisabledTitle = atConstraintLimit
+    ? `Maximum of ${MAX_CONSTRAINTS} quota constraints reached`
+    : !nextUnusedPair
+      ? "All attribute values already have a quota row"
+      : undefined;
+
+  const hasDuplicateConstraint = (() => {
+    const seen = new Set<string>();
+    for (const r of rows) {
+      if (!r.axis || !r.value) continue;
+      const key = `${r.axis}\0${r.value}`;
+      if (seen.has(key)) return true;
+      seen.add(key);
+    }
+    return false;
+  })();
+
   const addRow = () => {
-    const first = axes[0];
-    if (!first || first.allowed_values.length === 0) return;
-    setRows((prev) => [
-      ...prev,
-      { axis: first.key, value: first.allowed_values[0].key, mode: "count", minVal: "1", maxVal: "" },
-    ]);
+    setRows((prev) => {
+      if (prev.length >= MAX_CONSTRAINTS) return prev;
+      const next = findNextUnusedPair(axes, prev);
+      if (!next) return prev;
+      return [...prev, { axis: next.axis, value: next.value, mode: "count", minVal: "1", maxVal: "" }];
+    });
   };
 
   const openSetInGallery = (part: "keep" | "runner_up") => {
@@ -174,13 +214,13 @@ export default function QuotaSolverModal({ datasetId, axes, totalImages, onClose
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
         <label className="label" style={{ marginBottom: 0 }}>
           Target total images
-          <input
-            type="number"
+          <NumberField
             className="input"
             min={1}
             max={100000}
             value={targetTotal}
-            onChange={(e) => setTargetTotal(Math.max(1, Number(e.target.value) || 1))}
+            clamp={clampTargetTotal}
+            onCommit={setTargetTotal}
             style={{ marginTop: 4 }}
             data-testid="quota-target-total"
           />
@@ -190,15 +230,16 @@ export default function QuotaSolverModal({ datasetId, axes, totalImages, onClose
           Near-dupe threshold
           <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}>
             <input type="checkbox" className="checkbox" checked={useDedupe} onChange={(e) => setUseDedupe(e.target.checked)} />
-            <input
-              type="number"
+            <NumberField
               className="input"
               step={0.01}
               min={0.5}
               max={1.0}
               disabled={!useDedupe}
               value={dedupeSim}
-              onChange={(e) => setDedupeSim(Math.max(0.5, Math.min(1.0, Number(e.target.value) || 0.96)))}
+              clamp={clampDedupeSim}
+              onCommit={setDedupeSim}
+              data-testid="quota-dedupe-sim"
             />
           </div>
         </label>
@@ -221,10 +262,23 @@ export default function QuotaSolverModal({ datasetId, axes, totalImages, onClose
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <span style={{ fontSize: 12, fontWeight: 600 }}>Quotas (min / max per attribute value)</span>
-          <button type="button" className="btn sm" onClick={addRow} data-testid="quota-add-constraint">
+          <button
+            type="button"
+            className="btn sm"
+            disabled={addDisabled}
+            title={addDisabledTitle}
+            onClick={addRow}
+            data-testid="quota-add-constraint"
+          >
             <Plus size={12} /> Add quota
           </button>
         </div>
+
+        {hasDuplicateConstraint && (
+          <div style={{ fontSize: 12, color: "var(--warn)" }} role="alert" data-testid="quota-duplicate-warning">
+            Duplicate attribute value constraint — pick a different value or remove the duplicate row.
+          </div>
+        )}
 
         {rows.length === 0 && (
           <div style={{ fontSize: 12, color: "var(--fg-mute)" }}>
@@ -482,7 +536,7 @@ export default function QuotaSolverModal({ datasetId, axes, totalImages, onClose
         <button
           type="button"
           className="btn sm primary"
-          disabled={solve.isPending}
+          disabled={solve.isPending || hasDuplicateConstraint}
           onClick={() => {
             solveSeqRef.current += 1;
             solve.mutate(solveSeqRef.current);

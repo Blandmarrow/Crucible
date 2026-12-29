@@ -25,6 +25,7 @@ import {
 import { invalidateAttributeScope } from "../../constants/queryKeys";
 import { useOpenChatBeside } from "../../hooks/useOpenChatBeside";
 import { usePaneNavigate } from "../../hooks/usePaneNavigate";
+import { useJobStore } from "../../store/jobStore";
 import { encodeFilterLink } from "../../utils/filterLink";
 import { apiErrorDetail } from "../../utils/apiError";
 import { formatTimeAgo } from "../../utils/duration";
@@ -95,9 +96,31 @@ export default function AttributesTab({ datasetId }: Props) {
   const [resumingRun, setResumingRun] = useState<AttributeTagRun | null>(null);
   const [deletingRun, setDeletingRun] = useState<AttributeTagRun | null>(null);
 
+  const hasActiveTagJob = useJobStore((s) =>
+    [...s.activeJobs.values()].some(
+      (j) =>
+        (j.status === "running" || j.status === "pending") &&
+        j.job_type === "attribute_tag" &&
+        j.dataset_id === datasetId,
+    ),
+  );
+
+  const runsLimit = showAllRuns ? 100 : 25;
+  const { data: tagRuns = [] } = useQuery({
+    queryKey: [...attributeKeys.tagRuns(datasetId), runsLimit],
+    queryFn: () => attributesApi.listTagRuns(datasetId, runsLimit),
+    placeholderData: (prev) => prev,
+    refetchInterval: (q) =>
+      hasActiveTagJob || q.state.data?.some((r) => r.running) ? 5_000 : false,
+  });
+
+  const liveRefetchInterval =
+    hasActiveTagJob || tagRuns.some((r) => r.running) ? 5_000 : false;
+
   const { data: axesData, isLoading } = useQuery({
     queryKey: attributeKeys.axes(datasetId),
     queryFn: () => attributesApi.listAxes(datasetId),
+    refetchInterval: liveRefetchInterval,
   });
 
   const axes = useMemo(() => axesData?.axes ?? [], [axesData]);
@@ -113,13 +136,7 @@ export default function AttributesTab({ datasetId }: Props) {
     queryKey: attributeKeys.summary(datasetId, effectiveAxisA, effectiveAxisB),
     queryFn: () => attributesApi.summary(datasetId, effectiveAxisA, effectiveAxisB),
     enabled: Boolean(effectiveAxisA && effectiveAxisB),
-  });
-
-  const runsLimit = showAllRuns ? 100 : 25;
-  const { data: tagRuns = [] } = useQuery({
-    queryKey: [...attributeKeys.tagRuns(datasetId), runsLimit],
-    queryFn: () => attributesApi.listTagRuns(datasetId, runsLimit),
-    placeholderData: (prev) => prev,
+    refetchInterval: liveRefetchInterval,
   });
 
   const crosstabOpen = crosstabOpenOverride ?? (axes.length >= 2);
@@ -858,14 +875,25 @@ export default function AttributesTab({ datasetId }: Props) {
                                     <button
                                       type="button"
                                       className="btn ghost sm mono"
-                                      style={{ padding: "1px 6px", height: "auto", fontSize: 12 }}
+                                      style={{
+                                        padding: "1px 6px",
+                                        marginRight: -7,
+                                        height: "auto",
+                                        fontSize: 12,
+                                        fontVariantNumeric: "tabular-nums",
+                                      }}
                                       onClick={() => openFilteredCell(crosstab.axis_a, rk, crosstab.axis_b, ck)}
                                       data-testid={`crosstab-cell-${rk}-${ck}`}
                                     >
                                       {cnt}
                                     </button>
                                   ) : (
-                                    <span className="mono" style={{ color: "var(--fg-mute)" }}>0</span>
+                                    <span
+                                      className="mono"
+                                      style={{ color: "var(--fg-mute)", fontVariantNumeric: "tabular-nums" }}
+                                    >
+                                      0
+                                    </span>
                                   )}
                                 </td>
                               );

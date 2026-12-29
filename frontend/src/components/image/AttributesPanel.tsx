@@ -1,6 +1,7 @@
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
-import { AlertTriangle, Check, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, SlidersHorizontal, X } from "lucide-react";
 
 import { attributeKeys, attributesApi, type AttributeAxis } from "../../api/attributes";
 import { invalidateAttributeScope } from "../../constants/queryKeys";
@@ -11,6 +12,9 @@ interface Props {
   datasetId: string;
   imageId: string;
   attributes?: Record<string, ImageAttributeEntry[]>;
+  /** Controlled collapse state so arrow-key navigation preserves it across remounts. */
+  open?: boolean;
+  onToggleOpen?: () => void;
 }
 
 function shortModelName(model: string | null): string | null {
@@ -34,7 +38,11 @@ function staleReasonMessage(entries: ImageAttributeEntry[]): string {
  * Per-image structured dataset attributes panel (`ImageDetailPage`, beside `LabelsPanel`).
  * Hidden completely when the dataset defines zero attribute axes.
  */
-export default function AttributesPanel({ datasetId, imageId, attributes }: Props) {
+export default function AttributesPanel({ datasetId, imageId, attributes, open, onToggleOpen }: Props) {
+  const [internalOpen, setInternalOpen] = useState(true);
+  const isOpen = open ?? internalOpen;
+  const toggleOpen = onToggleOpen ?? (() => setInternalOpen((v) => !v));
+
   const qc = useQueryClient();
   const { data } = useQuery({
     queryKey: attributeKeys.axes(datasetId),
@@ -102,179 +110,199 @@ export default function AttributesPanel({ datasetId, imageId, attributes }: Prop
 
   return (
     <div
-      className="p-4 space-y-2.5"
-      style={{ borderTop: "1px solid var(--line)" }}
+      className="border-t border-line mt-2 pt-2"
       role="group"
       aria-label="Attributes"
       data-testid="image-attributes-panel"
     >
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-2 min-w-0">
-          <h3 className="font-medium text-sm uppercase tracking-wide" style={{ color: "var(--fg-dim)" }}>
-            Attributes
-          </h3>
+      <button
+        type="button"
+        onClick={toggleOpen}
+        aria-expanded={isOpen}
+        data-testid="image-attributes-toggle"
+        className="flex items-center gap-1.5 w-full text-left text-xs font-medium text-fg uppercase tracking-wide hover:text-fg-strong transition-colors"
+      >
+        <SlidersHorizontal size={12} aria-hidden="true" className="text-accent-text shrink-0" />
+        <span>Attributes</span>
+        <span
+          className="badge normal-case font-normal"
+          data-testid="image-attr-coverage"
+          style={{ fontSize: 10.5, padding: "1px 6px" }}
+        >
+          {taggedAxesCount} / {axes.length} tagged
+        </span>
+        {!isOpen && allStaleEntries.length > 0 && (
           <span
-            className="badge"
-            data-testid="image-attr-coverage"
-            style={{ fontSize: 10.5, padding: "1px 6px" }}
+            className="badge warn normal-case font-normal"
+            data-testid="image-attr-header-stale"
+            style={{ fontSize: 10, padding: "1px 5px" }}
+            title={staleReasonMessage(allStaleEntries)}
           >
-            {taggedAxesCount} / {axes.length} tagged
-          </span>
-        </div>
-        {taggedAxesCount > 0 && (
-          <span className="text-[11px]" style={{ color: "var(--fg-mute)" }}>
-            {aiCount} AI · {manualCount} Manual
+            <AlertTriangle size={10} aria-hidden="true" /> Stale
           </span>
         )}
-      </div>
+        <span className="ml-auto shrink-0">
+          {isOpen ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+        </span>
+      </button>
 
-      {allStaleEntries.length > 0 && (
-        <div
-          data-testid="image-attr-stale-callout"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-            flexWrap: "wrap",
-            padding: "8px 10px",
-            borderRadius: "var(--r)",
-            border: "1px solid color-mix(in srgb, var(--warn) 40%, transparent)",
-            background: "var(--warn-bg)",
-            color: "var(--warn)",
-            fontSize: 11.5,
-            lineHeight: 1.35,
-          }}
-        >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0, flex: "1 1 140px" }}>
-            <AlertTriangle size={13} style={{ flexShrink: 0 }} aria-hidden="true" />
-            <span>{staleReasonMessage(allStaleEntries)}</span>
-          </span>
-          <button
-            type="button"
-            className="btn sm"
-            data-testid="image-attr-verify-all-btn"
-            disabled={verify.isPending}
-            onClick={() => verify.mutate(undefined)}
-            style={{
-              borderColor: "color-mix(in srgb, var(--warn) 50%, transparent)",
-              color: "var(--warn)",
-              flexShrink: 0,
-            }}
-          >
-            <Check size={11} /> Mark verified
-          </button>
+      {isOpen && (
+        <div className="mt-2 space-y-2.5">
+          {taggedAxesCount > 0 && (
+            <div className="text-[11px]" style={{ color: "var(--fg-mute)" }}>
+              {aiCount} AI · {manualCount} Manual
+            </div>
+          )}
+
+          {allStaleEntries.length > 0 && (
+            <div
+              data-testid="image-attr-stale-callout"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+                padding: "8px 10px",
+                borderRadius: "var(--r)",
+                border: "1px solid color-mix(in srgb, var(--warn) 40%, transparent)",
+                background: "var(--warn-bg)",
+                color: "var(--warn)",
+                fontSize: 11.5,
+                lineHeight: 1.35,
+              }}
+            >
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0, flex: "1 1 140px" }}>
+                <AlertTriangle size={13} style={{ flexShrink: 0 }} aria-hidden="true" />
+                <span>{staleReasonMessage(allStaleEntries)}</span>
+              </span>
+              <button
+                type="button"
+                className="btn sm"
+                data-testid="image-attr-verify-all-btn"
+                disabled={verify.isPending}
+                onClick={() => verify.mutate(undefined)}
+                style={{
+                  borderColor: "color-mix(in srgb, var(--warn) 50%, transparent)",
+                  color: "var(--warn)",
+                  flexShrink: 0,
+                }}
+              >
+                <Check size={11} /> Mark verified
+              </button>
+            </div>
+          )}
+
+          <div className="space-y-2.5">
+            {axes.map((axis) => {
+              const entries = attributes?.[axis.key] ?? [];
+              const currentKeys = entries.map((e) => e.value_key);
+              const axisStaleEntries = entries.filter((e) => e.stale);
+              const isStale = axisStaleEntries.length > 0;
+              const modelEntry = entries.find((e) => e.source === "model");
+              const manualEntry = entries.find((e) => e.source === "manual");
+              const modelShort = modelEntry ? shortModelName(modelEntry.model) : null;
+              const confPct =
+                modelEntry?.confidence != null ? `${Math.round(modelEntry.confidence * 100)}%` : null;
+
+              return (
+                <div key={axis.id} className="space-y-1" data-testid={`image-attr-axis-${axis.key}`}>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-xs font-medium" style={{ color: "var(--fg)" }}>
+                      {axis.display_name}
+                      <span style={{ color: "var(--fg-mute)", fontWeight: 400, marginLeft: 4 }}>
+                        ({axis.kind})
+                      </span>
+                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {modelEntry ? (
+                        <span
+                          className="badge info"
+                          data-testid={`image-attr-source-${axis.key}`}
+                          style={{ fontSize: 10, padding: "1px 5px", maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                          title={`Tagged by ${modelEntry.model ?? "model"}${confPct ? ` (${confPct} confidence)` : ""}`}
+                        >
+                          AI{modelShort ? ` · ${modelShort}` : ""}{confPct ? ` ${confPct}` : ""}
+                        </span>
+                      ) : manualEntry ? (
+                        <span
+                          className="badge"
+                          data-testid={`image-attr-source-${axis.key}`}
+                          style={{ fontSize: 10, padding: "1px 5px" }}
+                          title="Set manually"
+                        >
+                          Manual
+                        </span>
+                      ) : null}
+                      {isStale && (
+                        <>
+                          <span
+                            className="badge warn"
+                            style={{ fontSize: 10, padding: "1px 5px" }}
+                            title={staleReasonMessage(axisStaleEntries)}
+                          >
+                            <AlertTriangle size={10} /> Stale
+                          </span>
+                          <button
+                            type="button"
+                            className="btn sm"
+                            data-testid={`image-attr-verify-${axis.key}`}
+                            disabled={verify.isPending}
+                            onClick={() => verify.mutate(axis.id)}
+                            title="Confirm this attribute is still accurate"
+                            style={{
+                              fontSize: 10,
+                              height: "auto",
+                              padding: "1px 6px",
+                              borderColor: "color-mix(in srgb, var(--warn) 45%, transparent)",
+                              color: "var(--warn)",
+                            }}
+                          >
+                            Verify
+                          </button>
+                        </>
+                      )}
+                      {currentKeys.length > 0 && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={`Clear ${axis.display_name}`}
+                          disabled={assign.isPending}
+                          onClick={() => assign.mutate({ axis_id: axis.id, clear: true })}
+                          title="Clear values for this axis"
+                          style={{ width: 16, height: 16 }}
+                        >
+                          <X size={11} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1">
+                    {axis.allowed_values.map((val) => {
+                      const active = currentKeys.includes(val.key);
+                      return (
+                        <button
+                          key={val.key}
+                          type="button"
+                          disabled={assign.isPending}
+                          onClick={() => handleToggle(axis, val.key, currentKeys)}
+                          className={active ? "btn sm primary" : "btn sm"}
+                          style={{ fontSize: 11, padding: "2px 7px", height: "auto" }}
+                          title={val.desc || val.key}
+                          data-testid={`image-attr-${axis.key}-${val.key}`}
+                        >
+                          {val.label || val.key}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
-
-      <div className="space-y-2.5">
-        {axes.map((axis) => {
-          const entries = attributes?.[axis.key] ?? [];
-          const currentKeys = entries.map((e) => e.value_key);
-          const axisStaleEntries = entries.filter((e) => e.stale);
-          const isStale = axisStaleEntries.length > 0;
-          const modelEntry = entries.find((e) => e.source === "model");
-          const manualEntry = entries.find((e) => e.source === "manual");
-          const modelShort = modelEntry ? shortModelName(modelEntry.model) : null;
-          const confPct =
-            modelEntry?.confidence != null ? `${Math.round(modelEntry.confidence * 100)}%` : null;
-
-          return (
-            <div key={axis.id} className="space-y-1" data-testid={`image-attr-axis-${axis.key}`}>
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <span className="text-xs font-medium" style={{ color: "var(--fg)" }}>
-                  {axis.display_name}
-                  <span style={{ color: "var(--fg-mute)", fontWeight: 400, marginLeft: 4 }}>
-                    ({axis.kind})
-                  </span>
-                </span>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {modelEntry ? (
-                    <span
-                      className="badge info"
-                      data-testid={`image-attr-source-${axis.key}`}
-                      style={{ fontSize: 10, padding: "1px 5px", maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-                      title={`Tagged by ${modelEntry.model ?? "model"}${confPct ? ` (${confPct} confidence)` : ""}`}
-                    >
-                      AI{modelShort ? ` · ${modelShort}` : ""}{confPct ? ` ${confPct}` : ""}
-                    </span>
-                  ) : manualEntry ? (
-                    <span
-                      className="badge"
-                      data-testid={`image-attr-source-${axis.key}`}
-                      style={{ fontSize: 10, padding: "1px 5px" }}
-                      title="Set manually"
-                    >
-                      Manual
-                    </span>
-                  ) : null}
-                  {isStale && (
-                    <>
-                      <span
-                        className="badge warn"
-                        style={{ fontSize: 10, padding: "1px 5px" }}
-                        title={staleReasonMessage(axisStaleEntries)}
-                      >
-                        <AlertTriangle size={10} /> Stale
-                      </span>
-                      <button
-                        type="button"
-                        className="btn sm"
-                        data-testid={`image-attr-verify-${axis.key}`}
-                        disabled={verify.isPending}
-                        onClick={() => verify.mutate(axis.id)}
-                        title="Confirm this attribute is still accurate"
-                        style={{
-                          fontSize: 10,
-                          height: "auto",
-                          padding: "1px 6px",
-                          borderColor: "color-mix(in srgb, var(--warn) 45%, transparent)",
-                          color: "var(--warn)",
-                        }}
-                      >
-                        Verify
-                      </button>
-                    </>
-                  )}
-                  {currentKeys.length > 0 && (
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label={`Clear ${axis.display_name}`}
-                      disabled={assign.isPending}
-                      onClick={() => assign.mutate({ axis_id: axis.id, clear: true })}
-                      title="Clear values for this axis"
-                      style={{ width: 16, height: 16 }}
-                    >
-                      <X size={11} />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-1">
-                {axis.allowed_values.map((val) => {
-                  const active = currentKeys.includes(val.key);
-                  return (
-                    <button
-                      key={val.key}
-                      type="button"
-                      disabled={assign.isPending}
-                      onClick={() => handleToggle(axis, val.key, currentKeys)}
-                      className={active ? "btn sm primary" : "btn sm"}
-                      style={{ fontSize: 11, padding: "2px 7px", height: "auto" }}
-                      title={val.desc || val.key}
-                      data-testid={`image-attr-${axis.key}-${val.key}`}
-                    >
-                      {val.label || val.key}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          );
-        })}
-      </div>
     </div>
   );
 }

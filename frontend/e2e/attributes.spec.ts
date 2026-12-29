@@ -116,13 +116,27 @@ test('dataset attributes: axis CRUD, bulk & detail edit, faceted filter, cross-t
     await page.getByTestId('attr-filter-clear').click()
     await expect(page.getByTestId('gallery-tile')).toHaveCount(6)
 
-    // 4. ImageDetailPage AttributesPanel edits an image and persists.
-    await page.goto(`/datasets/${ds.id}/image/${img0.id}`)
+    // 4. ImageDetailPage AttributesPanel edits an image, persists, and preserves
+    //    collapsed state across arrow-key navigation.
+    await page.getByTestId('gallery-tile').filter({ hasText: 'img_00.png' }).click()
     await expect(page.getByTestId('image-attributes-panel')).toBeVisible()
     await page.getByTestId('image-attr-camera_angle-front').click()
     await expect(page.getByTestId('image-attr-camera_angle-front')).toHaveClass(/primary/)
     await page.reload()
     await expect(page.getByTestId('image-attr-camera_angle-front')).toHaveClass(/primary/)
+    const attrToggle = page.getByTestId('image-attributes-toggle')
+    await expect(attrToggle).toHaveAttribute('aria-expanded', 'true')
+    await attrToggle.click()
+    await expect(attrToggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.getByTestId('image-attr-camera_angle-front')).toHaveCount(0)
+    const beforeAttrUrl = page.url()
+    const nextAttrBtn = page.getByTitle('Next image (→)')
+    await page.keyboard.press((await nextAttrBtn.isEnabled()) ? 'ArrowRight' : 'ArrowLeft')
+    await expect(page).not.toHaveURL(beforeAttrUrl)
+    await expect(page.getByTestId('image-attributes-toggle')).toHaveAttribute('aria-expanded', 'false')
+    await page.getByTestId('image-attributes-toggle').click()
+    await expect(page.getByTestId('image-attributes-toggle')).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.getByTestId('image-attr-camera_angle-front')).toBeVisible()
 
     // 5. Health -> Attributes 2-axis cross-tab click-through opens filtered Gallery.
     await page.goto(`/datasets/${ds.id}/health`)

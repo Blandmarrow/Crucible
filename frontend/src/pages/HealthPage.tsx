@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { ChevronDown, ChevronRight, MessageSquare, RefreshCw } from "lucide-react";
@@ -90,11 +90,29 @@ function HealthBody({ datasetId }: { datasetId: string }) {
     qc.invalidateQueries({ queryKey: datasetNotesKey(datasetId) });
   };
 
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const update = () => el.style.setProperty("--health-view-h", `${el.clientHeight}px`);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const isOpen = (f: Finding) => toggled[f.id] ?? openByDefault(f, outdatedByFinding[f.id]);
   const toggle = (f: Finding) => setToggled((t) => ({ ...t, [f.id]: !isOpen(f) }));
 
   return (
-    <div style={{ padding: "24px 28px", overflowY: "auto", flex: 1 }}>
+    // Its own bounded scroller in both shells, as CaptioningPage is: outside pane mode
+    // `main` would scroll instead and `.health-notes-rail`'s sticky `top` would count
+    // from a wrapper that never scrolled.
+    <div
+      ref={scrollerRef}
+      data-testid="health-scroller"
+      style={{ padding: "24px 28px", overflowY: "auto", flex: 1, height: "100%", minHeight: 0 }}
+    >
       <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
         <div className="page-h" style={{ marginBottom: 0 }}>
           <div>
@@ -180,8 +198,9 @@ function HealthBody({ datasetId }: { datasetId: string }) {
 
         <GoalCard dataset={dataset} report={report} />
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 20, alignItems: "flex-start" }}>
-          <div style={{ flex: "999 1 560px", minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }}>
+        <div className="health-findings-wrap">
+          <div className="health-findings-layout">
+            <div style={{ flex: "999 1 560px", minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }}>
             {error ? (
               <div className="card" style={{ padding: 16, color: "var(--bad)" }}>{apiErrorDetail(error, "Could not build the health report")}</div>
             ) : isLoading || !report ? (
@@ -227,6 +246,7 @@ function HealthBody({ datasetId }: { datasetId: string }) {
           </div>
 
           <NotesRail datasetId={datasetId} />
+          </div>
         </div>
           </>
         )}

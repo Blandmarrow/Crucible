@@ -335,3 +335,126 @@ test('changing blur threshold marks Health out of date and Re-flag flips stored 
     })
   }
 })
+
+// GoalCard always displays both target resolution and caption token limit (showing
+// `(default)` when blank), and NotesRail supports sticky bounded scroll, section pills,
+// collapsing (including while filtered), keyword filtering (with reorder disabled),
+// dismissal toggling, and long-note clamping.
+test('goal card shows default limits and notes rail supports structured navigation', async ({ page, request }) => {
+  const ds = await createDatasetViaApi(request, `e2e-health-notes-nav-${Date.now()}`)
+  await uploadViaApi(request, ds.id, 'n1.png')
+
+  // Seed notes across all three sections (two regular preferences + one dismissal so
+  // reordering tests are non-tautological), plus a long decision note.
+  const longText =
+    'This is a deliberately long dataset decision explaining why we kept softer lighting frames in the training mix, how captions describe rim light and shadow contrast, and why we avoided aggressive sharpening across the batch.'
+  for (const body of [
+    { section: 'preference', text: 'Trigger word zxc comes first.' },
+    { section: 'preference', text: 'Avoid plastic skin textures in portraits.' },
+    { section: 'decision', text: longText },
+    { section: 'open_item', text: 'Re-caption night portraits with flux style.' },
+  ]) {
+    const res = await request.post(`/api/v1/datasets/${ds.id}/notes`, { data: body })
+    expect(res.ok(), await res.text()).toBeTruthy()
+  }
+  const dismissRes = await request.post(`/api/v1/datasets/${ds.id}/health/dismiss`, {
+    data: { finding_id: 'small_dataset', reason: 'Tiny focused LoRA test set', permanent: false },
+  })
+  expect(dismissRes.ok(), await dismissRes.text()).toBeTruthy()
+
+  await page.goto(`/datasets/${ds.id}/health`)
+
+  // 0. HealthBody is its own bounded scroller and publishes --health-view-h for the sticky rail.
+  const scroller = page.getByTestId('health-scroller')
+  await expect(scroller).toBeVisible()
+  const viewH = await scroller.evaluate((el) => el.style.getPropertyValue('--health-view-h'))
+  expect(parseInt(viewH, 10)).toBeGreaterThan(100)
+
+  // 1. Goal card displays both defaults immediately without clicking Edit.
+  const goal = page.getByTestId('goal-card')
+  await expect(goal.getByTestId('goal-target-resolution')).toContainText('target 1024 px (default)')
+  await expect(goal.getByTestId('goal-token-limit')).toContainText('caption limit 77 tokens (default)')
+
+  // Saving custom values drops the "(default)" suffix; clearing brings it back.
+  await goal.getByRole('button', { name: 'Edit goal' }).click()
+  await goal.getByLabel('Target').fill('768')
+  await goal.getByLabel('Caption limit').fill('512')
+  await goal.getByRole('button', { name: 'Save' }).click()
+  await expect(goal.getByTestId('goal-target-resolution')).toHaveText(/target 768 px$/)
+  await expect(goal.getByTestId('goal-token-limit')).toHaveText(/caption limit 512 tokens$/)
+
+  await goal.getByRole('button', { name: 'Edit goal' }).click()
+  await goal.getByLabel('Target').fill('')
+  await goal.getByLabel('Caption limit').fill('')
+  await goal.getByRole('button', { name: 'Save' }).click()
+  await expect(goal.getByTestId('goal-target-resolution')).toContainText('target 1024 px (default)')
+  await expect(goal.getByTestId('goal-token-limit')).toContainText('caption limit 77 tokens (default)')
+
+  // 2. Notes rail structured navigation: section pills, collapsible sections, search,
+  //    dismissal toggle, reorder guard while filtered, and long-note Show more / Show less.
+  const rail = page.getByRole('complementary', { name: 'Notes' })
+  await expect(rail.getByTestId('notes-pill-all')).toContainText('5')
+  await expect(rail.getByTestId('notes-pill-preference')).toContainText('3')
+  await expect(rail.getByTestId('notes-pill-decision')).toContainText('1')
+  await expect(rail.getByTestId('notes-pill-open_item')).toContainText('1')
+
+  const preferences = rail.getByRole('region', { name: 'Preferences' })
+  const firstPrefDown = preferences.getByTestId('note-item').first().getByRole('button', { name: 'Move down' })
+  await expect(firstPrefDown).toBeEnabled()
+
+  // Collapse and expand Preferences.
+  const prefToggle = rail.getByTestId('note-section-toggle-preference')
+  await expect(prefToggle).toHaveAttribute('aria-expanded', 'true')
+  await prefToggle.click()
+  await expect(prefToggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(preferences.getByTestId('note-item')).toHaveCount(0)
+  await prefToggle.click()
+  await expect(prefToggle).toHaveAttribute('aria-expanded', 'true')
+  await expect(preferences.getByTestId('note-item')).toHaveCount(3)
+
+  // Toggle dismissals inside Preferences: hides the dismissal and disables reordering.
+  const toggleDismissals = rail.getByTestId('notes-toggle-dismissals')
+  await expect(toggleDismissals).toContainText('Hide dismissals (1)')
+  await toggleDismissals.click()
+  await expect(preferences.getByTestId('note-item')).toHaveCount(2)
+  await expect(firstPrefDown).toBeDisabled()
+  await expect(toggleDismissals).toContainText('Show dismissals (1)')
+  await toggleDismissals.click()
+  await expect(preferences.getByTestId('note-item')).toHaveCount(3)
+  await expect(firstPrefDown).toBeEnabled()
+
+  // Long note in Decisions clamps with a Show more / Show less toggle.
+  const decisions = rail.getByRole('region', { name: 'Decisions' })
+  const expandBtn = decisions.getByTestId('note-expand-toggle')
+  await expect(expandBtn).toHaveText('Show more')
+  await expect(expandBtn).toHaveAttribute('aria-expanded', 'false')
+  await expandBtn.click()
+  await expect(expandBtn).toHaveText('Show less')
+  await expect(expandBtn).toHaveAttribute('aria-expanded', 'true')
+
+  // Section pill narrows to Open items, and its collapse toggle still works while active.
+  await rail.getByTestId('notes-pill-open_item').click()
+  await expect(rail.getByRole('region', { name: 'Open items' })).toBeVisible()
+  await expect(preferences).toHaveCount(0)
+  const openToggle = rail.getByTestId('note-section-toggle-open_item')
+  await openToggle.click()
+  await expect(openToggle).toHaveAttribute('aria-expanded', 'false')
+  await openToggle.click()
+  await expect(openToggle).toHaveAttribute('aria-expanded', 'true')
+  await rail.getByTestId('notes-pill-open_item').click()
+  await expect(preferences).toBeVisible()
+
+  // Keyword search filters notes and disables reordering on a multi-item section.
+  const search = rail.getByTestId('notes-search')
+  await search.fill('portraits')
+  await expect(preferences.getByTestId('note-item')).toHaveCount(1)
+  await expect(rail.getByRole('region', { name: 'Open items' }).getByTestId('note-item')).toHaveCount(1)
+  await search.fill('Trigger')
+  await expect(preferences.getByTestId('note-item')).toHaveCount(1)
+  // Search matching two items in Preferences disables Move down (even though not last).
+  await search.fill('a')
+  await expect(preferences.getByTestId('note-item').first().getByRole('button', { name: 'Move down' })).toBeDisabled()
+  await rail.getByRole('button', { name: 'Clear notes filter' }).click()
+  await expect(preferences.getByTestId('note-item')).toHaveCount(3)
+  await expect(firstPrefDown).toBeEnabled()
+})

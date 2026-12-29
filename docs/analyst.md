@@ -13,8 +13,8 @@ Open **Health** or **Analyst** from the sidebar under a dataset, or open either 
 You can set three optional fields in **New Dataset** or **Edit** on the Datasets page, or directly in the Goal box on Health via **Edit**:
 
 - **Goal**: What the dataset is for in your own words (for example, "SDXL style LoRA of watercolor landscapes"). Unlike the description, which usually notes where images came from, the [analyst chat](analyst-chat.md) reads your goal under **Name and goal** in **What gets sent**. Health reminds you when no goal is set.
-- **Target resolution**: The training short-side size in pixels (64 to 16384; defaults to 1024 if blank). Used by the "Below the target resolution" finding.
-- **Caption token limit**: How many caption tokens your target model reads (16 to 4096; defaults to 77, CLIP's limit for SD 1.5 and SDXL). Raise this to 256 or 512 for T5-based models such as Flux and SD3. Used by "Captions over the token limit", the caption editor counter, the **Stats** token chart, and the analyst chat. Token counts use GPT-2 tokenization—close to CLIP, and an estimate for T5.
+- **Target resolution**: The training short-side size in pixels (64 to 16384; defaults to 1024 if blank). Used by the "Below the target resolution" finding. Shown on the Goal box even when using the default (`1024 px (default)`).
+- **Caption token limit**: How many caption tokens your target model reads (16 to 4096; defaults to 77, CLIP's limit for SD 1.5 and SDXL). Raise this to 256 or 512 for T5-based models such as Flux and SD3. Shown on the Goal box even when using the default (`77 tokens (default)`), and used by "Captions over the token limit", the caption editor counter, the **Stats** token chart, and the analyst chat. Token counts use GPT-2 tokenization—close to CLIP, and an estimate for T5.
 
 ## Reading the findings
 
@@ -92,7 +92,8 @@ The **Notes** column on the right (or below findings in a narrow pane) has two t
 
 Working with notes:
 
-- Type in any section box and press **Enter** to add a note. Click a note to edit it, use the arrows to reorder, or click **×** to remove it (an undo toast lets you restore a deletion).
+- Type in any section box and press **Enter** to add a note. Click a note to edit it, hover or focus a note to reorder it with the arrows or click **×** to remove it (an undo toast lets you restore a deletion).
+- As your notes grow, the panel stays pinned beside Findings with its own internal scroll. Use the **Filter notes…** box to search by keyword, click the **All / Prefs / Decisions / Open** pills to jump straight to one section, collapse sections you do not need, click **Show more** to expand long notes, or hide finding dismissals under **Preferences**.
 - The analyst chat can also propose note edits for you to accept one by one ([Suggested notes](analyst-suggestions.md#suggested-notes)).
 - Notes stay short so they fit alongside findings in smaller models: defaults are 4,000 characters per dataset and 2,000 for **About me**, with a counter and bar above each tab. Once the dataset has a chat, the counter estimates context usage against the latest chat's model (for example, `≈ 2% of qwen's context`). Adjust both caps in Settings → [Analyst](llm-providers.md#analyst).
 - Deleting a dataset deletes its notes. Notes are not included in snapshots or duplicated datasets, though duplicating a dataset copies its goal, target resolution, and caption token limit.

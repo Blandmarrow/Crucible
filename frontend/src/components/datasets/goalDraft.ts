@@ -3,6 +3,9 @@
 /** Bounds of `Dataset.target_resolution`, matching `backend/schemas/dataset.py`. */
 export const TARGET_RESOLUTION_MIN = 64;
 export const TARGET_RESOLUTION_MAX = 16384;
+/** The target resolution when a dataset sets none: 1024 px short side, matching
+ *  `health_service.DEFAULT_TARGET_SHORT_SIDE`. */
+export const DEFAULT_TARGET_RESOLUTION = 1024;
 export const GOAL_MAX_LEN = 2000;
 /** Bounds of `Dataset.caption_token_limit`, matching `backend/schemas/dataset.py`. */
 export const CAPTION_TOKEN_LIMIT_MIN = 16;

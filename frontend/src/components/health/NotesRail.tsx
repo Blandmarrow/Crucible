@@ -40,18 +40,15 @@ export default function NotesRail({ datasetId }: { datasetId: string }) {
   return (
     <aside
       aria-label="Notes"
-      className="card"
-      // No max width: beside the findings their flex-grow of 999 keeps this near its
-      // basis, and wrapped below them on a narrow pane it fills the row.
-      style={{ flex: "1 1 340px", minWidth: 0, padding: 0, display: "flex", flexDirection: "column", alignSelf: "flex-start" }}
+      className="card health-notes-rail"
     >
-      <div style={{ padding: "12px 14px 0" }}>
+      <div style={{ padding: "12px 14px 0", flexShrink: 0 }}>
         <h2 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>Notes</h2>
         <p style={{ margin: "3px 0 0", fontSize: 12, color: "var(--fg-mute)" }}>
           What you want remembered. The analyst reads these before it advises.
         </p>
       </div>
-      <div role="tablist" aria-label="Notes scope" className="tabs" style={{ padding: "8px 10px 0", marginBottom: 0 }}>
+      <div role="tablist" aria-label="Notes scope" className="tabs" style={{ padding: "8px 10px 0", marginBottom: 0, flexShrink: 0 }}>
         {TABS.map((t) => (
           <button
             key={t.id}
@@ -73,9 +70,13 @@ export default function NotesRail({ datasetId }: { datasetId: string }) {
         role="tabpanel"
         id={`${uid}-panel`}
         aria-labelledby={`${uid}-tab-${tab}`}
-        style={{ padding: "12px 14px 14px", display: "flex", flexDirection: "column", gap: 14 }}
+        className="health-notes-panel"
       >
-        {notes && <NotesMeter notes={notes} datasetId={datasetId} scope={tab} />}
+        {notes && (
+          <div className="health-notes-meter-wrap">
+            <NotesMeter notes={notes} datasetId={datasetId} scope={tab} />
+          </div>
+        )}
         {/* Keyed on the tab, so a half-typed note never carries into the other scope. */}
         <NotesEditor key={tab} scope={tab} datasetId={datasetId} />
       </div>

@@ -6,8 +6,9 @@ import type { Dataset } from "../../types";
 import type { HealthReport } from "../../api/health";
 import { apiErrorDetail } from "../../utils/apiError";
 import {
-  CAPTION_TOKEN_LIMIT_MAX, CAPTION_TOKEN_LIMIT_MIN, DEFAULT_CAPTION_TOKEN_LIMIT, GOAL_MAX_LEN,
-  TARGET_RESOLUTION_MAX, TARGET_RESOLUTION_MIN, goalDraftOf, parseTarget, parseTokenLimit, type GoalDraft,
+  CAPTION_TOKEN_LIMIT_MAX, CAPTION_TOKEN_LIMIT_MIN, DEFAULT_CAPTION_TOKEN_LIMIT,
+  DEFAULT_TARGET_RESOLUTION, GOAL_MAX_LEN, TARGET_RESOLUTION_MAX, TARGET_RESOLUTION_MIN,
+  goalDraftOf, parseTarget, parseTokenLimit, type GoalDraft,
 } from "../datasets/goalDraft";
 
 /**
@@ -82,7 +83,7 @@ export default function GoalCard({ dataset, report }: { dataset: Dataset | undef
                 id={`${uid}-target`}
                 className="input mono"
                 inputMode="numeric"
-                placeholder="1024"
+                placeholder={String(DEFAULT_TARGET_RESOLUTION)}
                 value={draft.target}
                 aria-invalid={target === undefined || undefined}
                 onChange={(e) => setDraft({ ...draft, target: e.target.value })}
@@ -135,11 +136,35 @@ export default function GoalCard({ dataset, report }: { dataset: Dataset | undef
             ) : (
               <em style={{ color: "var(--fg-mute)", fontSize: 12.5 }}>None set. A goal tells the analyst what the images are for.</em>
             )}
-            {dataset?.target_resolution ? (
-              <span style={{ color: "var(--fg-mute)" }}> · target {dataset.target_resolution} px</span>
+            {dataset ? (
+              <span
+                style={{ color: "var(--fg-mute)" }}
+                data-testid="goal-target-resolution"
+                title={
+                  dataset.target_resolution
+                    ? `Custom target short side for this dataset (${dataset.target_resolution} px)`
+                    : `Using default target short side (${DEFAULT_TARGET_RESOLUTION} px). Click Edit to customize.`
+                }
+              >
+                {" · target "}
+                {dataset.target_resolution ?? DEFAULT_TARGET_RESOLUTION} px
+                {!dataset.target_resolution && " (default)"}
+              </span>
             ) : null}
-            {dataset?.caption_token_limit ? (
-              <span style={{ color: "var(--fg-mute)" }} data-testid="goal-token-limit"> · caption limit {dataset.caption_token_limit} tokens</span>
+            {dataset ? (
+              <span
+                style={{ color: "var(--fg-mute)" }}
+                data-testid="goal-token-limit"
+                title={
+                  dataset.caption_token_limit
+                    ? `Custom caption token limit for this dataset (${dataset.caption_token_limit} tokens)`
+                    : `Using default CLIP caption limit (${DEFAULT_CAPTION_TOKEN_LIMIT} tokens). Click Edit to customize.`
+                }
+              >
+                {" · caption limit "}
+                {dataset.caption_token_limit ?? DEFAULT_CAPTION_TOKEN_LIMIT} tokens
+                {!dataset.caption_token_limit && " (default)"}
+              </span>
             ) : null}
           </span>
           <button

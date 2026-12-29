@@ -150,7 +150,7 @@ test('analyst chat: a suggested setting is accepted, shown on the Health page, a
     await expect(resolution).toHaveAttribute('data-status', 'accepted')
 
     await page.goto(`/datasets/${ds.id}/health`)
-    await expect(page.getByTestId('goal-card')).toContainText('target 1024 px')
+    await expect(page.getByTestId('goal-target-resolution')).toHaveText(/target 1024 px$/)
   } finally {
     await request.delete(`/api/v1/providers/${providerId}`)
   }

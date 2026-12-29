@@ -314,11 +314,16 @@ def test_a_provider_deleted_mid_reply_keeps_the_usage_and_the_reply(fake_llm, tm
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, prov, chat_id = await _setup(env, billed=True, max_tokens=256)
-            fake_llm.replies.append(_slow_reply())
+            entered, release = asyncio.Event(), asyncio.Event()
+            fake_llm.replies.append(_gated_reply(entered, release))
             async with env.Session() as db:
                 reply = await chat_runner.start(db, await db.get(Chat, chat_id), "Go")
-            await _until(lambda: len(reply.text) > 10)
-            assert (await env.client.delete(f"{API}/providers/{prov['id']}")).status_code == 204
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5.0)
+                await _until(lambda: len(reply.text) > 10)
+                assert (await env.client.delete(f"{API}/providers/{prov['id']}")).status_code == 204
+            finally:
+                release.set()
             await asyncio.wait({reply.task})
             async with env.Session() as db:
                 row = await db.get(ChatMessage, reply.message_id)
@@ -351,18 +356,23 @@ def test_a_send_in_flight_holds_its_estimate_against_the_daily_budget(fake_llm, 
             budget = int(estimate * 1.5)
             await env.client.patch(f"{API}/settings/thresholds", json={
                 "analyst_chat_budget_tokens": 10_000_000, "analyst_daily_budget_tokens": budget})
-            fake_llm.replies.append(_slow_reply())
+            entered, release = asyncio.Event(), asyncio.Event()
+            fake_llm.replies.append(_gated_reply(entered, release))
             async with env.Session() as db:
                 reply = await chat_runner.start(db, await db.get(Chat, first), "Go")
-            await _until(lambda: len(reply.text) > 10)
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5.0)
+                await _until(lambda: len(reply.text) > 10)
 
-            # Nothing is recorded yet, and the other chat is refused all the same.
-            held = await preview(second)
-            assert (held["day_used"], held["day_held"], held["would_exceed"]) == (0, estimate, True)
-            r, _ = await _send(env, second, "Go")
-            assert r.status_code == 409 and "held for replies still being written" in r.json()["detail"]
-            # The chat that holds it does not count its own hold twice.
-            assert chat_runner.held(reply.hold) == 0
+                # Nothing is recorded yet, and the other chat is refused all the same.
+                held = await preview(second)
+                assert (held["day_used"], held["day_held"], held["would_exceed"]) == (0, estimate, True)
+                r, _ = await _send(env, second, "Go")
+                assert r.status_code == 409 and "held for replies still being written" in r.json()["detail"]
+                # The chat that holds it does not count its own hold twice.
+                assert chat_runner.held(reply.hold) == 0
+            finally:
+                release.set()
 
             await asyncio.wait({reply.task})
             await _until(lambda: chat_runner.held() == 0)
@@ -376,35 +386,41 @@ def test_a_send_in_flight_holds_its_estimate_against_the_daily_budget(fake_llm, 
     run(scenario())
 
 
-def _slow_reply() -> Reply:
-    return Reply(text="word " * 200, chunk_size=5, chunk_delay=0.02)
+def _gated_reply(on_enter: asyncio.Event, gate: asyncio.Event) -> Reply:
+    """A reply that streams its first 60 chars and pauses deterministically until `gate` is set."""
+    return Reply(text="word " * 200, chunk_size=60, on_enter=on_enter, gate=gate)
 
 
 async def _until(predicate, timeout: float = 5.0) -> None:
     deadline = asyncio.get_running_loop().time() + timeout
     while not predicate():
         assert asyncio.get_running_loop().time() < deadline, "timed out waiting"
-        await asyncio.sleep(0.02)
+        await asyncio.sleep(0.01)
 
 
 def test_cancel_keeps_the_partial_reply(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, _p, chat_id = await _setup(env)
-            fake_llm.replies.append(_slow_reply())
+            entered, release = asyncio.Event(), asyncio.Event()
+            fake_llm.replies.append(_gated_reply(entered, release))
             sending = asyncio.create_task(_send(env, chat_id, "Talk at length"))
-            await _until(lambda: (r := chat_runner.active_for_chat(chat_id)) is not None and len(r.text) > 20)
-            run_ = chat_runner.active_for_chat(chat_id)
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5.0)
+                await _until(lambda: (r := chat_runner.active_for_chat(chat_id)) is not None and len(r.text) > 20)
+                run_ = chat_runner.active_for_chat(chat_id)
 
-            # A second send while one is running is refused.
-            r, _ = await _send(env, chat_id, "Me too")
-            assert r.status_code == 409
-            assert r.headers.get("x-crucible-error-code") is None
+                # A second send while one is running is refused.
+                r, _ = await _send(env, chat_id, "Me too")
+                assert r.status_code == 409
+                assert r.headers.get("x-crucible-error-code") is None
 
-            r = await env.client.post(f"{API}/chats/{chat_id}/messages/{run_.message_id}/cancel")
-            assert r.status_code == 200
-            got = r.json()
-            assert got["status"] == "cancelled" and 20 < len(got["content"]) < len("word " * 200)
+                r = await env.client.post(f"{API}/chats/{chat_id}/messages/{run_.message_id}/cancel")
+                assert r.status_code == 200
+                got = r.json()
+                assert got["status"] == "cancelled" and 20 < len(got["content"]) < len("word " * 200)
+            finally:
+                release.set()
             _resp, events = await sending
             assert events[-1] == ("done", got)
             assert len(await _usage(env)) == 1
@@ -428,19 +444,29 @@ async def _start_direct(env, chat_id: str, content: str = "Go"):
 
 
 def test_the_reply_finishes_with_nobody_listening(fake_llm, tmp_path, monkeypatch):
-    monkeypatch.setattr(chat_runner, "FLUSH_EVERY_S", 0.05)
+    monkeypatch.setattr(chat_runner, "FLUSH_EVERY_S", 0.01)
 
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, _p, chat_id = await _setup(env)
-            fake_llm.replies.append(_slow_reply())
+            entered, release = asyncio.Event(), asyncio.Event()
+            fake_llm.replies.append(_gated_reply(entered, release))
             run_ = await _start_direct(env, chat_id)
-            # Flushed while it streams: a reload mid-reply sees the text so far.
-            await _until(lambda: len(run_.text) > 50)
-            await asyncio.sleep(0.2)
-            async with env.Session() as db:
-                partial = await db.get(ChatMessage, run_.message_id)
-                assert partial.status == "partial" and partial.content
+            try:
+                # Flushed while it streams: a reload mid-reply sees the text so far.
+                await asyncio.wait_for(entered.wait(), timeout=5.0)
+                await _until(lambda: len(run_.text) > 50)
+                deadline = asyncio.get_running_loop().time() + 5.0
+                partial = None
+                while asyncio.get_running_loop().time() < deadline:
+                    async with env.Session() as db:
+                        partial = await db.get(ChatMessage, run_.message_id)
+                    if partial and partial.content:
+                        break
+                    await asyncio.sleep(0.01)
+                assert partial is not None and partial.status == "partial" and partial.content
+            finally:
+                release.set()
             await run_.task
             assert run_.listeners == set()  # nobody listened, start to end
             async with env.Session() as db:
@@ -454,10 +480,20 @@ def test_a_late_listener_resumes_mid_reply(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, _p, chat_id = await _setup(env)
-            fake_llm.replies.append(_slow_reply())
+            entered, release = asyncio.Event(), asyncio.Event()
+            fake_llm.replies.append(_gated_reply(entered, release))
             run_ = await _start_direct(env, chat_id)
-            await _until(lambda: len(run_.text) > 50)
-            r = await env.client.get(f"{API}/chats/{chat_id}/messages/{run_.message_id}/stream")
+            stream_task = None
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5.0)
+                await _until(lambda: len(run_.text) > 50)
+                stream_task = asyncio.create_task(
+                    env.client.get(f"{API}/chats/{chat_id}/messages/{run_.message_id}/stream")
+                )
+                await _until(lambda: len(run_.listeners) > 0)
+            finally:
+                release.set()
+            r = await stream_task
             events = _events(r.text)
             # The text so far in `start`, then the rest live: together, the whole reply.
             assert events[0][0] == "start" and events[0][1]["content"]
@@ -472,9 +508,22 @@ def test_two_sends_at_once_one_is_refused(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, _p, chat_id = await _setup(env)
-            fake_llm.replies.append(_slow_reply())
-            fake_llm.replies.append(_slow_reply())
-            (r1, _e1), (r2, _e2) = await asyncio.gather(_send(env, chat_id, "One"), _send(env, chat_id, "Two"))
+            entered, release = asyncio.Event(), asyncio.Event()
+            fake_llm.replies.append(_gated_reply(entered, release))
+            fake_llm.replies.append(Reply(text="unused"))
+
+            t1 = asyncio.create_task(_send(env, chat_id, "One"))
+            t2 = asyncio.create_task(_send(env, chat_id, "Two"))
+            try:
+                # One send enters the gated LLM stream while the other is rejected with 409.
+                await asyncio.wait_for(entered.wait(), timeout=5.0)
+                done, _pending = await asyncio.wait(
+                    {t1, t2}, timeout=5.0, return_when=asyncio.FIRST_COMPLETED,
+                )
+                assert done, "the second concurrent send did not finish with 409 while the first was active"
+            finally:
+                release.set()
+            (r1, _e1), (r2, _e2) = await asyncio.gather(t1, t2)
             assert sorted([r1.status_code, r2.status_code]) == [200, 409]
             async with env.Session() as db:
                 users = (await db.execute(select(ChatMessage).where(ChatMessage.role == "user"))).scalars().all()
@@ -484,8 +533,11 @@ def test_two_sends_at_once_one_is_refused(fake_llm, tmp_path):
 
 
 def test_a_stop_while_the_reply_is_stored_waits_for_it(fake_llm, tmp_path, monkeypatch):
+    entered_related, release_related = asyncio.Event(), asyncio.Event()
+
     async def slow_related(db, dataset_id, text):
-        await asyncio.sleep(0.4)
+        entered_related.set()
+        await release_related.wait()
         return []
 
     monkeypatch.setattr(chat_runner, "_related", slow_related)
@@ -494,8 +546,17 @@ def test_a_stop_while_the_reply_is_stored_waits_for_it(fake_llm, tmp_path, monke
         async with api_env(tmp_path) as env:
             _ds, _p, chat_id = await _setup(env)
             run_ = await _start_direct(env, chat_id, "Hi")
-            await _until(lambda: run_.ending)
-            r = await env.client.post(f"{API}/chats/{chat_id}/messages/{run_.message_id}/cancel")
+            try:
+                await asyncio.wait_for(entered_related.wait(), timeout=5.0)
+                assert run_.ending
+                cancelling = asyncio.create_task(
+                    env.client.post(f"{API}/chats/{chat_id}/messages/{run_.message_id}/cancel")
+                )
+                await asyncio.sleep(0.01)
+                assert not cancelling.done()
+            finally:
+                release_related.set()
+            r = await cancelling
             # The call had already ended: the reply is stored whole, never left partial.
             assert (r.json()["status"], r.json()["content"]) == ("complete", FAKE_REPLY)
             assert run_.final is not None and run_.final[0] == "done"
@@ -563,7 +624,7 @@ def test_a_billed_request_cut_short_before_any_answer_is_recorded(tmp_path, monk
             # A Stop while the request is out counts the same way.
             monkeypatch.setattr(chat_runner, "first_token_limit", lambda _cfg: 30.0)
             run_ = await _start_direct(env, chat["id"])
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.02)
             await chat_runner.cancel(run_.message_id)
             assert len(await _usage(env)) == 2
 
@@ -582,12 +643,17 @@ def test_startup_sweep_and_dataset_delete_mid_reply(fake_llm, tmp_path):
                 row = (await db.execute(select(ChatMessage))).scalar_one()
                 assert (row.status, row.error_kind, row.content) == ("error", "interrupted", "half")
 
-            fake_llm.replies.append(_slow_reply())
+            entered, release = asyncio.Event(), asyncio.Event()
+            fake_llm.replies.append(_gated_reply(entered, release))
             async with env.Session() as db:
                 from backend.models import Chat
                 run_ = await chat_runner.start(db, await db.get(Chat, chat_id), "Go")
-            await _until(lambda: len(run_.text) > 10)
-            assert (await env.client.delete(f"{API}/datasets/{ds['id']}")).status_code == 204
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5.0)
+                await _until(lambda: len(run_.text) > 10)
+                assert (await env.client.delete(f"{API}/datasets/{ds['id']}")).status_code == 204
+            finally:
+                release.set()
             assert run_.task.done() and chat_runner.get_run(run_.message_id) is None
             # The usage outlives the chat, unattached.
             (usage,) = await _usage(env)
@@ -644,17 +710,23 @@ def test_a_delete_waits_for_a_send_that_is_still_starting(fake_llm, tmp_path, mo
                 return await real(provider, model)
 
             monkeypatch.setattr(chat_runner.context_window, "detect", held)
-            fake_llm.replies.append(_slow_reply())
+            reply_entered, reply_release = asyncio.Event(), asyncio.Event()
+            fake_llm.replies.append(_gated_reply(reply_entered, reply_release))
             sending = asyncio.create_task(_send(env, chat_id, "Go"))
-            await asyncio.wait_for(inside.wait(), 5)
-            url = f"{API}/chats/{chat_id}" if what == "chat" else f"{API}/datasets/{ds['id']}"
-            deleting = asyncio.create_task(env.client.delete(url))
-            await asyncio.sleep(0.3)
-            assert not deleting.done()  # it waits for the send to settle
-            release.set()
-            r, _events = await sending
-            assert r.status_code == 200, r.text
-            assert (await deleting).status_code == 204
+            try:
+                await asyncio.wait_for(inside.wait(), 5)
+                url = f"{API}/chats/{chat_id}" if what == "chat" else f"{API}/datasets/{ds['id']}"
+                deleting = asyncio.create_task(env.client.delete(url))
+                await asyncio.sleep(0.05)
+                assert not deleting.done()  # it waits for the send to settle
+                release.set()
+                reply_release.set()
+                r, _events = await sending
+                assert r.status_code == 200, r.text
+                assert (await deleting).status_code == 204
+            finally:
+                release.set()
+                reply_release.set()
             assert chat_runner.active_for_chat(chat_id) is None and not chat_runner._starting
             assert not chat_runner._deleting_chats and not chat_runner._deleting_datasets
             async with env.Session() as db:
@@ -681,18 +753,23 @@ def test_a_send_is_refused_while_its_chat_is_being_deleted(fake_llm, tmp_path, m
                 await release.wait()
 
             monkeypatch.setattr(chat_runner, "_stop", held)
-            fake_llm.replies.append(_slow_reply())
+            reply_entered, reply_release = asyncio.Event(), asyncio.Event()
+            fake_llm.replies.append(_gated_reply(reply_entered, reply_release))
             run_ = await _start_direct(env, chat_id)
-            await _until(lambda: len(run_.text) > 10)
-            url = f"{API}/chats/{chat_id}" if what == "chat" else f"{API}/datasets/{ds['id']}"
-            deleting = asyncio.create_task(env.client.delete(url))
-            await asyncio.wait_for(stopping.wait(), 5)
-            # The first reply is stopped and the delete has not committed: the gap.
-            r, _events = await _send(env, chat_id, "Again")
-            assert r.status_code == 409 and r.json()["detail"] == chat_runner.DELETING_MSG
-            assert r.headers.get("x-crucible-error-code") is None
-            assert len(fake_llm.requests) == 1
-            release.set()
+            try:
+                await asyncio.wait_for(reply_entered.wait(), timeout=5.0)
+                await _until(lambda: len(run_.text) > 10)
+                url = f"{API}/chats/{chat_id}" if what == "chat" else f"{API}/datasets/{ds['id']}"
+                deleting = asyncio.create_task(env.client.delete(url))
+                await asyncio.wait_for(stopping.wait(), 5)
+                # The first reply is stopped and the delete has not committed: the gap.
+                r, _events = await _send(env, chat_id, "Again")
+                assert r.status_code == 409 and r.json()["detail"] == chat_runner.DELETING_MSG
+                assert r.headers.get("x-crucible-error-code") is None
+                assert len(fake_llm.requests) == 1
+            finally:
+                release.set()
+                reply_release.set()
             assert (await deleting).status_code == 204
             assert not chat_runner._deleting_chats and not chat_runner._deleting_datasets
             async with env.Session() as db:
@@ -705,12 +782,17 @@ def test_shutdown_marks_replies_interrupted(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, _p, chat_id = await _setup(env)
-            fake_llm.replies.append(_slow_reply())
+            entered, release = asyncio.Event(), asyncio.Event()
+            fake_llm.replies.append(_gated_reply(entered, release))
             async with env.Session() as db:
                 from backend.models import Chat
                 run_ = await chat_runner.start(db, await db.get(Chat, chat_id), "Go")
-            await _until(lambda: len(run_.text) > 10)
-            await chat_runner.stop_all()
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5.0)
+                await _until(lambda: len(run_.text) > 10)
+                await chat_runner.stop_all()
+            finally:
+                release.set()
             async with env.Session() as db:
                 row = await db.get(ChatMessage, run_.message_id)
                 assert (row.status, row.error_kind) == ("error", "interrupted") and row.content
@@ -847,16 +929,18 @@ def test_chat_emits_waiting_for_slot_event_when_queued_behind_background(fake_ll
         async with api_env(tmp_path) as env:
             _ds, prov, chat_id = await _setup(env, max_concurrent=1)
             fake_llm.replies.append(Reply(text="Done after wait."))
+            bg_acquired = asyncio.Event()
             bg_release = asyncio.Event()
 
             async def bg_holder():
                 async with llm_limiter.slot(
                     prov["id"], 1, base_url=prov["base_url"], priority=llm_limiter.BACKGROUND,
                 ):
+                    bg_acquired.set()
                     await bg_release.wait()
 
             bg = asyncio.create_task(bg_holder())
-            await asyncio.sleep(0.01)
+            await asyncio.wait_for(bg_acquired.wait(), timeout=5.0)
 
             async with env.Session() as db:
                 from backend.models import Chat
@@ -865,8 +949,10 @@ def test_chat_emits_waiting_for_slot_event_when_queued_behind_background(fake_ll
             seen_events: list[tuple[str, dict]] = []
 
             async def release_later():
-                await asyncio.sleep(0.08)
-                bg_release.set()
+                try:
+                    await _until(lambda: bool(run_.waiting_reason))
+                finally:
+                    bg_release.set()
 
             releaser = asyncio.create_task(release_later())
             try:
@@ -876,8 +962,9 @@ def test_chat_emits_waiting_for_slot_event_when_queued_behind_background(fake_ll
                     if ev in chat_runner.TERMINAL_EVENTS:
                         break
             finally:
+                bg_release.set()
                 chat_runner.stop_listening(run_, q)
-                await asyncio.gather(bg, releaser)
+                await asyncio.gather(bg, releaser, return_exceptions=True)
 
             names = [ev for ev, _ in seen_events]
             assert "waiting_for_slot" in names, names

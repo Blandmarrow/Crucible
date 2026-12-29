@@ -60,7 +60,7 @@ def _run(*args, **env):
     full_env = {k: v for k, v in os.environ.items() if k not in ("CRUCIBLE_HOST", "CRUCIBLE_PORT", "CRUCIBLE_VITE_PORT")}
     full_env.update(env)
     out = subprocess.run(
-        [sys.executable, str(SCRIPT), *args], env=full_env, capture_output=True, text=True, check=True,
+        [sys.executable, str(SCRIPT), *args], env=full_env, capture_output=True, text=True, check=True, timeout=30,
     )
     return out.stdout.strip()
 
@@ -70,7 +70,7 @@ def _run_raw(*args, **env):
                 if k not in ("CRUCIBLE_HOST", "CRUCIBLE_PORT", "CRUCIBLE_VITE_PORT")}
     full_env.update(env)
     return subprocess.run(
-        [sys.executable, str(SCRIPT), *args], env=full_env, capture_output=True, text=True,
+        [sys.executable, str(SCRIPT), *args], env=full_env, capture_output=True, text=True, timeout=30,
     )
 
 

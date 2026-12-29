@@ -3,7 +3,6 @@ import logging
 import re
 import time
 from collections.abc import Callable, Iterable
-from datetime import datetime
 
 from backend.utils import compile_user_regex, regex_sub_deadline
 
@@ -14,6 +13,7 @@ _REGEX_TIMEOUT = 30.0  # seconds; total budget per batch, enforced by the regex 
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.database import utcnow
 from backend.models import Image
 from backend.services.image_scope import flag_exclusions
 from backend.utils import chunked, normalize_subfolder
@@ -174,7 +174,7 @@ def apply_caption_edits(
     sidecar and never commits: the caller writes the sidecars (`_write_sidecars_async`)
     before its own commit. A `None` or unchanged result leaves the image alone."""
     changes: list[tuple[Image, str, str]] = []
-    now = datetime.utcnow()
+    now = utcnow()
     for img in images:
         before = img.caption_text or ""
         after = transform(img)
@@ -214,7 +214,7 @@ async def set_caption(
     img.caption_text = caption_text
     img.caption_style = caption_style
     img.captioned_by = captioned_by
-    img.captioned_at = datetime.utcnow()
+    img.captioned_at = utcnow()
 
     if not (caption_text and caption_text.strip()):
         # Removing the caption unmarks a previously flagged image.

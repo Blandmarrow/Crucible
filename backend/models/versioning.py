@@ -4,7 +4,7 @@ from uuid import uuid4
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from backend.database import Base
+from backend.database import Base, utcnow
 
 
 class DatasetBranch(Base):
@@ -14,7 +14,7 @@ class DatasetBranch(Base):
     dataset_id: Mapped[str] = mapped_column(String(36), ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     head_version_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("dataset_versions.id", use_alter=True, name="fk_branch_head", ondelete="SET NULL"), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     versions: Mapped[list["DatasetVersion"]] = relationship(
         "DatasetVersion",
@@ -38,7 +38,7 @@ class DatasetVersion(Base):
     name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     description: Mapped[str] = mapped_column(Text, default="")
     image_count: Mapped[int] = mapped_column(Integer, default=0)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     source: Mapped[str] = mapped_column(String(32), nullable=False, default="manual")
     is_pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # The health report's findings when the snapshot was taken, as

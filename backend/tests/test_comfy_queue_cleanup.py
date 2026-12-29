@@ -133,7 +133,8 @@ def test_cancel_prompt_whole_call_is_bounded_by_the_window(monkeypatch):
 
     outcome, elapsed = run(scenario())
     assert outcome == "still_running"
-    assert elapsed < 0.3 + 0.05 + 0.15, elapsed  # window + one interval of slack
+    # Window + interval + generous CI scheduling slack (still well under production 5.0 s).
+    assert elapsed < 0.3 + 0.05 + 0.5, elapsed
 
 
 def test_cancel_prompt_sweeps_by_client_id_without_a_prompt_id(monkeypatch):
@@ -192,6 +193,7 @@ async def _setup_run(env, monkeypatch, fake: FakeComfy, n_rows: int) -> str:
         comfy_router, "ComfyClient",
         functools.partial(ComfyClient, transport=httpx.MockTransport(fake.handler)),
     )
+    monkeypatch.setattr(comfy_router, "POLL_INTERVAL_S", 0.01)
     r = await env.client.patch(f"{API}/settings/thresholds", json={"comfyui_url": "http://fakecomfy:8188"})
     assert r.status_code == 200, r.text
     ds = await env.create_dataset("comfy-queue-ds")

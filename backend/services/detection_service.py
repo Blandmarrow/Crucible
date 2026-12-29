@@ -11,6 +11,7 @@ from datetime import datetime
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.database import utcnow
 from backend.ml.mask_utils import remap_detection_geometry
 from backend.models.detection import Detection
 from backend.utils import chunked
@@ -127,9 +128,9 @@ def deserialize_detection(image_id: str, d: dict) -> Detection:
     """
     raw_at = d.get("detected_at")
     try:
-        detected_at = datetime.fromisoformat(raw_at) if raw_at else datetime.utcnow()
+        detected_at = datetime.fromisoformat(raw_at) if raw_at else utcnow()
     except (TypeError, ValueError):
-        detected_at = datetime.utcnow()
+        detected_at = utcnow()
     return Detection(
         image_id=image_id,
         label=d.get("label") or "",

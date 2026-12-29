@@ -11,6 +11,7 @@ import json
 import random
 import re
 
+import pytest
 from sqlalchemy import func, select
 
 from backend.config import settings
@@ -356,8 +357,9 @@ async def _chat(env, ds_id: str) -> str:
         return chat.id
 
 
-async def _run(env, ds_id, name, args, privacy, *, vision=False, images_left=8, has_attributes=False):
-    chat_id = await _chat(env, ds_id)
+async def _run(env, ds_id, name, args, privacy, *, vision=False, images_left=8, has_attributes=False, chat_id: str | None = None):
+    if chat_id is None:
+        chat_id = await _chat(env, ds_id)
     async with env.Session() as db:
         ds = await db.get(Dataset, ds_id)
         out = await run_tool(db, ds, name, json.dumps(args), privacy, chat_id=chat_id, vision=vision,
@@ -507,7 +509,14 @@ def test_render_filters_cleans_and_caps():
 # --- The privacy property ----------------------------------------------------------
 
 
-def test_no_tool_sends_a_disabled_category(tmp_path, monkeypatch):
+# Split the 256-combo privacy matrix across 8 equal slices (32 combos each) so `pytest -n auto`
+# runs the full 256 x 69 = 17,664 exhaustive check in parallel without changing any assertion.
+@pytest.mark.parametrize(
+    "prefix",
+    list(itertools.product((False, True), repeat=3)),
+    ids=lambda p: "".join("1" if b else "0" for b in p),
+)
+def test_no_tool_sends_a_disabled_category(tmp_path, monkeypatch, prefix):
     async def scenario():
         async with api_env(tmp_path) as env:
             ds_id, first, second, filtered = await _seed(env)
@@ -519,27 +528,30 @@ def test_no_tool_sends_a_disabled_category(tmp_path, monkeypatch):
                 f_det = await analyst_refs.number_filter(db, chat_id, {"detection_label_exact": "DETSENT_class"})
                 await db.commit()
             calls = _calls(first, second, filtered, f_cap, f_search, f_sub, f_det)
-            # Default is PLAN_DRAFTING_ENABLED=True; verify kill-switch hides and refuses both tools.
-            assert analyst_tools.PLAN_DRAFTING_ENABLED is True
-            monkeypatch.setattr(analyst_tools, "PLAN_DRAFTING_ENABLED", False)
-            assert "propose_plan" not in {t.name for t in offered(ALL_ON, vision=True, has_attributes=True)}
-            assert "propose_plan" not in {s["function"]["name"] for s in tool_specs(ALL_ON, vision=True, has_attributes=True)}
-            plan_call_args = next(args for name, args in calls if name == "propose_plan")
-            refused_plan = await _run(env, ds_id, "propose_plan", plan_call_args, ALL_ON, has_attributes=True)
-            assert refused_plan.error and "not enabled" in refused_plan.text.lower() and refused_plan.staged_plan is None
-            refused_guide = await _run(env, ds_id, "get_guide", {"topic": "plan"}, ALL_ON, has_attributes=True)
-            assert refused_guide.error and "not available yet" in refused_guide.text.lower()
+            # Default is PLAN_DRAFTING_ENABLED=True; verify kill-switch hides and refuses both tools
+            # (checked once on the all-True prefix slice).
+            if all(prefix):
+                assert analyst_tools.PLAN_DRAFTING_ENABLED is True
+                monkeypatch.setattr(analyst_tools, "PLAN_DRAFTING_ENABLED", False)
+                assert "propose_plan" not in {t.name for t in offered(ALL_ON, vision=True, has_attributes=True)}
+                assert "propose_plan" not in {s["function"]["name"] for s in tool_specs(ALL_ON, vision=True, has_attributes=True)}
+                plan_call_args = next(args for name, args in calls if name == "propose_plan")
+                refused_plan = await _run(env, ds_id, "propose_plan", plan_call_args, ALL_ON, has_attributes=True, chat_id=chat_id)
+                assert refused_plan.error and "not enabled" in refused_plan.text.lower() and refused_plan.staged_plan is None
+                refused_guide = await _run(env, ds_id, "get_guide", {"topic": "plan"}, ALL_ON, has_attributes=True, chat_id=chat_id)
+                assert refused_guide.error and "not available yet" in refused_guide.text.lower()
 
-            # Restore default PLAN_DRAFTING_ENABLED=True for the full 256-combo matrix.
-            monkeypatch.setattr(analyst_tools, "PLAN_DRAFTING_ENABLED", True)
+                # Restore default PLAN_DRAFTING_ENABLED=True for the combo matrix.
+                monkeypatch.setattr(analyst_tools, "PLAN_DRAFTING_ENABLED", True)
             root = str(settings.datasets_dir.resolve())
             seen_all_on = ""
-            for bits in itertools.product((False, True), repeat=len(TOGGLES)):
+            for tail in itertools.product((False, True), repeat=len(TOGGLES) - len(prefix)):
+                bits = prefix + tail
                 on = {c for c, b in zip(TOGGLES, bits) if b}
                 for name, args in calls:
                     privacy, vision = _gated(name, _privacy(on))
                     names_offered = {t.name for t in offered(privacy, vision, has_attributes=True)}
-                    out = await _run(env, ds_id, name, args, privacy, vision=vision, has_attributes=True)
+                    out = await _run(env, ds_id, name, args, privacy, vision=vision, has_attributes=True, chat_id=chat_id)
                     # Lowercased: upload folds file names to lower case.
                     text = out.text.lower()
                     # `search` matches captions and file names, so it is refused unless both
@@ -592,14 +604,15 @@ def test_no_tool_sends_a_disabled_category(tmp_path, monkeypatch):
                     assert root.lower() not in text and root.replace("\\", "/").lower() not in text
                     if len(on) == len(TOGGLES):
                         seen_all_on += text
-            # And with everything on, every sentinel does reach the model somewhere.
-            for sentinel in ("identsent_snap", "identsent_desc", "notesent_dismiss", "capsent",
-                             "filesent_new.png", "tagsent_once", "provsent_img", "provsent_source", "licsent",
-                             "subsent", "labsent_label", "detsent_class", "promptsent_pos", "promptsent_neg",
-                             "vidsent_clip.mp4", "vidsent_unextracted.mp4", "cgidentsent_portraits",
-                             "branchsent_exp", "glfsent_phrase", "glfsent_excl",
-                             "axissent_axis", "axissent_val"):
-                assert sentinel in seen_all_on, sentinel
+            # And with everything on (covered by the all-True prefix slice), every sentinel reaches the model.
+            if all(prefix):
+                for sentinel in ("identsent_snap", "identsent_desc", "notesent_dismiss", "capsent",
+                                 "filesent_new.png", "tagsent_once", "provsent_img", "provsent_source", "licsent",
+                                 "subsent", "labsent_label", "detsent_class", "promptsent_pos", "promptsent_neg",
+                                 "vidsent_clip.mp4", "vidsent_unextracted.mp4", "cgidentsent_portraits",
+                                 "branchsent_exp", "glfsent_phrase", "glfsent_excl",
+                                 "axissent_axis", "axissent_val"):
+                    assert sentinel in seen_all_on, sentinel
 
     run(scenario())
 

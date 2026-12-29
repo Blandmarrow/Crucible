@@ -1202,8 +1202,10 @@ def test_shutdown_leaves_run_paused_error_and_stale_cancelled_job_ignored(fake_l
             })).json()
             await asyncio.wait_for(in_second.wait(), timeout=5.0)
             stop_task = asyncio.create_task(job_queue.stop(grace=5.0))
+            deadline = asyncio.get_running_loop().time() + 5.0
             while not job_queue.cancel_requested(st["job_id"]):
-                await asyncio.sleep(0)
+                assert asyncio.get_running_loop().time() < deadline, "job_queue.stop() never requested cancel"
+                await asyncio.sleep(0.005)
             release_second.set()
             await stop_task
             run_after = (await env.client.get(f"{API}/datasets/{ds_id}/attributes/tag-runs/{st['run_id']}")).json()

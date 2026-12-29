@@ -380,21 +380,28 @@ def test_cancel_and_resume_in_the_second_round(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, _p, chat_id = await _setup(env, privacy=SHARE_ALL)
-            fake_llm.replies.extend([_call("list_snapshots"),
-                                     Reply(text="word " * 200, chunk_size=5, chunk_delay=0.02)])
+            entered, release = asyncio.Event(), asyncio.Event()
+            fake_llm.replies.extend([
+                _call("list_snapshots"),
+                Reply(text="word " * 200, chunk_size=40, on_enter=entered, gate=release),
+            ])
             run_ = await _start_direct(env, chat_id)
-            await _until(lambda: len(run_.text) > 30)
-            # A late listener gets the tool calls so far in `start`.
-            listener = asyncio.create_task(env.client.get(f"{API}/chats/{chat_id}/messages/{run_.message_id}/stream"))
-            await _until(lambda: len(run_.listeners) > 0)
-            r = await env.client.post(f"{API}/chats/{chat_id}/messages/{run_.message_id}/cancel")
-            got = r.json()
-            assert got["status"] == "cancelled" and got["content"].startswith("word")
-            start = _events((await listener).text)[0]
-            assert start[0] == "start" and [c["name"] for c in start[1]["tool_calls"]] == ["list_snapshots"]
-            # The tool round's usage and the cut-short call's, once each.
-            assert len([u for u in await _rows(env, LlmUsage) if u.message_id == run_.message_id]) == 2
-            assert len(await _rows(env, ChatToolCall)) == 1
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5.0)
+                await _until(lambda: len(run_.text) > 30)
+                # A late listener gets the tool calls so far in `start`.
+                listener = asyncio.create_task(env.client.get(f"{API}/chats/{chat_id}/messages/{run_.message_id}/stream"))
+                await _until(lambda: len(run_.listeners) > 0)
+                r = await env.client.post(f"{API}/chats/{chat_id}/messages/{run_.message_id}/cancel")
+                got = r.json()
+                assert got["status"] == "cancelled" and got["content"].startswith("word")
+                start = _events((await listener).text)[0]
+                assert start[0] == "start" and [c["name"] for c in start[1]["tool_calls"]] == ["list_snapshots"]
+                # The tool round's usage and the cut-short call's, once each.
+                assert len([u for u in await _rows(env, LlmUsage) if u.message_id == run_.message_id]) == 2
+                assert len(await _rows(env, ChatToolCall)) == 1
+            finally:
+                release.set()
 
     run(scenario())
 
@@ -420,11 +427,11 @@ def test_a_stop_during_a_rounds_usage_commit_records_it_once(fake_llm, tmp_path,
             run_ = await _start_direct(env, chat_id)
             await _until(lambda: entered)
             stopper = asyncio.create_task(chat_runner.cancel(run_.message_id))
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.02)
             gate.set()
             await stopper
             # Unfixed, the orphaned commit lands just after the Stop returns: give it time.
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(0.05)
             usage = [u for u in await _rows(env, LlmUsage) if u.message_id == run_.message_id]
             assert len(usage) == 1
             async with env.Session() as db:

@@ -23,7 +23,7 @@ from uuid import uuid4
 from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from backend.database import Base
+from backend.database import Base, utcnow
 
 
 class ContentCustomConfig(Base):
@@ -47,7 +47,7 @@ class ContentCustomConfig(Base):
     # False: linked exclusive partition; True: independent per-group CLIP searches (images can overlap).
     independent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("0"))
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
 
     __table_args__ = (Index("uq_content_custom_configs_dataset", "dataset_id", unique=True),)
@@ -73,7 +73,7 @@ class ContentGrouping(Base):
     vector_count: Mapped[int] = mapped_column(Integer, nullable=False)
     # How long the grouping took, k-means and names (or custom scoring), for the record.
     seconds: Mapped[float] = mapped_column(Float, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
     # One grouping per dataset (ruling 6); a second Regroup racing the first fails here
     # rather than leaving two.

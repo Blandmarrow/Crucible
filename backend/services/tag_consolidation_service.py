@@ -10,12 +10,12 @@ See docs/dev/tag-consolidation.md.
 """
 import asyncio
 import logging
-from datetime import datetime
 
 import numpy as np
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.database import utcnow
 from backend.ml import device as _device
 from backend.ml import tag_embedder
 from backend.ml.model_manager import model_manager
@@ -150,7 +150,7 @@ async def apply(
             skipped += 1
             continue
         img.caption_text = new_text
-        img.captioned_at = datetime.utcnow()
+        img.captioned_at = utcnow()
         _write_txt_sidecar(img.file_path, new_text)
         affected += 1
         if total and i % 50 == 0:
@@ -205,7 +205,7 @@ async def subsume(
         affected += 1
         if not dry_run:
             img.caption_text = new_text
-            img.captioned_at = datetime.utcnow()
+            img.captioned_at = utcnow()
             _write_txt_sidecar(img.file_path, new_text)
 
     if not dry_run:

@@ -4,7 +4,7 @@ from uuid import uuid4
 from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
-from backend.database import Base
+from backend.database import Base, utcnow
 
 
 class Label(Base):
@@ -32,7 +32,7 @@ class Label(Base):
     color: Mapped[str] = mapped_column(String(16), nullable=False, server_default="#6b7280")
     hotkey: Mapped[str | None] = mapped_column(String(1), nullable=True, unique=True)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
     __table_args__ = (
         Index("ix_labels_sort_order", "sort_order"),
@@ -68,6 +68,6 @@ class ImageLabel(Base):
     label_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("labels.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
     __table_args__ = (UniqueConstraint("image_id", "label_id", name="uq_image_label"),)

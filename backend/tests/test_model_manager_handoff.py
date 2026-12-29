@@ -425,13 +425,16 @@ def test_chat_during_model_load_keeps_strata_shrunk(tmp_path, monkeypatch):
 
             try:
                 task = asyncio.create_task(model_manager._run_loader("florence2_large", 5500, _load))
+                deadline = asyncio.get_running_loop().time() + 5.0
                 while not started.is_set():
+                    assert asyncio.get_running_loop().time() < deadline, "loader never started"
                     await asyncio.sleep(0.01)
                 await llm_server.prepare_gpu_for_local_llm(url)
                 finish.set()
                 await task
                 assert seen[0] is not None and seen[1] == seen[0], seen
             finally:
+                finish.set()
                 model_manager._registry.clear()
                 model_manager._locks.clear()
 
@@ -540,18 +543,21 @@ def test_cancel_during_gpu_load_releases_hold_after_gpu_thread_finishes_and_disc
     async def scenario():
         mm = ModelManager(max_vram_mb=20000)
         task = asyncio.create_task(mm._run_loader("aesthetic", 3500, _slow_load))
-        while not started.is_set():
-            await asyncio.sleep(0.01)
+        try:
+            deadline = asyncio.get_running_loop().time() + 5.0
+            while not started.is_set():
+                assert asyncio.get_running_loop().time() < deadline, "slow loader never started"
+                await asyncio.sleep(0.01)
 
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
 
-        # While the GPU thread is still running, the hold stays active so chat cannot collide.
-        assert llm_server.active_exclusive_gpu_reason("http://127.0.0.1:8080/v1") == "LAION Aesthetic Predictor"
-        assert llm_server.has_gpu_claim()
-
-        finish.set()
+            # While the GPU thread is still running, the hold stays active so chat cannot collide.
+            assert llm_server.active_exclusive_gpu_reason("http://127.0.0.1:8080/v1") == "LAION Aesthetic Predictor"
+            assert llm_server.has_gpu_claim()
+        finally:
+            finish.set()
         for _ in range(200):
             if not llm_server.has_gpu_claim() and restored:
                 break

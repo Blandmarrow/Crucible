@@ -30,7 +30,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from backend.database import Base
+from backend.database import Base, utcnow
 
 ATTRIBUTE_KINDS = ("single", "multi")
 ATTRIBUTE_SOURCES = ("manual", "model")
@@ -66,9 +66,9 @@ class AttributeAxis(Base):
     # SHA-256[:16] of canonical `(kind, allowed_values, rubric)` — drives model staleness.
     rubric_hash: Mapped[str] = mapped_column(String(16), nullable=False, default="", server_default="")
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
 
     __table_args__ = (
@@ -105,7 +105,7 @@ class ImageAttribute(Base):
     # run never deletes curated attributes.
     tag_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
 
     __table_args__ = (
@@ -150,9 +150,9 @@ class AttributeTagRun(Base):
     tokens_out: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     tokens_cached: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     error: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
 
 
@@ -176,7 +176,7 @@ class AttributeTagResult(Base):
     used_fallback: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     error: Mapped[str | None] = mapped_column(String(300), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
 
     __table_args__ = (

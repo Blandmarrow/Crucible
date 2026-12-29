@@ -10,10 +10,9 @@ from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import event, select, text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from backend.database import Base
 import backend.models  # noqa: F401 — register all models on Base
 from backend.models.dataset import Dataset
 from backend.models.image import Image
@@ -21,7 +20,7 @@ from backend.models.threshold_settings import ThresholdSettings
 from backend.models.versioning import DatasetVersion, VersionImageState
 from backend.services import version_service
 from backend.services.dataset_busy import busy, ensure_not_busy
-from backend.tests.conftest import needs_symlinks
+from backend.tests.conftest import configure_fast_sqlite, init_fast_sqlite_db, needs_symlinks
 
 
 def run(coro):
@@ -30,18 +29,11 @@ def run(coro):
 
 async def make_env(tmp_path: Path, names_contents: dict[str, bytes], mode: str = "auto"):
     """Engine + session factory + one dataset with the given image files."""
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/test.db")
-
+    db_path = init_fast_sqlite_db(tmp_path / "test.db")
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
     # Mirror backend/database.py: FK enforcement is per-connection, so the
     # ondelete="CASCADE" behaviour under test matches production.
-    @event.listens_for(engine.sync_engine, "connect")
-    def _fk_on(dbapi_conn, _record):
-        cursor = dbapi_conn.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
-
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    configure_fast_sqlite(engine, foreign_keys=True)
     Session = async_sessionmaker(engine, expire_on_commit=False)
 
     ds_dir = tmp_path / "ds"

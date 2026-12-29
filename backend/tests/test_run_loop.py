@@ -304,8 +304,9 @@ def test_a_rewrite_that_rewrote_nothing_fails_a_run_that_does_not_loop(tmp_path,
 def test_a_stopped_pass_still_frees_comfyuis_vram_and_downtime_is_not_work(tmp_path):
     """`_stop_loop` keeps a handoff whose partner ran this pass; `_spent` does not count
     a job the restart marked interrupted, whose span includes the downtime."""
-    from datetime import datetime, timedelta
+    from datetime import timedelta
 
+    from backend.database import utcnow
     from backend.models import BackgroundJob
     from backend.workers.job_queue import INTERRUPTED_MSG
 
@@ -319,7 +320,7 @@ def test_a_stopped_pass_still_frees_comfyuis_vram_and_downtime_is_not_work(tmp_p
     async def go():
         async with api_env(tmp_path) as env:
             ds = await env.create_dataset("spent-ds")
-            now = datetime.utcnow()
+            now = utcnow()
             async with env.Session() as db:
                 run_row = Run(dataset_id=ds["id"], plan_id=None, name="r", recipe={}, stages=[], context={}, status="paused")
                 db.add(run_row)

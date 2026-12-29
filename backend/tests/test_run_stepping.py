@@ -74,7 +74,7 @@ async def wait_for_run(env, run_id, until=None, timeout: float = 40.0) -> dict:
         if until(out):
             return out
         assert asyncio.get_running_loop().time() < deadline, f"run never got there: {out}"
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.01)
 
 
 def _statuses(r: dict) -> dict[str, str]:
@@ -395,10 +395,10 @@ def test_a_child_cancelled_outside_the_run_fails_it_queued_or_running(tmp_path, 
             assert r.status_code == 200, r.text
             child = r.json()["current_job_id"]
             await wait_for_run(env, body["id"], until=lambda _r: True)
-            for _ in range(200):
+            for _ in range(500):
                 if (await env.client.get(f"{API}/jobs/{child}")).json()["status"] == "running":
                     break
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(0.01)
             assert (await env.client.delete(f"{API}/jobs/{child}")).status_code == 204
             done = await wait_for_run(env, body["id"])
             assert done["status"] == "failed", done
@@ -826,10 +826,10 @@ def test_a_cancel_frees_comfyui_only_after_the_running_generate_stops(tmp_path, 
             code, body = await _start(env, ds["id"], plan_id, ["generate", "handoff_to_local"])
             assert code == 200, body
             child = body["current_job_id"]
-            for _ in range(200):
+            for _ in range(500):
                 if (await env.client.get(f"{API}/jobs/{child}")).json()["status"] == "running":
                     break
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(0.01)
             r = await env.client.post(f"{API}/runs/{body['id']}/cancel")
             assert r.status_code == 200 and r.json()["status"] == "cancelled", r.text
             await job_queue._queue.join()

@@ -1,9 +1,21 @@
+from datetime import datetime, timezone
+
 from sqlalchemy import event, text
 from sqlalchemy.dialects.sqlite.base import SQLiteCompiler
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
 from backend.config import settings
+
+
+def utcnow() -> datetime:
+    """Return the current UTC time as a naive datetime (tzinfo=None).
+
+    Existing SQLite DateTime columns store naive UTC timestamps, and code/tests
+    compare them against naive datetimes read back from SQLite and serialize
+    naive ISO strings. Always return naive UTC here, never tz-aware.
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def _sqlite_from_hint_text(self, table, text):

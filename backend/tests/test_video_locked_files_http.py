@@ -44,6 +44,14 @@ pytest.importorskip("cv2", reason="opencv is not installed")
 # breaks a harmless change to it. This is the same number, derived.
 LOCK_ATTEMPTS = len(_LOCK_RETRY_DELAYS) + 1
 
+
+@pytest.fixture(autouse=True)
+def _zero_lock_retry_delays(monkeypatch):
+    """Keep the exact retry count (LOCK_ATTEMPTS) without sleeping 0.75 s per locked file."""
+    import backend.utils as utils_mod
+
+    monkeypatch.setattr(utils_mod, "_LOCK_RETRY_DELAYS", (0.0,) * len(_LOCK_RETRY_DELAYS))
+
 needs_shots = pytest.mark.skipif(
     not video_extract.capabilities()["shot_detection"],
     reason="scenedetect is not installed",

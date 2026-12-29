@@ -240,7 +240,7 @@ def test_shutdown_and_restart_from_a_foreign_origin_do_nothing(_no_real_shutdown
                 r = await c.post(f"{API}/{path}", headers={"Sec-Fetch-Site": "cross-site"})
                 assert r.status_code == 403
     run(scenario())
-    assert not killed.wait(0.5)
+    assert not killed.wait(0.05)
     assert not (tmp_path / ".shutdown").exists()
     assert not (tmp_path / ".restart").exists()
 

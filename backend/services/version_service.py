@@ -44,6 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # `settings as app_settings`: several functions here bind `settings = await
 # get_thresholds(db)` as a local, so the plain name is a shadowing trap.
 from backend.config import settings as app_settings
+from backend.database import utcnow
 from backend.job_outcome import FAILURE_DETAIL_CAP, failure_summary
 from backend.models.attributes import ImageAttribute
 from backend.models.dataset import Dataset
@@ -640,7 +641,7 @@ async def _ensure_main_branch(db: AsyncSession, dataset_id: str) -> DatasetBranc
 
 
 def _auto_snapshot_name(existing_names: set[str]) -> str:
-    base = datetime.utcnow().strftime("Snapshot %Y-%m-%d %H:%M")
+    base = utcnow().strftime("Snapshot %Y-%m-%d %H:%M")
     if base not in existing_names:
         return base
     i = 2
@@ -2437,7 +2438,7 @@ async def restore_snapshot(
             # value. Without this, if all other restored metadata values match what's already
             # in the DB, SQLAlchemy may skip the UPDATE entirely, leaving the browser serving
             # the pre-restore thumbnail from cache.
-            p.img.updated_at = datetime.utcnow()
+            p.img.updated_at = utcnow()
 
         # Sync the .txt sidecar with the restored caption even when the image file
         # itself was untouched (caption-only restores are the common case).

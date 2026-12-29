@@ -56,6 +56,7 @@ async def _setup(env, monkeypatch, fake: FakeComfy, workflow: dict, output_node_
     import backend.routers.comfy as comfy_router
 
     monkeypatch.setattr(comfy_router, "ComfyClient", functools.partial(ComfyClient, transport=transport(fake)))
+    monkeypatch.setattr(comfy_router, "POLL_INTERVAL_S", 0.01)
     r = await env.client.patch(f"{API}/settings/thresholds", json={"comfyui_url": "http://fakecomfy:8188"})
     assert r.status_code == 200, r.text
     ds = await env.create_dataset("comfy-run-ds")

@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.database import utcnow
 from backend.models.notes import AppNoteItem, DatasetNoteItem, NoteItemHistory
 from backend.services.threshold_service import DEFAULTS, get_thresholds
 
@@ -211,7 +212,7 @@ async def remove_item(
     db: AsyncSession, item: NoteItem, *, actor: str = "user", chat_id: str | None = None, commit: bool = True,
 ) -> NoteItem:
     if item.deleted_at is None:
-        item.deleted_at = datetime.utcnow()
+        item.deleted_at = utcnow()
         db.add(_history(item, "remove", item.text, None, actor, chat_id))
     if commit:
         await db.commit()

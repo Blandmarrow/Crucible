@@ -31,7 +31,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from backend.database import Base
+from backend.database import Base, utcnow
 
 # The longest phrase or "not this": the chat's quoted argument holds 64 (`chat_actions.arg`).
 PHRASE_MAX = 64
@@ -69,7 +69,7 @@ class LookForRun(Base):
     chat_action_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # The run's newest job (the trial, then the rest), for the dialog's progress.
     last_job_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
 class LookForResult(Base):

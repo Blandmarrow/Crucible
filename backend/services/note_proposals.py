@@ -24,12 +24,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
 
 from fastapi import HTTPException
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.database import utcnow
 from backend.licenses import LICENSE_IDS, normalize_license
 from backend.models import Dataset, Image
 from backend.models.chat import Chat, ChatMessage, ChatProposal
@@ -291,7 +291,7 @@ async def _claim(db: AsyncSession, p: ChatProposal, from_status: str, to_status:
     res = await db.execute(
         update(ChatProposal)
         .where(ChatProposal.id == p.id, ChatProposal.status == from_status)
-        .values(status=to_status, updated_at=datetime.utcnow())
+        .values(status=to_status, updated_at=utcnow())
         .execution_options(synchronize_session=False)
     )
     if res.rowcount != 1:
@@ -307,7 +307,7 @@ async def _abandon(db: AsyncSession, pid: int, *, stale: bool, error: Exception)
     if stale:
         await db.execute(
             update(ChatProposal).where(ChatProposal.id == pid, ChatProposal.status == "pending")
-            .values(status="stale", updated_at=datetime.utcnow())
+            .values(status="stale", updated_at=utcnow())
             .execution_options(synchronize_session=False)
         )
         await db.commit()
@@ -365,7 +365,7 @@ async def accept(db: AsyncSession, chat: Chat, p: ChatProposal) -> ChatProposal:
             item = await notes_service.add_item(
                 db, model, section=p.section, text=p.new_text or "", dataset_id=dataset_id,
                 # A decision is dated when it is made, as the notes editor does.
-                decided_at=datetime.utcnow() if p.section == "decision" else None,
+                decided_at=utcnow() if p.section == "decision" else None,
                 actor="llm", chat_id=chat.id, commit=False,
             )
             p.applied_item_id, p.applied_before = item.id, None

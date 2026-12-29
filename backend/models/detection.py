@@ -3,7 +3,7 @@ from datetime import datetime
 from sqlalchemy import DateTime, Float, ForeignKey, JSON, String, Text, event
 from sqlalchemy.orm import Mapped, mapped_column
 
-from backend.database import Base
+from backend.database import Base, utcnow
 from backend.ml.mask_utils import detection_mask_area
 
 
@@ -26,7 +26,7 @@ class Detection(Base):
     # polygon JSON per request. NULL only for legacy rows not yet backfilled;
     # consumers coalesce NULL → 0.
     mask_area: Mapped[float | None] = mapped_column(Float, nullable=True)
-    detected_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    detected_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
 @event.listens_for(Detection.mask, "set")

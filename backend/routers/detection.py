@@ -2,7 +2,6 @@ import asyncio
 import contextlib
 import logging
 import time
-from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -11,7 +10,7 @@ from sqlalchemy.orm import undefer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
-from backend.database import get_db
+from backend.database import get_db, utcnow
 from backend.licenses import copy_provenance
 from backend.ml import device as _device
 from backend.ml.mask_utils import detection_crop_rect, merge_detection_geometry
@@ -203,7 +202,7 @@ async def run_detection(body: DetectionJobRequest, db: AsyncSession = Depends(ge
                                 Detection.model == "nudenet",
                             )
                         )
-                    now = datetime.utcnow()
+                    now = utcnow()
                     session.add_all([
                         Detection(
                             image_id=img_id,
@@ -282,7 +281,7 @@ async def run_detection(body: DetectionJobRequest, db: AsyncSession = Depends(ge
                                 Detection.model == "sam2",
                             )
                         )
-                    now = datetime.utcnow()
+                    now = utcnow()
                     session.add_all([
                         Detection(
                             image_id=img_id,
@@ -363,7 +362,7 @@ async def run_detection(body: DetectionJobRequest, db: AsyncSession = Depends(ge
                                 Detection.model == "sam3",
                             )
                         )
-                    now = datetime.utcnow()
+                    now = utcnow()
                     session.add_all([
                         Detection(
                             image_id=img_id,
@@ -436,7 +435,7 @@ async def run_detection(body: DetectionJobRequest, db: AsyncSession = Depends(ge
                             Detection.model == body.model,
                         )
                     )
-                now = datetime.utcnow()
+                now = utcnow()
                 session.add_all([
                     Detection(
                         image_id=img_id,
@@ -739,7 +738,7 @@ async def merge_detections(body: DetectionMergeRequest, db: AsyncSession = Depen
         mask=mask_json,
         model="manual",
         task="merge",
-        detected_at=datetime.utcnow(),
+        detected_at=utcnow(),
     )
     db.add(merged)
     for d in dets:
@@ -793,7 +792,7 @@ async def create_manual_detection(
             mask=None,
             model="manual",
             task="manual",
-            detected_at=datetime.utcnow(),
+            detected_at=utcnow(),
         )
         db.add(det)
         await db.commit()
@@ -841,7 +840,7 @@ async def create_manual_detection(
             logger.error("Manual-box SAM2 prediction failed for %s", file_path, exc_info=True)
 
         async with AsyncSessionLocal() as session:
-            now = datetime.utcnow()
+            now = utcnow()
             if detections:
                 det = detections[0]
                 session.add(Detection(
@@ -1377,7 +1376,7 @@ async def refine_detection(
                 row.score = result.get("score")
                 row.model = "manual"
                 row.task = "refine"
-                row.detected_at = datetime.utcnow()
+                row.detected_at = utcnow()
                 await session.commit()
                 message = "Mask refined"
 

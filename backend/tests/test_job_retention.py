@@ -12,20 +12,20 @@ not break:
 The keep-floor is exercised with the constants patched down to a testable size;
 seeding 500+ rows to assert the same branch would only be slower.
 """
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import backend.models  # noqa: F401 — register every model on Base
 import backend.workers.job_queue as job_queue_mod
-from backend.database import Base
+from backend.database import utcnow
 from backend.models import BackgroundJob
-from backend.tests.conftest import run
+from backend.tests.conftest import configure_fast_sqlite, init_fast_sqlite_db, run
 
 
 async def _seed(Session, rows: list[tuple[str, str, int]]) -> None:
     """rows: (id, status, days_ago)."""
-    now = datetime.utcnow()
+    now = utcnow()
     async with Session() as db:
         for job_id, status, days_ago in rows:
             db.add(BackgroundJob(
@@ -45,10 +45,10 @@ async def _ids(Session) -> set[str]:
 
 async def _env(tmp_path):
     """A throwaway DB wired into the module global sweep_old_jobs resolves."""
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'jobs.db'}")
+    db_path = init_fast_sqlite_db(tmp_path / "jobs.db")
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    configure_fast_sqlite(engine, foreign_keys=False)
     Session = async_sessionmaker(engine, expire_on_commit=False)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
     return engine, Session
 
 

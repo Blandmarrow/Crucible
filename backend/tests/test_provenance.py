@@ -20,7 +20,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import undefer
 
-from backend.database import Base
 import backend.models  # noqa: F401 — register all models on Base
 from backend.licenses import (
     FIELD_MAX_LEN,
@@ -49,7 +48,7 @@ from backend.schemas.image import (
 )
 from backend.services import dataset_service, export_service, version_service
 from backend.services.image_service import read_provenance_sidecar
-from backend.tests.conftest import enforce_foreign_keys
+from backend.tests.conftest import configure_fast_sqlite, init_fast_sqlite_db
 from backend.utils import parse_license_filter_param
 
 
@@ -244,10 +243,9 @@ def test_licenses_in_use_default_keeps_its_real_count_past_the_cap(tmp_path, mon
     monkeypatch.setattr(dataset_service, "LICENSES_IN_USE_LIMIT", 2)
 
     async def scenario():
-        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/lic.db")
-        enforce_foreign_keys(engine)
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+        db_path = init_fast_sqlite_db(tmp_path / "lic.db")
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+        configure_fast_sqlite(engine)
         Session = async_sessionmaker(engine, expire_on_commit=False)
         ds_dir = tmp_path / "ds"
         (ds_dir / "images").mkdir(parents=True)
@@ -286,10 +284,9 @@ def test_licenses_in_use_default_keeps_its_real_count_past_the_cap(tmp_path, mon
 
 
 async def _make_env(tmp_path: Path):
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/test.db")
-    enforce_foreign_keys(engine)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    db_path = init_fast_sqlite_db(tmp_path / "test.db")
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    configure_fast_sqlite(engine)
     Session = async_sessionmaker(engine, expire_on_commit=False)
 
     ds_dir = tmp_path / "ds"

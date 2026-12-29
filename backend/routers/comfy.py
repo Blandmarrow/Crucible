@@ -26,7 +26,7 @@ from sqlalchemy import String, delete as sa_delete, func, literal, select, updat
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.database import get_db
+from backend.database import get_db, utcnow
 from backend.licenses import FIELD_MAX_LEN
 from backend.models import BackgroundJob, Dataset, Image
 from backend.models.comfy import ComfyBlueprint, ComfyLeaf, ComfyLibraryPrompt, ComfyPlan, ComfyRow
@@ -56,6 +56,10 @@ from backend.services.comfy_service import (
     patch_workflow,
     workflow_format,
 )
+
+# How often `comfy_generate` polls `/history/{prompt_id}`. Module constant, read at
+# call time, so tests can shrink it without waiting full seconds per poll.
+POLL_INTERVAL_S = 1.0
 from backend.services.threshold_service import get_thresholds
 from backend.utils import (
     chunked,
@@ -2927,7 +2931,7 @@ async def _start_run(
                             raise ComfyRowError(
                                 f"timed out after {int(PER_ROW_TIMEOUT_S / 60)} min waiting for ComfyUI"
                             )
-                        await asyncio.sleep(1.0)
+                        await asyncio.sleep(POLL_INTERVAL_S)
 
                     err = check_history_error(entry)
                     if err:
@@ -2987,7 +2991,7 @@ async def _start_run(
                             if caption:
                                 img.caption_text = caption
                                 img.captioned_by = "comfyui"
-                                img.captioned_at = datetime.utcnow()
+                                img.captioned_at = utcnow()
                                 row_files.append(dest.with_suffix(".txt"))
                                 _write_txt_sidecar(str(dest), caption)
                         session.add(img)

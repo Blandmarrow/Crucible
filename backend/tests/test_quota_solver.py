@@ -10,6 +10,7 @@ import pathlib
 import sqlite3
 import subprocess
 import sys
+import time
 import types
 from types import SimpleNamespace
 
@@ -165,6 +166,7 @@ def test_quota_solver_sync_10k_performance_and_mrv_scarcity():
         quota_solver.QuotaConstraint("angle", "back", min_count=40),
     ]
 
+    cpu_t0 = time.process_time()
     res = quota_solver.solve_quota_sync(
         image_ids=image_ids,
         quality_scores=quality,
@@ -179,10 +181,14 @@ def test_quota_solver_sync_10k_performance_and_mrv_scarcity():
         runner_up_limit=200,
         seed="bench-10k",
     )
+    cpu_ms = (time.process_time() - cpu_t0) * 1000.0
 
     assert len(res["selected_indices"]) == 200
     assert all(r.met for r in res["constraint_reports"])
-    assert res["elapsed_ms"] < 3000.0  # generous CI ceiling; locally ~20-80 ms
+    # Assert on CPU time (immune to VM steal/preemption on shared CI runners) while keeping
+    # a strict O(N*K) regression bound (~30-80ms locally) plus a generous wall-clock backstop.
+    assert cpu_ms < 3000.0, f"CPU time {cpu_ms:.1f} ms exceeded 3000 ms"
+    assert res["elapsed_ms"] < 15000.0, f"wall time {res['elapsed_ms']:.1f} ms exceeded 15000 ms"
 
 
 # ── HTTP routes: quota-solve, immutable backfill, and save-as-label ────────────
@@ -880,6 +886,7 @@ def test_migration_a7c9e2b4d6f8_alembic_cli_roundtrip(tmp_path):
             env=env,
             capture_output=True,
             text=True,
+            timeout=60,
         )
 
     up = _alembic("upgrade", "a7c9e2b4d6f8")

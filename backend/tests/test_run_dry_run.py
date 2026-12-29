@@ -222,6 +222,7 @@ def test_a_second_live_run_is_the_last_check(tmp_path, monkeypatch):
             assert [c["key"] for c in report["checks"] if c["level"] == "error"] == ["live_run"]
             assert _errors(report)["live_run"]["status_code"] == 409
             await env.client.post(f"{API}/runs/{body['id']}/cancel")
+            await wait_for_run(env, body["id"])
     run(go())
 
 

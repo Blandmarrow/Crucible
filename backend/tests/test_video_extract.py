@@ -11,7 +11,6 @@ returns `[]` — not one scene — when the detector found nothing, and code tha
 takes that at face value writes zero frames and reports success.
 """
 
-import threading
 import time
 from pathlib import Path
 
@@ -407,22 +406,35 @@ def test_max_shots_caps_the_list(shots_mp4):
 
 
 @needs_scenedetect
-def test_cancellation_returns_promptly_and_discards_partials(tmp_path):
-    big = tmp_path / "big.mp4"
-    big.write_bytes(mp4_shots_bytes(shots=6, frames_per_shot=200))
-    progress = ve.Progress()
+def test_cancellation_returns_promptly_and_discards_partials(shots_mp4):
+    class _CancelAfter:
+        """Duck-typed `ve.Progress` that flips `cancel=True` deterministically after N frames."""
 
-    def cancel_soon():
-        time.sleep(0.05)
-        progress.cancel = True
+        def __init__(self, limit: int):
+            self._frames = 0
+            self._limit = limit
+            self.total_frames = 0
+            self.cancel = False
+            self.stop_hook = None
 
-    threading.Thread(target=cancel_soon).start()
+        @property
+        def frames_read(self) -> int:
+            return self._frames
+
+        @frames_read.setter
+        def frames_read(self, value: int) -> None:
+            self._frames = value
+            if value >= self._limit:
+                self.cancel = True
+
+    progress = _CancelAfter(10)
     started = time.monotonic()
-    shots, method = ve.detect_shots(big, duration_ms=48_000, progress=progress)
+    shots, method = ve.detect_shots(shots_mp4, duration_ms=3600, progress=progress)
     elapsed = time.monotonic() - started
 
     assert method == "cancelled"
     assert shots == []
+    assert progress.frames_read < 90, "cancel must stop before reading the whole clip"
     assert elapsed < 10.0, "cancel must not wait for the whole detection pass"
 
 

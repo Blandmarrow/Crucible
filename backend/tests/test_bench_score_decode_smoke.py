@@ -28,7 +28,7 @@ def test_imports_without_torch():
         "sys.exit(1 if 'torch' in sys.modules else 0)"
     )
     done = subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, capture_output=True,
-                          text=True)
+                          text=True, timeout=30)
     assert done.returncode == 0, done.stderr or "importing the script imported torch"
 
 

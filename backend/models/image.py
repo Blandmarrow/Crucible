@@ -6,7 +6,7 @@ from uuid import uuid4
 from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, LargeBinary, String, Text, UniqueConstraint, event
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from backend.database import Base
+from backend.database import Base, utcnow
 from backend.utils import caption_hash, count_caption_tokens
 
 
@@ -42,8 +42,8 @@ class Image(Base):
     phash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
 
     # Timestamps
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
     # Quality scores
     nsfw_score: Mapped[float | None] = mapped_column(Float, nullable=True)

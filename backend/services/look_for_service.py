@@ -174,7 +174,7 @@ async def start_run(db: AsyncSession, body: LookForRequest, *, chat_action_id: i
         q = _scope_query(body, Image.id, Image.clip_embedding, ids=chunk)
         if chunk is None:
             q = indexed_by(q, Image, STATS_SCAN_INDEX)
-        rows.extend((await db.execute(q)).tuples().all())
+        rows.extend((await db.execute(q)).all())
     if not rows:
         return {"run_id": None, "job_id": None, "total": 0, "message": "There are no images to look at."}
 
@@ -241,7 +241,7 @@ async def queue_answers(db: AsyncSession, run: LookForRun, *, limit: int | None,
         .join(Image, Image.id == LookForResult.image_id)
         .where(_unasked(run.id, limit), Image.dataset_id == run.dataset_id)
         .order_by(LookForResult.rank)
-    )).tuples().all()
+    )).all()
     if not items:
         return {"run_id": run.id, "job_id": None, "total": 0, "message": "Every image in this run has an answer."}
 

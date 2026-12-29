@@ -1,11 +1,11 @@
 import asyncio
 import logging
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any, Callable, Coroutine
 
 from sqlalchemy import delete, select, update
 
-from backend.database import AsyncSessionLocal
+from backend.database import AsyncSessionLocal, utcnow
 from backend.models import BackgroundJob
 from backend.workers.progress import broadcaster
 
@@ -83,7 +83,7 @@ async def mark_interrupted_jobs() -> int:
             .values(
                 status="failed",
                 error_msg=INTERRUPTED_MSG,
-                finished_at=datetime.utcnow(),
+                finished_at=utcnow(),
             )
         )
         await db.commit()
@@ -102,7 +102,7 @@ async def sweep_old_jobs() -> int:
     The newest ``JOB_RETENTION_MIN_KEEP`` rows overall are always kept, so an
     install that has been idle for a year still shows its last runs.
     """
-    cutoff = datetime.utcnow() - timedelta(days=JOB_RETENTION_DAYS)
+    cutoff = utcnow() - timedelta(days=JOB_RETENTION_DAYS)
     async with AsyncSessionLocal() as db:
         keep_floor = await db.scalar(
             select(BackgroundJob.created_at)
@@ -355,7 +355,7 @@ class JobQueue:
                 return False
             if job_row:
                 job_row.status = "running"
-                job_row.started_at = datetime.utcnow()
+                job_row.started_at = utcnow()
                 await db.commit()
         return True
 
@@ -376,7 +376,7 @@ class JobQueue:
             if job_row is None:
                 return 0
             job_row.status = status
-            job_row.finished_at = datetime.utcnow()
+            job_row.finished_at = utcnow()
             if error is not None:
                 job_row.error_msg = error
             await db.commit()

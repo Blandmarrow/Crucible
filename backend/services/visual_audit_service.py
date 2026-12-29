@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
 import json
 import logging
 from pathlib import Path
@@ -29,6 +28,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
+from backend.database import utcnow
 from backend.ml import openai_compat_captioner, yes_no_logprobs
 from backend.ml.chat_stream import cached_tokens, usage_tokens
 from backend.models import (
@@ -657,7 +657,7 @@ async def resume_run(
             run.status = "completed"
             run.pause_reason = None
             run.error_msg = None
-            run.finished_at = datetime.utcnow()
+            run.finished_at = utcnow()
             await db.commit()
             return {"run_id": run.id, "job_id": None, "total": 0, "message": "All images already audited."}
 
@@ -1244,7 +1244,7 @@ async def _execute_audit_waves(
                 return_exceptions=True,
             )
 
-            now = datetime.utcnow()
+            now = utcnow()
             wave_skipped_cancel = False
             wave_hard_cancel: asyncio.CancelledError | None = None
             async with AsyncSessionLocal() as s:
@@ -1427,7 +1427,7 @@ async def _execute_audit_waves(
                 run_live.status = "completed"
                 run_live.pause_reason = None
                 run_live.error_msg = None
-                run_live.finished_at = datetime.utcnow()
+                run_live.finished_at = utcnow()
 
             job_row = await s.get(BackgroundJob, job_id)
             if job_row is not None:
@@ -1518,7 +1518,7 @@ async def override_audit_verdict(
                 "Cannot override a failed audit result; resume the audit to retry it first.", 409
             )
         row.human_override = verdict
-        row.updated_at = datetime.utcnow()
+        row.updated_at = utcnow()
         await _refresh_run_counts(db, run)
         await analyst_plan_service.sync_audit_step_result(db, audit_run_id)
         await db.commit()

@@ -212,12 +212,12 @@ def test_no_verdict_stores_nothing(fake_llm, tmp_path):
 
 
 def test_the_whole_check_has_a_deadline(fake_llm, tmp_path, monkeypatch):
-    monkeypatch.setattr(vision_probe, "PROBE_TOTAL_S", 0.3)
+    monkeypatch.setattr(vision_probe, "PROBE_TOTAL_S", 0.1)
 
     async def scenario():
         async with api_env(tmp_path) as env:
             p = await _provider(env)
-            fake_llm.replies.append(Reply(text="thinking " * 40, chunk_size=4, chunk_delay=0.05))
+            fake_llm.replies.append(Reply(text="thinking " * 40, chunk_size=4, chunk_delay=0.02))
             r = await _probe(env, p["id"])
             assert r.status_code == 502 and "longer than" in r.json()["detail"]
             assert (await _row(env, p["id"])).vision_probe is None
@@ -246,7 +246,7 @@ def test_a_double_click_runs_one_check(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
             p = await _provider(env, billed=True, send_images=True)
-            fake_llm.replies.append(Reply(text="hmm " * 20, chunk_size=2, chunk_delay=0.02))
+            fake_llm.replies.append(Reply(text="hmm " * 8, chunk_size=2, chunk_delay=0.005))
             a, b = await asyncio.gather(_probe(env, p["id"]), _probe(env, p["id"]))
             assert sorted([a.status_code, b.status_code]) == [200, 409]
             assert len([q for q in fake_llm.requests if q["path"].endswith("/chat/completions")]) == 1
@@ -433,12 +433,16 @@ def test_probe_with_inflight_max_image_px_change(fake_llm, tmp_path, monkeypatch
         async with api_env(tmp_path) as env:
             fake_llm.image_tokens = 310
             p = await _provider(env)
-            fake_llm.replies.append(Reply(text="Red square", chunk_size=2, chunk_delay=0.05))
+            entered, release = asyncio.Event(), asyncio.Event()
+            fake_llm.replies.append(Reply(text="Red square", chunk_size=2, on_enter=entered, gate=release))
             # Start probe at 1024 px, then edit max_image_px to 2048 px while it streams.
             probe_task = asyncio.create_task(_probe(env, p["id"]))
-            await asyncio.sleep(0.05)
-            patch_r = await env.client.patch(f"{API}/providers/{p['id']}", json={"max_image_px": 2048})
-            assert patch_r.status_code == 200, patch_r.text
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5.0)
+                patch_r = await env.client.patch(f"{API}/providers/{p['id']}", json={"max_image_px": 2048})
+                assert patch_r.status_code == 200, patch_r.text
+            finally:
+                release.set()
             res = await probe_task
             assert res.status_code == 200, res.text
             row = await _row(env, p["id"])

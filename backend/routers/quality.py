@@ -4,7 +4,6 @@ import contextlib
 import functools
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Literal
 
 import numpy as np
@@ -14,7 +13,7 @@ from pydantic import BaseModel
 from sqlalchemy import and_, delete, func, null, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.database import get_db
+from backend.database import get_db, utcnow
 from backend.ml import device as _device
 from backend.ml.model_manager import ModelInUseError, model_manager
 from backend.ml.similarity_scorer import (
@@ -1085,7 +1084,7 @@ async def _record_style_run(body: StyleSimilarityRequest, db: AsyncSession, resu
         run.scored_count = int(result.get("updated") or 0)
         run.skipped_count = int(result.get("skipped") or 0)
         run.scoped_image_count = len(body.image_ids) if body.image_ids else None
-        run.updated_at = datetime.utcnow()
+        run.updated_at = utcnow()
         await db.commit()
     except Exception:  # noqa: BLE001 — a lost descriptor must never fail a committed run
         logger.exception("Failed to record style-similarity run descriptor for dataset %s", body.dataset_id)

@@ -275,7 +275,7 @@ def test_a_probe_that_takes_too_long_is_a_504(tmp_path, monkeypatch):
 
             def slow(*a, **kw):
                 import time as _time
-                _time.sleep(0.5)
+                _time.sleep(0.1)
                 return real(*a, **kw)
 
             monkeypatch.setattr(videos_router, "PROBE_TIMEOUT_SECONDS", 0.01)
@@ -1381,16 +1381,18 @@ def test_cancelling_keeps_the_frames_already_written_and_counted(tmp_path, monke
 
             r = await _extract(env, [video["id"]], frames_per_shot=1)
             job_id = r.json()["jobs"][0]["job_id"]
-            for _ in range(600):
-                if rendering.is_set():
-                    break
-                await asyncio.sleep(0.05)
-            assert rendering.is_set(), "the first shot never rendered"
-            # DELETE, not POST .../cancel: there is no such route, and a 405 that
-            # nobody asserts on cancels nothing.
-            cancel = await env.client.delete(f"{API}/jobs/{job_id}")
-            assert cancel.status_code == 204, cancel.text
-            resume.set()
+            try:
+                for _ in range(600):
+                    if rendering.is_set():
+                        break
+                    await asyncio.sleep(0.01)
+                assert rendering.is_set(), "the first shot never rendered"
+                # DELETE, not POST .../cancel: there is no such route, and a 405 that
+                # nobody asserts on cancels nothing.
+                cancel = await env.client.delete(f"{API}/jobs/{job_id}")
+                assert cancel.status_code == 204, cancel.text
+            finally:
+                resume.set()
 
             job = await wait_for_job(env, job_id, timeout=120)
             assert job["status"] == "cancelled", job

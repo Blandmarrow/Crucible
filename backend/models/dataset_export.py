@@ -13,7 +13,7 @@ from uuid import uuid4
 from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from backend.database import Base
+from backend.database import Base, utcnow
 
 EXPORT_KINDS = ("kohya", "aitoolkit", "plain")
 
@@ -50,7 +50,7 @@ class DatasetExport(Base):
     image_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     # Normalized export options & filter snapshot (no host paths, no duplicated image_ids).
     config_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
     __table_args__ = (
         Index("ix_dataset_exports_dataset_created", "dataset_id", "created_at"),

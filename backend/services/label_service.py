@@ -248,10 +248,10 @@ async def _pairs(db: AsyncSession, image_ids: list[str], label_ids: list[str]) -
     per = max(1, ROWS_PER_STATEMENT - len(label_ids))
     for start in range(0, len(image_ids), per):
         chunk = image_ids[start:start + per]
-        out.update((await db.execute(
+        out.update((iid, lid) for iid, lid in (await db.execute(
             select(ImageLabel.image_id, ImageLabel.label_id)
             .where(ImageLabel.image_id.in_(chunk), ImageLabel.label_id.in_(label_ids))
-        )).tuples().all())
+        )).all())
     return out
 
 

@@ -14,7 +14,7 @@ from sqlalchemy import String, case, func, literal, select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
-from backend.database import indexed_by
+from backend.database import indexed_by, utcnow
 from backend.licenses import PROVENANCE_FIELDS, copy_provenance, merge_provenance
 from backend.media_types import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from backend.models import Dataset, DatasetVersion, Image, ImageLabel, StyleSimilarityRun, Video, VersionImageState
@@ -1269,7 +1269,7 @@ async def import_images_from_folder(
                     # The sidecar itself was already written inside _ingest_file_sync.
                     img.caption_text = caption
                     img.captioned_by = "import"
-                    img.captioned_at = datetime.utcnow()
+                    img.captioned_at = utcnow()
                 db.add(img)
                 added += 1
             except Exception as row_exc:
@@ -1649,7 +1649,7 @@ async def rescan_dataset(
                     if caption:
                         img.caption_text = caption
                         img.captioned_by = "import"
-                        img.captioned_at = datetime.utcnow()
+                        img.captioned_at = utcnow()
                     db.add(img)
                     added += 1
                 elif (
@@ -1659,7 +1659,7 @@ async def rescan_dataset(
                 ):
                     p.existing_img.caption_text = caption
                     p.existing_img.captioned_by = "import"
-                    p.existing_img.captioned_at = datetime.utcnow()
+                    p.existing_img.captioned_at = utcnow()
                     captions_updated += 1
             except Exception as row_exc:
                 exc = row_exc
@@ -1860,7 +1860,7 @@ async def import_captions_from_folder(
                 )
                 img.caption_text = text
                 img.captioned_by = "import"
-                img.captioned_at = datetime.utcnow()
+                img.captioned_at = utcnow()
                 matched += 1
         except Exception:
             unmatched.append(txt.name)
@@ -1924,7 +1924,7 @@ async def refresh_stats(db: AsyncSession, dataset_id: str) -> None:
         ds.total_size_bytes = total_size
         ds.video_count = vid_row[0] or 0
         ds.video_size_bytes = vid_row[1] or 0
-        ds.updated_at = datetime.utcnow()
+        ds.updated_at = utcnow()
         await db.commit()
 
 

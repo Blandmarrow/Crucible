@@ -9,7 +9,6 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
 import hashlib
 import json
 import logging
@@ -20,6 +19,7 @@ from uuid import uuid4
 from sqlalchemy import and_, case, delete, func, insert, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.database import utcnow
 from backend.models.attributes import (
     ATTRIBUTE_KINDS,
     ATTRIBUTE_SOURCES,
@@ -535,7 +535,7 @@ async def update_axis(
     if rubric_changed:
         axis.rubric_hash = compute_rubric_hash(axis.kind, axis.allowed_values, axis.rubric)
 
-    axis.updated_at = datetime.utcnow()
+    axis.updated_at = utcnow()
     await db.flush()
     return axis, pruned
 
@@ -742,7 +742,7 @@ async def verify_image_attributes(
     if not unique_ids:
         return {"verified_images": 0, "verified_rows": 0}
 
-    now = datetime.utcnow()
+    now = utcnow()
     verified_image_ids: set[str] = set()
     verified_rows = 0
 
@@ -847,7 +847,7 @@ async def assign_attributes(
     if not live_ids:
         return {"updated": 0}
 
-    now = datetime.utcnow()
+    now = utcnow()
 
     if clear or set_clean is not None or (axis.kind == "single" and add_clean):
         new_vals = [] if clear else (set_clean if set_clean is not None else add_clean)
@@ -1063,7 +1063,7 @@ async def set_attributes_from_snapshot(
     for chunk in chunked(image_ids):
         await db.execute(delete(ImageAttribute).where(ImageAttribute.image_id.in_(chunk)))
 
-    now = datetime.utcnow()
+    now = utcnow()
     to_insert: list[dict] = []
     dropped_axes: set[str] = set()
     dropped_axis_rows = 0
@@ -1207,7 +1207,7 @@ async def _merge_axes_into_target(
                 if to_add:
                     dst.allowed_values = existing_list + to_add
                     dst.rubric_hash = compute_rubric_hash(dst.kind, dst.allowed_values, dst.rubric or "")
-                    dst.updated_at = datetime.utcnow()
+                    dst.updated_at = utcnow()
             axis_map[src.id] = dst.id
 
     target_by_id = {a.id: a for a in target_axes.values()}
@@ -1326,7 +1326,7 @@ async def copy_attributes_cross_dataset(
     )).scalars().all())
     merged = await _merge_axes_into_target(db, source_axes, target_dataset_id)
 
-    now = datetime.utcnow()
+    now = utcnow()
     payload = [
         {
             "image_id": id_map[r.image_id],
@@ -1368,7 +1368,7 @@ async def clone_dataset_axes_and_attributes(
     if not image_id_map:
         return axis_map
 
-    now = datetime.utcnow()
+    now = utcnow()
     payload: list[dict] = []
     for chunk in chunked(list(image_id_map.keys())):
         rows = (await db.execute(
@@ -1425,7 +1425,7 @@ async def copy_attributes_to_derivatives(
     """
     if not parent_to_child_ids:
         return
-    now = datetime.utcnow()
+    now = utcnow()
     payload: list[dict] = []
     for chunk in chunked(list(parent_to_child_ids.keys())):
         rows = (await db.execute(

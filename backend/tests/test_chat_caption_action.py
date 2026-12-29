@@ -110,7 +110,7 @@ def test_remote_and_billed_providers_are_warned_about_and_a_provider_without_a_d
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, _prov, chat_id = await _setup(env)
-            cloud = await _provider(env, "cloud", "https://api.example.com/v1", "vision-1")
+            cloud = await _provider(env, "cloud", "https://api.example.com/v1", "vision-1", send_images=True)
             lan_paid = await _provider(env, "lan", "http://localhost:5000/v1", "local-1", billed=True)
             await _provider(env, "bare", "http://localhost:6000/v1", "")
             # Saved with a model of its own: offered beside the default, and started on.

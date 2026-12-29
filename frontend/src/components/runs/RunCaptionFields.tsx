@@ -136,7 +136,17 @@ export default function RunCaptionFields({ value, onChange }: { value: CaptionFo
             <option value="">— choose a model —</option>
             {groups.map(([group, opts]) => (
               <optgroup key={group} label={group}>
-                {opts.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                {opts.map((o) => {
+                  const prov = o.id.startsWith("openai_compat:")
+                    ? providers.find((p) => o.id === `openai_compat:${p.id}`)
+                    : undefined;
+                  const disabled = Boolean(prov && !prov.sends_images);
+                  return (
+                    <option key={o.id} value={o.id} disabled={disabled}>
+                      {o.label}{disabled ? " (Send images off)" : ""}
+                    </option>
+                  );
+                })}
               </optgroup>
             ))}
             {value.base && !options.some((o) => o.id === value.base) && <option value={value.base}>{value.base}</option>}
@@ -150,6 +160,11 @@ export default function RunCaptionFields({ value, onChange }: { value: CaptionFo
               baseUrl={selectedProvider.base_url}
               placeholder={`Model name (default: ${selectedProvider.default_model || "none"})`}
             />
+          )}
+          {selectedProvider && !selectedProvider.sends_images && (
+            <span data-testid="run-caption-send-images-warning" style={{ color: "var(--bad)", fontSize: 11.5 }}>
+              “{selectedProvider.name}” has Send images turned off and cannot be used for captioning. Turn on Send images for it in Settings → LLM Providers.
+            </span>
           )}
           {model && captionBackend(model) === null && (
             <span style={{ color: "var(--bad)", fontSize: 11.5 }}>“{model}” is not a captioning model.</span>

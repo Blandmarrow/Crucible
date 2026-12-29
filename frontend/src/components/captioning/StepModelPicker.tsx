@@ -60,20 +60,35 @@ export default function StepModelPicker({
   const renderProvider = (p: ProviderOut) => {
     const baseId = `openai_compat:${p.id}`;
     const isSelected = selectedModel.startsWith(baseId);
-    const selectProvider = () => { setSelectedModel(baseId); setProviderModelInput(p.default_model); };
+    const blocked = !p.sends_images;
+    const selectProvider = () => {
+      if (blocked) return;
+      setSelectedModel(baseId);
+      setProviderModelInput(p.default_model);
+    };
     return (
       <div key={p.id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         <div
-          className={`model-row${isSelected ? " sel" : ""}`}
+          className={`model-row${isSelected ? " sel" : ""}${blocked ? " dimmed" : ""}`}
           role="button"
           aria-pressed={isSelected}
+          aria-disabled={blocked ? "true" : undefined}
           tabIndex={0}
+          title={blocked ? "Send images is off for this provider. Enable it in Settings → LLM Providers." : undefined}
+          style={blocked ? { opacity: 0.55, cursor: "not-allowed" } : undefined}
           onClick={selectProvider}
           onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); selectProvider(); } }}
         >
           <div className="ind" />
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="mr-name">{p.name}</div>
+            <div className="mr-name" style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              <span>{p.name}</span>
+              {blocked && (
+                <span className="badge" style={{ fontSize: 10, color: "var(--warn)" }}>
+                  Send images off — enable in Settings
+                </span>
+              )}
+            </div>
             <div className="mr-desc">{p.base_url}</div>
           </div>
         </div>

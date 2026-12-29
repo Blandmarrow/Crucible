@@ -110,6 +110,53 @@ def _caption_text(resp, model_name: str) -> CaptionResult:
     return CaptionResult(text=text, truncated=truncated)
 
 
+def _http_status(exc: BaseException) -> int | None:
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status
+    resp = getattr(exc, "response", None)
+    resp_status = getattr(resp, "status_code", None)
+    return resp_status if isinstance(resp_status, int) else None
+
+
+async def _record_caption_usage(
+    *,
+    provider_id: str | None,
+    billed: bool,
+    resp,
+    prompt: str,
+    source: str,
+    job_id: str | None,
+) -> None:
+    from backend.ml.chat_stream import cached_tokens, usage_tokens
+    from backend.services import analyst_images, chat_runner
+
+    usage = getattr(resp, "usage", None) if resp is not None else None
+    tokens_in, tokens_out = usage_tokens(usage)
+    estimated = tokens_in is None or tokens_out is None
+    estimate_in = analyst_images.IMAGE_TOKENS + chat_runner.estimate_tokens(len(prompt))
+    if tokens_out is None:
+        out_chars = 0
+        if resp is not None and getattr(resp, "choices", None):
+            msg = getattr(resp.choices[0], "message", None)
+            out_chars = len(getattr(msg, "content", None) or "") + len(
+                getattr(msg, "reasoning_content", None) or ""
+            )
+        estimate_out = max(1, chat_runner.estimate_tokens(out_chars)) if out_chars else 1
+    else:
+        estimate_out = tokens_out
+    await chat_runner.record_llm_usage(
+        provider_id=provider_id,
+        tokens_in=tokens_in if tokens_in is not None else estimate_in,
+        tokens_out=tokens_out if tokens_out is not None else estimate_out,
+        tokens_cached=cached_tokens(usage),
+        estimated=estimated,
+        billed=billed,
+        source=source,
+        job_id=job_id,
+    )
+
+
 async def caption_image(
     image_path: str,
     base_url: str,
@@ -123,6 +170,11 @@ async def caption_image(
     target_h: int | None = None,
     timeout_s: float = 300.0,
     client=None,
+    provider_id: str | None = None,
+    billed: bool = False,
+    record_usage: bool = False,
+    usage_source: str = "batch_job",
+    job_id: str | None = None,
 ) -> CaptionResult:
     """Caption one image. `client` is the job's shared client from `make_client`;
     without one, a client is built for this call and closed after it.
@@ -130,6 +182,10 @@ async def caption_image(
     The request is async, so a job's hard cancel aborts it rather than leaving a
     thread waiting on the socket. The encode is CPU work and stays on the default
     pool, here in `caption_image` where the GPU thread guard expects it.
+
+    With `record_usage=True`, writes an `LlmUsage` row in a `finally:` block via
+    `asyncio.shield(chat_runner.record_llm_usage(...))` whenever a response was
+    returned or a billed request was sent and not refused (4xx).
     """
     prompt = custom_prompt or STYLE_PROMPTS.get(style, STYLE_PROMPTS["detailed"])
     own_client = client is None
@@ -137,10 +193,14 @@ async def caption_image(
         client = make_client(base_url, api_key, timeout_s)
         if client is None:
             return CaptionResult("")
+    resp = None
+    sent = False
+    refused = False
     try:
         b64 = await asyncio.get_running_loop().run_in_executor(
             None, _encode_image, image_path, max_px, target_w, target_h
         )
+        sent = True
         resp = await client.chat.completions.create(
             model=model_name,
             messages=[
@@ -154,7 +214,31 @@ async def caption_image(
             ],
             max_tokens=max_tokens,
         )
+    except Exception as exc:
+        status = _http_status(exc)
+        refused = status is not None and 400 <= status < 500
+        raise
     finally:
-        if own_client:
-            await client.close()
+        try:
+            if record_usage and (resp is not None or (billed and sent and not refused)):
+                try:
+                    await asyncio.shield(
+                        _record_caption_usage(
+                            provider_id=provider_id,
+                            billed=billed,
+                            resp=resp,
+                            prompt=prompt,
+                            source=usage_source,
+                            job_id=job_id,
+                        )
+                    )
+                except Exception:  # noqa: BLE001 — never mask the call's own outcome
+                    logger.error(
+                        "Caption call: could not record usage for provider %s",
+                        provider_id,
+                        exc_info=True,
+                    )
+        finally:
+            if own_client:
+                await client.close()
     return _caption_text(resp, model_name)

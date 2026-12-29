@@ -271,6 +271,8 @@ async def model_options(
     saved_provider = _saved_provider(setup)
     extra_provider = _provider_model_parts(extra_provider_model)
     for p in data["openai_compat_models"]:
+        if not p.get("sends_images", True):
+            continue
         host = urlparse(p["base_url"]).hostname or p["base_url"]
         kw = {"is_remote": bool(p["is_remote"]), "is_billed": bool(p["is_billed"]), "host": host}
         seen_models: set[str] = set()

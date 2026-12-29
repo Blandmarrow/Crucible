@@ -202,7 +202,7 @@ def test_model_choices_filter_prompt_takers_and_show_warnings(fake_llm, tmp_path
         async with api_env(tmp_path) as env:
             _ds, prov, chat_id = await _setup(env)
             await _versioning(env, "auto")
-            cloud = await _provider(env, "cloud", "https://api.example.com/v1", "vision-1")
+            cloud = await _provider(env, "cloud", "https://api.example.com/v1", "vision-1", send_images=True)
             lan_paid = await _provider(env, "lan", "http://localhost:5000/v1", "local-1", billed=True)
             # Saved model does not take a custom prompt -> excluded, choice note explains why.
             await _save_setup(env, {"selectedModel": "florence2_large"})

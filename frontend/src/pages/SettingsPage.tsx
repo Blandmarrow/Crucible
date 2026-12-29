@@ -1434,7 +1434,11 @@ export default function SettingsPage() {
                       {p.is_remote ? "Remote" : "Local"}
                     </span>
                     {p.sends_images && (
-                      <span className="badge" style={{ fontSize: 10 }} title="The caption check may send this provider images">
+                      <span
+                        className="badge"
+                        style={{ fontSize: 10 }}
+                        title="Images may be sent to this provider (Captioning, Analyst chat, Checks, Attribute Tagger, and Visual Audit)"
+                      >
                         Sends images
                       </span>
                     )}
@@ -1492,7 +1496,9 @@ export default function SettingsPage() {
                   </div>
                   {providerForm.base_url && !/localhost|127\.0\.0\.1/.test(providerForm.base_url) && (
                     <p style={{ fontSize: 11.5, color: "var(--warn)", margin: "0 0 4px" }}>
-                      Remote URL — images will be sent to this server during captioning.
+                      {sendImagesShown()
+                        ? "Remote URL — images may be sent to this server when using Captioning or other vision features."
+                        : "Remote URL — Send images is off by default; turn it on below to use this provider for Captioning or other image features."}
                     </p>
                   )}
                   <div className="form-row" style={{ gap: 8 }}>
@@ -1547,9 +1553,17 @@ export default function SettingsPage() {
                       size above is typed too. */}
                   <div className="form-row" style={{ gap: 8 }}>
                     <div style={{ minWidth: 120 }}>
-                      <label style={{ fontSize: 12.5 }}>Max tokens</label>
+                      <div style={{ display: "inline-flex", alignItems: "center" }}>
+                        <label style={{ fontSize: 12.5 }}>Max tokens</label>
+                        <HelpTip label="How Max tokens works" title="Max tokens">
+                          Hard upper limit on output tokens across all features (Captioning, Analyst
+                          chat, Checks, Attribute Tagger, Visual Audit, and ComfyUI prompts). Short
+                          yes/no and JSON tasks may request fewer tokens for speed and never exceed
+                          this limit.
+                        </HelpTip>
+                      </div>
                       <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>
-                        Max output tokens per reply. Raise for reasoning models that spend tokens on thinking.
+                        Hard upper limit per reply across all features. Short yes/no and JSON tasks may request fewer tokens for speed and never exceed this limit.
                       </p>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -1665,10 +1679,10 @@ export default function SettingsPage() {
                         checked={sendImagesShown()}
                         onChange={(e) => setProviderForm((f) => ({ ...f, send_images: e.target.checked }))}
                       />
-                      Allow sending images in Analyst chat and Caption check
+                      Allow sending images to this provider
                     </label>
                     <span style={{ fontSize: 11.5, color: "var(--fg-dim)" }}>
-                      On by default for local servers, off for remote APIs. Does not affect batch Captioning.
+                      On by default for local servers, off for remote APIs. Required for Captioning, Analyst chat, Checks, Attribute Tagger, and Visual Audit.
                     </span>
                   </div>
                   <div style={{ display: "flex", gap: 8, marginTop: 4 }}>

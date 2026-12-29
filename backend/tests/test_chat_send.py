@@ -586,11 +586,16 @@ class _HangingClient:
     """An `AsyncOpenAI` stand-in whose request goes out and never answers."""
 
     class _Completions:
+        def __init__(self, on_enter: asyncio.Event | None = None):
+            self._on_enter = on_enter
+
         async def create(self, **_kwargs):
+            if self._on_enter is not None:
+                self._on_enter.set()
             await asyncio.sleep(3600)
 
-    def __init__(self):
-        self.chat = type("_Chat", (), {"completions": self._Completions()})()
+    def __init__(self, on_enter: asyncio.Event | None = None):
+        self.chat = type("_Chat", (), {"completions": self._Completions(on_enter)})()
 
     async def close(self):
         pass
@@ -622,10 +627,14 @@ def test_a_billed_request_cut_short_before_any_answer_is_recorded(tmp_path, monk
             assert (usage.billed, usage.estimated) == (True, True) and usage.tokens_in > 0
 
             # A Stop while the request is out counts the same way.
+            entered = asyncio.Event()
+            monkeypatch.setattr(openai_compat_captioner, "make_client", lambda *a, **k: _HangingClient(entered))
             monkeypatch.setattr(chat_runner, "first_token_limit", lambda _cfg: 30.0)
             run_ = await _start_direct(env, chat["id"])
-            await asyncio.sleep(0.02)
-            await chat_runner.cancel(run_.message_id)
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5.0)
+            finally:
+                await chat_runner.cancel(run_.message_id)
             assert len(await _usage(env)) == 2
 
     run(scenario())

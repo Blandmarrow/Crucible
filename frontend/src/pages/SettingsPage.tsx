@@ -1303,9 +1303,10 @@ export default function SettingsPage() {
                       Unload scoring models when a run finishes
                     </label>
                     <HelpTip label="About unloading scoring models" title="Unload scoring models">
-                      Frees VRAM used by aesthetic, DINOv2, and NSFW models as soon as a scoring
-                      job ends, cancels, or fails. Captioning and detection models stay loaded.
-                      Turn off if you re-score repeatedly and want to skip reload time.
+                      Frees VRAM used by aesthetic (CLIP/SigLIP), watermark, DINOv2, and NSFW
+                      models as soon as a scoring job ends, cancels, or fails. Captioning and
+                      detection models stay loaded. Turn off if you re-score repeatedly and want
+                      to skip reload time.
                     </HelpTip>
                   </div>
                   <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "4px 0 0 22px" }}>
@@ -1318,7 +1319,7 @@ export default function SettingsPage() {
                   background: "var(--surface-2)", border: "1px solid var(--line)",
                   borderRadius: "var(--r)", padding: "8px 12px", margin: 0,
                 }}>
-                  Changes apply to the next quality scoring run. Existing scored images are not re-flagged automatically.
+                  Changes apply to the next scoring run. Existing scored images are not re-flagged automatically — use Health → Re-flag from stored scores… to apply blur, noise, uniformity, watermark, or NSFW threshold changes without re-scoring.
                 </p>
 
                 <div style={{ display: "flex", gap: 8 }}>
@@ -1584,10 +1585,12 @@ export default function SettingsPage() {
                           Context size
                         </label>
                         <HelpTip label="How context size detection works" title="Context size">
-                          Used by the Analyst chat's context meter. Setting 0 queries the server
-                          automatically (supported by llama.cpp and loaded LM Studio models). Most
-                          remote APIs and Ollama do not report this, so enter the model's context
-                          size manually (minimum 512).
+                          Used by the Analyst chat's context meter and to cap chat history,
+                          tool-result budgets, and attached image counts. Setting 0 queries the
+                          server automatically (supported by llama.cpp, Strata, vLLM, loaded LM
+                          Studio models, and catalogues that report context_length). Most remote
+                          APIs and Ollama do not report this, so enter the model's context size
+                          manually (minimum 512).
                         </HelpTip>
                       </div>
                       <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>

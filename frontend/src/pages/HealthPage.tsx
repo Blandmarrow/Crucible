@@ -99,7 +99,7 @@ function HealthBody({ datasetId }: { datasetId: string }) {
         <div className="page-h" style={{ marginBottom: 0 }}>
           <div>
             <h1>Health</h1>
-            <p>Automatic checks on this dataset, without AI. Dismiss findings you want to keep.</p>
+            <p>Inspect deterministic quality findings, manage structured attributes and quotas, or explore CLIP content groups.</p>
           </div>
           <div className="phactions">
             <PageGuide page="health" />

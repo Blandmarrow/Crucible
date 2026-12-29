@@ -10,6 +10,7 @@ import { usePaneStore } from "../store/paneStore";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import JobProgressBar from "../components/common/JobProgressBar";
 import LicenseBadge from "../components/common/LicenseBadge";
+import PageGuide from "../components/common/PageGuide";
 import ExtractFramesModal from "../components/video/ExtractFramesModal";
 import ReextractFramesModal from "../components/video/ReextractFramesModal";
 import UnplayableOverlay from "../components/video/UnplayableOverlay";
@@ -251,7 +252,8 @@ export default function VideoDetailPage() {
             </div>
           )}
 
-          <span className="text-sm text-fg-mute truncate">{video.filename}</span>
+          <span className="text-sm text-fg-mute truncate flex-1 min-w-0">{video.filename}</span>
+          <PageGuide page="video-detail" />
         </div>
 
         <div className="flex-1 min-h-0 flex items-center justify-center p-4" style={{ background: "var(--surface-0)" }}>

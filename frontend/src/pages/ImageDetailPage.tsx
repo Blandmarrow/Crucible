@@ -36,6 +36,7 @@ import { MAX_ATTACHED, useChatStore } from "../store/chatStore";
 import { compareUrl, compareView, COMPARE_MAX } from "../utils/compare";
 import MenuButton from "../components/common/MenuButton";
 import HelpTip from "../components/common/HelpTip";
+import PageGuide from "../components/common/PageGuide";
 import type { ContextMenuAction } from "../components/common/ContextMenu";
 import PromptPresetManager from "../components/caption/PromptPresetManager";
 import ResolutionPicker from "../components/caption/ResolutionPicker";
@@ -2101,6 +2102,7 @@ export default function ImageDetailPage() {
           >
             <Palette size={14} /> {lutMode ? "Cancel" : "LUT"}
           </button>
+          <PageGuide page="image-detail" />
           {cropMode && (
             <>
               <select

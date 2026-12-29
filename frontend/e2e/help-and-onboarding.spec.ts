@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { ONBOARDING_DISMISSED_KEY } from '../src/constants/storage'
-import { clickBarAction, createDatasetViaApi, uploadViaApi } from './helpers'
+import { clickBarAction, createDatasetViaApi, uploadViaApi, uploadVideoViaApi } from './helpers'
 
 test.describe('Help popovers and first-run onboarding', () => {
   test('PageGuide opens, closes on Escape, and returns focus to trigger', async ({ page }) => {
@@ -85,5 +85,61 @@ test.describe('Help popovers and first-run onboarding', () => {
     // Second Escape closes the enclosing modal.
     await page.keyboard.press('Escape')
     await expect(modal).toBeHidden()
+  })
+
+  test('Newly added PageGuides open, close on Escape, and return focus', async ({ page, request }) => {
+    const ds = await createDatasetViaApi(request, `e2e-guides-${Date.now()}`)
+    await uploadViaApi(request, ds.id, 'sample.png')
+    const video = await uploadVideoViaApi(request, ds.id, 'clip.mp4')
+    const imagesResp = await request.get('/api/v1/images/ids', { params: { dataset_id: ds.id } })
+    expect(imagesResp.status()).toBe(200)
+    const imageId: string = (await imagesResp.json()).ids[0]
+
+    const settingsResp = await request.get('/api/v1/settings/thresholds')
+    const prevMode: string = (await settingsResp.json()).versioning_mode ?? 'off'
+    await request.patch('/api/v1/settings/thresholds', { data: { versioning_mode: 'off' } })
+
+    try {
+      const checks = [
+        {
+          url: '/logs',
+          buttonName: 'About Logs',
+          dialogName: 'Job history and session errors',
+        },
+        {
+          url: `/datasets/${ds.id}/image/${imageId}`,
+          buttonName: 'About Image Detail',
+          dialogName: 'Inspecting and editing an image',
+        },
+        {
+          url: `/datasets/${ds.id}/video/${video.id}`,
+          buttonName: 'About Video Detail',
+          dialogName: 'Inspecting and extracting video frames',
+        },
+        {
+          url: `/datasets/${ds.id}/versions`,
+          buttonName: 'About Versions',
+          dialogName: 'Snapshots and branches',
+        },
+      ]
+
+      for (const { url, buttonName, dialogName } of checks) {
+        await page.goto(url)
+        const trigger = page.getByRole('button', { name: buttonName })
+        await expect(trigger).toBeVisible()
+
+        await trigger.click()
+        const dialog = page.getByRole('dialog', { name: dialogName })
+        await expect(dialog).toBeVisible()
+
+        await page.keyboard.press('Escape')
+        await expect(dialog).toBeHidden()
+        await expect(trigger).toBeFocused()
+      }
+    } finally {
+      if (prevMode !== 'off') {
+        await request.patch('/api/v1/settings/thresholds', { data: { versioning_mode: prevMode } })
+      }
+    }
   })
 })

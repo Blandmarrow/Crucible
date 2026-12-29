@@ -192,7 +192,7 @@ function EmptyState({
       <div style={{ margin: "auto", maxWidth: 460, padding: 24, textAlign: "center", fontSize: 13, color: "var(--fg-mute)", display: "flex", flexDirection: "column", gap: 12, alignItems: "center" }}>
         <h1 style={{ fontSize: 16, color: "var(--fg)", margin: 0 }}>Ask the analyst</h1>
         <p style={{ margin: 0 }}>
-          Discuss health findings, your goal, and dataset notes with an AI analyst. Every suggested action requires your confirmation before running.
+          Discuss health findings, your goal, and dataset notes with an AI analyst. Single actions require your confirmation, and multi-step plans only start after you click Approve &amp; Run.
         </p>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           {providers.length === 0 ? (

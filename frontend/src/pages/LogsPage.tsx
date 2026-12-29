@@ -5,6 +5,7 @@ import { jobsApi } from "../api/jobs";
 import { apiErrorDetail } from "../utils/apiError";
 import { useErrorConsoleStore, errorTypeLabel } from "../store/errorConsoleStore";
 import CopyErrorsButton from "../components/common/CopyErrorsButton";
+import PageGuide from "../components/common/PageGuide";
 import type { Job } from "../types";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -388,16 +389,27 @@ export default function LogsPage() {
           flexShrink: 0,
         }}
       >
-        <h1
+        <div
           style={{
-            fontSize: 16,
-            fontWeight: 600,
-            color: "var(--fg)",
-            margin: "0 0 12px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            marginBottom: 12,
           }}
         >
-          Logs
-        </h1>
+          <h1
+            style={{
+              fontSize: 16,
+              fontWeight: 600,
+              color: "var(--fg)",
+              margin: 0,
+            }}
+          >
+            Logs
+          </h1>
+          <PageGuide page="logs" />
+        </div>
 
         <div className="tabs" style={{ gap: 0 }}>
           <button

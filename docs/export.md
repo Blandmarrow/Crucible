@@ -31,8 +31,10 @@ Three export formats are supported, all sharing the same filtering and processin
 
 ### Output format and resizing
 
-- **Image format conversion** — **Keep original**, **Force PNG**, or **Force JPEG**.
-- **Resize longest side** — downscale only; smaller images are never upscaled and originals are untouched.
+- **Image format conversion** — **Keep original**, **Force PNG**, or **Force JPEG**. **Keep original** supports `.tif`/`.tiff` (saved as `TIFF`) and preserves lossless `.webp` images as lossless WebP instead of re-encoding them lossy.
+- **JPEG quality** — shown when **Force JPEG** is selected, or in **Keep original** mode whenever **Resize longest side** or **Strip metadata** triggers a re-encode (labeled **JPEG / lossy WebP quality**). Accepts `1–100` (default `95`); JPEG exports always write with full chroma (`subsampling=0`), and lossy WebP exports use the chosen quality with `method=6`.
+- **Resize longest side** — downscale only (`64–8192` px); smaller images are never upscaled and originals are untouched.
+- **Kohya repeats** — accepts `1–1000` repeats per concept folder.
 - **Caption sidecar format** — write `.txt`, `.caption`, or a single `captions.jsonl` manifest (Plain folder always uses `captions.jsonl`).
 - **Export order** — follows the **Custom order** drag sequence when set, with `created_at` as tiebreaker. Numbered filenames (`0001.jpg`, `0002.jpg`, …) in Kohya and AI Toolkit formats match this order.
 - **Filename collisions** — if two images would share an output filename (for example, `same.png` and `same.jpg` converted to one format), the second gets a `_001`, `_002`, … suffix so no image, caption, or mask is overwritten.

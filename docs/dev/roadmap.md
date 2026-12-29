@@ -18,30 +18,18 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
 
 ## Next session (updated 2026-12-29)
 
-1. **Settings & Pipeline Hardening — Pass 1 (clear bugs & data safety):** land Slices
-   1A (Settings tab-scoped Reset, Bulk Edit cross-dataset selection & 0-flag Upscale/LUT
-   guards, Florence-2 detection scope), 1B (WebP in-place quality & Export `.tif`/`.webp`/JPEG
-   fixes), and 1C (captioning `contained_path`, `vision_probe` gate, `LookForRun.config`
-   refresh, WD14 `/run` & `ImageDetailPage`, `append_tags` double-join, truncation/thinking
-   leaks, `/pipeline` `done_items` & `0/N images`) —
-   [settings-audit-plan/README.md](settings-audit-plan/README.md#pass-1--clear-bugs--data-safety-fixes).
-2. **Settings & Pipeline Hardening — Pass 2 (image caps, token ceilings & UI transparency):**
-   implement [decision 28](decisions/28-provider-caps-and-captioning-defaults.md) across
-   Slices 2A (honest `max_image_px` in Check/Look-for & `1×1` Tagger/Visual Audit, Ollama
-   Settings controls, `LANCZOS`, `ResolutionPicker` warnings/fixes) and 2B (hard `max_tokens`
-   ceiling, probe/chat timeout alignment, `Send images` in Captioning, prose-only
-   `strip_underscores`) —
-   [settings-audit-plan/README.md](settings-audit-plan/README.md#pass-2--image-size-caps-token-ceilings-timeouts--ui-transparency).
-3. **Settings & Pipeline Hardening — Pass 3 (polish & cleanup):** align `ImageDetailPage`
-   captioning & hidden style/prompt controls, retire dead `.env` keys, and close minor
-   UI/schema mismatches —
-   [settings-audit-plan/README.md](settings-audit-plan/README.md#pass-3--polish-cleanup--minor-mismatches).
-4. **M14 — LoRA Training Iteration Loop (Phase 5 kickoff):** resumes after Hardening lands
-   (`training_runs` / importers / CLIP memorization check, `Training` page UI, Analyst
-   training tools) —
+1. **M14 — LoRA Training Iteration Loop (Phase 5a kickoff):** add `training_runs` schema &
+   migration, `TrainerImporter` (`AI-Toolkit` + `GenericFolder` matching `.crucible-export.json`
+   provenance sidecars), and CLIP memorization check —
    [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14).
+2. **M14 — Phase 5b (Analyst training tools):** implement `list_training_runs`,
+   `compare_training_runs`, `view_training_samples`, and `get_guide("training")`.
+3. **M14 — Phase 5c (`Training` page UI):** add `+1` page under `SHIP & ITERATE` (7-site
+   routing), preview-first import modal, and checkpoint sample comparison —
+   [ui-placement-plan.md § 4](analyst-next-plan/ui-placement-plan.md#4-m14-training-ui-blueprint-ships-in-m14-not-m13-pass).
 
-Earlier handoffs: [roadmap-archive/handoff-2026-12-28.md](roadmap-archive/handoff-2026-12-28.md).
+Earlier handoffs: [roadmap-archive/handoff-2026-12-28.md](roadmap-archive/handoff-2026-12-28.md),
+[roadmap-archive/pre-m14-settings-pipeline-hardening.md](roadmap-archive/pre-m14-settings-pipeline-hardening.md).
 
 ## Now
 
@@ -49,27 +37,15 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-28.md](roadmap-archive/handof
 
 | Milestone | Goal | Design / Plan | Status |
 |---|---|---|---|
-| **Settings & Pipeline Hardening (Pre-M14)** | Fix all 11 verified handover issues and 22 newly audited hidden caps, silent overrides, and Settings/Bulk Edit/Export/Captioning mismatches | [settings-audit-plan/README.md](settings-audit-plan/README.md), [decision 28](decisions/28-provider-caps-and-captioning-defaults.md) | Next up (Pass 1 ready) |
-| **M14 — LoRA Training Iteration Loop** | Track external LoRA runs (AI-Toolkit and other trainers — configs, linked Snapshots/Exports, checkpoint samples, notes) so the Analyst can guide `v1 → v2` dataset iteration | [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14), [ui-placement-plan.md § 4](analyst-next-plan/ui-placement-plan.md#4-m14-training-ui-blueprint-ships-in-m14-not-m13-pass) | Queued after Hardening |
-
-### Settings & Pipeline Hardening (Pre-M14)
-
-Full inventory (handover 1.1–2.5 + new findings N1–N22) and per-slice approaches live in
-[settings-audit-plan/README.md](settings-audit-plan/README.md); direction is locked in
-[decision 28](decisions/28-provider-caps-and-captioning-defaults.md):
-
-- [ ] **Pass 1A — Bulk Edit, Settings Reset & Florence-2 detection scope safety** (N16–N19)
-- [ ] **Pass 1B — In-place WebP fidelity & Export `.tif`/`.webp`/JPEG fixes** (N4, N6)
-- [ ] **Pass 1C — Captioning `contained_path`, `vision_probe`, WD14, `append_tags`, truncation/thinking & `/pipeline` accounting** (1.3, 1.4-path, 1.6, 2.1, 2.3–2.5)
-- [ ] **Pass 2A — Honest image sizing (`max_image_px` in Check/Look-for & `1×1` Tagger/Audit, Ollama UI, `LANCZOS`, Target Resolution fixes)** (1.1, 1.5, N1–N3, N5)
-- [ ] **Pass 2B — Hard `max_tokens` ceiling, probe/chat timeouts, `Send images` in Captioning & prose-only `strip_underscores`** (1.2, 1.4-switch, 2.2, N10–N14)
-- [ ] **Pass 3 — Captioning UI polish, dead `.env` cleanup & minor mismatches** (N7–N9, N15, N20–N22)
+| **M14 — LoRA Training Iteration Loop** | Track external LoRA runs (AI-Toolkit and other trainers — configs, linked Snapshots/Exports, checkpoint samples, notes) so the Analyst can guide `v1 → v2` dataset iteration | [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14), [ui-placement-plan.md § 4](analyst-next-plan/ui-placement-plan.md#4-m14-training-ui-blueprint-ships-in-m14-not-m13-pass) | Next up (Phase 5a ready) |
 
 ### M14 — LoRA Training Iteration Loop (Phase 5)
 
 M13 (Phases 1–4 + UI Placement Passes A & B) is archived in
-[m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md). Expand M14 into
-PR-level tasks as Phase 5 starts:
+[m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md), and Pre-M14
+Settings & Pipeline Hardening is archived in
+[pre-m14-settings-pipeline-hardening.md](roadmap-archive/pre-m14-settings-pipeline-hardening.md).
+Expand M14 into PR-level tasks as Phase 5 starts:
 
 - [ ] **Phase 5a — Schema, `TrainerImporter` (`AI-Toolkit` + `GenericFolder`), & CLIP memorization check**
 - [ ] **Phase 5b — Analyst training tools (`list_training_runs`, `compare_training_runs`, `view_training_samples`, `get_guide("training")`)**
@@ -143,6 +119,7 @@ items here are unlikely to be built soon and may be cut. Long entries live in
 
 | Date | Shipped | Key links |
 |---|---|---|
+| 2026-12-29 | **Pre-M14 — Settings & Pipeline Hardening (Passes 1–3)**: resolved all 11 verified handover issues and 22 newly audited findings across Settings/Bulk Edit/Detection scope safety, lossless/high-quality WebP & Export TIFF/JPEG/quality fixes, Captioning `contained_path`/`Send images`/`vision_probe`/truncation/thinking/`/pipeline` accounting, Decision 28 honest `max_image_px` & hard `max_tokens` ceilings, Ollama DB settings, probe/chat timeout scaling, Visual Audit lossless PNG default + JPEG toggle, LaMa 768 px OOM warning, and UI/config cleanup | [pre-m14-settings-pipeline-hardening.md](roadmap-archive/pre-m14-settings-pipeline-hardening.md), [decision 28](decisions/28-provider-caps-and-captioning-defaults.md) |
 | 2026-12-28 | **M13 — UI Placement Pass (Passes A & B)**: Pass A (PR #321: 240px lifecycle sidebar + pinned Utility Dock, TopBar breadcrumbs & plan/GPU pills, Settings toggles, `Runs → Analyst Plans`, `Export` Recent Exports provenance card) and Pass B (Gallery inline Toolbar Set Pill + Popover, removable attribute chips + 1-line `.attr-tag` cards, `ImageDetail` `AttributesPanel` + `/attributes/verify`, Health 3-tab scaling + `stale_attributes` finding, Analyst `ChatStatusStrip`, narrow split-pane thread drawer, & `PlanCard` polish) | [ui-placement-plan.md](analyst-next-plan/ui-placement-plan.md), [m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md) |
 | 2026-12-28 | **M13 — Autonomous Analyst & Dataset Attributes (Phases 1–4)**: provider-aware GPU handoff & 2-tier LLM priority, first-class dataset Attributes + calibrated vision batch tagger + pure-NumPy MRV quota solver, durable `dataset_exports` provenance, and Plan-and-Run Auto Mode with Plan Card & visual-audit review UI | [m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md), [decision 27](decisions/27-analyst-plan-and-run.md), [attributes.md](attributes.md), [plan-and-run.md](analyst/plan-and-run.md) |
 | 2026-12-26 | **Analyst prompt diet & on-demand guides** (PR #311): fixed prompt and tool schemas cut 28% (~10,200 to ~7,300 tokens per turn); `get_guide(topic)` serves the `recaption` and `content_groups` block syntax on demand | [tool-registry.md](analyst/tool-registry.md), [trial-runs.md](analyst/trial-runs.md#prompt-diet-and-on-demand-get_guide-sweep-2026-12-26) |
@@ -169,7 +146,8 @@ items here are unlikely to be built soon and may be cut. Long entries live in
   [m11-open-enhancements.md](roadmap-archive/m11-open-enhancements.md),
   [m12-dataset-analyst.md](roadmap-archive/m12-dataset-analyst.md),
   [m12-dataset-analyst-followups.md](roadmap-archive/m12-dataset-analyst-followups.md),
-  [m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md).
+  [m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md),
+  [pre-m14-settings-pipeline-hardening.md](roadmap-archive/pre-m14-settings-pipeline-hardening.md).
 - **Executed doc splits:**
   [splits-executed.md](roadmap-archive/splits-executed.md),
   [splits-executed-2026-11.md](roadmap-archive/splits-executed-2026-11.md).

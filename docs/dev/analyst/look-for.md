@@ -64,13 +64,17 @@ rest". Its config is `{look_for_run_id, phase, limit}`, **never `run_id`**, whic
 `job_retry` reads as an automated ComfyUI run and refuses.
 
 - **Eligibility is the caption check's** (`caption_check.check_eligible` and
-  `eligibility_error`): Send images on for the provider, and the model through the logprobs
-  probe. It is checked at start, at each queue, when the job begins and before each image;
-  a provider that changes mid-run halts it, and the images it reached keep their answers.
+  `eligibility_error`): Send images on for the provider, and the model through both the
+  logprobs probe **and** the vision probe (`vision_verdict is True`). It is checked at
+  start, at each queue, when the job begins and before each image; a provider that changes
+  mid-run halts it, and the images it reached keep their answers.
 - **Asking is `services/yes_no_image.py`'s `ImageAsker`**, shared with the caption check:
   thinking as the probe found it, the thinking-off fields dropped for a server that refuses
-  them, a cut-off answer asked once more at four times the cap. The image is sent as the
-  caption check sends it (`image_side`, `contained_path` first).
+  them, initial and `RETRY_CAP_FACTOR` cut-off retry caps clamped to `cfg.max_tokens`
+  (Decision 28). The image is sent via `caption_check.image_side(row)` (`provider.max_image_px`
+  directly, `contained_path` first). `_run_job()` refreshes `LookForRun.config` whenever the
+  live `side` or `thinking` setting differs on start/resume ("Run the rest") or when a
+  reply's `answer.thought` reveals thinking mid-run.
 - **The question** is `yes_no_logprobs.look_for_question`: word for word the question G1
   measured when "not this" is empty, and `LOOK_FOR_EXCLUDE`, one sentence more ("Do not
   count {exclude}."), when it is not, which G2d checks (ruling 14). The phrase goes in as written, outside

@@ -6,14 +6,14 @@ Documentation Map near the end; load only the ones a task needs.
 
 ## Working here
 
-**Milestone (2026-12-28):** M1–M3, M5, M6 (ComfyUI automation, PR #110), M7's style port,
+**Milestone (2026-12-29):** M1–M3, M5, M6 (ComfyUI automation, PR #110), M7's style port,
 M9 (scale and data safety, decisions 13 and 15), M10 (job throughput, decision 14), M11
 (but for #48), M12 (the dataset analyst, PR #271), Decision 25 (analyst sets and loop
-reliability), and M13 (Autonomous Analyst & Dataset Attributes, Phases 1–4 + UI Placement
-Passes A & B) are done. Next up is **M14** (LoRA Training Iteration Loop), tracked in
-`docs/dev/roadmap.md` and `docs/dev/analyst-next-plan/README.md`. Older parked work (M4 on
-`feat/m4-rating-port`, M7 Stage 3, M9/M10 deferred items) lives under
-`docs/dev/roadmap.md` § Later.
+reliability), M13 (Autonomous Analyst & Dataset Attributes, Phases 1–4 + UI Placement
+Passes A & B), and Pre-M14 Settings & Pipeline Hardening (decision 28, Passes 1–3) are
+done. Next up is **M14** (LoRA Training Iteration Loop), tracked in `docs/dev/roadmap.md`
+and `docs/dev/analyst-next-plan/README.md`. Older parked work (M4 on `feat/m4-rating-port`,
+M7 Stage 3, M9/M10 deferred items) lives under `docs/dev/roadmap.md` § Later.
 
 ## Commands
 
@@ -195,7 +195,7 @@ substantial edit.
 | `docs/dev/provenance.md` | Anything touching how an image's license, attribution or `source_meta` gets its value — ingest capture precedence, cross-dataset materialization, ComfyUI synthetic stamping | ~1500 |
 | `docs/dev/provenance-api.md` | Working on a provenance endpoint, license filters or the provenance edit UI — the `""` rule, `licenses-in-use`, `useCustomLicenses` | ~2000 |
 | `docs/dev/captioning.md` | **Start here for anything captioning** — a caption job, `CaptioningPage`'s Write and Check modes and its progress panel, `{previous_caption}`, requests in flight, how a job reports a failure, the captioning model picker, `ImageDetailPage`'s caption panel and its draft, Fix mode, Other captions, Check tags, the synonym card and its WordNet dictionary; its § Where things live table routes from a code path to the file in `docs/dev/captioning/` that owns it | ~550 (+ details) |
-| `docs/dev/llm-providers.md` | Working on the `/providers` router, an OpenAI-compatible provider, `openai_compat_captioner.py`, the Settings LLM Providers tab or `ModelPicker` — `from_orm_row`'s hand-kept field list, `finish_reason` logging, `max_retries=0` | ~1500 |
+| `docs/dev/llm-providers.md` | Working on the `/providers` router, an OpenAI-compatible provider, `openai_compat_captioner.py`, the Settings LLM Providers tab or `ModelPicker` — `from_orm_row`'s hand-kept field list, `finish_reason` logging, `max_retries=0` | ~1700 |
 | `docs/dev/export.md` | Working on `ExportPage` or `export_service.py` — the filter table, preview, durable `dataset_exports` provenance, and `.crucible-export.json` sidecar | ~3300 |
 | `docs/dev/export-licensing.md` | Working on `CREDITS.md`/`licenses.csv` or an export license filter | ~1325 |
 | `docs/dev/bulk-ops.md` | Working on `BulkEditPage` or a `bulk-*` metadata endpoint — Renumber's two-phase rename | ~2500 |
@@ -230,7 +230,7 @@ substantial edit.
 | `docs/dev/server-start.md` | Working on the bind address or `--lan`, or the startup splash at launch — `bind_host.py`/`CRUCIBLE_HOST` precedence, `splash_server.py`'s handover to uvicorn | ~1300 |
 | `docs/dev/comfyui.md` | **Start here for anything ComfyUI** — the `comfy` router, `comfy_service.py` and ComfyClient, plans, pins and prompt rows, the `comfy_generate` run and the fake ComfyUI, `ComfyPage`, the prompt library panel, Copy to plan and drag and drop, LLM prompt generation (`prompt_generator.py`), blueprints (`comfy_leaves`, `blueprint_expand.py`/`blueprint_service.py`, Apply, Top up, the `comfy_outline` draft job, the `comfy_rewrite` prose pass and `prompt_origin`), workflow sync and the bridge extension, automated runs (`Run`, `run_service.py`, `advance_run`, the Runs page) and their goal loop (`next_pass`, the gate and `rejects/`, budgets, the paid-call cap, carrying on past a cap), the snapshot stage, the dry run and shared start check (`plan_run`), run recipes (`run_recipes`, export/import) and the remembered start form; its § Where things live table routes from a code path to the file in `docs/dev/comfyui/` that owns it | ~1850 (+ details) |
 | `docs/dev/postmortems.md` | Doing a code review or investigating a bug — the postmortem index: past incidents as one-line rows with LIVE/MITIGATED/STRUCTURAL status, linking `docs/dev/postmortems/` | ~2750 |
-| `docs/dev/roadmap.md` | Deciding what to work on next, landing a task, or picking up a branch mid-way — order and dependencies of open work and the dated "Next session" handoff; tick it in the same session | ~1350 |
+| `docs/dev/roadmap.md` | Deciding what to work on next, landing a task, or picking up a branch mid-way — order and dependencies of open work and the dated "Next session" handoff; tick it in the same session | ~1150 |
 | `docs/dev/decisions.md` | Asking *why* the project does X, or proposing to change direction — the decision log: what was decided, by whom, and what was rejected | ~2900 |
 | `docs/dev/multiple-installs.md` | Running a second install, on this machine or another — ports per install, the never-share-a-datasets-folder rule, datasets on a network share, moving a database between machines, running as a systemd service | ~650 |
 

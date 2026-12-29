@@ -50,8 +50,11 @@
   - **Relabeling `strip_underscores` to cover tags too:** mixes two distinct behaviors; tag
     underscore rewriting belongs in an explicit separate option or Bulk Edit / Tag
     Consolidation.
-- **How it's verified:** Tracked in
-  [settings-audit-plan/README.md](../settings-audit-plan/README.md) (Pass 2, Slices 2A & 2B),
-  verified by regression tests across `caption_check`, `look_for`, `attribute_tagger`,
-  `visual_audit`, `prompt_generator`, `ollama_captioner`, `routers/captioning.py`, and
-  Playwright UI specs when Pass 2 lands.
+- **How it's verified:** Landed in Pre-M14 Settings & Pipeline Hardening (Passes 1–3,
+  archived in
+  [pre-m14-settings-pipeline-hardening.md](../roadmap-archive/pre-m14-settings-pipeline-hardening.md)),
+  with durable rules recorded in `docs/dev/captioning/jobs.md`, `docs/dev/llm-providers.md`,
+  `docs/dev/attributes.md`, `docs/dev/analyst/caption-check-job.md`,
+  `docs/dev/analyst/look-for.md`, and `docs/dev/analyst/images.md`, and verified by
+  regression tests across `test_pass2a_*.py`, `test_pass2b_*.py`, `test_pass3_*.py`, and
+  Playwright UI specs.

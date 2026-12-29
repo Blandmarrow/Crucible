@@ -33,6 +33,7 @@ On **Bulk Edit**, caption editing, upscaling, LUT grading, detection, detection-
 These shared rules apply across Upscaling, LUT Color Grading, Watermark removal, and Crop:
 
 - **Replace vs. New file** — **Replace** overwrites the original image in place; **New file** adds a separate processed copy to the dataset and leaves the original untouched.
+- **WebP and JPEG fidelity** — in-place and copy edits save JPEG at `quality=95` with full chroma (`subsampling=0`), preserve lossless `.webp` inputs as lossless WebP, and save lossy `.webp` inputs at high quality (`quality=95, method=6`) instead of Pillow's lossy default.
 - **BMP, GIF, TIFF, and AVIF** — these formats cannot be written back directly, so processed output saves as **PNG** and the image is renamed to match. If an untracked file on disk already uses that `.png` name, batch jobs skip that image rather than overwriting it (and single-image Crop + upscale stops with an error naming the file).
 - **Dataset folder safety** — Crucible refuses to process any file that resolves outside the datasets folder (for example, through a symlink), protecting files outside your datasets → [details](datasets.md#getting-images-in).
 - **Single-image failures** — when Upscale or LUT fails from **Image Detail**, the error explains why and the panel stays open so you can adjust settings or pick another model.
@@ -46,7 +47,7 @@ ML-based upscaling via [`spandrel`](https://github.com/chaiNNer-org/spandrel), w
 - Place `.pth` or `.safetensors` models in `models/upscale_models/`, or point `UPSCALE_MODELS_DIR=` in `.env` at an existing folder.
 - **1× restoration models** (denoise, deblur, JPEG-artifact removal, descreen) clean images at their original size and appear in the dropdown labeled `(1× restore)`. Upscalers show their scale factor, such as `(4×)`.
 - **New file** output names copies `{stem}_upNx{ext}` (or `{stem}_1x{ext}` for 1× restoration models, and `{stem}_upscale{ext}` if the filename has no readable scale). Because a copy depicts the same picture, the next [duplicate scan](duplicates.md) usually flags the pair as duplicates.
-- Optional **target width × height** upscales first, then scales down to fit while keeping the aspect ratio.
+- Optional **target width × height** upscales first, then fits the image within `W × H` while preserving its aspect ratio (scaling down or up to fit the target box).
 
 Available from: **Upscale** in the **Image Detail** page toolbar, **Upscale** on the gallery selection bar, and the **Upscale** tab on **Bulk Edit**.
 
@@ -75,7 +76,7 @@ Options and behavior:
 - **Output mode** defaults to **Replace original**. Choose **New file** to save a `{stem}_nowm` copy while leaving the original untouched.
 - **Detection and flag cleanup** — in **Replace original** mode, painted-out detections are deleted. The watermark flag clears only if no detections remain on the image (if other detections remain, the flag stays because Crucible cannot tell whether they are watermarks). In **New file** mode, the original keeps its detections and watermark flag.
 - **Stale scores** — replaced images are marked **scores stale** because their pixels changed. Existing scores stay visible with a stale marker until you re-run scoring.
-- **First-run download** — Crucible downloads the LaMa model (~196 MB) automatically on first use, showing progress in the job bar. It runs fast on a GPU and takes several seconds to about a minute per image on CPU.
+- **First-run download & low-VRAM fallback** — Crucible downloads the LaMa model (~196 MB) automatically on first use, showing progress in the job bar. It runs fast on a GPU and takes several seconds to about a minute per image on CPU. Crops cap at `1536 px` and automatically retry at `768 px` on a GPU out-of-memory error; when that fallback triggers, the completion toast switches to an amber warning reporting how many images were downscaled to `768 px` due to low VRAM.
 - **Skip reasons** — batch runs separate skips into *no detections* (nothing to paint) and *name already taken* (an untracked `.png` collision).
 
 Available from: **Remove Watermark** in the **Image Detail** page toolbar (shown when the image has detections) and **Remove WM** on the gallery selection bar.

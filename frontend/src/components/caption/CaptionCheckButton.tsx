@@ -104,7 +104,7 @@ export default function CaptionCheckButton({ datasetId, imageId, hasCaption, dir
 
   if (active) {
     return (
-      <div className="flex items-center gap-2 text-xs" style={{ color: "var(--fg-mute)" }} data-testid="caption-check-running">
+      <div className="flex items-center justify-center gap-2 text-xs w-full" style={{ color: "var(--fg-mute)" }} data-testid="caption-check-running">
         <span>Asking {choice.model || "the model"}…</span>
         <button type="button" className="btn-ghost btn-sm" onClick={stop}>Stop</button>
       </div>
@@ -113,7 +113,7 @@ export default function CaptionCheckButton({ datasetId, imageId, hasCaption, dir
   return (
     <button
       type="button"
-      className="btn-ghost btn-sm flex items-center gap-1.5"
+      className="btn-ghost btn-sm w-full flex items-center justify-center gap-2"
       data-testid="caption-check-button"
       disabled={dirty || starting || !choice.options}
       title={dirty ? "Save the caption first"

@@ -2941,16 +2941,14 @@ export default function ImageDetailPage() {
             <Save size={14} /> Save
           </button>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0 flex-1"><CaptionCheckLine image={image} /></div>
-            <CaptionCheckButton
-              datasetId={datasetId!}
-              imageId={imageId!}
-              hasCaption={!!captionData?.caption_text?.trim()}
-              dirty={captionDirty}
-              hasCurrentVerdict={!!image.caption_match_verdict && !image.caption_match_stale}
-            />
-          </div>
+          <CaptionCheckLine image={image} />
+          <CaptionCheckButton
+            datasetId={datasetId!}
+            imageId={imageId!}
+            hasCaption={!!captionData?.caption_text?.trim()}
+            dirty={captionDirty}
+            hasCurrentVerdict={!!image.caption_match_verdict && !image.caption_match_stale}
+          />
 
           {/* After a Fix lands: put the replaced caption back into the editor, unsaved,
               so keeping the fix or the original stays the user's Save. */}

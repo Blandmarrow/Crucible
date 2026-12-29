@@ -14,8 +14,6 @@ Crucible is a local dataset engineering platform for AI image training. Instead 
 
 ![Crucible main interface](docs/images/CrucibleMainImage.PNG)
 
-▶ [Watch the showcase on YouTube](https://www.youtube.com/watch?v=Ig4j5ijovCI)
-
 ---
 
 ## Workflow

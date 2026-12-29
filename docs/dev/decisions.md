@@ -314,3 +314,16 @@ under `LlmUsage(source="plan_job", plan_id=...)`, and holds a plan-scoped `datas
 while active. Amends [decision 21](#21-the-llm-chat-is-a-dataset-analyst-built-on-crucibles-own-findings).
 Full record:
 [decisions/27-analyst-plan-and-run.md](decisions/27-analyst-plan-and-run.md).
+
+## 28. Provider caps, Send images in captioning, and prose-only underscore normalization
+
+**Decided** (2026-12-29, by the user): `Check captions`, `Look for…`, and `1×1` modes of
+Attribute Tagger and Visual Audit follow `provider.max_image_px` directly (multi-image modes
+keep disclosed, overridable defaults clamped by `max_image_px`; Ollama exposes its cap and
+timeout in Settings; `encode_data_url()` uses `LANCZOS`; `ResolutionPicker` warns on clamp),
+`provider.max_tokens` is a hard ceiling everywhere (removing `max(max_tokens, 8192)` in
+ComfyUI prompt generation and clamping retries), `provider_sends_images()` is enforced in
+Captioning alongside `contained_path`, and `strip_underscores` applies to prose styles only.
+Amends [decision 21](#21-the-llm-chat-is-a-dataset-analyst-built-on-crucibles-own-findings).
+Full record:
+[decisions/28-provider-caps-and-captioning-defaults.md](decisions/28-provider-caps-and-captioning-defaults.md).

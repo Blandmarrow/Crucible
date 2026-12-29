@@ -199,6 +199,7 @@ TRANSIENT_DIRS: set[str] = {
     "docs/dev/gpt-review",
     "docs/dev/rating-plan",
     "docs/dev/scale-plan",
+    "docs/dev/settings-audit-plan",
     "docs/dev/style-embedding-plan",
     "docs/dev/throughput-plan",
 }

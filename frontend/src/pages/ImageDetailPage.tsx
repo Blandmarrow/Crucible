@@ -427,6 +427,8 @@ export default function ImageDetailPage() {
   const [renameMode, setRenameMode] = useState(false);
   const [renameStem, setRenameStem] = useState("");
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [labelsOpen, setLabelsOpen] = useState(true);
+  const [attributesOpen, setAttributesOpen] = useState(true);
 
   // ---- Live nav refresh ----------------------------------------------------
   // Bumped by `refreshNavContext` below, and read by the `navCtx` memo as its
@@ -2006,20 +2008,6 @@ export default function ImageDetailPage() {
             testId="detail-compare-menu"
             actions={compareActions}
           />
-          {datasetId && imageId && (
-            <button
-              className="btn-ghost btn-sm flex items-center gap-1.5"
-              data-testid="ask-analyst-button"
-              onClick={() => {
-                const left = attachToChat(datasetId, [imageId]);
-                if (left > 0) toast(`${MAX_ATTACHED} images fit in one message; this one was not attached.`);
-                openChatBeside(datasetId);
-              }}
-              title="Attach this image to a message to the analyst"
-            >
-              <MessageSquarePlus size={14} /> Ask the analyst
-            </button>
-          )}
           {(image?.detections?.length ?? 0) > 0 && !cropMode && (
             <button
               className={`btn-sm flex items-center gap-1.5 ${overlayVisible ? "btn-primary" : "btn-ghost"}`}
@@ -2102,6 +2090,20 @@ export default function ImageDetailPage() {
           >
             <Palette size={14} /> {lutMode ? "Cancel" : "LUT"}
           </button>
+          {datasetId && imageId && (
+            <button
+              className="btn-ghost btn-sm flex items-center gap-1.5"
+              data-testid="ask-analyst-button"
+              onClick={() => {
+                const left = attachToChat(datasetId, [imageId]);
+                if (left > 0) toast(`${MAX_ATTACHED} images fit in one message; this one was not attached.`);
+                openChatBeside(datasetId);
+              }}
+              title="Attach this image to a message to the analyst"
+            >
+              <MessageSquarePlus size={14} /> Ask the analyst
+            </button>
+          )}
           <PageGuide page="image-detail" />
           {cropMode && (
             <>
@@ -2792,6 +2794,8 @@ export default function ImageDetailPage() {
             key={`labels-${image.id}`}
             imageId={image.id}
             labelIds={image.label_ids ?? []}
+            open={labelsOpen}
+            onToggleOpen={() => setLabelsOpen((v) => !v)}
           />
 
           <AttributesPanel
@@ -2799,6 +2803,8 @@ export default function ImageDetailPage() {
             datasetId={image.dataset_id}
             imageId={image.id}
             attributes={image.attributes}
+            open={attributesOpen}
+            onToggleOpen={() => setAttributesOpen((v) => !v)}
           />
 
           {/* AI generation metadata */}

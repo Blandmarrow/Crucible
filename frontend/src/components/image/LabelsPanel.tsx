@@ -1,4 +1,5 @@
-import { X } from "lucide-react";
+import { useState } from "react";
+import { ChevronDown, ChevronRight, Tags, X } from "lucide-react";
 
 import LabelPicker from "../common/LabelPicker";
 import { useAssignImageLabels, useLabels } from "../../hooks/useLabels";
@@ -7,6 +8,9 @@ interface Props {
   imageId: string;
   /** Label ids currently on this image, from `GET /images/{id}`. */
   labelIds: string[];
+  /** Controlled collapse state so arrow-key navigation preserves it across remounts. */
+  open?: boolean;
+  onToggleOpen?: () => void;
 }
 
 /**
@@ -23,7 +27,11 @@ interface Props {
  * rail's bottom edge. It also stays open across a toggle, so attaching four
  * labels is four clicks rather than four round trips through the trigger.
  */
-export default function LabelsPanel({ imageId, labelIds }: Props) {
+export default function LabelsPanel({ imageId, labelIds, open, onToggleOpen }: Props) {
+  const [internalOpen, setInternalOpen] = useState(true);
+  const isOpen = open ?? internalOpen;
+  const toggleOpen = onToggleOpen ?? (() => setInternalOpen((v) => !v));
+
   const { labels, byId } = useLabels();
   // Shared with the page's hotkeys, so a click and a keypress queue behind each other.
   const assign = useAssignImageLabels(imageId);
@@ -31,65 +39,84 @@ export default function LabelsPanel({ imageId, labelIds }: Props) {
   const attached = labelIds.map((id) => byId.get(id)).filter((l) => l !== undefined);
 
   return (
-    <div className="p-4 space-y-2" style={{ borderTop: "1px solid var(--line)" }} role="group" aria-label="Labels">
-      <h3 className="font-medium text-sm uppercase tracking-wide" style={{ color: "var(--fg-dim)" }}>Labels</h3>
+    <div className="border-t border-line mt-2 pt-2" role="group" aria-label="Labels">
+      <button
+        type="button"
+        onClick={toggleOpen}
+        aria-expanded={isOpen}
+        data-testid="image-labels-toggle"
+        className="flex items-center gap-1.5 w-full text-left text-xs font-medium text-fg uppercase tracking-wide hover:text-fg-strong transition-colors"
+      >
+        <Tags size={12} className="text-accent-text shrink-0" />
+        <span>Labels</span>
+        {attached.length > 0 && (
+          <span className="font-normal normal-case text-fg-mute">({attached.length})</span>
+        )}
+        <span className="ml-auto shrink-0">
+          {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        </span>
+      </button>
 
-      {labels.length === 0 && (
-        <p className="text-xs" style={{ color: "var(--fg-mute)" }}>
-          No labels defined yet — create them in Settings → Labels.
-        </p>
-      )}
+      {isOpen && (
+        <div className="mt-2 space-y-2">
+          {labels.length === 0 && (
+            <p className="text-xs" style={{ color: "var(--fg-mute)" }}>
+              No labels defined yet — create them in Settings → Labels.
+            </p>
+          )}
 
-      {labels.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {attached.map((label) => (
-            <span
-              key={label.id}
-              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs"
-              style={{ background: `${label.color}22`, border: `1px solid ${label.color}` }}
-            >
-              <span
-                aria-hidden
-                style={{ width: 7, height: 7, borderRadius: "50%", background: label.color }}
-              />
-              {label.name}
-              {label.hotkey && <span style={{ color: "var(--fg-mute)" }}>·{label.hotkey}</span>}
-              <button
-                type="button"
-                aria-label={`Remove label ${label.name}`}
-                disabled={assign.isPending}
-                onClick={() => assign.mutate({ remove: [label.id] })}
-                className="opacity-60 hover:opacity-100"
-              >
-                <X size={11} />
-              </button>
-            </span>
-          ))}
+          {labels.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {attached.map((label) => (
+                <span
+                  key={label.id}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs"
+                  style={{ background: `${label.color}22`, border: `1px solid ${label.color}` }}
+                >
+                  <span
+                    aria-hidden
+                    style={{ width: 7, height: 7, borderRadius: "50%", background: label.color }}
+                  />
+                  {label.name}
+                  {label.hotkey && <span style={{ color: "var(--fg-mute)" }}>·{label.hotkey}</span>}
+                  <button
+                    type="button"
+                    aria-label={`Remove label ${label.name}`}
+                    disabled={assign.isPending}
+                    onClick={() => assign.mutate({ remove: [label.id] })}
+                    className="opacity-60 hover:opacity-100"
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
 
-          {attached.length === 0 && (
-            <span className="text-xs" style={{ color: "var(--fg-mute)" }}>None</span>
+              {attached.length === 0 && (
+                <span className="text-xs" style={{ color: "var(--fg-mute)" }}>None</span>
+              )}
+            </div>
+          )}
+
+          {labels.length > 0 && (
+            <LabelPicker
+              placement="inline"
+              labels={labels}
+              selected={labelIds}
+              disabled={assign.isPending}
+              // Deliberately not "Choose labels": Playwright matches an accessible
+              // name as a case-insensitive *substring*, so any inner group whose
+              // name contains "labels" would make the enclosing `role="group"
+              // aria-label="Labels"` ambiguous the moment the picker is open.
+              ariaLabel="Label vocabulary"
+              triggerAriaLabel="Add or remove labels"
+              triggerContent="Labels"
+              active={labelIds.length > 0}
+              onToggle={(id) =>
+                assign.mutate(labelIds.includes(id) ? { remove: [id] } : { add: [id] })
+              }
+            />
           )}
         </div>
-      )}
-
-      {labels.length > 0 && (
-        <LabelPicker
-          placement="inline"
-          labels={labels}
-          selected={labelIds}
-          disabled={assign.isPending}
-          // Deliberately not "Choose labels": Playwright matches an accessible
-          // name as a case-insensitive *substring*, so any inner group whose
-          // name contains "labels" would make the enclosing `role="group"
-          // aria-label="Labels"` ambiguous the moment the picker is open.
-          ariaLabel="Label vocabulary"
-          triggerAriaLabel="Add or remove labels"
-          triggerContent="Labels"
-          active={labelIds.length > 0}
-          onToggle={(id) =>
-            assign.mutate(labelIds.includes(id) ? { remove: [id] } : { add: [id] })
-          }
-        />
       )}
     </div>
   );

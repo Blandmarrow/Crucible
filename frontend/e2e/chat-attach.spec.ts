@@ -67,7 +67,18 @@ test('detail page: the button attaches the image to the chat beside', async ({ p
   const { ds, imgs, providerId } = await setup(request, 1)
   try {
     await page.goto(`/datasets/${ds.id}/image/${imgs[0].id}`)
-    await page.getByTestId('ask-analyst-button').click()
+    const askBtn = page.getByTestId('ask-analyst-button')
+    const guideBtn = page.getByRole('button', { name: 'About Image Detail' })
+    await expect(askBtn).toBeVisible()
+    await expect(guideBtn).toBeVisible()
+    // Ask the analyst sits immediately to the left of the ? Guide button.
+    const isDirectlyBeforeGuide = await askBtn.evaluate((el) => {
+      const next = el.nextElementSibling
+      return !!next?.querySelector('button[aria-label="About Image Detail"]')
+    })
+    expect(isDirectlyBeforeGuide).toBe(true)
+
+    await askBtn.click()
     const panes = page.getByTestId('pane-leaf')
     await expect(panes).toHaveCount(2)
     await expect(panes.nth(1).getByTestId('chat-attachment')).toHaveCount(1)

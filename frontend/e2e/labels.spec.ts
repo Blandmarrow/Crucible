@@ -165,6 +165,16 @@ test('create a label, bulk-apply it, filter by it, then toggle it off with the h
 
     await page.keyboard.press('Escape')
     await expect(vocab).toHaveCount(0)
+
+    // The Labels section can be collapsed and re-expanded like the other right-rail sections.
+    const labelsToggle = labelBlock.getByTestId('image-labels-toggle')
+    await expect(labelsToggle).toHaveAttribute('aria-expanded', 'true')
+    await labelsToggle.click()
+    await expect(labelsToggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(labelBlock.getByRole('button', { name: 'Add or remove labels' })).toHaveCount(0)
+    await labelsToggle.click()
+    await expect(labelsToggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(labelBlock.getByRole('button', { name: 'Add or remove labels' })).toBeVisible()
   } finally {
     await deleteLabelByName(request, name)
   }

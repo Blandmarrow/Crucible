@@ -14,6 +14,11 @@ import { createDatasetViaApi, pngBuffer, uploadViaApi } from './helpers'
 // and unfiltered page 2 hold different images, so a build that drops the filter
 // lands somewhere provably wrong rather than merely somewhere else.
 
+/** Detail-view nav counter (`N / M [· total] [p.page]`). Scoped by testid so
+ *  `getByText('1 / 1')` can never collide with the live RAM readout (e.g.
+ *  `2.1 / 15.6 GB`, which contains the substring `1 / 1`). */
+const navCounter = (page: Page) => page.getByTestId('detail-nav-counter')
+
 /** Seed the gallery's persisted state before the app boots. Clicking the row
  *  instead would not be safely awaitable: with `keepPreviousData` the tile count
  *  is 2 before and after the filter lands. */
@@ -98,8 +103,9 @@ test('arrow nav across a page boundary stays inside the subfolder filter', async
   // permanently disabled. The broken build would offer 04_b.png here.
   await expect(page.getByTitle('Next image (→)')).toBeDisabled()
   // The counter proves the context was replaced with the *filtered* page 2.
-  await expect(page.getByText('1 / 1')).toBeVisible()
-  await expect(page.getByText('p.2')).toBeVisible()
+  await expect(navCounter(page)).toBeVisible()
+  await expect(navCounter(page)).toContainText(/^1 \/ 1(?=\D|$)/)
+  await expect(navCounter(page).getByText('p.2', { exact: true })).toBeVisible()
 
   // The only assertion pinning the stored *shape*, so a refactor that drops
   // `filters` or `limit` fails here rather than silently widening the prefetch.
@@ -202,7 +208,8 @@ test('deleting at a page boundary does not re-serve the pre-delete page', async 
 
   // 03 slid up into the deleted slot — still the second of two on page 1.
   await expect(page).toHaveURL(new RegExp(`/image/${ids['03_x.png']}$`))
-  await expect(page.getByText('2 / 2')).toBeVisible()
+  await expect(navCounter(page)).toBeVisible()
+  await expect(navCounter(page)).toContainText(/^2 \/ 2(?=\D|$)/)
 
   // …and the row after it is 04, not the 03 the stale page-2 entry starts with.
   await page.getByTitle('Next image (→)').click()
@@ -228,7 +235,8 @@ test('deleting mid-page keeps Next working to the end of the page and across it'
 
   // Page 1 is now [02, 03] — a *full* page, which is what keeps → alive below.
   await expect(page).toHaveURL(new RegExp(`/image/${ids['02_x.png']}$`))
-  await expect(page.getByText('1 / 2')).toBeVisible()
+  await expect(navCounter(page)).toBeVisible()
+  await expect(navCounter(page)).toContainText(/^1 \/ 2(?=\D|$)/)
 
   // Clicked, not keyed: the button is disabled until the boundary prefetch lands,
   // so the click waits where a keypress would simply be dropped.
@@ -237,7 +245,7 @@ test('deleting mid-page keeps Next working to the end of the page and across it'
   // The end of the refreshed page: one more → must cross into page 2.
   await page.getByTitle('Next image (→)').click()
   await expect(page).toHaveURL(new RegExp(`/image/${ids['04_x.png']}$`))
-  await expect(page.getByText('p.2')).toBeVisible()
+  await expect(navCounter(page).getByText('p.2', { exact: true })).toBeVisible()
 })
 
 // Deleting the only image of the last page: the refreshed page is empty, so the
@@ -258,8 +266,9 @@ test('deleting the only image of the last page falls back to the previous page',
   await deleteCurrentImage(page)
 
   await expect(page).toHaveURL(new RegExp(`/image/${ids['04_x.png']}$`))
-  await expect(page.getByText('2 / 2')).toBeVisible()
-  await expect(page.getByText('p.2')).toBeVisible()
+  await expect(navCounter(page)).toBeVisible()
+  await expect(navCounter(page)).toContainText(/^2 \/ 2(?=\D|$)/)
+  await expect(navCounter(page).getByText('p.2', { exact: true })).toBeVisible()
 
   // Both arrows still describe page 2, and Next is disabled only because the page
   // the delete emptied really is gone.
@@ -302,8 +311,9 @@ test('a row-adding job refreshes the detail view nav context live', async ({ pag
   // total already carried alongside because it exceeds the page.
   await page.getByTestId('gallery-tile').first().click()
   await expect(page).toHaveURL(new RegExp(`/image/${ids['03_x.png']}$`))
-  await expect(page.getByText('1 / 1')).toBeVisible()
-  await expect(page.getByText('· 3')).toBeVisible()
+  await expect(navCounter(page)).toBeVisible()
+  await expect(navCounter(page)).toContainText(/^1 \/ 1(?=\D|$)/)
+  await expect(navCounter(page).getByText('· 3', { exact: true })).toBeVisible()
   await expect(page.getByTitle('Next image (→)')).toBeDisabled()
 
   // Two images land in the dataset folder behind the app's back, then a rescan
@@ -318,8 +328,8 @@ test('a row-adding job refreshes the detail view nav context live', async ({ pag
   expect(started.status(), await started.text()).toBe(200)
 
   // Without the refresher all three stay frozen for the rest of the session.
-  await expect(page.getByText('1 / 2')).toBeVisible({ timeout: 20_000 })
-  await expect(page.getByText('· 5')).toBeVisible()
+  await expect(navCounter(page)).toContainText(/^1 \/ 2(?=\D|$)/, { timeout: 20_000 })
+  await expect(navCounter(page).getByText('· 5', { exact: true })).toBeVisible()
   await expect(page.getByTitle('Next image (→)')).toBeEnabled()
 
   // And the refreshed list is a real server page, not a splice: → steps onto the
@@ -354,8 +364,9 @@ test('the live total climbs even when the open page does not change', async ({ p
   // it exceeds the page.
   await page.getByTestId('gallery-tile').first().click()
   await expect(page).toHaveURL(new RegExp(`/image/${ids['01_x.png']}$`))
-  await expect(page.getByText('1 / 2')).toBeVisible()
-  await expect(page.getByText('· 3')).toBeVisible()
+  await expect(navCounter(page)).toBeVisible()
+  await expect(navCounter(page)).toContainText(/^1 \/ 2(?=\D|$)/)
+  await expect(navCounter(page).getByText('· 3', { exact: true })).toBeVisible()
 
   fs.writeFileSync(path.join(ds.folder_path, 'images', '04_x.png'), pngBuffer())
   fs.writeFileSync(path.join(ds.folder_path, 'images', '05_x.png'), pngBuffer())
@@ -365,12 +376,12 @@ test('the live total climbs even when the open page does not change', async ({ p
   expect(started.status(), await started.text()).toBe(200)
 
   // The assertion the ordering fix buys: today the total stays at `· 3` forever.
-  await expect(page.getByText('· 5')).toBeVisible({ timeout: 20_000 })
+  await expect(navCounter(page).getByText('· 5', { exact: true })).toBeVisible({ timeout: 20_000 })
 
   // …and it climbed without the context moving, which is what makes this the bail
   // path rather than a re-run of the case above.
   await expect(page).toHaveURL(new RegExp(`/image/${ids['01_x.png']}$`))
-  await expect(page.getByText('1 / 2')).toBeVisible()
+  await expect(navCounter(page)).toContainText(/^1 \/ 2(?=\D|$)/)
 })
 
 // The relocate branch, which the case above cannot reach: on **Newest first** the
@@ -395,7 +406,8 @@ test('a prepending sort relocates the open image onto its new page', async ({ pa
   // The newest image, first slot of page 1: nothing before it, and no `p.` badge.
   await page.getByTestId('gallery-tile').first().click()
   await expect(page).toHaveURL(new RegExp(`/image/${ids['04_x.png']}$`))
-  await expect(page.getByText('1 / 2')).toBeVisible()
+  await expect(navCounter(page)).toBeVisible()
+  await expect(navCounter(page)).toContainText(/^1 \/ 2(?=\D|$)/)
   await expect(page.getByTitle('Previous image (←)')).toBeDisabled()
 
   fs.writeFileSync(path.join(ds.folder_path, 'images', '05_x.png'), pngBuffer())
@@ -407,8 +419,8 @@ test('a prepending sort relocates the open image onto its new page', async ({ pa
 
   // Same slot, new page — and ← now has somewhere to go, which is the whole point:
   // the two images that pushed this one down are reachable without leaving.
-  await expect(page.getByText('p.2')).toBeVisible({ timeout: 20_000 })
-  await expect(page.getByText('· 6')).toBeVisible()
+  await expect(navCounter(page).getByText('p.2', { exact: true })).toBeVisible({ timeout: 20_000 })
+  await expect(navCounter(page).getByText('· 6', { exact: true })).toBeVisible()
   await expect(page.getByTitle('Previous image (←)')).toBeEnabled()
 
   // The `gallery-state-*` patch travelled with the context.

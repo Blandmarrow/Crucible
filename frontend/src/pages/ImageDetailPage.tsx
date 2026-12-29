@@ -1990,6 +1990,7 @@ export default function ImageDetailPage() {
                   a duplicate reads as a bug. `min-w` + `nowrap` rather than the
                   old fixed `w-20`, so the `p.N` badge cannot wrap. */}
               <span
+                data-testid="detail-nav-counter"
                 className="text-xs text-fg-dim tabular-nums min-w-[5rem] whitespace-nowrap text-center"
                 title={
                   navTotal !== undefined && navTotal > navCtx.ids.length

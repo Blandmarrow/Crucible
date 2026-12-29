@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
-import { ArrowDown, ArrowUp, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Search, X } from "lucide-react";
 import { APP_NOTES_KEY, datasetNotesKey, notesApi, type NoteItem, type Notes } from "../../api/notes";
 import { apiErrorDetail } from "../../utils/apiError";
 
@@ -9,30 +9,41 @@ import { apiErrorDetail } from "../../utils/apiError";
 interface SectionDef {
   section: string;
   title: string;
+  pill: string;
   hint: string;
   placeholder: string;
 }
 
 const DATASET_SECTIONS: SectionDef[] = [
-  { section: "preference", title: "Preferences", hint: "Standing rules for this dataset.", placeholder: "Trigger word zxc comes first." },
-  { section: "decision", title: "Decisions", hint: "What you decided, and why.", placeholder: "Removed 30 blurry images, kept 5 with deliberate motion blur." },
-  { section: "open_item", title: "Open items", hint: "What is still to do.", placeholder: "Re-caption the night shots." },
+  { section: "preference", title: "Preferences", pill: "Prefs", hint: "Standing rules for this dataset.", placeholder: "Trigger word zxc comes first." },
+  { section: "decision", title: "Decisions", pill: "Decisions", hint: "What you decided, and why.", placeholder: "Removed 30 blurry images, kept 5 with deliberate motion blur." },
+  { section: "open_item", title: "Open items", pill: "Open", hint: "What is still to do.", placeholder: "Re-caption the night shots." },
 ];
 const APP_SECTIONS: SectionDef[] = [
-  { section: "about_me", title: "About me", hint: "Shared by every dataset.", placeholder: "I train SDXL LoRAs with kohya." },
+  { section: "about_me", title: "About me", pill: "About me", hint: "Shared by every dataset.", placeholder: "I train SDXL LoRAs with kohya." },
 ];
+
+/** Heuristic for when a note benefits from 3-line clamping with a Show more toggle. */
+function isLongNote(text: string): boolean {
+  return text.length > 150 || text.split("\n").length > 3;
+}
 
 /**
  * One scope of notes (a dataset's, or the app-wide "About me"), as editable items
- * grouped by section. Items, not one text box: the analyst (phase 2) proposes
- * changes one item at a time. A dismissal of a health finding shows here too, as a
- * preference; removing it brings the finding back.
+ * grouped by collapsible section inside a bounded scroll body. Items, not one text box:
+ * the analyst proposes changes one item at a time. A dismissal of a health finding shows
+ * here too, as a preference; removing it brings the finding back.
  */
 export default function NotesEditor({ scope, datasetId }: { scope: "dataset" | "app"; datasetId?: string }) {
   const qc = useQueryClient();
   const key = scope === "dataset" ? datasetNotesKey(datasetId!) : APP_NOTES_KEY;
   const api = scope === "dataset" ? notesApi.dataset(datasetId!) : notesApi.app();
   const sections = scope === "dataset" ? DATASET_SECTIONS : APP_SECTIONS;
+
+  const [query, setQuery] = useState("");
+  const [sectionFilter, setSectionFilter] = useState<string>("all");
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [hideDismissals, setHideDismissals] = useState(false);
 
   const { data } = useQuery<Notes>({ queryKey: key, queryFn: () => api.list() });
 
@@ -71,34 +82,174 @@ export default function NotesEditor({ scope, datasetId }: { scope: "dataset" | "
   const restore = useMutation({ mutationFn: (id: string) => api.restore(id), onSuccess: refresh, onError });
 
   const items = data?.items ?? [];
+  const trimmedQuery = query.trim().toLowerCase();
+  const isQueryActive = trimmedQuery.length > 0;
+
+  const countsBySection = Object.fromEntries(
+    sections.map((s) => [s.section, items.filter((i) => i.section === s.section).length]),
+  );
+
+  const visibleSections = sectionFilter === "all"
+    ? sections
+    : sections.filter((s) => s.section === sectionFilter);
+
+  const sectionData = visibleSections.map((def) => {
+    const rawItems = items.filter((i) => i.section === def.section);
+    const dismissalCount = def.section === "preference"
+      ? rawItems.filter((i) => Boolean(i.finding_id)).length
+      : 0;
+    const afterDismissals = def.section === "preference" && hideDismissals
+      ? rawItems.filter((i) => !i.finding_id)
+      : rawItems;
+    const filteredItems = isQueryActive
+      ? afterDismissals.filter((i) => i.text.toLowerCase().includes(trimmedQuery))
+      : afterDismissals;
+    const reorderDisabled = isQueryActive || (def.section === "preference" && hideDismissals && dismissalCount > 0);
+    return { def, rawItems, dismissalCount, filteredItems, reorderDisabled };
+  });
+
+  const totalMatches = sectionData.reduce((sum, s) => sum + s.filteredItems.length, 0);
+  const showControls = items.length > 0 || scope === "dataset";
+
+  const pickSection = (sec: string) => {
+    setSectionFilter((cur) => (cur === sec && sec !== "all" ? "all" : sec));
+    if (sec !== "all") {
+      setCollapsed((prev) => ({ ...prev, [sec]: false }));
+    }
+  };
+
+  const toggleSection = (sec: string) => {
+    setCollapsed((prev) => ({ ...prev, [sec]: !prev[sec] }));
+  };
 
   // The scope's "used / limit" line is the Health page's notes rail (`NotesRail`),
   // which reads this same query.
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      {sections.map((def) => (
-        <NoteSection
-          key={def.section}
-          def={def}
-          items={items.filter((i) => i.section === def.section)}
-          busy={add.isPending || update.isPending}
-          maxChars={data?.cap_chars}
-          onAdd={(text, done) => add.mutate({ section: def.section, text }, { onSuccess: done })}
-          // `mutateAsync`, not a `mutate` callback: one mutation serves every row, and
-          // only its latest call's callbacks run, so a row saved just before another
-          // would never hear that it was.
-          onEdit={(id, text) => update.mutateAsync({ id, text })}
-          onMove={(id, position) => update.mutate({ id, position })}
-          onRemove={(id) => remove.mutate(id)}
-        />
-      ))}
-    </div>
+    <>
+      {showControls && (
+        <div className="health-notes-controls">
+          {items.length > 0 && (
+            <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
+              <Search
+                size={13}
+                aria-hidden="true"
+                style={{ position: "absolute", left: 8, color: "var(--fg-dim)", pointerEvents: "none" }}
+              />
+              <input
+                type="search"
+                className="input"
+                data-testid="notes-search"
+                aria-label="Filter notes"
+                placeholder="Filter notes…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Escape" && query) { e.stopPropagation(); setQuery(""); } }}
+                style={{ width: "100%", fontSize: 12, paddingLeft: 26, paddingRight: query ? 26 : 8, height: 28 }}
+              />
+              {query && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Clear notes filter"
+                  onClick={() => setQuery("")}
+                  style={{ position: "absolute", right: 3, width: 22, height: 22 }}
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+          )}
+
+          {scope === "dataset" && (
+            <div className="note-pill-row" role="group" aria-label="Filter notes by section">
+              <button
+                type="button"
+                className="note-pill"
+                aria-pressed={sectionFilter === "all"}
+                data-testid="notes-pill-all"
+                onClick={() => pickSection("all")}
+              >
+                <span>All</span>
+                <span className="note-pill-count">{items.length}</span>
+              </button>
+              {sections.map((s) => (
+                <button
+                  key={s.section}
+                  type="button"
+                  className="note-pill"
+                  aria-pressed={sectionFilter === s.section}
+                  data-testid={`notes-pill-${s.section}`}
+                  onClick={() => pickSection(s.section)}
+                >
+                  <span>{s.pill}</span>
+                  <span className="note-pill-count">{countsBySection[s.section] ?? 0}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="health-notes-body">
+        {isQueryActive && totalMatches === 0 && (
+          <div style={{ fontSize: 12, color: "var(--fg-mute)", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span>No notes match &ldquo;{query.trim()}&rdquo;.</span>
+            <button type="button" className="link-btn" style={{ fontSize: 12 }} onClick={() => setQuery("")}>
+              Clear filter
+            </button>
+          </div>
+        )}
+
+        {sectionData.map(({ def, rawItems, dismissalCount, filteredItems, reorderDisabled }) => {
+          // Clicking a section pill or matching a search query always opens the section.
+          const isOpen = sectionFilter !== "all"
+            || (isQueryActive && filteredItems.length > 0)
+            || !collapsed[def.section];
+          return (
+            <NoteSection
+              key={def.section}
+              def={def}
+              items={filteredItems}
+              totalCount={rawItems.length}
+              isFiltered={isQueryActive || (def.section === "preference" && hideDismissals && dismissalCount > 0)}
+              open={isOpen}
+              onToggleOpen={() => toggleSection(def.section)}
+              dismissalCount={dismissalCount}
+              hideDismissals={hideDismissals}
+              onToggleDismissals={() => setHideDismissals((v) => !v)}
+              reorderDisabled={reorderDisabled}
+              busy={add.isPending || update.isPending}
+              maxChars={data?.cap_chars}
+              onAdd={(text, done) => add.mutate({ section: def.section, text }, { onSuccess: done })}
+              // `mutateAsync`, not a `mutate` callback: one mutation serves every row, and
+              // only its latest call's callbacks run, so a row saved just before another
+              // would never hear that it was.
+              onEdit={(id, text) => update.mutateAsync({ id, text })}
+              onMove={(id, position) => update.mutate({ id, position })}
+              onRemove={(id) => remove.mutate(id)}
+            />
+          );
+        })}
+      </div>
+    </>
   );
 }
 
-function NoteSection({ def, items, busy, maxChars, onAdd, onEdit, onMove, onRemove }: {
+function NoteSection({
+  def, items, totalCount, isFiltered, open, onToggleOpen,
+  dismissalCount, hideDismissals, onToggleDismissals, reorderDisabled,
+  busy, maxChars, onAdd, onEdit, onMove, onRemove,
+}: {
   def: SectionDef;
   items: NoteItem[];
+  totalCount: number;
+  isFiltered: boolean;
+  open: boolean;
+  onToggleOpen: () => void;
+  dismissalCount: number;
+  hideDismissals: boolean;
+  onToggleDismissals: () => void;
+  reorderDisabled: boolean;
   busy: boolean;
   /** The scope's limit, the only one a single note has (Settings → Analyst). */
   maxChars: number | undefined;
@@ -116,49 +267,85 @@ function NoteSection({ def, items, busy, maxChars, onAdd, onEdit, onMove, onRemo
     if (!text) return;
     onAdd(text, () => setDraft(""));
   };
+  const countLabel = isFiltered ? `${items.length}/${totalCount}` : String(totalCount);
+
   return (
     <section aria-label={def.title}>
-      <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 6 }}>
-        <h3 style={{ margin: 0, fontSize: 13, fontWeight: 600 }}>{def.title}</h3>
-        <span style={{ fontSize: 11.5, color: "var(--fg-dim)" }}>{def.hint}</span>
+      <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: open ? 4 : 0 }}>
+        <button
+          type="button"
+          className="note-section-toggle"
+          aria-expanded={open}
+          data-testid={`note-section-toggle-${def.section}`}
+          title={def.hint}
+          onClick={onToggleOpen}
+        >
+          {open ? <ChevronDown size={13} style={{ flexShrink: 0, color: "var(--fg-mute)" }} /> : <ChevronRight size={13} style={{ flexShrink: 0, color: "var(--fg-mute)" }} />}
+          <h3 style={{ margin: 0, fontSize: 13, fontWeight: 600 }}>{def.title}</h3>
+          <span className="badge" style={{ fontSize: 10.5, padding: "0 6px" }}>{countLabel}</span>
+        </button>
       </div>
-      <ol style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 4 }}>
-        {items.map((item, i) => (
-          <NoteRow
-            key={item.id}
-            item={item}
-            first={i === 0}
-            last={i === items.length - 1}
-            busy={busy}
-            maxChars={maxChars}
-            onEdit={(text) => onEdit(item.id, text)}
-            onUp={() => onMove(item.id, i - 1)}
-            onDown={() => onMove(item.id, i + 1)}
-            onRemove={() => onRemove(item.id)}
-          />
-        ))}
-      </ol>
-      <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
-        <input
-          className="input"
-          aria-label={`Add to ${def.title}`}
-          placeholder={def.placeholder}
-          value={draft}
-          maxLength={maxChars}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") submit(); }}
-          style={{ flex: 1, fontSize: 12.5 }}
-        />
-        <button className="btn sm" onClick={submit} disabled={!draft.trim() || busy}>Add</button>
-      </div>
+
+      {open && (
+        <>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
+            <span style={{ fontSize: 11.5, color: "var(--fg-dim)" }}>{def.hint}</span>
+            {dismissalCount > 0 && (
+              <button
+                type="button"
+                className="link-btn"
+                data-testid="notes-toggle-dismissals"
+                onClick={onToggleDismissals}
+                style={{ fontSize: 11 }}
+              >
+                {hideDismissals ? `Show dismissals (${dismissalCount})` : `Hide dismissals (${dismissalCount})`}
+              </button>
+            )}
+          </div>
+
+          <ol style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 4 }}>
+            {items.map((item, i) => (
+              <NoteRow
+                key={item.id}
+                item={item}
+                first={i === 0}
+                last={i === items.length - 1}
+                reorderDisabled={reorderDisabled}
+                busy={busy}
+                maxChars={maxChars}
+                onEdit={(text) => onEdit(item.id, text)}
+                onUp={() => onMove(item.id, i - 1)}
+                onDown={() => onMove(item.id, i + 1)}
+                onRemove={() => onRemove(item.id)}
+              />
+            ))}
+          </ol>
+
+          <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+            <input
+              className="input"
+              aria-label={`Add to ${def.title}`}
+              placeholder={def.placeholder}
+              value={draft}
+              maxLength={maxChars}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") submit(); }}
+              style={{ flex: 1, fontSize: 12.5 }}
+            />
+            <button className="btn sm" onClick={submit} disabled={!draft.trim() || busy}>Add</button>
+          </div>
+        </>
+      )}
     </section>
   );
 }
 
-function NoteRow({ item, first, last, busy, maxChars, onEdit, onUp, onDown, onRemove }: {
+function NoteRow({ item, first, last, reorderDisabled, busy, maxChars, onEdit, onUp, onDown, onRemove }: {
   item: NoteItem;
   first: boolean;
   last: boolean;
+  /** Filtering hides sibling rows, so index-based moves would write a stale position. */
+  reorderDisabled: boolean;
   /** A save is in flight: the move buttons wait, since their indices would be stale. */
   busy: boolean;
   maxChars: number | undefined;
@@ -168,6 +355,7 @@ function NoteRow({ item, first, last, busy, maxChars, onEdit, onUp, onDown, onRe
   onRemove: () => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [text, setText] = useState(item.text);
   // The editor stays open until its save is answered, so two things must not send again:
   // a blur while that save is in flight (Enter, then a click elsewhere), and a blur on
@@ -191,11 +379,12 @@ function NoteRow({ item, first, last, busy, maxChars, onEdit, onUp, onDown, onRe
       saving.current = false;
     }
   };
+
+  const long = isLongNote(item.text);
+  const moveDisabledTitle = reorderDisabled ? "Clear filter to reorder notes" : undefined;
+
   return (
-    <li
-      data-testid="note-item"
-      style={{ display: "flex", alignItems: "flex-start", gap: 6, padding: "5px 8px", borderRadius: "var(--r)", background: "var(--surface-2)", fontSize: 12.5 }}
-    >
+    <li data-testid="note-item" className="note-row">
       {editing ? (
         <textarea
           className="input"
@@ -212,27 +401,70 @@ function NoteRow({ item, first, last, busy, maxChars, onEdit, onUp, onDown, onRe
             if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void save(); }
             if (e.key === "Escape") { e.stopPropagation(); refused.current = null; setText(item.text); setEditing(false); }
           }}
-          style={{ flex: 1, fontSize: 12.5 }}
+          style={{ width: "100%", fontSize: 12.5 }}
         />
       ) : (
-        <button
-          type="button"
-          // Re-seed from the server each time: another pane may have changed it, and
-          // a stale draft would be saved back over that change on blur.
-          onClick={() => { setText(item.text); setEditing(true); }}
-          title="Click to edit"
-          style={{ flex: 1, textAlign: "left", background: "none", border: "none", padding: 0, color: "var(--fg)", cursor: "text", font: "inherit", whiteSpace: "pre-wrap" }}
-        >
-          {item.finding_id && <span className="badge" style={{ marginRight: 6 }} title={`Dismisses the health finding “${item.finding_id}”`}>dismissal</span>}
-          {item.text}
-          {item.decided_at && (
-            <span style={{ color: "var(--fg-dim)", fontSize: 11, marginLeft: 6 }}>{new Date(item.decided_at).toLocaleDateString()}</span>
+        <>
+          <button
+            type="button"
+            // Re-seed from the server each time: another pane may have changed it, and
+            // a stale draft would be saved back over that change on blur.
+            onClick={() => { setText(item.text); setEditing(true); }}
+            title="Click to edit"
+            className={long && !expanded ? "note-text note-text-clamped" : "note-text"}
+          >
+            {item.finding_id && <span className="badge" style={{ marginRight: 6 }} title={`Dismisses the health finding “${item.finding_id}”`}>dismissal</span>}
+            {item.text}
+            {item.decided_at && (
+              <span style={{ color: "var(--fg-dim)", fontSize: 11, marginLeft: 6 }}>{new Date(item.decided_at).toLocaleDateString()}</span>
+            )}
+          </button>
+          {long && (
+            <button
+              type="button"
+              className="note-expand-btn"
+              data-testid="note-expand-toggle"
+              onClick={() => setExpanded((v) => !v)}
+            >
+              {expanded ? "Show less" : "Show more"}
+            </button>
           )}
-        </button>
+          <span className="note-row-actions">
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Move up"
+              title={moveDisabledTitle ?? "Move up"}
+              disabled={first || busy || reorderDisabled}
+              onClick={onUp}
+              style={{ width: 22, height: 22 }}
+            >
+              <ArrowUp size={12} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Move down"
+              title={moveDisabledTitle ?? "Move down"}
+              disabled={last || busy || reorderDisabled}
+              onClick={onDown}
+              style={{ width: 22, height: 22 }}
+            >
+              <ArrowDown size={12} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Remove note"
+              title="Remove note"
+              onClick={onRemove}
+              style={{ width: 22, height: 22 }}
+            >
+              <X size={12} />
+            </button>
+          </span>
+        </>
       )}
-      <button className="icon-btn" aria-label="Move up" disabled={first || busy} onClick={onUp}><ArrowUp size={13} /></button>
-      <button className="icon-btn" aria-label="Move down" disabled={last || busy} onClick={onDown}><ArrowDown size={13} /></button>
-      <button className="icon-btn" aria-label="Remove note" onClick={onRemove}><X size={13} /></button>
     </li>
   );
 }

@@ -1235,4 +1235,98 @@
     background: var(--surface-2); border: 1px dashed var(--line-2);
     color: var(--fg-mute); white-space: nowrap;
   }
+
+  /* ── Health page: bounded sticky Notes rail & structured NotesEditor ── */
+  .health-findings-wrap { container-type: inline-size; }
+  .health-findings-layout {
+    display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start;
+  }
+  .health-notes-rail {
+    flex: 1 1 340px; min-width: 0; padding: 0;
+    display: flex; flex-direction: column; align-self: flex-start;
+    position: sticky; top: 0;
+    max-height: calc(100vh - 108px);
+    overflow: hidden;
+  }
+  .health-notes-panel {
+    display: flex; flex-direction: column; flex: 1 1 auto;
+    min-height: 0; overflow: hidden;
+  }
+  .health-notes-meter-wrap {
+    padding: 10px 14px; border-bottom: 1px solid var(--line); flex-shrink: 0;
+  }
+  .health-notes-controls {
+    display: flex; flex-direction: column; gap: 8px;
+    padding: 10px 14px 8px; border-bottom: 1px solid var(--line);
+    flex-shrink: 0; background: var(--surface-1);
+  }
+  .health-notes-body {
+    flex: 1 1 auto; min-height: 160px; overflow-y: auto;
+    padding: 12px 14px 14px;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .note-pill-row {
+    display: flex; flex-wrap: wrap; gap: 4px;
+  }
+  .note-pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 8px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--surface-2);
+    color: var(--fg-mute); font-size: 11.5px; line-height: 1.4;
+    cursor: pointer; transition: background .1s, border-color .1s, color .1s;
+  }
+  .note-pill:hover { color: var(--fg); border-color: var(--line-2); }
+  .note-pill[aria-pressed="true"] {
+    background: var(--accent-glow); border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+    color: var(--accent-text); font-weight: 500;
+  }
+  .note-pill-count {
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 10.5px; opacity: 0.85;
+  }
+  .note-section-toggle {
+    display: flex; align-items: center; gap: 6px; width: 100%;
+    padding: 2px 0; background: none; border: 0; cursor: pointer;
+    color: var(--fg); text-align: left; font: inherit;
+  }
+  .note-section-toggle:hover { color: var(--fg-strong, var(--fg)); }
+  .note-row {
+    position: relative; display: flex; flex-direction: column; gap: 3px;
+    padding: 6px 8px; border-radius: var(--r);
+    background: var(--surface-2); font-size: 12.5px;
+  }
+  .note-text {
+    display: block; width: 100%; text-align: left;
+    background: none; border: 0; padding: 0; color: var(--fg);
+    cursor: text; font: inherit; line-height: 1.45;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .note-text-clamped {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .note-expand-btn {
+    align-self: flex-start; padding: 0; border: 0; background: none;
+    color: var(--accent-text); font-size: 11px; cursor: pointer;
+  }
+  .note-expand-btn:hover { text-decoration: underline; }
+  .note-row-actions {
+    position: absolute; top: 4px; right: 4px;
+    display: inline-flex; align-items: center; gap: 1px;
+    padding: 1px 2px; border-radius: var(--r);
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-sm, 0 1px 3px rgba(0, 0, 0, 0.25));
+    opacity: 0; transition: opacity .12s;
+  }
+  .note-row:hover .note-row-actions,
+  .note-row:focus-within .note-row-actions { opacity: 1; }
+  @media (hover: none) {
+    .note-row .note-row-actions { opacity: 1; }
+  }
+  @container (max-width: 920px) {
+    .health-notes-rail { position: static; max-height: 540px; }
+  }
 }

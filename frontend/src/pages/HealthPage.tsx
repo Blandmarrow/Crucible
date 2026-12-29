@@ -180,8 +180,9 @@ function HealthBody({ datasetId }: { datasetId: string }) {
 
         <GoalCard dataset={dataset} report={report} />
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 20, alignItems: "flex-start" }}>
-          <div style={{ flex: "999 1 560px", minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }}>
+        <div className="health-findings-wrap">
+          <div className="health-findings-layout">
+            <div style={{ flex: "999 1 560px", minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }}>
             {error ? (
               <div className="card" style={{ padding: 16, color: "var(--bad)" }}>{apiErrorDetail(error, "Could not build the health report")}</div>
             ) : isLoading || !report ? (
@@ -227,6 +228,7 @@ function HealthBody({ datasetId }: { datasetId: string }) {
           </div>
 
           <NotesRail datasetId={datasetId} />
+          </div>
         </div>
           </>
         )}

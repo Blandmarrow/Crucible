@@ -1,7 +1,8 @@
 import { useId } from "react";
 import {
-  CAPTION_TOKEN_LIMIT_MAX, CAPTION_TOKEN_LIMIT_MIN, DEFAULT_CAPTION_TOKEN_LIMIT, GOAL_MAX_LEN,
-  TARGET_RESOLUTION_MAX, TARGET_RESOLUTION_MIN, parseTarget, parseTokenLimit, type GoalDraft,
+  CAPTION_TOKEN_LIMIT_MAX, CAPTION_TOKEN_LIMIT_MIN, DEFAULT_CAPTION_TOKEN_LIMIT,
+  DEFAULT_TARGET_RESOLUTION, GOAL_MAX_LEN, TARGET_RESOLUTION_MAX, TARGET_RESOLUTION_MIN,
+  parseTarget, parseTokenLimit, type GoalDraft,
 } from "./goalDraft";
 
 /**
@@ -35,13 +36,13 @@ export default function GoalFields({ value, onChange }: { value: GoalDraft; onCh
       </div>
       <div>
         <label className="label" htmlFor={`${uid}-target`}>
-          Target resolution <span style={note}>(optional — short side in px; blank uses 1024)</span>
+          Target resolution <span style={note}>(optional — short side in px; blank uses {DEFAULT_TARGET_RESOLUTION})</span>
         </label>
         <input
           id={`${uid}-target`}
           className="input"
           inputMode="numeric"
-          placeholder="1024"
+          placeholder={String(DEFAULT_TARGET_RESOLUTION)}
           value={value.target}
           aria-invalid={targetInvalid || undefined}
           onChange={(e) => onChange({ ...value, target: e.target.value })}

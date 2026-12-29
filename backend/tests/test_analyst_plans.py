@@ -64,7 +64,7 @@ async def _wait_for_plan_status(
         last = (await env.client.get(f"{API}/chats/{chat_id}/plans/{plan_id}")).json()
         if last.get("status") in expected:
             return last
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.01)
     return last
 
 
@@ -487,7 +487,7 @@ def test_full_tier0_chain_audit_backfill_and_kv_cache_wakeup(fake_llm, tmp_path,
                 audit_job = p_now["steps"][4]["job_id"]
                 if audit_job:
                     break
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(0.01)
             assert audit_job is not None
             await wait_for_job(env, audit_job, timeout=30)
             paused_plan = await _wait_for_plan_status(env, chat_id, plan_id, {"paused"})
@@ -1022,12 +1022,12 @@ def test_zero_drop_audit_skips_backfill_and_wakeup_handles_active_chat(fake_llm,
                 plan2_id = plan2.id
 
             fake_llm.replies.append(Reply(text="Remaining step finished cleanly."))
-            monkeypatch.setattr(chat_runner, "WAKEUP_WAIT_S", 0.15)
+            monkeypatch.setattr(chat_runner, "WAKEUP_WAIT_S", 0.05)
             marker = chat_runner._Starting(dataset_id=ds["id"])
             chat_runner._starting[chat_id] = marker
 
             async def _release_starting():
-                await asyncio.sleep(0.35)
+                await asyncio.sleep(0.12)
                 if chat_runner._starting.get(chat_id) is marker:
                     chat_runner._starting.pop(chat_id, None)
                 marker.done.set()
@@ -1303,19 +1303,25 @@ def test_resume_does_not_skip_unfinished_step(fake_llm, tmp_path, how):
     """Finding 5: resuming after pause, job cancellation, or pause during calibration never
     skips past an unfinished step."""
     async def body(w: _PlanWorld):
-        fake_llm.replies += _mood_replies(5, delay=0.05) + _mood_replies(70)
+        entered, release = asyncio.Event(), asyncio.Event()
+        fake_llm.replies += [
+            Reply(text=json.dumps({"mood": "bright"}), on_enter=entered, gate=release),
+            *_mood_replies(74),
+        ]
         cal = {"calibration_size": 5} if how == "pause_in_calibration" else {}
         pid = await w.plan(("tag_attributes", {**_TAG_MOOD, **cal}), ("make_set", {"take": 1}))
         job = (await w.post(pid, "approve")).json()["steps"][0]["job_id"]
-        if how == "cancel_job":
-            await w.env.client.delete(f"{API}/jobs/{job}")
-        else:
-            assert (await w.post(pid, "pause")).status_code == 200
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=10.0)
+            if how == "cancel_job":
+                await w.env.client.delete(f"{API}/jobs/{job}")
+            else:
+                assert (await w.post(pid, "pause")).status_code == 200
+        finally:
+            release.set()
         await wait_for_job(w.env, job, timeout=30)
-        await asyncio.sleep(0.3)
         if how == "pause_in_calibration":
-            # Immediate cooperative pause stops calibration cleanly (either paused mid-way
-            # or awaiting_calibration if the small sample already finished) without advancing
+            # Immediate cooperative pause stops calibration cleanly mid-way without advancing
             # to `make_set`.
             p_after = await _wait_for_plan_status(
                 w.env, w.chat, pid, {"paused", "awaiting_calibration"}, timeout=15
@@ -1456,13 +1462,15 @@ def test_stale_wakeup_does_not_overwrite_completed_plan(fake_llm, tmp_path, monk
         fake_llm.replies += [Reply(text="failed"), Reply(text="finished")]
         pid = await w.plan(("make_set", {"take": 1}), ("make_set", {"per": "content_group", "take": 1}))
         await w.post(pid, "approve")
-        for _ in range(100):
-            if calls:
-                break
+        try:
+            for _ in range(200):
+                if calls:
+                    break
+                await asyncio.sleep(0.01)
+            assert (await w.post(pid, "resume", skip_failed_step=True)).status_code == 200
             await asyncio.sleep(0.05)
-        assert (await w.post(pid, "resume", skip_failed_step=True)).status_code == 200
-        await asyncio.sleep(0.2)
-        gate.set()
+        finally:
+            gate.set()
         await analyst_plan_service.drain_wakeups()
         p = await w.get(pid)
         assert p["status"] == "completed", _plan_brief(p)
@@ -1479,7 +1487,7 @@ def test_cancelling_one_plan_leaves_other_plan_wakeup_intact(fake_llm, tmp_path)
         chat_runner._starting[w.chat] = marker
         try:
             await w.post(a, "approve")
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.03)
             assert (await w.post(b, "cancel")).status_code == 200
         finally:
             chat_runner._starting.pop(w.chat, None)
@@ -1595,14 +1603,14 @@ def test_busy_chat_still_gets_finish_wakeup_message(fake_llm, tmp_path, monkeypa
     """Finding 15a: if chat stays busy past `WAKEUP_WAIT_S`, finish wakeup waits for idle and
     still delivers the completion summary message."""
     async def body(w: _PlanWorld):
-        monkeypatch.setattr(chat_runner, "WAKEUP_WAIT_S", 0.2)
+        monkeypatch.setattr(chat_runner, "WAKEUP_WAIT_S", 0.05)
         pid = await w.plan(("make_set", {"take": 1}))
         before = await w.count(ChatMessage)
         marker = chat_runner._Starting(dataset_id=w.ds)
         chat_runner._starting[w.chat] = marker
 
         async def reply_ends():
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.12)
             chat_runner._starting.pop(w.chat, None)
             marker.done.set()
 
@@ -2282,7 +2290,7 @@ def test_stale_paused_error_wakeup_on_busy_chat_skipped_after_resume(fake_llm, t
     """#22 Should fix #6: a stale non-`running` (`paused_error`) wakeup waiting on a busy chat
     must not post its stale pause message once the user has already resumed/skipped the step."""
     async def body(w: _PlanWorld):
-        monkeypatch.setattr(chat_runner, "WAKEUP_WAIT_S", 0.15)
+        monkeypatch.setattr(chat_runner, "WAKEUP_WAIT_S", 0.05)
         fake_llm.replies += [Reply(text="Plan completed cleanly.")]
         pid = await w.plan(
             ("make_set", {"per": "content_group", "take": 1}),
@@ -2294,7 +2302,7 @@ def test_stale_paused_error_wakeup_on_busy_chat_skipped_after_resume(fake_llm, t
             # Step 0 fails (no content grouping) -> plan enters `paused_error` and schedules
             # a `paused_error` wakeup that blocks in the busy-chat wait.
             assert (await w.post(pid, "approve")).status_code == 200
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.10)
             assert (await w.get(pid))["status"] == "paused_error"
 
             # User resumes skipping the failed step while chat is still busy -> invalidates token!
@@ -2669,8 +2677,13 @@ def test_decision_d_pause_lets_step_finish_holds_busy_and_resume_reattaches(fake
     while stopping), releases `dataset_busy` once paused, and resumes cleanly from saved
     progress without skipping step 0; Cancel still stops immediately."""
     async def body(w: _PlanWorld):
-        # 1. Pause while step 0 (tag_attributes) is running with slow replies.
-        fake_llm.replies += _mood_replies(8, delay=0.15) + [Reply(text="Done after resume.")]
+        # 1. Pause while step 0 (tag_attributes) is deterministically held mid-batch.
+        entered1, release1 = asyncio.Event(), asyncio.Event()
+        fake_llm.replies += [
+            Reply(text=json.dumps({"mood": "bright"}), on_enter=entered1, gate=release1),
+            *_mood_replies(7),
+            Reply(text="Done after resume."),
+        ]
         pid1 = await w.plan(("tag_attributes", _TAG_MOOD), ("make_set", {"take": 2}))
         pid2 = await w.plan(("make_set", {"take": 1}))
 
@@ -2678,28 +2691,25 @@ def test_decision_d_pause_lets_step_finish_holds_busy_and_resume_reattaches(fake
         assert app1.status_code == 200, app1.text
         job1 = app1.json()["steps"][0]["job_id"]
 
-        # Wait briefly so the worker picks up job1 as `running` before pausing.
-        for _ in range(40):
-            j_now = (await w.env.client.get(f"{API}/jobs/{job1}")).json()
-            if j_now["status"] == "running":
-                break
-            await asyncio.sleep(0.02)
+        try:
+            await asyncio.wait_for(entered1.wait(), timeout=10.0)
 
-        # Pause while step 0 is running -> requests cancel, keeps dataset_busy & blocks pid2!
-        p_resp = await w.post(pid1, "pause")
-        assert p_resp.status_code == 200
-        assert p_resp.json()["status"] == "paused"
-        assert "current batch" in (p_resp.json()["pause_reason"] or "").lower()
-        assert dataset_busy.has_plan_busy(w.ds, pid1)
+            # Pause while step 0 is running -> requests cancel, keeps dataset_busy & blocks pid2!
+            p_resp = await w.post(pid1, "pause")
+            assert p_resp.status_code == 200
+            assert p_resp.json()["status"] == "paused"
+            assert "current batch" in (p_resp.json()["pause_reason"] or "").lower()
+            assert dataset_busy.has_plan_busy(w.ds, pid1)
 
-        r_other = await w.post(pid2, "approve")
-        assert r_other.status_code == 409
+            r_other = await w.post(pid2, "approve")
+            assert r_other.status_code == 409
+        finally:
+            release1.set()
 
-        # Wait for step 0's job to settle -> stays paused, does NOT run step 1 (`make_set`),
-        # and NOW releases dataset_busy.
+        # Wait for step 0's job (and post-terminal hook) to settle -> stays paused,
+        # does NOT run step 1 (`make_set`), and NOW releases dataset_busy.
         j1_final = await wait_for_job(w.env, job1, timeout=30)
         assert j1_final["status"] in ("cancelled", "completed")
-        await asyncio.sleep(0.15)
         p_settled = await w.get(pid1)
         assert p_settled["status"] == "paused"
         assert p_settled["steps"][0]["status"] in ("cancelled", "done")
@@ -2718,28 +2728,30 @@ def test_decision_d_pause_lets_step_finish_holds_busy_and_resume_reattaches(fake
 
         # 2. Resume while a paused job is still stopping its in-flight batch returns 409,
         # and once settled Resume completes the plan cleanly.
+        entered3, release3 = asyncio.Event(), asyncio.Event()
         fake_llm.replies.clear()
-        fake_llm.replies += _mood_replies(8, delay=0.6) + [Reply(text="Resumed cleanly.")]
-        req_before = len(fake_llm.requests)
+        fake_llm.replies += [
+            Reply(text=json.dumps({"mood": "bright"}), on_enter=entered3, gate=release3),
+            *_mood_replies(7),
+            Reply(text="Resumed cleanly."),
+        ]
         pid3 = await w.plan(
             ("tag_attributes", {**_TAG_MOOD, "overwrite_fresh": True}),
             ("make_set", {"take": 1}),
         )
         app3 = await w.post(pid3, "approve")
         job3 = app3.json()["steps"][0]["job_id"]
-        # Wait until the worker is actually inside the slow LLM call so pause catches it mid-batch.
-        for _ in range(100):
-            if len(fake_llm.requests) > req_before:
-                break
-            await asyncio.sleep(0.02)
-        p3 = await w.post(pid3, "pause")
-        assert p3.status_code == 200
-        assert "current batch" in (p3.json()["pause_reason"] or "").lower()
-        r_early = await w.post(pid3, "resume")
-        assert r_early.status_code == 409, r_early.text
-        assert "stopping the current batch" in r_early.text.lower()
+        try:
+            await asyncio.wait_for(entered3.wait(), timeout=10.0)
+            p3 = await w.post(pid3, "pause")
+            assert p3.status_code == 200
+            assert "current batch" in (p3.json()["pause_reason"] or "").lower()
+            r_early = await w.post(pid3, "resume")
+            assert r_early.status_code == 409, r_early.text
+            assert "stopping the current batch" in r_early.text.lower()
+        finally:
+            release3.set()
         await wait_for_job(w.env, job3, timeout=30)
-        await asyncio.sleep(0.15)
         fake_llm.replies.clear()
         fake_llm.replies += _mood_replies(8) + [Reply(text="Resumed cleanly.")]
         res3 = await w.post(pid3, "resume")
@@ -2749,17 +2761,26 @@ def test_decision_d_pause_lets_step_finish_holds_busy_and_resume_reattaches(fake
         assert (await w.get(pid3))["status"] == "completed"
 
         # 3. Cancel stops the running job immediately and releases busy.
-        fake_llm.replies += _mood_replies(4, delay=0.25)
+        entered4, release4 = asyncio.Event(), asyncio.Event()
+        fake_llm.replies.clear()
+        fake_llm.replies += [
+            Reply(text=json.dumps({"mood": "bright"}), on_enter=entered4, gate=release4),
+            *_mood_replies(3),
+        ]
         pid4 = await w.plan(
             ("tag_attributes", {**_TAG_MOOD, "overwrite_fresh": True}),
             ("make_set", {"take": 1}),
         )
         app4 = await w.post(pid4, "approve")
         job4 = app4.json()["steps"][0]["job_id"]
-        c4 = await w.post(pid4, "cancel")
-        assert c4.status_code == 200
-        assert c4.json()["status"] == "cancelled"
-        assert not dataset_busy.has_plan_busy(w.ds, pid4)
+        try:
+            await asyncio.wait_for(entered4.wait(), timeout=10.0)
+            c4 = await w.post(pid4, "cancel")
+            assert c4.status_code == 200
+            assert c4.json()["status"] == "cancelled"
+            assert not dataset_busy.has_plan_busy(w.ds, pid4)
+        finally:
+            release4.set()
         j4_final = await wait_for_job(w.env, job4, timeout=30)
         assert j4_final["status"] in ("cancelled", "completed")
 

@@ -1,8 +1,9 @@
 """The caption check's scope (captioning's options plus "answered no") and its preview:
 `CaptionCheckScope`, `caption_check._scope_query` and `POST /captioning/check/preview`.
 Uses the helpers of `test_caption_check.py`."""
-from datetime import datetime, timedelta
+from datetime import timedelta
 
+from backend.database import utcnow
 from backend.models import Image
 from backend.services import caption_check
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image, wait_for_job
@@ -161,7 +162,7 @@ def test_a_retry_of_a_stopped_answered_no_sets_checked_before(fake_llm, tmp_path
             pid = await _provider(env)
             ds, ids = await _seed(env, [{"caption": NO}, {"caption": NO}])
             await _check(env, ds, pid)
-            began = datetime.utcnow() + timedelta(milliseconds=50)
+            began = utcnow() + timedelta(milliseconds=50)
             import asyncio
             await asyncio.sleep(0.1)
             await _check(env, ds, pid, answered_no=True, image_ids=[ids[0]])  # answered since

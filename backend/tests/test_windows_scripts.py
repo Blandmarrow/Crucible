@@ -46,13 +46,17 @@ def test_windows_script_is_pure_ascii(script_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell AST parse check")
-@pytest.mark.parametrize("ps_file", [ROOT / "manage.ps1", ROOT / "scripts" / "launcher.ps1"], ids=lambda p: p.name)
-def test_powershell_scripts_parse_cleanly(ps_file: Path) -> None:
-    escaped = str(ps_file).replace("'", "''")
+def test_powershell_scripts_parse_cleanly() -> None:
+    files_ps = ", ".join(
+        "'" + str(p).replace("'", "''") + "'"
+        for p in (ROOT / "manage.ps1", ROOT / "scripts" / "launcher.ps1")
+    )
     cmd = (
+        f"$failed = $false; foreach ($f in @({files_ps})) {{ "
         "$t=$null; $e=$null; "
-        f"[void][System.Management.Automation.Language.Parser]::ParseFile('{escaped}', [ref]$t, [ref]$e); "
-        "if ($e.Count) { $e | ForEach-Object { Write-Error ($_.Extent.StartLineNumber.ToString() + ': ' + $_.Message) }; exit 1 }"
+        "[void][System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$t, [ref]$e); "
+        "if ($e.Count) { $failed = $true; $e | ForEach-Object { Write-Error ($f + ':' + $_.Extent.StartLineNumber.ToString() + ': ' + $_.Message) } } "
+        "}; if ($failed) { exit 1 }"
     )
     res = subprocess.run(
         ["powershell.exe", "-NoProfile", "-Command", cmd],
@@ -60,7 +64,7 @@ def test_powershell_scripts_parse_cleanly(ps_file: Path) -> None:
         text=True,
         timeout=30,
     )
-    assert res.returncode == 0, f"PowerShell parse error in {ps_file.name}:\n{res.stderr}\n{res.stdout}"
+    assert res.returncode == 0, f"PowerShell parse error:\n{res.stderr}\n{res.stdout}"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows WPF launcher headless self-test")

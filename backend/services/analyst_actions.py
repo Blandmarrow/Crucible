@@ -24,12 +24,12 @@ import math
 import re
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import datetime
 
 from fastapi import HTTPException
 from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.database import utcnow
 from backend.models import BackgroundJob, Chat, ChatAction, ChatActionChange, ChatMessage, Image
 from backend.schemas.chat import ActionConfirm, ActionContinue, ChoiceOptionOut, ChoiceOut
 from backend.schemas.health import Finding
@@ -1372,7 +1372,7 @@ async def _recaption_execute(
         if is_trial else f"Recaption ({_plural(len(run_ids))})"
     )
     fields = recaption_actions.build_request_fields(setup, model, prompt, exp_style)
-    trial_started_at = datetime.utcnow().isoformat() if is_trial else None
+    trial_started_at = utcnow().isoformat() if is_trial else None
     body = CaptionJobRequest(dataset_id=dataset_id, image_ids=run_ids, label=job_label, **fields)
     res = await start_caption_job(db, body, label_prefix="Analyst: ",
                                   extra_config={"analyst_action_id": action_id})
@@ -3361,7 +3361,7 @@ async def _claim(db: AsyncSession, a: ChatAction, from_status: str, to_status: s
     res = await db.execute(
         update(ChatAction)
         .where(ChatAction.id == a.id, ChatAction.status == from_status)
-        .values(status=to_status, updated_at=datetime.utcnow())
+        .values(status=to_status, updated_at=utcnow())
         .execution_options(synchronize_session=False)
     )
     if res.rowcount != 1:
@@ -3606,7 +3606,7 @@ def _check_choice(choices: list[ChoiceOut], given: dict[str, str]) -> dict[str, 
 async def _mark_stale(db: AsyncSession, action_id: int) -> None:
     await db.execute(
         update(ChatAction).where(ChatAction.id == action_id, ChatAction.status == "pending")
-        .values(status="stale", updated_at=datetime.utcnow())
+        .values(status="stale", updated_at=utcnow())
         .execution_options(synchronize_session=False)
     )
     await db.commit()
@@ -3757,7 +3757,7 @@ async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Actio
                 await db.execute(
                     update(ChatAction)
                     .where(*_owned_action_where(action_id, message_id, chat_id, "running"))
-                    .values(status="pending", choice=None, snapshot=None, updated_at=datetime.utcnow())
+                    .values(status="pending", choice=None, snapshot=None, updated_at=utcnow())
                     .execution_options(synchronize_session=False)
                 )
                 await db.commit()
@@ -3767,7 +3767,7 @@ async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Actio
                 update(ChatAction)
                 .where(*_owned_action_where(action_id, message_id, chat_id, "running"))
                 .values(status=outcome.status, result=outcome.result or None, error=outcome.error,
-                        updated_at=datetime.utcnow())
+                        updated_at=utcnow())
                 .execution_options(synchronize_session=False)
             )
             if res.rowcount != 1:
@@ -3781,7 +3781,7 @@ async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Actio
             await db.execute(
                 update(ChatAction).where(ChatAction.id == action_id)
                 .values(status=outcome.status, result=outcome.result or None, error=outcome.error,
-                        updated_at=datetime.utcnow())
+                        updated_at=utcnow())
                 .execution_options(synchronize_session=False)
             )
         await db.flush()
@@ -3806,7 +3806,7 @@ async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Actio
                         await db.execute(
                             update(ChatAction)
                             .where(*_owned_action_where(action_id, message_id, chat_id, "running"))
-                            .values(status="pending", choice=None, snapshot=None, updated_at=datetime.utcnow())
+                            .values(status="pending", choice=None, snapshot=None, updated_at=utcnow())
                             .execution_options(synchronize_session=False)
                         )
                     else:
@@ -3814,7 +3814,7 @@ async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Actio
                         await db.execute(
                             update(ChatAction)
                             .where(*_owned_action_where(action_id, message_id, chat_id, "running"))
-                            .values(status="failed", error=msg[:500], updated_at=datetime.utcnow())
+                            .values(status="failed", error=msg[:500], updated_at=utcnow())
                             .execution_options(synchronize_session=False)
                         )
                     await db.commit()
@@ -3897,7 +3897,7 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
                 res = await db.execute(
                     update(ChatAction)
                     .where(*_owned_action_where(action_id, message_id, chat_id, "undone"))
-                    .values(result=result, updated_at=datetime.utcnow())
+                    .values(result=result, updated_at=utcnow())
                     .execution_options(synchronize_session=False)
                 )
                 if res.rowcount != 1:
@@ -3906,7 +3906,7 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
             else:
                 await db.execute(
                     update(ChatAction).where(ChatAction.id == action_id)
-                    .values(result=result, updated_at=datetime.utcnow()).execution_options(synchronize_session=False)
+                    .values(result=result, updated_at=utcnow()).execution_options(synchronize_session=False)
                 )
             await db.flush()
             if sidecars:
@@ -3940,7 +3940,7 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
                             await db.execute(
                                 update(ChatAction)
                                 .where(*_owned_action_where(action_id, message_id, chat_id, "undone"))
-                                .values(status=prev_status, updated_at=datetime.utcnow())
+                                .values(status=prev_status, updated_at=utcnow())
                                 .execution_options(synchronize_session=False)
                             )
                             await db.commit()
@@ -3956,7 +3956,7 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
                             await db.execute(
                                 update(ChatAction)
                                 .where(*_owned_action_where(action_id, message_id, chat_id, "undone"))
-                                .values(result=fallback, updated_at=datetime.utcnow())
+                                .values(result=fallback, updated_at=utcnow())
                                 .execution_options(synchronize_session=False)
                             )
                             await db.commit()
@@ -3996,7 +3996,7 @@ async def _end(action_id: int, job_id: str, status: str, *, result: dict | None 
     from backend.database import AsyncSessionLocal
 
     async with AsyncSessionLocal() as s:
-        values: dict = {"status": status, "updated_at": datetime.utcnow()}
+        values: dict = {"status": status, "updated_at": utcnow()}
         if result is not None:
             values["result"] = result
         if error is not None:
@@ -4127,7 +4127,7 @@ async def _attempt(action_id: int, title: str, job_id: str, snapshot: bool) -> O
                 # deleted while the job got going; with no snapshot, the same probe, so a
                 # card that no longer exists runs nothing (no paid caption run, no move).
                 alive = await s.execute(
-                    update(ChatAction).where(*_is_this_jobs(action_id, job_id)).values(updated_at=datetime.utcnow())
+                    update(ChatAction).where(*_is_this_jobs(action_id, job_id)).values(updated_at=utcnow())
                     .execution_options(synchronize_session=False)
                 )
                 await s.commit()
@@ -4212,7 +4212,7 @@ async def _revert_continue_recaption(action_id: int, job_id: str, error: str) ->
                 snapshot=restored.get("trial_snapshot"),
                 result=restored,
                 error=None,
-                updated_at=datetime.utcnow(),
+                updated_at=utcnow(),
             )
             .execution_options(synchronize_session=False)
         )
@@ -4241,7 +4241,7 @@ async def settle_after_job(job_id: str, job_status: str, job_error: str | None =
             select(ChatAction).where(ChatAction.job_id == job_id, ChatAction.status == "running")
         )).scalars().all()
         total = 0
-        now = datetime.utcnow()
+        now = utcnow()
         for row in rows:
             if _is_recaption_continuation(row):
                 if job_status == "cancelled":
@@ -4305,7 +4305,7 @@ async def mark_interrupted() -> int:
 
     async with AsyncSessionLocal() as s:
         total = 0
-        now = datetime.utcnow()
+        now = utcnow()
         # Handle running recaption continuations first so they return to `done` with the
         # trial intact and honest wording rather than being marked `failed`.
         cont_rows = (await s.execute(
@@ -4707,7 +4707,7 @@ async def _attempt_continue_recaption(
         async with busy(dataset_id, "analyst action"):
             if not snapshot:
                 alive = await s.execute(
-                    update(ChatAction).where(*_is_this_jobs(action_id, job_id)).values(updated_at=datetime.utcnow())
+                    update(ChatAction).where(*_is_this_jobs(action_id, job_id)).values(updated_at=utcnow())
                     .execution_options(synchronize_session=False)
                 )
                 await s.commit()

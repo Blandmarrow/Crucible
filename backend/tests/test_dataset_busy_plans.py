@@ -3,11 +3,11 @@ generalized job-queue terminal/pending-cancel hooks, job_retry plan refusal,
 startup plan reconciliation, and Plan-and-Run threshold settings."""
 from __future__ import annotations
 
-from datetime import datetime
 
 import pytest
 from fastapi import HTTPException
 
+from backend.database import utcnow
 from backend.models import (
     AnalystPlan,
     AnalystPlanStep,
@@ -305,7 +305,7 @@ def test_reconcile_interrupted_plans_handles_completed_and_interrupted_steps(tmp
                     job_type="quality_score",
                     dataset_id=ds_id,
                     status="completed",
-                    finished_at=datetime.utcnow(),
+                    finished_at=utcnow(),
                 )
                 j_fail = BackgroundJob(
                     job_type="visual_audit",
@@ -610,14 +610,14 @@ def test_reconcile_interrupted_plans_preserves_calibration_and_paused_budget(tmp
                     job_type="attribute_tag",
                     dataset_id=ds_id,
                     status="completed",
-                    finished_at=datetime.utcnow(),
+                    finished_at=utcnow(),
                     config={"tag_run_id": tag_run.id, "analyst_plan_id": p_cal.id},
                 )
                 j_bud = BackgroundJob(
                     job_type="visual_audit",
                     dataset_id=ds_id,
                     status="completed",
-                    finished_at=datetime.utcnow(),
+                    finished_at=utcnow(),
                     config={"audit_run_id": audit_run.id, "analyst_plan_id": p_bud.id},
                 )
                 db.add_all([j_cal, j_bud])

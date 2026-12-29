@@ -239,7 +239,7 @@ async def resolve_images(db: AsyncSession, chat_id: str, dataset_id: str, ns: li
     if not want:
         return []
     rows = dict((await db.execute(select(ChatRef.n, ChatRef.key).where(
-        ChatRef.chat_id == chat_id, ChatRef.kind == "image", ChatRef.n.in_(want)))).tuples().all())
+        ChatRef.chat_id == chat_id, ChatRef.kind == "image", ChatRef.n.in_(want)))).all())
     keys = [rows[n] for n in want if n in rows]
     live = set((await db.execute(select(Image.id).where(
         Image.id.in_(keys), Image.dataset_id == dataset_id))).scalars().all()) if keys else set()

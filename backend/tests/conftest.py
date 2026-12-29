@@ -27,9 +27,11 @@ background job runners import at call time — is swapped for the temp one and
 restored afterwards.
 """
 import asyncio
+import functools
 import importlib.util
 import io
 import os
+import sqlite3
 import tempfile
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -37,7 +39,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from sqlalchemy import event
+from sqlalchemy import create_engine, event
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -228,6 +230,70 @@ def run(coro):
     return asyncio.run(coro)
 
 
+_EMPTY_SCHEMA_BYTES: bytes | None = None
+_ACTIVE_SESSION: async_sessionmaker[AsyncSession] | None = None
+
+
+def _empty_schema_bytes() -> bytes:
+    """Build the empty SQLite schema once per worker process via sync sqlite3 + serialize().
+
+    Guarantees 100% parity with `Base.metadata.create_all` (~16 ms once per worker vs
+    ~380 ms per `api_env()` call under default `synchronous=FULL`).
+    """
+    global _EMPTY_SCHEMA_BYTES
+    if _EMPTY_SCHEMA_BYTES is None:
+        raw_con = sqlite3.connect(":memory:")
+        try:
+            sync_engine = create_engine("sqlite://", creator=lambda: raw_con)
+            try:
+                Base.metadata.create_all(sync_engine)
+                _EMPTY_SCHEMA_BYTES = raw_con.serialize()
+            finally:
+                sync_engine.dispose()
+        finally:
+            raw_con.close()
+    return _EMPTY_SCHEMA_BYTES
+
+
+def init_fast_sqlite_db(db_path: Path) -> Path:
+    """Write a pre-built empty Crucible schema SQLite file to `db_path` (~0.8 ms)."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    db_path.write_bytes(_empty_schema_bytes())
+    return db_path
+
+
+def configure_fast_sqlite(engine: AsyncEngine, *, foreign_keys: bool = True) -> None:
+    """Install fast throwaway-DB SQLite PRAGMAs on every connection of `engine`.
+
+    Uses `journal_mode=MEMORY` (never `OFF`) so `ROLLBACK` / IntegrityError atomicity
+    stays intact while eliminating per-commit fsyncs and rollback-journal file churn.
+    `foreign_keys=True` stays on by default to match production (PM-016).
+    """
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _fast_pragmas(dbapi_conn, _record):  # pragma: no cover - trivial
+        cur = dbapi_conn.cursor()
+        if foreign_keys:
+            cur.execute("PRAGMA foreign_keys=ON")
+        cur.execute("PRAGMA synchronous=OFF")
+        cur.execute("PRAGMA journal_mode=MEMORY")
+        cur.execute("PRAGMA temp_store=MEMORY")
+        cur.close()
+
+
+async def _override_get_db():
+    """Module-level FastAPI dependency override for `api_env()`.
+
+    Kept at module level (rather than a per-test closure inside `api_env`) because
+    FastAPI caches dependency callables in `@lru_cache(maxsize=4096)` wrappers keyed on
+    the function object — a per-test closure pinned every test's `Session`/`AsyncEngine`/
+    `_compiled_cache` in RAM for the whole pytest session.
+    """
+    assert _ACTIVE_SESSION is not None, "api_env() is not active"
+    async with _ACTIVE_SESSION() as session:
+        yield session
+
+
 def enforce_foreign_keys(engine: AsyncEngine) -> None:
     """Install the `PRAGMA foreign_keys=ON` backend/database.py puts on the app engine.
 
@@ -269,37 +335,34 @@ async def api_env(tmp_path: Path, *, foreign_keys: bool = True):
 
     from backend.main import app
 
+    global _ACTIVE_SESSION
+
     datasets_dir = tmp_path / "datasets"
     datasets_dir.mkdir(parents=True, exist_ok=True)
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'test.db'}")
+    db_path = init_fast_sqlite_db(tmp_path / "test.db")
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
 
-    if foreign_keys:
-        # On by default, because production is: SQLite defaults `foreign_keys`
-        # OFF *per connection*, and this harness builds its own engine, so it
-        # would never get the `PRAGMA foreign_keys=ON` backend/database.py
-        # installs on the app engine. Run without it and every FK is
-        # unenforced — a blind spot that once hid a real IntegrityError
-        # (test_duplicate_video_fk_enforced.py) and lets a fixture insert rows
-        # production would refuse. Pass `foreign_keys=False` only for a
-        # scenario that must plant a state the app cannot reach (a dangling
-        # reference left by an older build, say), and say why at the call site.
-        enforce_foreign_keys(engine)
+    # `foreign_keys` is on by default, because production is: SQLite defaults
+    # `foreign_keys` OFF *per connection*, and this harness builds its own engine,
+    # so it would never get the `PRAGMA foreign_keys=ON` backend/database.py
+    # installs on the app engine. Run without it and every FK is unenforced — a
+    # blind spot that once hid a real IntegrityError
+    # (test_duplicate_video_fk_enforced.py) and lets a fixture insert rows
+    # production would refuse. Pass `foreign_keys=False` only for a scenario that
+    # must plant a state the app cannot reach (a dangling reference left by an
+    # older build, say), and say why at the call site.
+    configure_fast_sqlite(engine, foreign_keys=foreign_keys)
 
     Session = async_sessionmaker(engine, expire_on_commit=False)
 
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-
-    async def _override_get_db():
-        async with Session() as session:
-            yield session
-
     prev_datasets_dir = settings.datasets_dir
     prev_session_local = database.AsyncSessionLocal
+    prev_active_session = _ACTIVE_SESSION
     settings.datasets_dir = datasets_dir
     # Background job runners do `from backend.database import AsyncSessionLocal`
     # *inside* the coroutine, so patching the module attribute reaches them.
     database.AsyncSessionLocal = Session
+    _ACTIVE_SESSION = Session
     app.dependency_overrides[get_db] = _override_get_db
 
     # ASGITransport does not run the app's lifespan, and the lifespan would touch
@@ -334,7 +397,9 @@ async def api_env(tmp_path: Path, *, foreign_keys: bool = True):
         # job whose outcome the test never checked.
         await job_queue.stop(grace=2.0)
         job_queue_mod.AsyncSessionLocal = prev_worker_session_local
-        app.dependency_overrides.pop(get_db, None)
+        _ACTIVE_SESSION = prev_active_session
+        if prev_active_session is None:
+            app.dependency_overrides.pop(get_db, None)
         settings.datasets_dir = prev_datasets_dir
         database.AsyncSessionLocal = prev_session_local
         # Runs before `monkeypatch.undo()`: `api_env` exits inside the test body while
@@ -347,30 +412,49 @@ async def api_env(tmp_path: Path, *, foreign_keys: bool = True):
         await engine.dispose()
 
 
-def png_bytes(color=(10, 120, 200), size=(16, 16), **text) -> bytes:
-    """A real PNG, optionally carrying tEXt chunks (Author/Copyright/…).
-
-    Shared by every request-level test that needs a file to upload; kept here so
-    a new smoke test does not reach into another test module for it.
-    """
+@functools.lru_cache(maxsize=64)
+def _png_bytes_cached(color: tuple[int, ...], size: tuple[int, int], text_items: tuple[tuple[str, str], ...]) -> bytes:
     from PIL import Image as PilImage
     from PIL import PngImagePlugin
 
     info = PngImagePlugin.PngInfo()
-    for k, v in text.items():
+    for k, v in text_items:
         info.add_text(k, v)
     buf = io.BytesIO()
     PilImage.new("RGB", size, color).save(buf, "PNG", pnginfo=info)
     return buf.getvalue()
 
 
-def jpeg_bytes(color=(200, 60, 20), size=(16, 16)) -> bytes:
-    """A real JPEG. Companion to `png_bytes` for tests that need two files whose
-    stems can collide but whose extensions differ (thumbnail-stem clobber cases)."""
+def png_bytes(color=(10, 120, 200), size=(16, 16), **text) -> bytes:
+    """A real PNG, optionally carrying tEXt chunks (Author/Copyright/…).
+
+    Shared by every request-level test that needs a file to upload; kept here so
+    a new smoke test does not reach into another test module for it.
+    """
+    return _png_bytes_cached(tuple(color), tuple(size), tuple(sorted(text.items())))
+
+
+@functools.lru_cache(maxsize=64)
+def _jpeg_bytes_cached(color: tuple[int, ...], size: tuple[int, int]) -> bytes:
     from PIL import Image as PilImage
 
     buf = io.BytesIO()
     PilImage.new("RGB", size, color).save(buf, "JPEG", quality=95)
+    return buf.getvalue()
+
+
+def jpeg_bytes(color=(200, 60, 20), size=(16, 16)) -> bytes:
+    """A real JPEG. Companion to `png_bytes` for tests that need two files whose
+    stems can collide but whose extensions differ (thumbnail-stem clobber cases)."""
+    return _jpeg_bytes_cached(tuple(color), tuple(size))
+
+
+@functools.lru_cache(maxsize=64)
+def _bmp_bytes_cached(colour: tuple[int, ...], size: tuple[int, int]) -> bytes:
+    from PIL import Image as PilImage
+
+    buf = io.BytesIO()
+    PilImage.new("RGB", size, colour).save(buf, "BMP")
     return buf.getvalue()
 
 
@@ -383,11 +467,24 @@ def bmp_bytes(colour=(200, 90, 40), size=(32, 24)) -> bytes:
     it to `.avif`, also in the set: AVIF is a build-time Pillow feature, so a
     fixture in that format may not be readable in CI.
     """
-    from PIL import Image as PilImage
+    return _bmp_bytes_cached(tuple(colour), tuple(size))
 
-    buf = io.BytesIO()
-    PilImage.new("RGB", size, colour).save(buf, "BMP")
-    return buf.getvalue()
+
+@functools.lru_cache(maxsize=64)
+def _mp4_bytes_cached(frames: int, size: tuple[int, int], fps: float) -> bytes:
+    import tempfile
+
+    import cv2
+    import numpy as np
+
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "fixture.mp4"
+        writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
+        assert writer.isOpened(), "cv2 could not open an mp4v VideoWriter"
+        for i in range(frames):
+            writer.write(np.full((size[1], size[0], 3), (i * 5) % 255, np.uint8))
+        writer.release()
+        return path.read_bytes()
 
 
 def mp4_bytes(frames: int = 25, size=(64, 48), fps: float = 25.0) -> bytes:
@@ -402,17 +499,34 @@ def mp4_bytes(frames: int = 25, size=(64, 48), fps: float = 25.0) -> bytes:
     Each frame gets a different flat colour so shot/frame-picking code has
     something to distinguish, and the file stays trivially compressible.
     """
+    return _mp4_bytes_cached(frames, tuple(size), fps)
+
+
+@functools.lru_cache(maxsize=64)
+def _mp4_shots_bytes_cached(shots: int, frames_per_shot: int, size: tuple[int, int], fps: float) -> bytes:
     import tempfile
 
     import cv2
     import numpy as np
 
+    palette = [
+        (40, 40, 220), (40, 220, 40), (220, 40, 40),
+        (220, 220, 40), (220, 40, 220), (40, 220, 220),
+    ]
+    w, h = size
     with tempfile.TemporaryDirectory() as d:
-        path = Path(d) / "fixture.mp4"
+        path = Path(d) / "shots.mp4"
         writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
         assert writer.isOpened(), "cv2 could not open an mp4v VideoWriter"
-        for i in range(frames):
-            writer.write(np.full((size[1], size[0], 3), (i * 5) % 255, np.uint8))
+        for s in range(shots):
+            base = np.full((h, w, 3), palette[s % len(palette)], np.uint8)
+            # A moving bright block: without any change inside a shot the encoder
+            # emits near-identical frames and every sharpness score ties.
+            for i in range(frames_per_shot):
+                frame = base.copy()
+                x = (i * 7) % max(w - 40, 1)
+                frame[h // 3: h // 3 + 40, x: x + 40] = 255
+                writer.write(frame)
         writer.release()
         return path.read_bytes()
 
@@ -438,29 +552,39 @@ def mp4_shots_bytes(
     `frame_colour()` can read a written frame back and say which shot it came
     from — the video equivalent of `test_video_poster.py::_grey`.
     """
+    return _mp4_shots_bytes_cached(shots, frames_per_shot, tuple(size), fps)
+
+
+@functools.lru_cache(maxsize=64)
+def _mp4_telecine_bytes_cached(frames: int, size: tuple[int, int], fps: float, shift: int) -> bytes:
     import tempfile
 
     import cv2
     import numpy as np
 
-    palette = [
-        (40, 40, 220), (40, 220, 40), (220, 40, 40),
-        (220, 220, 40), (220, 40, 220), (40, 220, 220),
-    ]
     w, h = size
+    yy, xx = np.mgrid[0:h, 0:w]
+
+    def source(t: int) -> np.ndarray:
+        """One progressive 24 fps frame: the grating panned by `t * shift`."""
+        v = (np.sin((xx + yy + t * shift) / 3.0) * 60 + 128).astype(np.uint8)
+        return np.dstack([v] * 3)
+
+    def weave(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        """Even rows from one instant, odd rows from the next — a combed frame."""
+        out = a.copy()
+        out[1::2] = b[1::2]
+        return out
+
     with tempfile.TemporaryDirectory() as d:
-        path = Path(d) / "shots.mp4"
+        path = Path(d) / "telecine.mp4"
         writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
         assert writer.isOpened(), "cv2 could not open an mp4v VideoWriter"
-        for s in range(shots):
-            base = np.full((h, w, 3), palette[s % len(palette)], np.uint8)
-            # A moving bright block: without any change inside a shot the encoder
-            # emits near-identical frames and every sharpness score ties.
-            for i in range(frames_per_shot):
-                frame = base.copy()
-                x = (i * 7) % max(w - 40, 1)
-                frame[h // 3: h // 3 + 40, x: x + 40] = 255
-                writer.write(frame)
+        for i in range(frames):
+            src = i * 4 // 5  # 24 -> 30
+            writer.write(
+                weave(source(src), source(src + 1)) if i % 5 in (3, 4) else source(src)
+            )
         writer.release()
         return path.read_bytes()
 
@@ -500,39 +624,25 @@ def mp4_telecine_bytes(
     at 30: duty 0.40, mid-range of `TELECINE_DUTY_RANGE`. Phase alignment does
     not matter — the decision is a lag-5 autocorrelation.
     """
-    import tempfile
-
-    import cv2
-    import numpy as np
-
-    w, h = size
-    yy, xx = np.mgrid[0:h, 0:w]
-
-    def source(t: int) -> np.ndarray:
-        """One progressive 24 fps frame: the grating panned by `t * shift`."""
-        v = (np.sin((xx + yy + t * shift) / 3.0) * 60 + 128).astype(np.uint8)
-        return np.dstack([v] * 3)
-
-    def weave(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-        """Even rows from one instant, odd rows from the next — a combed frame."""
-        out = a.copy()
-        out[1::2] = b[1::2]
-        return out
-
-    with tempfile.TemporaryDirectory() as d:
-        path = Path(d) / "telecine.mp4"
-        writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
-        assert writer.isOpened(), "cv2 could not open an mp4v VideoWriter"
-        for i in range(frames):
-            src = i * 4 // 5  # 24 -> 30
-            writer.write(
-                weave(source(src), source(src + 1)) if i % 5 in (3, 4) else source(src)
-            )
-        writer.release()
-        return path.read_bytes()
+    return _mp4_telecine_bytes_cached(frames, tuple(size), fps, shift)
 
 
-def mp4_corrupt_bytes(keep_frac: float = 0.6, **kwargs) -> bytes:
+@functools.lru_cache(maxsize=64)
+def _mp4_corrupt_bytes_cached(
+    keep_frac: float, shots: int, frames_per_shot: int, size: tuple[int, int], fps: float
+) -> bytes:
+    full = _mp4_shots_bytes_cached(shots, frames_per_shot, size, fps)
+    return full[: int(len(full) * keep_frac)]
+
+
+def mp4_corrupt_bytes(
+    keep_frac: float = 0.6,
+    *,
+    shots: int = 3,
+    frames_per_shot: int = 30,
+    size=(320, 240),
+    fps: float = 25.0,
+) -> bytes:
     """A real mp4 with its tail cut off — a file cv2 cannot open at all.
 
     Named for what it *is*, not for what it was meant to be. The intent was a
@@ -547,8 +657,7 @@ def mp4_corrupt_bytes(keep_frac: float = 0.6, **kwargs) -> bytes:
     injecting failures into `render_shot`, which is deterministic; a fixture
     that happens to die at the right moment is not.
     """
-    full = mp4_shots_bytes(**kwargs)
-    return full[: int(len(full) * keep_frac)]
+    return _mp4_corrupt_bytes_cached(keep_frac, shots, frames_per_shot, tuple(size), fps)
 
 
 def frame_colour(path) -> tuple[int, int, int]:
@@ -599,17 +708,31 @@ async def wait_for_job(env: ApiEnv, job_id: str, timeout: float = 20.0) -> dict:
     Jobs are queued coroutines, so a test that returns straight after the 202 sees
     nothing; this is the request-level equivalent of awaiting the worker.
 
+    Waits until both the row is terminal *and* `job_queue.current_job_id != job_id`
+    so post-terminal settlement (`_after_terminal`: leaf tables + run/plan advance)
+    has finished before the caller inspects follow-on state.
+
     **Always call this before a scenario that enqueued a job returns.** A job left
     in flight is stopped by `api_env`'s teardown (`job_queue.stop(grace=2.0)`),
     so the scenario's outcome goes unchecked and teardown waits out the grace.
     """
+    from backend.workers.job_queue import job_queue
+
     deadline = asyncio.get_running_loop().time() + timeout
+    delay = 0.002
     while True:
         r = await env.client.get(f"{API}/jobs/{job_id}")
         assert r.status_code == 200, r.text
         job = r.json()
-        if job["status"] in ("completed", "failed", "cancelled"):
+        if (
+            job["status"] in ("completed", "failed", "cancelled")
+            and job_queue.current_job_id != job_id
+        ):
             return job
         if asyncio.get_running_loop().time() > deadline:
-            raise AssertionError(f"job {job_id} still {job['status']} after {timeout}s")
-        await asyncio.sleep(0.05)
+            raise AssertionError(
+                f"job {job_id} still {job['status']} "
+                f"(current_job_id={job_queue.current_job_id!r}) after {timeout}s"
+            )
+        await asyncio.sleep(delay)
+        delay = min(delay * 1.5, 0.01)

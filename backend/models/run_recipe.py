@@ -4,7 +4,7 @@ from uuid import uuid4
 from sqlalchemy import JSON, DateTime, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from backend.database import Base
+from backend.database import Base, utcnow
 
 
 class SavedRunRecipe(Base):
@@ -26,5 +26,5 @@ class SavedRunRecipe(Base):
     # The name folded for uniqueness: case and runs of spaces do not make a second recipe.
     name_key: Mapped[str] = mapped_column(String(120), nullable=False, unique=True)
     recipe: Mapped[dict] = mapped_column(JSON, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)

@@ -31,7 +31,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from backend.database import Base
+from backend.database import Base, utcnow
 
 if TYPE_CHECKING:
     from backend.models.analyst_plan import AnalystPlan
@@ -61,9 +61,9 @@ class Chat(Base):
     model: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
     # {category: bool} over the provider's defaults; NULL follows the provider.
     privacy: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
 
 
@@ -116,9 +116,9 @@ class ChatMessage(Base):
     dropped_actions: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     invalid_refs: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     refs_ceiling: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
 
     # A reply's note proposals (phase 2d), always loaded with the message: every
@@ -176,7 +176,7 @@ class ChatToolCall(Base):
     # this call, in order; NULL for a call that sent none. An image whose file could not
     # be read is not in it.
     images: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
 class ChatRef(Base):
@@ -205,7 +205,7 @@ class ChatRef(Base):
     key: Mapped[str] = mapped_column(Text, nullable=False)
     # A filter's `FilterSpec`, as stored; NULL for an image.
     filter_spec: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
     __table_args__ = (
         UniqueConstraint("chat_id", "kind", "n", name="uq_chat_refs_number"),
@@ -253,9 +253,9 @@ class ChatProposal(Base):
     applied_item_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     applied_before: Mapped[str | None] = mapped_column(Text, nullable=True)
     replaced_item_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
 
 
@@ -310,9 +310,9 @@ class ChatAction(Base):
     # Whether confirm planned a snapshot (follow-up batch D): NULL before it was
     # confirmed, and on every row confirmed before the setting existed, which all took one.
     snapshot: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
 
 
@@ -354,7 +354,7 @@ class LlmUsage(Base):
     # deleting a plan never refunds daily-budget usage. Written with `source="plan_job"`
     # by `visual_audit_service.py` and Phase 4 plan jobs/wakeups.
     plan_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
 class ChatActionChange(Base):
@@ -420,7 +420,7 @@ class ChatImageSet(Base):
     recipe: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     privacy_categories: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     member_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
 class ChatImageSetMember(Base):

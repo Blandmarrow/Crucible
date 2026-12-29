@@ -7,12 +7,13 @@ test is that the action calls it with the right request, after its snapshot, and
 twice; the scoring is `test_quality_*`'s, and would load real models here.
 """
 import asyncio
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from backend.database import utcnow
 from backend.models import BackgroundJob, ChatAction, ChatMessage, DatasetVersion, Image
 from backend.services import analyst_actions, job_retry, version_service
 from backend.services.analyst_actions import MAX_ACTIONS, parse
@@ -158,7 +159,7 @@ async def _set_scores(env, ds_id: str, per_image: list[dict]) -> None:
         for i, (img, values) in enumerate(zip(imgs, per_image)):
             for k, v in values.items():
                 setattr(img, k, v)
-            img.updated_at = datetime.utcnow() + timedelta(seconds=i + 1)
+            img.updated_at = utcnow() + timedelta(seconds=i + 1)
         await db.commit()
 
 

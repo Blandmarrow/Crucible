@@ -46,6 +46,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.database import utcnow
 from backend.ml import openai_compat_captioner
 from backend.ml.chat_stream import ChatStreamError, stream_chat
 from backend.models import Chat, ChatMessage, ChatRef, ChatToolCall, Dataset, LlmUsage, OpenAIProvider
@@ -564,7 +565,7 @@ async def _begin(
     if not chat.title:
         line = " ".join(content.split())
         chat.title = line if len(line) <= TITLE_MAX else line[: TITLE_MAX - 1].rstrip() + "…"
-    chat.updated_at = datetime.utcnow()
+    chat.updated_at = utcnow()
     await db.commit()
 
     built = await build_context(db, chat, window=window)

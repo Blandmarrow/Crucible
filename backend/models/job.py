@@ -5,7 +5,7 @@ from uuid import uuid4
 from sqlalchemy import DateTime, ForeignKey, Index, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from backend.database import Base
+from backend.database import Base, utcnow
 
 
 class BackgroundJob(Base):
@@ -23,7 +23,7 @@ class BackgroundJob(Base):
     config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     # Indexed: every listing orders by it, and the startup retention sweep
     # (workers/job_queue.py::sweep_old_jobs) filters on it.
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 

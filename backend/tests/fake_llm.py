@@ -253,12 +253,20 @@ class Stall:
 
 
 @dataclass
+class Gate:
+    """Deterministic in-process pause: signal `entered` when reached, then wait for
+    `release` (honouring the client's read timeout)."""
+    entered: asyncio.Event | None = None
+    release: asyncio.Event | None = None
+
+
+@dataclass
 class Plan:
     """What one request is answered with, free of any HTTP library. A plain plan's
     parts are its waits followed by its body; a streamed plan's interleave them."""
     status: int
     headers: dict[str, str]
-    parts: list = field(default_factory=list)  # bytes | Pause | Stall
+    parts: list = field(default_factory=list)  # bytes | Pause | Stall | Gate
     streaming: bool = False
     chat: bool = False  # a chat completion: its ending is recorded
 
@@ -296,6 +304,11 @@ class Reply:
     # The usage's `prompt_tokens_details.cached_tokens`: input read from a prompt cache.
     # None leaves the field out, as a server that does not report it does.
     cached_tokens: int | None = None
+    # Deterministic in-process Event gate: sets `on_enter` when the reply reaches the
+    # pause point (before the body on plain replies, after the first content chunk on
+    # streamed replies) and awaits `gate` if set (honouring the client's read timeout).
+    on_enter: asyncio.Event | None = None
+    gate: asyncio.Event | None = None
 
 
 YES_LOGPROBS = [{
@@ -1260,6 +1273,8 @@ class FakeLLM:
                 plan.parts.insert(0, Stall(reply.stall_seconds))
             elif reply.chunk_delay and len(pieces) > 1:
                 plan.parts.insert(0, Pause(reply.chunk_delay * (len(pieces) - 1)))
+            if reply.on_enter is not None or reply.gate is not None:
+                plan.parts.insert(0, Gate(entered=reply.on_enter, release=reply.gate))
             plan.chat = True
             return plan
 
@@ -1272,12 +1287,19 @@ class FakeLLM:
 
         parts: list = [chunk({"role": "assistant", "content": ""})]
         stall_at = None if reply.stall_after is None else min(reply.stall_after, len(pieces))
+        has_gate = reply.on_enter is not None or reply.gate is not None
+        gate_emitted = False
         for n, piece in enumerate(pieces):
             if n == stall_at:
                 break
             if reply.chunk_delay and n:
                 parts.append(Pause(reply.chunk_delay))
             parts.append(chunk({"content": piece}))
+            if has_gate and not gate_emitted:
+                parts.append(Gate(entered=reply.on_enter, release=reply.gate))
+                gate_emitted = True
+        if has_gate and not gate_emitted:
+            parts.append(Gate(entered=reply.on_enter, release=reply.gate))
         if stall_at is not None:  # also when there was no text to stream first
             parts.append(Stall(reply.stall_seconds))
             return Plan(200, {"content-type": "text/event-stream"}, parts, streaming=True, chat=True)
@@ -1301,9 +1323,23 @@ class FakeLLM:
     # ── In-process adapters ──────────────────────────────────────────────────
 
     async def _wait(self, part, read: float | None, mod, request) -> bool:
-        """Play one `Pause` or `Stall` under the request's read timeout. Raises the
+        """Play one `Pause`, `Stall`, or `Gate` under the request's read timeout. Raises the
         transport's `ReadTimeout` when the client would give up first; returns True
         when a stall ran its course."""
+        if isinstance(part, Gate):
+            if part.entered is not None:
+                part.entered.set()
+            if part.release is not None:
+                try:
+                    if read is not None:
+                        await asyncio.wait_for(part.release.wait(), timeout=read)
+                    else:
+                        await part.release.wait()
+                except asyncio.TimeoutError:
+                    raise mod.ReadTimeout(
+                        "fake LLM: nothing arrived within the read timeout", request=request
+                    )
+            return False
         if read is not None and part.seconds > read:
             await asyncio.sleep(read)
             raise mod.ReadTimeout("fake LLM: nothing arrived within the read timeout", request=request)
@@ -1396,6 +1432,8 @@ def _client_gone(conn: socket.socket) -> bool:
 def _sit_out(conn: socket.socket, part) -> str | None:
     """Wait out a `Pause` or `Stall`, watching for the client to leave. Returns
     `client_gone`, `timeout` (a stall ran its course), or None (a pause ended)."""
+    if isinstance(part, Gate):
+        raise TypeError("Gate is in-process only; serve() cannot use asyncio.Event gates")
     deadline = time.monotonic() + part.seconds
     while time.monotonic() < deadline:
         if _client_gone(conn):

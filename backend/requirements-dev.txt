@@ -2,6 +2,7 @@
 # and by developers running the test suite; never by manage setup/update
 # (which installs requirements.txt).
 pytest>=8.0
+pytest-xdist>=3.5
 # Coverage is opt-in: pass --cov=backend on the command line. There is no
 # pytest addopts anywhere, so CI stays plain (no coverage gate). The config is
 # .coveragerc at the repo root (see docs/dev/backend-tests.md).

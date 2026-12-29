@@ -88,7 +88,13 @@ with its headers and parsed body, which is what a privacy test reads; e2e specs 
 same record from `GET /_fake/requests`.
 
 A test scripts replies by pushing `Reply` objects onto `replies`, used first in order.
-After them, in this order:
+For deterministic in-process synchronization without wall-clock sleeps, a scripted `Reply`
+can carry `on_enter: asyncio.Event` and `gate: asyncio.Event` (implemented as a `Gate`
+part in `Plan.parts`, emitted before the body on plain replies and after the first content
+chunk on streamed replies): `FakeLLM._wait` sets `on_enter` and awaits `gate` under the
+client's read timeout, so tests pause a job or stream at an exact point and release it in a
+`try...finally: gate.set()` block (`serve()` rejects `Gate` with `TypeError`).
+After `replies`, in this order:
 
 - **A request whose last message is a `tool` answer gets text quoting it** (M12 phase 3,
   `docs/dev/analyst/tools.md`), "The tool returned: …", so a tool round trip ends without
@@ -146,11 +152,35 @@ the stream was dropped. `backend/tests/test_fake_llm.py` pins all of this throug
 real SDK, and `frontend/e2e/fake-llm.spec.ts` drives a caption job against the served
 fake.
 
-## Foreign keys in api_env
+## Fast SQLite harness, `wait_for_job` & parallel runs
 
-`api_env` enforces foreign keys by default,
-as production does — pass `foreign_keys=False` only to plant a state the app cannot reach,
-with a comment saying why.
+`api_env` stays file-backed (`tmp_path / "test.db"`) so tests that open a second
+`sqlite3.connect` handle or exercise multi-connection pooling match production. Rather than
+running `Base.metadata.create_all` (~145 DDL objects under default `synchronous=FULL`) per
+test, `conftest.py` builds the empty schema once per worker process via in-memory
+`sqlite3.Connection.serialize()` and exposes two helpers that `api_env` and direct-engine
+tests share: `init_fast_sqlite_db(db_path)` writes the cached schema bytes, and
+`configure_fast_sqlite(engine, foreign_keys=True)` installs per-connection
+`PRAGMA synchronous=OFF`, `PRAGMA journal_mode=MEMORY` (never `OFF`, so `ROLLBACK` stays
+atomic), `PRAGMA temp_store=MEMORY`, and `PRAGMA foreign_keys=ON` by default. Pass
+`foreign_keys=False` only to plant a state the app cannot reach, with a comment saying why.
+
+`api_env`'s FastAPI dependency override (`_override_get_db`) is kept at module level
+reading `_ACTIVE_SESSION` rather than a per-test closure: FastAPI caches dependency
+callables in `@lru_cache(maxsize=4096)` wrappers keyed on the function object, so a
+per-test closure pinned every test's `AsyncEngine` and compiled-statement cache in RAM for
+the whole session.
+
+`wait_for_job()` polls on a short adaptive interval (2–10 ms) and waits until both
+`job["status"]` is terminal *and* `job_queue.current_job_id != job_id`, guaranteeing that
+`JobQueue._after_terminal` (leaf settlement and run/plan advance) has finished before the
+test inspects follow-on state.
+
+**Parallel runs (`pytest-xdist`).** `backend/requirements-dev.txt` includes `pytest-xdist`
+so both local runs and CI (`backend-tests.yml`) can run `python -m pytest backend/tests/ -q -n auto`.
+Each worker is a separate process, isolating module globals and `os.environ`. CI pins
+`OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`, and `MKL_NUM_THREADS=1` so parallel workers
+do not oversubscribe vCPUs or stall on OpenBLAS spin-wait barriers under VM CPU steal.
 
 ## Coverage, lint and migrations
 

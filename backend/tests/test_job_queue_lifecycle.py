@@ -21,17 +21,17 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import backend.models  # noqa: F401  (registers every table on Base.metadata)
 import backend.workers.job_queue as jq_mod
-from backend.database import Base
 from backend.models import BackgroundJob
+from backend.tests.conftest import configure_fast_sqlite, init_fast_sqlite_db
 from backend.workers.job_queue import INTERRUPTED_MSG, JobQueue, mark_interrupted_jobs
 from backend.workers.progress import broadcaster
 
 
 async def _env(tmp_path, monkeypatch):
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'jobs.db'}")
+    db_path = init_fast_sqlite_db(tmp_path / "jobs.db")
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    configure_fast_sqlite(engine, foreign_keys=False)
     session_local = async_sessionmaker(engine, expire_on_commit=False)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
     monkeypatch.setattr(jq_mod, "AsyncSessionLocal", session_local)
     return engine, session_local
 
@@ -66,7 +66,7 @@ def test_idle_stop_returns(tmp_path, monkeypatch):
         engine, _ = await _env(tmp_path, monkeypatch)
         q = JobQueue()
         await q.start()
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.01)
         await asyncio.wait_for(q.stop(), 1.0)
         assert q._worker_task.done()
         await engine.dispose()
@@ -103,7 +103,7 @@ def test_cooperative_job_stops_within_grace_and_queued_job_never_runs(tmp_path, 
 
         j1 = await _row(S, "j1")
         assert j1.status == "failed" and j1.error_msg == INTERRUPTED_MSG
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.02)
         assert not ran2.is_set()
         assert (await _row(S, "j2")).status == "pending"
 
@@ -131,7 +131,7 @@ def test_job_ignoring_the_flag_is_force_stopped(tmp_path, monkeypatch):
 
         await q.enqueue(await _add(S, "a"), stubborn)
         await asyncio.wait_for(started.wait(), 2)
-        await asyncio.wait_for(q.stop(grace=0.3, unwind=2.0), 3.0)
+        await asyncio.wait_for(q.stop(grace=0.05, unwind=2.0), 3.0)
 
         assert q._worker_task.cancelled()
         row = await _row(S, "a")
@@ -164,7 +164,7 @@ def test_cancel_during_completion_bookkeeping_leaves_row_for_the_sweep(tmp_path,
 
         await q.enqueue(await _add(S, "a"), fn)
         await asyncio.wait_for(gate.wait(), 2)
-        await asyncio.wait_for(q.stop(grace=0.2, unwind=1.0), 3.0)
+        await asyncio.wait_for(q.stop(grace=0.05, unwind=1.0), 3.0)
         jq_mod.AsyncSessionLocal = S
 
         assert q._worker_task.done()
@@ -185,26 +185,34 @@ def test_executor_job_stop_returns_while_thread_runs(tmp_path, monkeypatch):
         q = JobQueue()
         await q.start()
         started = threading.Event()
+        release = threading.Event()
         finished = threading.Event()
 
         def blocking():
             started.set()
-            time.sleep(1.0)
+            release.wait(5.0)
             finished.set()
 
         async def fn(job_id):
             await asyncio.get_running_loop().run_in_executor(None, blocking)
 
         await q.enqueue(await _add(S, "a"), fn)
-        while not started.is_set():
-            await asyncio.sleep(0.01)
-        await asyncio.wait_for(q.stop(grace=0.1, unwind=1.0), 2.0)
+        try:
+            deadline = asyncio.get_running_loop().time() + 5.0
+            while not started.is_set():
+                assert asyncio.get_running_loop().time() < deadline, "executor job never started"
+                await asyncio.sleep(0.005)
+            await asyncio.wait_for(q.stop(grace=0.05, unwind=1.0), 2.0)
 
-        assert not finished.is_set()
-        row = await _row(S, "a")
-        assert row.status == "failed" and row.error_msg == INTERRUPTED_MSG
+            assert not finished.is_set()
+            row = await _row(S, "a")
+            assert row.status == "failed" and row.error_msg == INTERRUPTED_MSG
+        finally:
+            release.set()
+        deadline = asyncio.get_running_loop().time() + 5.0
         while not finished.is_set():
-            await asyncio.sleep(0.05)
+            assert asyncio.get_running_loop().time() < deadline, "executor thread never finished"
+            await asyncio.sleep(0.005)
         await engine.dispose()
 
     asyncio.run(go())
@@ -221,7 +229,7 @@ def test_user_cancel_before_stop_stays_cancelled(tmp_path, monkeypatch):
             started.set()
             # Notices the flag only after a while — long enough for stop() to
             # arrive while the user's cancel is still pending.
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(0.08)
             q.raise_if_cancelled(job_id)
 
         await q.enqueue(await _add(S, "a"), slow_to_notice)
@@ -284,7 +292,7 @@ def test_start_works_after_stop(tmp_path, monkeypatch):
 
         await q.enqueue(await _add(S, "a"), stubborn)
         await asyncio.wait_for(started.wait(), 2)
-        await asyncio.wait_for(q.stop(grace=0.1, unwind=1.0), 2.0)
+        await asyncio.wait_for(q.stop(grace=0.05, unwind=1.0), 2.0)
 
         # What `api_env` does between tests: a fresh queue, the same object.
         q._queue = asyncio.Queue()
@@ -309,7 +317,7 @@ def test_non_cooperative_job_type_gets_the_long_grace(tmp_path, monkeypatch):
 
     async def go():
         engine, S = await _env(tmp_path, monkeypatch)
-        monkeypatch.setattr(jq_mod, "STOP_GRACE_SECONDS", 0.1)
+        monkeypatch.setattr(jq_mod, "STOP_GRACE_SECONDS", 0.05)
         monkeypatch.setattr(jq_mod, "NON_COOPERATIVE_GRACE", {"restore_snapshot": 3.0})
         q = JobQueue()
         await q.start()
@@ -317,7 +325,7 @@ def test_non_cooperative_job_type_gets_the_long_grace(tmp_path, monkeypatch):
 
         async def restore(job_id):
             started.set()
-            await asyncio.sleep(0.6)  # never polls the flag
+            await asyncio.sleep(0.2)  # never polls the flag
 
         await q.enqueue(await _add(S, "r", job_type="restore_snapshot"), restore)
         await asyncio.wait_for(started.wait(), 2)
@@ -333,7 +341,7 @@ def test_non_cooperative_job_type_gets_the_long_grace(tmp_path, monkeypatch):
 
         async def other(job_id):
             started.set()
-            await asyncio.sleep(0.6)
+            await asyncio.sleep(0.2)
 
         await q.enqueue(await _add(S, "o", job_type="caption"), other)
         await asyncio.wait_for(started.wait(), 2)

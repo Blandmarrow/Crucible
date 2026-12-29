@@ -390,14 +390,16 @@ def test_a_retry_resumes_a_plain_check_and_checks_the_provider_again(fake_llm, t
 
 
 def test_a_retry_resumes_a_stopped_recheck(fake_llm, tmp_path):
-    from datetime import datetime, timedelta
+    from datetime import timedelta
+
+    from backend.database import utcnow
 
     async def scenario():
         async with api_env(tmp_path) as env:
             pid = await _provider(env)
             ds, ids = await _dataset(env, ["one", "two", "three"])
             await _check(env, ds, pid)  # every verdict current, from before the re-check
-            began = datetime.utcnow() + timedelta(milliseconds=50)
+            began = utcnow() + timedelta(milliseconds=50)
             await asyncio.sleep(0.1)
             # The stopped re-check had answered the first image before it stopped.
             await _check(env, ds, pid, image_ids=[ids[0]], recheck_all=True)
@@ -414,7 +416,7 @@ def test_a_retry_resumes_a_stopped_recheck(fake_llm, tmp_path):
             # A retry of that retry keeps the first start, so everything answered since is
             # done and nothing is left; with its own later start it would ask all three.
             again = await _plant_job(env, "cancelled", job["config"] | {"retry_of": stopped},
-                                     started_at=datetime.utcnow())
+                                     started_at=utcnow())
             r = await env.client.post(f"{API}/jobs/{again}/retry")
             assert r.status_code == 200 and r.json()["job_id"] is None, r.json()
     run(scenario())

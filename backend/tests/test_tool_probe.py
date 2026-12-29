@@ -185,7 +185,7 @@ class _Stream:
             return NS(usage=None, choices=[NS(delta=NS(content=None, tool_calls=[_piece(0, "c", "a", "{}")]),
                                               finish_reason=None)])
         if self._sent == 2:
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(0.08)
             return NS(usage=None, choices=[NS(delta=NS(content=None, tool_calls=None), finish_reason="tool_calls")])
         raise StopAsyncIteration
 
@@ -196,7 +196,7 @@ class _Stream:
 def test_a_tool_call_piece_ends_the_first_token_limit():
     result = run(stream_chat(
         _SlowAfterToolCall(), model="m", messages=[], max_tokens=8,
-        first_token_s=0.1, idle_s=2, on_text=lambda _p: None, tools=[{"type": "function"}]))
+        first_token_s=0.03, idle_s=2, on_text=lambda _p: None, tools=[{"type": "function"}]))
     assert result.finish_reason == "tool_calls" and [c.name for c in result.tool_calls] == ["a"]
 
 
@@ -324,7 +324,7 @@ def test_a_double_click_runs_one_probe(fake_llm, tmp_path):
         async with api_env(tmp_path) as env:
             p = await _provider(env, billed=True)  # billed: the budget read is the await that raced
             fake_llm.replies.append(Reply(
-                text="hmm " * 20, chunk_size=2, chunk_delay=0.02, finish_reason="tool_calls",
+                text="hmm " * 8, chunk_size=2, chunk_delay=0.005, finish_reason="tool_calls",
                 tool_calls=[ToolCall(tool_probe.PROBE_TOOL_NAME, ECHO)]))
             a, b = await asyncio.gather(_probe(env, p["id"]), _probe(env, p["id"]))
             assert sorted([a.status_code, b.status_code]) == [200, 409]
@@ -357,12 +357,12 @@ def test_the_whole_probe_has_a_deadline(fake_llm, tmp_path, monkeypatch):
     """A model that keeps streaming (here text; in life, hidden reasoning, which the
     per-chunk limits never stop) ends in no verdict, not a click that spins until Max
     tokens runs out. The call it cut short is still recorded."""
-    monkeypatch.setattr(tool_probe, "PROBE_TOTAL_S", 0.3)
+    monkeypatch.setattr(tool_probe, "PROBE_TOTAL_S", 0.1)
 
     async def scenario():
         async with api_env(tmp_path) as env:
             p = await _provider(env)
-            fake_llm.replies.append(Reply(text="thinking " * 40, chunk_size=4, chunk_delay=0.05))
+            fake_llm.replies.append(Reply(text="thinking " * 40, chunk_size=4, chunk_delay=0.02))
             r = await _probe(env, p["id"])
             assert r.status_code == 502 and "longer than" in r.json()["detail"]
             assert (await _row(env, p["id"])).tools_probe is None

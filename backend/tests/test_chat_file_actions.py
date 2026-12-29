@@ -10,6 +10,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+from backend.database import utcnow
 from backend.models import Image
 from backend.services import version_service
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image, wait_for_job
@@ -42,7 +43,7 @@ async def _patch(env, ds_id: str, per_name: dict[str, dict]) -> None:
         for i, img in enumerate(rows):
             for k, v in per_name.get(img.filename, {}).items():
                 setattr(img, k, v)
-            img.updated_at = datetime.utcnow() + timedelta(seconds=i + 1)
+            img.updated_at = utcnow() + timedelta(seconds=i + 1)
         await db.commit()
 
 

@@ -33,6 +33,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.database import utcnow
 from backend.models import BackgroundJob, ComfyPlan, ComfyRow, Image, Run
 from backend.schemas.run import (
     BODY_STAGES, STAGE_LABELS, STAGE_ORDER, TAIL_STAGES, ExportSettings, LoopSettings, RunCheck, RunPlanFolder,
@@ -74,7 +75,7 @@ def _dataset_lock(dataset_id: str) -> asyncio.Lock:
 
 
 def _now() -> str:
-    return datetime.utcnow().isoformat(timespec="seconds")
+    return utcnow().isoformat(timespec="seconds")
 
 
 def stage_tag(index: int, key: str) -> str:
@@ -568,7 +569,7 @@ async def start_run(db: AsyncSession, body: RunStartRequest) -> Run:
         stages=_initial_stages(recipe),
         context={},
         status="running",
-        started_at=datetime.utcnow(),
+        started_at=utcnow(),
     )
     async with _dataset_lock(body.dataset_id):
         await _refuse_second_live_run(db, body.dataset_id)
@@ -599,7 +600,7 @@ async def _start_next(db: AsyncSession, run: Run) -> None:
         if idx is None:
             run.status = "completed"
             run.current_job_id = None
-            run.finished_at = datetime.utcnow()
+            run.finished_at = utcnow()
             await db.commit()
             return
         key = stages[idx]["key"]
@@ -660,7 +661,7 @@ async def _end_stage(db: AsyncSession, run: Run, idx: int, status: str, *, note:
         run.pause_requested = False
         run.cancel_requested = False
         if run_status in FINISHED_STATUSES:
-            run.finished_at = datetime.utcnow()
+            run.finished_at = utcnow()
     await db.commit()
     if run_status in ("failed", "cancelled"):
         await _release_gpu(db, run)
@@ -1531,7 +1532,7 @@ async def _spent(db: AsyncSession, run: Run, recipe: RunRecipe) -> _Spent:
     )).scalars().all()
     from backend.workers.job_queue import INTERRUPTED_MSG
 
-    now = datetime.utcnow()
+    now = utcnow()
     # A job the restart marked interrupted has `finished_at` at the restart, so its
     # span includes the downtime (a crash, a sleep). It counts as no time at all:
     # undercounting a crashed job is the safe side of a cap, and blocking every
@@ -1789,7 +1790,7 @@ async def cancel_run(db: AsyncSession, run_id: str) -> Run:
         run.pause_requested = False
         run.cancel_requested = False
         run.current_job_id = None
-        run.finished_at = datetime.utcnow()
+        run.finished_at = utcnow()
         await db.commit()
         if child_id:
             job = await db.get(BackgroundJob, child_id)
@@ -1929,16 +1930,16 @@ async def reconcile_interrupted_runs() -> int:
             run.current_job_id = None
             if cancelling:
                 run.status = "cancelled"
-                run.finished_at = datetime.utcnow()
+                run.finished_at = utcnow()
             elif failed_reason:
                 run.status = "failed"
                 run.error_msg = failed_reason
-                run.finished_at = datetime.utcnow()
+                run.finished_at = utcnow()
             elif any(s["status"] == "pending" for s in stages):
                 run.status = "paused"
             else:
                 run.status = "completed"
-                run.finished_at = datetime.utcnow()
+                run.finished_at = utcnow()
         await db.commit()
         # Queued before the worker starts, so it runs first. A crash leaves ComfyUI holding
         # whatever it loaded; a paused run keeps its state for the resume.

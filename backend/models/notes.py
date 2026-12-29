@@ -23,7 +23,7 @@ from uuid import uuid4
 from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from backend.database import Base
+from backend.database import Base, utcnow
 
 DATASET_NOTE_SECTIONS = ("preference", "decision", "open_item")
 APP_NOTE_SECTIONS = ("about_me",)
@@ -52,9 +52,9 @@ class DatasetNoteItem(Base):
     source_chat_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("chats.id", ondelete="SET NULL"), nullable=True
     )
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
@@ -69,9 +69,9 @@ class AppNoteItem(Base):
     source_chat_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("chats.id", ondelete="SET NULL"), nullable=True
     )
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
@@ -100,7 +100,7 @@ class NoteItemHistory(Base):
     chat_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("chats.id", ondelete="SET NULL"), nullable=True
     )
-    at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
     __table_args__ = (
         CheckConstraint(

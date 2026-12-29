@@ -5,7 +5,7 @@ import sqlalchemy as sa
 from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from backend.database import Base
+from backend.database import Base, utcnow
 
 
 class ComfyPlan(Base):
@@ -45,8 +45,8 @@ class ComfyPlan(Base):
     # The "Generate prompts" form (schemas/app_data.ComfyGenSettings). NULL means never
     # saved; none_as_null keeps None from being stored as JSON `null`.
     gen_settings: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
     rows: Mapped[list["ComfyRow"]] = relationship(
         "ComfyRow",
@@ -84,8 +84,8 @@ class ComfyBlueprint(Base):
     # The outline call's last brief, and the draft spec it returned awaiting review.
     brief: Mapped[str | None] = mapped_column(Text, nullable=True)
     draft: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
     plan: Mapped["ComfyPlan"] = relationship("ComfyPlan", back_populates="blueprint")
     leaves: Mapped[list["ComfyLeaf"]] = relationship(
@@ -120,7 +120,7 @@ class ComfyLeaf(Base):
     # shortfall is always recomputed from rows and images.
     cursor: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     blueprint: Mapped["ComfyBlueprint"] = relationship("ComfyBlueprint", back_populates="leaves")
 
@@ -141,7 +141,7 @@ class ComfyLibraryPrompt(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     category: Mapped[str] = mapped_column(String(512), nullable=False, index=True)
     text: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class ComfyRow(Base):
@@ -178,6 +178,6 @@ class ComfyRow(Base):
     image_ids: Mapped[list] = mapped_column(JSON, default=list)
     # Last ComfyUI prompt id returned by POST /prompt (debugging/idempotency)
     prompt_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     plan: Mapped["ComfyPlan"] = relationship("ComfyPlan", back_populates="rows")

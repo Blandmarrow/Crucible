@@ -17,6 +17,7 @@ import pathlib
 from pathlib import Path
 
 import httpx
+import pytest
 from sqlalchemy import func, select
 
 from backend.models import Image
@@ -24,6 +25,14 @@ from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 from backend.utils import _LOCK_RETRY_DELAYS
 
 LOCK_ATTEMPTS = len(_LOCK_RETRY_DELAYS) + 1
+
+
+@pytest.fixture(autouse=True)
+def _zero_lock_retry_delays(monkeypatch):
+    """Keep the exact retry count (LOCK_ATTEMPTS) without sleeping 0.75 s per locked file."""
+    import backend.utils as utils_mod
+
+    monkeypatch.setattr(utils_mod, "_LOCK_RETRY_DELAYS", (0.0,) * len(_LOCK_RETRY_DELAYS))
 
 
 def _sharing_violation() -> PermissionError:

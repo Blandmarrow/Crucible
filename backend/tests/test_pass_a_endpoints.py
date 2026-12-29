@@ -7,9 +7,10 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import timedelta
 import json
 
+from backend.database import utcnow
 from backend.models import (
     AnalystPlan,
     AnalystPlanStep,
@@ -38,7 +39,7 @@ def test_dataset_and_global_plans_list_endpoints(tmp_path):
             chat1 = (await env.client.post(f"{API}/datasets/{ds1['id']}/chats", json={"title": "Curation run"})).json()
             chat2 = (await env.client.post(f"{API}/datasets/{ds2['id']}/chats", json={"title": "Other ds chat"})).json()
 
-            now = datetime.utcnow()
+            now = utcnow()
             async with env.Session() as db:
                 p_old = AnalystPlan(
                     chat_id=chat1["id"],
@@ -209,7 +210,7 @@ def test_dataset_exports_list_provenance_and_sidecar_states(tmp_path):
                     image_count=2,
                     image_ids=[img_a["id"], img_b["id"]],
                     config_json={},
-                    created_at=datetime.utcnow() + timedelta(seconds=5),
+                    created_at=utcnow() + timedelta(seconds=5),
                 )
                 db.add(exp3)
                 await db.commit()

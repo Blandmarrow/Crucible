@@ -70,9 +70,9 @@ def test_no_replay_for_a_late_subscriber():
             async for ev in b.stream("J"):
                 return ev
 
-        # Nothing within a second (the first heartbeat is 25 s out).
+        # Nothing arrives immediately (the first heartbeat is 25 s out).
         with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(first(), 1.0)
+            await asyncio.wait_for(first(), 0.05)
 
     asyncio.run(go())
 

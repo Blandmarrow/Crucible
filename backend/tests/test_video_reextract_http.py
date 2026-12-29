@@ -58,6 +58,38 @@ pytest.importorskip("cv2", reason="opencv is not installed")
 
 SHOTS_MP4 = mp4_shots_bytes()
 
+# Known shot boundaries of `SHOTS_MP4` (3 shots x 30 frames at 25 fps). Pass 2
+# (`/videos/reextract`) never runs shot detection — it re-seeks timestamps already
+# recorded in pass 1 — so stubbing `detect_shots` during `_triage` setup avoids
+# running AdaptiveDetector 31 times while still exercising real pass-1 frame
+# rendering, thumbnailing, DB writes, and pass-2 re-extraction. Two end-to-end
+# tests opt out via `_REAL_DETECT_TESTS` to keep full pass-1 -> pass-2 coverage.
+_STUB_SHOTS = (
+    video_extract.Shot(0, 0, 1200),
+    video_extract.Shot(1, 1200, 2400),
+    video_extract.Shot(2, 2400, 3600),
+)
+_REAL_DETECT_TESTS = {
+    "test_frames_grow_to_native_resolution_in_place",
+    "test_a_pre_existing_snapshot_still_restores_the_triage_pixels",
+}
+
+
+@pytest.fixture(autouse=True)
+def _fast_triage_shots(request, monkeypatch):
+    missing = [name for name in _REAL_DETECT_TESTS if not callable(globals().get(name))]
+    assert not missing, f"_REAL_DETECT_TESTS names missing test(s): {missing}"
+    if request.node.name in _REAL_DETECT_TESTS:
+        return
+
+    def _stub_detect(_src, *, progress=None, **_kw):
+        if progress is not None:
+            progress.total_frames = 90
+            progress.frames_read = 90
+        return list(_STUB_SHOTS), "adaptive"
+
+    monkeypatch.setattr(video_extract, "detect_shots", _stub_detect)
+
 GB = 2 ** 30
 _Usage = namedtuple("_Usage", "total used free")
 
@@ -1190,14 +1222,16 @@ def test_cancelling_keeps_the_frames_already_rewritten(tmp_path, monkeypatch):
 
             r = await _reextract(env, video_id=video["id"])
             job_id = r.json()["groups"][0]["job_id"]
-            for _ in range(600):
-                if rendering.is_set():
-                    break
-                await asyncio.sleep(0.05)
-            assert rendering.is_set(), "the first frame never rendered"
-            cancel = await env.client.delete(f"{API}/jobs/{job_id}")
-            assert cancel.status_code == 204, cancel.text
-            resume.set()
+            try:
+                for _ in range(600):
+                    if rendering.is_set():
+                        break
+                    await asyncio.sleep(0.01)
+                assert rendering.is_set(), "the first frame never rendered"
+                cancel = await env.client.delete(f"{API}/jobs/{job_id}")
+                assert cancel.status_code == 204, cancel.text
+            finally:
+                resume.set()
 
             job = await wait_for_job(env, job_id, timeout=180)
             assert job["status"] == "cancelled", job

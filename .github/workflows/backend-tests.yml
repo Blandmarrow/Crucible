@@ -47,6 +47,14 @@ permissions:
 jobs:
   backend-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Pin BLAS/OpenMP to 1 thread per worker so pytest-xdist workers do not
+      # oversubscribe vCPUs or stall on OpenBLAS sgemv spin-wait barriers under
+      # Hyper-V VM CPU steal.
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -79,11 +87,10 @@ jobs:
       # both with no constraint of its own, so any floor here would be invented.
       - name: Install video test dependencies
         run: |
-          pip install "opencv-python-headless>=4.9"
+          pip install "opencv-python-headless>=4.9" "click!=8.3.0,~=8.0" platformdirs tqdm
           pip install --no-deps "scenedetect>=0.7.1"
-          pip install "click!=8.3.0,~=8.0" platformdirs tqdm
       - name: Run backend tests
-        run: python -m pytest backend/tests/ -q
+        run: python -m pytest backend/tests/ -q -n auto
 
   # The same suite on Windows, the platform most users run Crucible on and the one
   # whose filesystem rules (no unlink of an open file, symlinks needing privilege,
@@ -92,15 +99,21 @@ jobs:
   # (Git Bash, present on windows-latest) keeps the quoted `>=`/`!=` specifiers
   # byte-identical to the Linux job's rather than re-quoting them for pwsh.
   #
-  # NOT RUN ON PULL REQUESTS (decision 11): it takes ~43 min against Linux's ~10,
-  # so it runs after each merge to main and on demand (`workflow_dispatch`, from
-  # the Actions tab, for a branch with Windows-sensitive filesystem changes).
+  # NOT RUN ON PULL REQUESTS (decision 11): originally ~43 min (and later 2–3.7 h
+  # sequentially before fast SQLite template DBs + pytest-xdist), so it runs after
+  # each merge to main and on demand (`workflow_dispatch`, from the Actions tab,
+  # for a branch with Windows-sensitive filesystem changes).
   # Advisory: `continue-on-error` keeps a Windows-only failure from failing the
   # workflow, and a break shows up on main right after the merge that caused it.
   backend-tests-windows:
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
+    timeout-minutes: 35
     continue-on-error: true
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
     defaults:
       run:
         shell: bash
@@ -147,11 +160,10 @@ jobs:
         run: pip install -r backend/requirements-ci.txt -r backend/requirements-dev.txt
       - name: Install video test dependencies
         run: |
-          pip install "opencv-python-headless>=4.9"
+          pip install "opencv-python-headless>=4.9" "click!=8.3.0,~=8.0" platformdirs tqdm
           pip install --no-deps "scenedetect>=0.7.1"
-          pip install "click!=8.3.0,~=8.0" platformdirs tqdm
       - name: Run backend tests
-        run: python -m pytest backend/tests/ -q
+        run: python -m pytest backend/tests/ -q -n auto
 
   # Migration drift: `alembic upgrade head` on an empty DB must reproduce exactly
   # what the models declare. Separate job so a drift failure is legible on its own,
@@ -163,6 +175,7 @@ jobs:
   # pytest: it runs the dependency set directly, not under the test harness.
   migration-drift:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

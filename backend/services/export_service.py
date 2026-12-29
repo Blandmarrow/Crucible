@@ -13,6 +13,7 @@ from PIL import Image as PilImage, ImageOps
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.database import utcnow
 from backend.licenses import (
     OTHER_PREFIX,
     allows_commercial,
@@ -815,7 +816,7 @@ async def _record_export_provenance(
         image_count=len(exported_image_ids),
         image_ids=exported_image_ids,
         config_json=config_json,
-        created_at=datetime.utcnow(),
+        created_at=utcnow(),
     )
     try:
         db.add(export_row)

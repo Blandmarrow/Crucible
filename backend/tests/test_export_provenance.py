@@ -1042,6 +1042,7 @@ def test_migration_c8e4f1a2b9d3_alembic_cli_roundtrip(tmp_path):
             env=env,
             capture_output=True,
             text=True,
+            timeout=60,
         )
 
     up = _alembic("upgrade", "c8e4f1a2b9d3")

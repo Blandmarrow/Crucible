@@ -8,6 +8,7 @@ import asyncio
 
 from sqlalchemy import select
 
+from backend.database import utcnow
 from backend.models import BackgroundJob, ChatAction, DatasetVersion
 from backend.services import analyst_actions
 from backend.tests.conftest import API, api_env, run, wait_for_job
@@ -173,9 +174,8 @@ def test_an_action_with_no_snapshot_is_settled_in_its_own_words(fake_llm, tmp_pa
             technical, aesthetic = await _actions_reply(env, chat_id)
             async with env.Session() as db:
                 # Started: a job still queued at a restart did nothing, and the sweep says so.
-                from datetime import datetime
                 job = BackgroundJob(job_type="analyst_action", label="x", dataset_id=ds["id"],
-                                    started_at=datetime.utcnow())
+                                    started_at=utcnow())
                 db.add(job)
                 await db.flush()
                 for aid in (technical["id"], aesthetic["id"]):
@@ -252,8 +252,6 @@ def test_a_forced_stop_with_no_snapshot_says_there_is_none(fake_llm, tmp_path, m
 
 
 def test_the_startup_sweep_words_every_kind_of_row(fake_llm, tmp_path):
-    from datetime import datetime
-
     async def scenario():
         async with api_env(tmp_path) as env:
             ds, _prov, chat_id = await _setup(env)
@@ -265,7 +263,7 @@ def test_the_startup_sweep_words_every_kind_of_row(fake_llm, tmp_path):
                 version = DatasetVersion(dataset_id=ds["id"], name="before", source="analyst_action")
                 queued = BackgroundJob(job_type="analyst_action", label="q", dataset_id=ds["id"])
                 started = BackgroundJob(job_type="analyst_action", label="s", dataset_id=ds["id"],
-                                        started_at=datetime.utcnow())
+                                        started_at=utcnow())
                 db.add_all([version, queued, started])
                 await db.flush()
                 kinds = [

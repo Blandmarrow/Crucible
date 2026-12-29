@@ -67,7 +67,7 @@ def test_no_seed_falls_back_to_counter():
 
 def test_default_stays_flat():
     img = _run(_fake(), _graph(5))
-    assert img.size == (32, 32) and len(set(img.getdata())) == 1
+    assert img.size == (32, 32) and len(img.getcolors(maxcolors=2) or []) == 1
 
 
 @needs_cv2

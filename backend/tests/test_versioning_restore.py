@@ -33,7 +33,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from backend.config import settings as app_settings
-from backend.database import Base
 import backend.models  # noqa: F401 — register all models on Base
 from backend.models.dataset import Dataset
 from backend.models.image import Image
@@ -41,7 +40,7 @@ from backend.models.threshold_settings import ThresholdSettings
 from backend.models.versioning import DatasetBranch, DatasetVersion, VersionImageState
 from backend.models.video import Video
 from backend.services import version_service
-from backend.tests.conftest import enforce_foreign_keys
+from backend.tests.conftest import configure_fast_sqlite, init_fast_sqlite_db
 
 
 def run(coro):
@@ -82,12 +81,9 @@ async def make_env(
     `test_duplicate_video_fk_enforced.py` documents. Pass False only for a
     scenario that must plant a state the app cannot reach.
     """
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/test.db")
-    if foreign_keys:
-        enforce_foreign_keys(engine)
-
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    db_path = init_fast_sqlite_db(tmp_path / "test.db")
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    configure_fast_sqlite(engine, foreign_keys=foreign_keys)
     Session = async_sessionmaker(engine, expire_on_commit=False)
 
     ds_dir = tmp_path / "datasets" / "ds"

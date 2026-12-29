@@ -25,7 +25,6 @@ import asyncio
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
 import logging
 import math
 from typing import Any, Literal
@@ -35,6 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.database import utcnow
 from backend.models import (
     AnalystPlan,
     AnalystPlanStep,
@@ -1782,7 +1782,7 @@ async def approve_and_start_plan(
             # Re-verify no competing active plan, claim `draft -> running` atomically,
             # then check and acquire `dataset_busy` with zero awaits in between.
             await _ensure_no_other_active_plan(db, ds_id, exclude_id=plan.id)
-            now = datetime.utcnow()
+            now = utcnow()
             claim_res = await db.execute(
                 update(AnalystPlan)
                 .where(AnalystPlan.id == plan.id, AnalystPlan.status == "draft")
@@ -1831,7 +1831,7 @@ async def reject_plan(db: AsyncSession, chat_id: str, plan_id: str) -> AnalystPl
         if plan.status != "draft":
             raise HTTPException(409, f"Only a draft plan can be rejected (current status: {plan.status}).")
         plan.status = "rejected"
-        plan.finished_at = datetime.utcnow()
+        plan.finished_at = utcnow()
         await db.commit()
         await db.refresh(plan)
         return plan
@@ -1847,7 +1847,7 @@ async def pause_plan(db: AsyncSession, chat_id: str, plan_id: str) -> AnalystPla
         if plan.status not in ("running", "waking"):
             raise HTTPException(409, f"Plan cannot be paused from status {plan.status!r}.")
         _bump_wakeup_token(plan.id)
-        now = datetime.utcnow()
+        now = utcnow()
         has_inflight_step = False
         for step in plan.steps or ():
             if step.status != "running":
@@ -1894,7 +1894,7 @@ async def cancel_plan(db: AsyncSession, chat_id: str, plan_id: str) -> AnalystPl
         if plan.status in ("completed", "cancelled", "rejected"):
             raise HTTPException(409, f"Plan is already {plan.status}.")
         _bump_wakeup_token(plan.id)
-        now = datetime.utcnow()
+        now = utcnow()
         for step in plan.steps:
             if step.status == "running" and step.job_id:
                 active_job_ids.append(step.job_id)
@@ -2074,7 +2074,7 @@ async def resume_plan(
                 if failed_step is not None:
                     if skip_failed_step:
                         failed_step.status = "skipped"
-                        failed_step.finished_at = datetime.utcnow()
+                        failed_step.finished_at = utcnow()
                         plan.current_step_index = max(plan.current_step_index, failed_step.step_index + 1)
                     else:
                         failed_step.status = "pending"
@@ -3238,7 +3238,7 @@ async def _advance_plan_steps(plan_id: str) -> None:
                             None,
                         )
                         if step is None:
-                            now = datetime.utcnow()
+                            now = utcnow()
                             _update_plan_summary(plan)
                             plan.status = "waking"
                             plan.finished_at = now
@@ -3290,7 +3290,7 @@ async def _advance_plan_steps(plan_id: str) -> None:
                         step_kind = step.kind
 
                         plan.current_step_index = step_index
-                        step.started_at = step.started_at or datetime.utcnow()
+                        step.started_at = step.started_at or utcnow()
                         executor = _STEP_EXECUTORS.get(step_kind)
                         if executor is None:
                             step.status = "failed"
@@ -3328,7 +3328,7 @@ async def _advance_plan_steps(plan_id: str) -> None:
                             if plan is not None and step is not None:
                                 step.status = "failed"
                                 step.error_msg = msg
-                                step.finished_at = datetime.utcnow()
+                                step.finished_at = utcnow()
                                 plan.status = "paused_error"
                                 plan.error_msg = msg
                                 plan.pause_reason = msg
@@ -3362,7 +3362,7 @@ async def _advance_plan_steps(plan_id: str) -> None:
                         if job_id is not None:
                             step.job_id = job_id
                         if st_status in ("done", "skipped"):
-                            step.finished_at = datetime.utcnow()
+                            step.finished_at = utcnow()
                             plan.current_step_index = step_index + 1
                         _update_plan_summary(plan)
 
@@ -3471,7 +3471,7 @@ async def _settle_finished_step_job(
 ) -> _JobSettlement:
     """Apply identical terminal-job settlement rules for `advance_plan`, `resume_plan`,
     and `reconcile_interrupted_plans`."""
-    now = datetime.utcnow()
+    now = utcnow()
     settlement = _JobSettlement()
 
     if job.status == "cancelled":
@@ -3792,7 +3792,7 @@ async def finish_wakeup(
             if pause_reason is not None:
                 plan.pause_reason = pause_reason[:500]
             if next_status == "completed":
-                plan.finished_at = plan.finished_at or datetime.utcnow()
+                plan.finished_at = plan.finished_at or utcnow()
                 release_target = (plan.dataset_id, plan.id)
             elif next_status in ("paused", "paused_budget", "paused_error", "awaiting_calibration", "cancelled"):
                 release_target = (plan.dataset_id, plan.id)

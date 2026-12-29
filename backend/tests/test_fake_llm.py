@@ -445,14 +445,14 @@ def test_a_stall_needs_no_text_to_stall_before(reply):
 @pytest.mark.parametrize("stream", [True, False])
 def test_slow_spaces_the_reply_plain_or_streamed(stream):
     fake = FakeLLM()
-    fake.replies.append(Reply(text="x" * 32, chunk_delay=0.1))  # four chunks, three gaps
+    fake.replies.append(Reply(text="x" * 32, chunk_delay=0.03))  # four chunks, three gaps
     started = time.monotonic()
     if stream:
         _, text = asyncio.run(_stream(fake.openai_client()))
     else:
         text = asyncio.run(_complete(fake.openai_client())).choices[0].message.content
     assert text == "x" * 32
-    assert time.monotonic() - started >= 0.29
+    assert time.monotonic() - started >= 0.08
 
 
 def test_the_fixture_routes_make_client_to_the_fake(fake_llm, tmp_path):

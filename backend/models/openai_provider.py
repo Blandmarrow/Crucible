@@ -4,7 +4,7 @@ from uuid import uuid4
 from sqlalchemy import JSON, Boolean, DateTime, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from backend.database import Base
+from backend.database import Base, utcnow
 
 
 class OpenAIProvider(Base):
@@ -51,4 +51,4 @@ class OpenAIProvider(Base):
     # meter). NULL means detect it from the server (services/context_window.py), which a
     # remote API cannot answer. Reset to NULL when the address changes.
     context_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

@@ -21,12 +21,12 @@ docs/dev/analyst/health.md.
 import asyncio
 import logging
 from collections import Counter
-from datetime import datetime
 from types import SimpleNamespace
 
 from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.database import utcnow
 from backend.models import Dataset, DatasetBranch, DatasetVersion, Image, StyleSimilarityRun
 from backend.schemas.health import (
     Baseline,
@@ -678,7 +678,7 @@ async def _build_report(db: AsyncSession, ds: Dataset, version: DatasetVersion |
         outdated_flags=outdated_flags,
         summary=_summary(active),
         baseline=baseline,
-        computed_at=datetime.utcnow(),
+        computed_at=utcnow(),
     )
 
 

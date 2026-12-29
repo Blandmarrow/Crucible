@@ -752,7 +752,7 @@ def detect_shots(
         return fallback("no cuts found")
 
     shots = [
-        Shot(index=i, start_ms=int(a.get_seconds() * 1000), end_ms=int(b.get_seconds() * 1000))
+        Shot(index=i, start_ms=int(a.seconds * 1000), end_ms=int(b.seconds * 1000))
         for i, (a, b) in enumerate(scenes)
     ]
     if len(shots) == 1 and shots[0].duration_ms > SINGLE_SHOT_FALLBACK_MS:

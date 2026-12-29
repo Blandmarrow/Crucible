@@ -38,6 +38,8 @@ DEFAULTS = dict(
     comfy_workflow_dir="",
     llm_gpu_handoff=False,
     ollama_max_concurrent=1,
+    ollama_image_max_px=None,
+    ollama_timeout_s=None,
     analyst_chat_budget_tokens=200_000,
     analyst_daily_budget_tokens=1_000_000,
     analyst_dataset_notes_chars=4000,
@@ -63,6 +65,31 @@ DEFAULTS = dict(
     gelbooru_api_key="",
     gelbooru_user_id="",
 )
+
+
+OLLAMA_IMAGE_MAX_PX_MIN = 128
+OLLAMA_TIMEOUT_S_MIN = 10
+OLLAMA_TIMEOUT_S_MAX = 3600
+
+
+def resolve_ollama_image_max_px(row: ThresholdSettings | None) -> int:
+    """Effective Ollama max image long-edge px: DB override when set, else `.env` / config."""
+    from backend.config import settings
+
+    val = getattr(row, "ollama_image_max_px", None) if row is not None else None
+    if val is not None:
+        return max(OLLAMA_IMAGE_MAX_PX_MIN, int(val))
+    return max(OLLAMA_IMAGE_MAX_PX_MIN, int(settings.ollama_image_max_px))
+
+
+def resolve_ollama_timeout_s(row: ThresholdSettings | None) -> int:
+    """Effective Ollama per-request timeout in seconds: DB override when set, else default."""
+    from backend.ml.ollama_captioner import CAPTION_TIMEOUT_S
+
+    val = getattr(row, "ollama_timeout_s", None) if row is not None else None
+    if val is not None:
+        return max(OLLAMA_TIMEOUT_S_MIN, min(OLLAMA_TIMEOUT_S_MAX, int(val)))
+    return int(CAPTION_TIMEOUT_S)
 
 
 async def get_thresholds(session: AsyncSession) -> ThresholdSettings:

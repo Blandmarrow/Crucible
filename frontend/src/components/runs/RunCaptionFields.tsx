@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { captioningApi } from "../../api/captioning";
 import { providersApi } from "../../api/providers";
+import { settingsApi } from "../../api/settings";
 import { appDataApi } from "../../api/appData";
 import { captionBackend, captionModelOptions, takesPrompt, withPreviousCaption } from "../../constants/captionModels";
 import { STYLE_LABELS, modelType } from "../../constants/captionStyles";
@@ -32,6 +33,11 @@ export default function RunCaptionFields({ value, onChange }: { value: CaptionFo
 
   const { data: modelsData } = useQuery({ queryKey: ["captioning-models"], queryFn: captioningApi.models });
   const { data: providers = [] } = useQuery({ queryKey: ["providers"], queryFn: providersApi.list, staleTime: 30_000 });
+  const { data: thresholds } = useQuery({
+    queryKey: ["settings", "thresholds"],
+    queryFn: settingsApi.getThresholds,
+    staleTime: 60_000,
+  });
   const { presets, emptyMessage: presetsEmptyMessage } = usePromptPresets();
 
   const options = useMemo(() => captionModelOptions(modelsData, providers), [modelsData, providers]);
@@ -42,9 +48,20 @@ export default function RunCaptionFields({ value, onChange }: { value: CaptionFo
   }, [options]);
 
   const isWd14 = value.base.startsWith("wd14:");
+  const isOllama = value.base.startsWith("ollama:");
   const selectedProvider = value.base.startsWith("openai_compat:")
     ? providers.find((p) => value.base === `openai_compat:${p.id}`)
     : undefined;
+  const maxImagePx = value.base.startsWith("openai_compat:")
+    ? (selectedProvider?.max_image_px ?? null)
+    : isOllama
+      ? (thresholds?.ollama_image_max_px ?? null)
+      : null;
+  const capSourceLabel = value.base.startsWith("openai_compat:")
+    ? (selectedProvider?.name || "this provider")
+    : isOllama
+      ? "Ollama"
+      : undefined;
   const type = modelType(captionModelId(value));
   const styles = isWd14 ? [] : (type ? (STYLE_LABELS[type] ?? []) : []);
 
@@ -185,11 +202,18 @@ export default function RunCaptionFields({ value, onChange }: { value: CaptionFo
         </div>
       )}
 
-      <div className="form-row">
-        <div className="lbl-col"><h4>Target resolution</h4><p>Center-crop &amp; resize before inference.</p></div>
-        <ResolutionPicker targetWidth={value.targetWidth} targetHeight={value.targetHeight}
-          onChange={(w, h) => onChange({ ...value, targetWidth: w, targetHeight: h })} />
-      </div>
+      {!isWd14 && (
+        <div className="form-row">
+          <div className="lbl-col"><h4>Target resolution</h4><p>Center-crop &amp; resize before inference.</p></div>
+          <ResolutionPicker
+            targetWidth={value.targetWidth}
+            targetHeight={value.targetHeight}
+            onChange={(w, h) => onChange({ ...value, targetWidth: w, targetHeight: h })}
+            maxImagePx={maxImagePx}
+            capSourceLabel={capSourceLabel}
+          />
+        </div>
+      )}
 
       <div className="form-row">
         <div className="lbl-col"><h4>Existing captions</h4><p>The run's images already hold their prompt as a caption.</p></div>

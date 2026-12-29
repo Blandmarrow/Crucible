@@ -35,7 +35,15 @@ from backend.services.secrets_service import (
     secret_source,
     sync_env,
 )
-from backend.services.threshold_service import DEFAULTS, get_thresholds
+from backend.services.threshold_service import (
+    DEFAULTS,
+    OLLAMA_IMAGE_MAX_PX_MIN,
+    OLLAMA_TIMEOUT_S_MAX,
+    OLLAMA_TIMEOUT_S_MIN,
+    get_thresholds,
+    resolve_ollama_image_max_px,
+    resolve_ollama_timeout_s,
+)
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -58,6 +66,8 @@ class ThresholdsOut(BaseModel):
     comfy_workflow_dir: str = ""
     llm_gpu_handoff: bool = False
     ollama_max_concurrent: int = 1
+    ollama_image_max_px: int = 1024
+    ollama_timeout_s: int = 300
     analyst_chat_budget_tokens: int = 200_000
     analyst_daily_budget_tokens: int = 1_000_000
     analyst_dataset_notes_chars: int = DATASET_NOTES_CAP_CHARS
@@ -77,6 +87,20 @@ class ThresholdsOut(BaseModel):
 
     model_config = {"from_attributes": True}
 
+    @field_validator("ollama_image_max_px", mode="before")
+    @classmethod
+    def _resolve_ollama_image_max_px(cls, v: int | None) -> int:
+        if v is None:
+            return resolve_ollama_image_max_px(None)
+        return v
+
+    @field_validator("ollama_timeout_s", mode="before")
+    @classmethod
+    def _resolve_ollama_timeout_s(cls, v: int | None) -> int:
+        if v is None:
+            return resolve_ollama_timeout_s(None)
+        return v
+
 
 class ThresholdsUpdate(BaseModel):
     blur_threshold: float | None = Field(default=None, gt=0)
@@ -94,6 +118,8 @@ class ThresholdsUpdate(BaseModel):
     comfy_workflow_dir: str | None = Field(default=None, max_length=1000)
     llm_gpu_handoff: bool | None = Field(default=None)
     ollama_max_concurrent: int | None = Field(default=None, ge=1, le=MAX_CONCURRENT_REQUESTS)
+    ollama_image_max_px: int | None = Field(default=None, ge=OLLAMA_IMAGE_MAX_PX_MIN, le=2**31 - 1)
+    ollama_timeout_s: int | None = Field(default=None, ge=OLLAMA_TIMEOUT_S_MIN, le=OLLAMA_TIMEOUT_S_MAX)
     # Floors keep a typo from blocking every billed send; the ceiling is the SQLite bind's.
     analyst_chat_budget_tokens: int | None = Field(default=None, ge=1000, le=2**31 - 1)
     analyst_daily_budget_tokens: int | None = Field(default=None, ge=1000, le=2**31 - 1)

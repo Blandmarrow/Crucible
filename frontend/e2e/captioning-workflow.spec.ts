@@ -170,4 +170,67 @@ test.describe('the remembered captioning setup', () => {
     await expect(page.getByText("Couldn't load presets.")).toBeVisible({ timeout: 15_000 })
     await expect(page.getByText('No presets saved yet.')).toHaveCount(0)
   })
+
+  test('ResolutionPicker restores custom dimensions, warns above maxImagePx, and stays visible for Step 1 in pipeline mode', async ({ page, request }) => {
+    const datasetId = await captioningDataset(request, 'wf-res-picker')
+    const provRes = await request.post('/api/v1/providers/', {
+      data: {
+        name: 'SmallCapProvider',
+        base_url: 'http://127.0.0.1:1234/v1',
+        default_model: 'vl-small',
+        max_image_px: 512,
+      },
+    })
+    expect(provRes.status(), await provRes.text()).toBe(201)
+    const provider = await provRes.json()
+
+    try {
+      // Seed a custom non-preset Target Resolution and the low-cap provider.
+      const put = await request.put('/api/v1/app-data/captioning-workflow', {
+        data: {
+          value: {
+            selectedModel: `openai_compat:${provider.id}`,
+            targetWidth: 640,
+            targetHeight: 896,
+          },
+        },
+      })
+      expect(put.status()).toBe(200)
+
+      await page.goto(`/datasets/${datasetId}/captioning`)
+
+      // N5: custom dimensions restore directly into Custom mode with both W/H inputs visible.
+      const widthInput = page.getByPlaceholder('W', { exact: true })
+      const heightInput = page.getByPlaceholder('H', { exact: true })
+      await expect(widthInput).toHaveValue('640')
+      await expect(heightInput).toHaveValue('896')
+
+      // 1.5: 896 > provider's 512 px cap triggers the inline downscale warning naming the cap and provider.
+      const warning = page.getByTestId('resolution-cap-warning')
+      await expect(warning).toBeVisible()
+      await expect(warning).toContainText('512 px')
+      await expect(warning).toContainText('SmallCapProvider')
+
+      // N5: Adding a pipeline step keeps Step 1's Target resolution visible with "(Step 1)" label.
+      await page.getByRole('button', { name: '+ Add Pipeline Step' }).click()
+      await expect(page.getByRole('heading', { name: 'Target resolution (Step 1)' })).toBeVisible()
+
+      // Lowering target resolution within the cap hides the warning.
+      const step1Select = page.locator('.form-row', { hasText: 'Target resolution (Step 1)' }).locator('select')
+      await step1Select.selectOption('512x512')
+      await expect(warning).toHaveCount(0)
+
+      // N5: Reset to defaults clears custom dimensions back to Original.
+      await page.getByRole('button', { name: 'Reset to defaults' }).click()
+      await page.getByRole('button', { name: 'Reset', exact: true }).click()
+      await expect(widthInput).toHaveCount(0)
+      await expect(page.locator('.form-row', { hasText: 'Target resolution' }).locator('select')).toHaveValue('original')
+
+      // N5: Selecting a WD14 tagger hides Target resolution completely.
+      await page.locator('.model-row', { hasText: /WD SwinV2/i }).first().click()
+      await expect(page.getByRole('heading', { name: /^Target resolution/ })).toHaveCount(0)
+    } finally {
+      await request.delete(`/api/v1/providers/${provider.id}`)
+    }
+  })
 })

@@ -3,8 +3,10 @@ import contextlib
 import logging
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, field_validator
 from sqlalchemy import func, select, update as sa_update
@@ -117,7 +119,7 @@ def _failure_headline(
 # docs/dev/captioning/jobs.md § Requests in flight.
 
 
-# Added to Ollama's empty-caption reason when requests run several at once.
+# Added to Ollama's timeout error detail when requests run several at once.
 _OLLAMA_QUEUED_HINT = (
     " (with Max concurrent requests above 1, a request Ollama queued may have timed out:"
     " lower it in Settings → LLM Providers)"
@@ -127,7 +129,10 @@ _OLLAMA_QUEUED_HINT = (
 def _is_rate_limited(exc: BaseException) -> bool:
     """An HTTP 429, read by status code as `prompt_generator._status` does, so a
     stand-in exception in a test (no `openai` in CI) is read the same way."""
-    return getattr(exc, "status_code", None) == 429
+    if getattr(exc, "status_code", None) == 429:
+        return True
+    resp = getattr(exc, "response", None)
+    return getattr(resp, "status_code", None) == 429
 
 
 def _clamp_bound(n: object) -> int:
@@ -139,24 +144,40 @@ def _clamp_bound(n: object) -> int:
     return max(1, min(MAX_CONCURRENT_REQUESTS, value))
 
 
-async def _ollama_bound() -> int:
-    """The app-wide Ollama setting, read once per job or pipeline step."""
+async def _ollama_settings() -> tuple[int, int, int]:
+    """App-wide Ollama settings `(max_concurrent, image_max_px, timeout_s)`, read once
+    per job or pipeline step with `.env`/default fallbacks."""
     from backend.database import AsyncSessionLocal
-    from backend.services.threshold_service import get_thresholds
+    from backend.services.threshold_service import (
+        get_thresholds,
+        resolve_ollama_image_max_px,
+        resolve_ollama_timeout_s,
+    )
 
     async with AsyncSessionLocal() as s:
-        return (await get_thresholds(s)).ollama_max_concurrent
+        row = await get_thresholds(s)
+        return (
+            row.ollama_max_concurrent,
+            resolve_ollama_image_max_px(row),
+            resolve_ollama_timeout_s(row),
+        )
 
 
 async def _open_remote_client(
-    stack: contextlib.AsyncExitStack, *, is_ollama: bool, provider: object | None
+    stack: contextlib.AsyncExitStack,
+    *,
+    is_ollama: bool,
+    provider: object | None,
+    ollama_timeout_s: float | None = None,
 ) -> object | None:
     """The one client a job (or pipeline step) sends every request on, closed by
     `stack` after the requests have settled. None for a local backend, and for an
     install without the `openai` package, where `caption_image` returns "" as before.
     """
     if is_ollama:
-        client = ollama_captioner.make_client()
+        client = ollama_captioner.make_client(
+            ollama_captioner.CAPTION_TIMEOUT_S if ollama_timeout_s is None else ollama_timeout_s
+        )
         stack.push_async_callback(client.aclose)
         return client
     if provider is not None:
@@ -696,8 +717,6 @@ async def start_caption_job(
         if is_wd14:
             _empty_reason = "no tags above the confidence threshold"
         elif is_ollama:
-            # ollama_captioner.caption_image logs the real exception itself and
-            # hands back "", so all this layer knows is that nothing came back.
             _empty_reason = "the Ollama request returned no caption text"
         else:
             _empty_reason = "provider returned an empty caption"
@@ -722,6 +741,9 @@ async def start_caption_job(
         # one, from the done_items write to the progress event, stays serial and
         # in input order on the one session. See docs/dev/captioning/jobs.md
         # § Requests in flight.
+        ollama_max_px: int | None = None
+        ollama_timeout_s: int | None = None
+        ollama_timeout_info: object | None = None
         if is_openai_compat:
             from backend.services import llm_server
 
@@ -732,16 +754,21 @@ async def start_caption_job(
             from backend.services import llm_server
 
             await llm_server.prepare_gpu_for_local_llm(_app_settings.ollama_base_url)
-            bound = _clamp_bound(await _ollama_bound())
+            ollama_max_concurrent, ollama_max_px, ollama_timeout_s = await _ollama_settings()
+            bound = _clamp_bound(ollama_max_concurrent)
+            ollama_timeout_info = SimpleNamespace(name="Ollama", timeout_s=ollama_timeout_s)
         else:
             bound = 1
-        if is_ollama and bound > 1:
-            # ollama_captioner turns every failure into "", a timeout included, so
-            # an overloaded server would otherwise read as a model with nothing to say.
-            _empty_reason += _OLLAMA_QUEUED_HINT
+
+        timeout_provider_info = ollama_timeout_info if is_ollama else openai_provider
 
         async with contextlib.AsyncExitStack() as clients:
-            remote = await _open_remote_client(clients, is_ollama=is_ollama, provider=openai_provider)
+            remote = await _open_remote_client(
+                clients,
+                is_ollama=is_ollama,
+                provider=openai_provider,
+                ollama_timeout_s=ollama_timeout_s,
+            )
 
             async def _call(item):
                 img_id, file_path, img_filename, img_subfolder, existing_caption = item
@@ -769,6 +796,8 @@ async def start_caption_job(
                         safe_path, ollama_model_name, body.style, resolved_prompt,
                         body.target_width, body.target_height,
                         client=remote,
+                        max_px=ollama_max_px,
+                        timeout_s=ollama_timeout_s,
                     )
                 elif is_openai_compat:
                     from backend.ml.openai_compat_captioner import caption_image as _oi
@@ -853,7 +882,7 @@ async def start_caption_job(
                                 caption_truncated = call_result.truncated
                             else:
                                 caption = call_result
-                        except APITimeoutError as exc:
+                        except (APITimeoutError, httpx.TimeoutException) as exc:
                             # Ahead of the broad handler because this is the one failure with
                             # an obvious user-side fix, and a bare traceback for it is what
                             # made the original report read as "nothing happened". The image
@@ -861,14 +890,17 @@ async def start_caption_job(
                             logger.error(
                                 "Caption timed out for %s: provider '%s' did not respond within its "
                                 "configured %ss timeout. Raise Timeout in Settings \u2192 LLM Providers.",
-                                file_path, getattr(openai_provider, "name", "?"),
-                                getattr(openai_provider, "timeout_s", "?"),
+                                file_path, getattr(timeout_provider_info, "name", "?"),
+                                getattr(timeout_provider_info, "timeout_s", "?"),
                             )
                             timed_out += 1
                             errored = True
                             failed_image_ids.append(img_id)
                             if len(failed_details) < _MAX_FAILED_DETAILS:
-                                failed_details.append({"file": Path(file_path).name, "error": str(exc) or type(exc).__name__})
+                                err_msg = str(exc) or type(exc).__name__
+                                if is_ollama and bound > 1:
+                                    err_msg += _OLLAMA_QUEUED_HINT
+                                failed_details.append({"file": Path(file_path).name, "error": err_msg})
                         except Exception as exc:
                             logger.error("Caption failed for %s", file_path, exc_info=True)
                             errored = True
@@ -1059,11 +1091,12 @@ async def start_caption_job(
         if calls.stopped or stop_skipped:
             job_queue.raise_if_cancelled(job_id)
 
-        # One model for the whole run, so the same provider (None for a local
-        # backend) attributes both provider-dependent sentences.
+        # One model for the whole run: `timeout_provider_info` covers Ollama and
+        # OpenAI-compat alike, while `openai_provider` stays None for Ollama/local
+        # so Max-tokens advice is never attached to a backend without Max tokens.
         headline = _failure_headline(
-            timed_out, openai_provider, empty_count, stripped_count, openai_provider,
-            rate_limited=rate_limited, rate_limit_provider=openai_provider,
+            timed_out, timeout_provider_info, empty_count, stripped_count, openai_provider,
+            rate_limited=rate_limited, rate_limit_provider=timeout_provider_info,
         )
 
         # Emit a summary event so the frontend can surface any failures to the user
@@ -1393,6 +1426,9 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
                         prev_captions.update({row.id: (row.caption_text or "") for row in caption_result})
 
             # Up to `bound` requests at once, finished in input order: see /run's loop.
+            ollama_max_px: int | None = None
+            ollama_timeout_s: int | None = None
+            ollama_timeout_info: object | None = None
             if is_openai_compat:
                 from backend.services import llm_server
 
@@ -1403,15 +1439,21 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
                 from backend.services import llm_server
 
                 await llm_server.prepare_gpu_for_local_llm(_app_settings.ollama_base_url)
-                bound = _clamp_bound(await _ollama_bound())
+                ollama_max_concurrent, ollama_max_px, ollama_timeout_s = await _ollama_settings()
+                bound = _clamp_bound(ollama_max_concurrent)
+                ollama_timeout_info = SimpleNamespace(name="Ollama", timeout_s=ollama_timeout_s)
             else:
                 bound = 1
-            if is_ollama and bound > 1:
-                # See /run's loop.
-                _empty_reason += _OLLAMA_QUEUED_HINT
+
+            step_provider_info = ollama_timeout_info if is_ollama else openai_provider
 
             async with contextlib.AsyncExitStack() as clients:
-                remote = await _open_remote_client(clients, is_ollama=is_ollama, provider=openai_provider)
+                remote = await _open_remote_client(
+                    clients,
+                    is_ollama=is_ollama,
+                    provider=openai_provider,
+                    ollama_timeout_s=ollama_timeout_s,
+                )
 
                 async def _call(item):
                     img_id, file_path, img_filename, img_subfolder = item
@@ -1440,6 +1482,8 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
                         return await ollama_captioner.caption_image(
                             safe_path, ollama_model_name, step.style, resolved_prompt, step.target_width, step.target_height,
                             client=remote,
+                            max_px=ollama_max_px,
+                            timeout_s=ollama_timeout_s,
                         )
                     elif is_openai_compat:
                         from backend.ml.openai_compat_captioner import caption_image as _oi
@@ -1499,29 +1543,32 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
                                     caption_truncated = call_result.truncated
                                 else:
                                     caption = call_result
-                            except APITimeoutError as exc:
+                            except (APITimeoutError, httpx.TimeoutException) as exc:
                                 # See the matching branch in /run's loop.
                                 logger.error(
                                     "Pipeline step %d timed out for %s: provider '%s' did not respond "
                                     "within its configured %ss timeout. Raise Timeout in "
                                     "Settings \u2192 LLM Providers.",
-                                    step_idx + 1, file_path, getattr(openai_provider, "name", "?"),
-                                    getattr(openai_provider, "timeout_s", "?"),
+                                    step_idx + 1, file_path, getattr(step_provider_info, "name", "?"),
+                                    getattr(step_provider_info, "timeout_s", "?"),
                                 )
                                 timed_out += 1
                                 if timeout_provider is None:
-                                    timeout_provider = openai_provider
+                                    timeout_provider = step_provider_info
                                 errored = True
                                 failed_image_ids.add(img_id)
                                 if len(failed_details) < _MAX_FAILED_DETAILS:
-                                    failed_details.append({"file": Path(file_path).name, "error": str(exc) or type(exc).__name__})
+                                    err_msg = str(exc) or type(exc).__name__
+                                    if is_ollama and bound > 1:
+                                        err_msg += _OLLAMA_QUEUED_HINT
+                                    failed_details.append({"file": Path(file_path).name, "error": err_msg})
                             except Exception as exc:
                                 logger.error("Pipeline step %d caption failed for %s", step_idx + 1, file_path, exc_info=True)
                                 errored = True
                                 if _is_rate_limited(exc):
                                     rate_limited += 1
                                     if rate_limit_provider is None:
-                                        rate_limit_provider = openai_provider
+                                        rate_limit_provider = step_provider_info
                                 failed_image_ids.add(img_id)
                                 if len(failed_details) < _MAX_FAILED_DETAILS:
                                     failed_details.append({"file": Path(file_path).name, "error": str(exc) or type(exc).__name__})

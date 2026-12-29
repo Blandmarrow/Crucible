@@ -19,6 +19,7 @@ import { captionsApi } from "../api/captions";
 import { formatDuration } from "../utils/duration";
 import { tagConsolidationApi } from "../api/tagConsolidation";
 import { captioningApi, type DelimiterMode } from "../api/captioning";
+import { settingsApi } from "../api/settings";
 import DelimiterControls from "../components/caption/DelimiterControls";
 import { detectionApi } from "../api/detection";
 import { upscalingApi, upscaleModelLabel } from "../api/upscaling";
@@ -1012,6 +1013,13 @@ export default function ImageDetailPage() {
     enabled: showAi,
   });
 
+  const { data: thresholds } = useQuery({
+    queryKey: ["settings", "thresholds"],
+    queryFn: settingsApi.getThresholds,
+    staleTime: 60_000,
+    enabled: showAi,
+  });
+
   const { data: upscaleModels = [] } = useQuery({
     queryKey: ["upscale-models"],
     queryFn: upscalingApi.models,
@@ -1034,6 +1042,19 @@ export default function ImageDetailPage() {
   const providers = modelsData?.openai_compat_models ?? [];
   const aiModelType = modelType(aiModel);
   const aiStyles = aiModelType ? (STYLE_LABELS[aiModelType] ?? []) : [];
+  const aiSelectedProvider = aiModel.startsWith("openai_compat:")
+    ? providers.find((p) => aiModel === `openai_compat:${p.id}` || aiModel.startsWith(`openai_compat:${p.id}:`))
+    : undefined;
+  const aiMaxImagePx = aiModel.startsWith("openai_compat:")
+    ? (aiSelectedProvider?.max_image_px ?? null)
+    : aiModel.startsWith("ollama:")
+      ? (thresholds?.ollama_image_max_px ?? null)
+      : null;
+  const aiCapSourceLabel = aiModel.startsWith("openai_compat:")
+    ? (aiSelectedProvider?.name || "this provider")
+    : aiModel.startsWith("ollama:")
+      ? "Ollama"
+      : undefined;
 
   // The preset loader below sets the model, so a preset saved against a model the
   // backend no longer accepts puts a 422 id into this panel. `captionBackend` — not
@@ -1623,7 +1644,7 @@ export default function ImageDetailPage() {
         style: aiModel.startsWith("wd14:") ? "tags" : aiStyle,
         overwrite: true,
         custom_prompt: aiCustomPrompt,
-        ...(aiTargetWidth && aiTargetHeight ? { target_width: aiTargetWidth, target_height: aiTargetHeight } : {}),
+        ...(!aiModel.startsWith("wd14:") && aiTargetWidth && aiTargetHeight ? { target_width: aiTargetWidth, target_height: aiTargetHeight } : {}),
         ...(aiModel.startsWith("wd14:") ? { wd14_threshold: aiWd14Threshold } : {}),
         delimiter_mode: aiDelimiterMode,
         delimiter: aiDelimiterParts.join(""),
@@ -3137,6 +3158,8 @@ export default function ImageDetailPage() {
                     targetWidth={aiTargetWidth}
                     targetHeight={aiTargetHeight}
                     onChange={(w, h) => { setAiTargetWidth(w); setAiTargetHeight(h); }}
+                    maxImagePx={aiMaxImagePx}
+                    capSourceLabel={aiCapSourceLabel}
                   />
                 )}
 

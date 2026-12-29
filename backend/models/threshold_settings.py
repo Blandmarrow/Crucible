@@ -25,9 +25,12 @@ class ThresholdSettings(Base):
     # backend/services/llm_server.py). Off by default: only a card too small for both needs it.
     llm_gpu_handoff: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
     # How many caption requests a job sends Ollama at once (M10 T2). Ollama has no
-    # provider row, so this is its one app-wide equivalent of a provider's
-    # `max_concurrent`.
+    # provider row, so these three columns are its app-wide equivalents of a provider's
+    # `max_concurrent`, `max_image_px`, and `timeout_s`. NULL on max_px / timeout_s means
+    # "inherit `.env` (`OLLAMA_IMAGE_MAX_PX`) / code default (`CAPTION_TIMEOUT_S`)".
     ollama_max_concurrent: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    ollama_image_max_px: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ollama_timeout_s: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # The analyst chat's token budgets (M12 phase 2), met only by billed providers: per
     # chat over its whole life, and per local calendar day across every chat.
     analyst_chat_budget_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="200000")

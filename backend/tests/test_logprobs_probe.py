@@ -249,7 +249,8 @@ def test_a_cut_off_reply_is_asked_again_with_room_to_think(fake_llm, tmp_path):
             assert r.status_code == 200 and r.json()["ok"] is True and r.json()["thinking"] == "on"
             first, second = _chat(fake_llm)
             assert first["max_tokens"] == yn.CAP_OFF and "reasoning_effort" in first
-            assert second["max_tokens"] == yn.CAP_THINKING and "reasoning_effort" not in second
+            # Default provider max_tokens is 2048, which caps CAP_THINKING (4096) at 2048.
+            assert second["max_tokens"] == min(yn.CAP_THINKING, p["max_tokens"]) and "reasoning_effort" not in second
             assert "chat_template_kwargs" not in second
 
     run(scenario())

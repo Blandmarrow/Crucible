@@ -142,13 +142,22 @@ class VisionProbeEntry(ToolProbeEntry):
     image_tokens_512: int | None = None
     vision_regime: str | None = None
     recommended_batch_mode: str | None = None
+    # Set when `max_image_px` (> 256) failed and the 256 px fallback passed (N14).
+    probe_px: int | None = None
+    capped_by_probe: bool = False
+    failed_px: int | None = None
 
-    @field_validator("image_tokens", "max_image_px", "image_tokens_512", mode="before")
+    @field_validator("image_tokens", "max_image_px", "image_tokens_512", "probe_px", "failed_px", mode="before")
     @classmethod
     def _strict_optional_int(cls, v):
         if isinstance(v, bool) or not isinstance(v, int):
             return None
         return v
+
+    @field_validator("capped_by_probe", mode="before")
+    @classmethod
+    def _strict_bool(cls, v):
+        return v if isinstance(v, bool) else False
 
     @field_validator("vision_regime", mode="before")
     @classmethod

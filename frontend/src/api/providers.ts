@@ -62,6 +62,9 @@ export type VisionProbe = ToolProbe & {
   max_image_px?: number | null;
   vision_regime?: string | null;
   recommended_batch_mode?: string | null;
+  probe_px?: number | null;
+  capped_by_probe?: boolean;
+  failed_px?: number | null;
 };
 
 export interface ProviderCreate {
@@ -140,17 +143,17 @@ export const providersApi = {
   delete: (id: string) => client.delete(`/providers/${id}`),
   /** Two real calls to the model, so it can take a while; a 502 is "no verdict". */
   probeTools: (id: string, model?: string) =>
-    client.post<ToolProbe & { model: string }>(`/providers/${id}/probe-tools`, model ? { model } : {}, { timeout: 330_000 })
+    client.post<ToolProbe & { model: string }>(`/providers/${id}/probe-tools`, model ? { model } : {}, { timeout: 3_630_000 })
       .then((r) => r.data),
   /** One image question, asked again with room to think if the model needs it; a 502 is
    *  "no verdict", a 409 says why it could not run (images off, already running, budget). */
   probeLogprobs: (id: string, model?: string) =>
-    client.post<LogprobsProbe & { model: string }>(`/providers/${id}/probe-logprobs`, model ? { model } : {}, { timeout: 330_000 })
+    client.post<LogprobsProbe & { model: string }>(`/providers/${id}/probe-logprobs`, model ? { model } : {}, { timeout: 3_630_000 })
       .then((r) => r.data),
   /** One image question (a random coloured shape); a 502 is "no verdict", a 409 says why it could not
    *  run (images off for the provider, already running, budget). */
   probeVision: (id: string, model?: string) =>
-    client.post<VisionProbe & { model: string }>(`/providers/${id}/probe-vision`, model ? { model } : {}, { timeout: 330_000 })
+    client.post<VisionProbe & { model: string }>(`/providers/${id}/probe-vision`, model ? { model } : {}, { timeout: 3_630_000 })
       .then((r) => r.data),
   /** Metadata only: never loads the model. */
   contextWindow: (id: string, model?: string) =>

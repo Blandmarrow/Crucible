@@ -663,7 +663,7 @@ def test_startup_sweep_and_dataset_delete_mid_reply(fake_llm, tmp_path):
 
 
 def test_first_token_limit_honors_provider_timeout(fake_llm, tmp_path, monkeypatch):
-    """First-token wait is `max(FIRST_TOKEN_S, cfg.timeout_s)`, passed to both client and stream."""
+    """First-token wait respects positive `cfg.timeout_s` directly, passed to both client and stream."""
     seen: list[tuple[float, float]] = []
     orig_stream = chat_runner.stream_chat
 
@@ -676,12 +676,12 @@ def test_first_token_limit_honors_provider_timeout(fake_llm, tmp_path, monkeypat
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, prov, chat_id = await _setup(env)
-            # Provider timeout_s < FIRST_TOKEN_S -> uses FIRST_TOKEN_S (180 s)
+            # Provider timeout_s < FIRST_TOKEN_S -> honors cfg.timeout_s directly (60 s)
             r = await env.client.patch(f"{API}/providers/{prov['id']}", json={"timeout_s": 60})
             assert r.status_code == 200
             _r, events = await _send(env, chat_id, "Short timeout")
             assert events[-1][1]["status"] == "complete"
-            assert seen[-1] == (chat_runner.FIRST_TOKEN_S, chat_runner.FIRST_TOKEN_S)
+            assert seen[-1] == (60.0, 60.0)
 
             # Provider timeout_s > FIRST_TOKEN_S -> uses cfg.timeout_s (600 s)
             r = await env.client.patch(f"{API}/providers/{prov['id']}", json={"timeout_s": 600})

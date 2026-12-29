@@ -78,8 +78,18 @@ SHAPE_WORDS: dict[str, frozenset[str]] = {
 # box (`backend/tests/fake_llm.py`).
 SIZE = 256
 ANSWER_SHOWN = 60
-# The most the whole check may take. A module constant so a test can shorten it.
-PROBE_TOTAL_S = 300.0
+# The most the whole check may take. A module constant so a test can shorten it;
+# otherwise scales up with `cfg.timeout_s`.
+_DEFAULT_PROBE_TOTAL_S = 300.0
+PROBE_TOTAL_S = _DEFAULT_PROBE_TOTAL_S
+
+
+def _probe_total_s(cfg) -> float:
+    """Effective total probe timeout: honors shortened monkeypatched values in tests,
+    otherwise uses `max(PROBE_TOTAL_S, float(cfg.timeout_s))`."""
+    if PROBE_TOTAL_S < _DEFAULT_PROBE_TOTAL_S:
+        return float(PROBE_TOTAL_S)
+    return max(float(PROBE_TOTAL_S), float(getattr(cfg, "timeout_s", 0.0) or 0.0))
 
 _probing: set[tuple[str, str]] = set()
 # Module-level alias so tests can advance the probe's deadline clock without touching stdlib `time.monotonic`.
@@ -147,7 +157,8 @@ async def _probe_512_tokens(cfg, model: str, *, timeout_s: float | None = None) 
     cleanly to None, and error text is scrubbed of credentials before logging."""
     colour, shape = _pick()
     base_px = vision_batching.TWO_POINT_BASE_PX
-    inner_timeout = timeout_s if timeout_s is not None else max(0.5, min(60.0, PROBE_TOTAL_S / 2.0))
+    total_s = _probe_total_s(cfg)
+    inner_timeout = timeout_s if timeout_s is not None else max(0.5, total_s / 2.0)
     try:
         url = await asyncio.get_running_loop().run_in_executor(None, draw_probe_image, colour, shape, base_px)
         _text, result = await asyncio.wait_for(
@@ -175,8 +186,9 @@ async def _verdict(cfg, model: str, *, deadline: float | None = None) -> tuple[b
     usage, runs a second `512 px` point (when `drawn_px > 512`) to classify the vision
     encoder into `low_ceiling` / `flat_cost` / `area_scaled` and store
     `image_tokens_512`, `vision_regime`, and `recommended_batch_mode`."""
+    total_s = _probe_total_s(cfg)
     if deadline is None:
-        deadline = _monotonic() + PROBE_TOTAL_S
+        deadline = _monotonic() + total_s
     colour, shape = _pick()
     drawn_px = _probe_size(cfg.max_image_px)
     fallback_from_px: int | None = None
@@ -225,7 +237,11 @@ async def _verdict(cfg, model: str, *, deadline: float | None = None) -> tuple[b
                 True,
                 f"Passed: the model named the {colour} {shape} (at {SIZE} px; "
                 f"{fallback_from_px:,} px failed, so tokens/image was not measured).",
-                {},
+                {
+                    "probe_px": SIZE,
+                    "capped_by_probe": True,
+                    "failed_px": fallback_from_px,
+                },
             )
         measured = _measure_tokens(result.tokens_in)
         if measured is None:
@@ -239,11 +255,11 @@ async def _verdict(cfg, model: str, *, deadline: float | None = None) -> tuple[b
             extra["image_tokens_512"] = tok_512
             regime_info = vision_batching.classify_vision_regime(tok_512, measured, drawn_px)
         elif drawn_px > base_px:
-            margin = min(5.0, PROBE_TOTAL_S * 0.15)
-            min_budget = min(1.0, PROBE_TOTAL_S * 0.10)
+            margin = min(5.0, total_s * 0.15)
+            min_budget = min(1.0, total_s * 0.10)
             avail = deadline - _monotonic() - margin
             if avail >= min_budget:
-                second_timeout = min(60.0, PROBE_TOTAL_S / 2.0, avail)
+                second_timeout = min(total_s / 2.0, avail)
                 tok_512 = await _probe_512_tokens(cfg, model, timeout_s=second_timeout)
             else:
                 logger.warning(
@@ -321,14 +337,15 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Vision
         # End the read transaction: the call can take minutes.
         await db.commit()
         await llm_server.prepare_gpu_for_local_llm(cfg.base_url)
+        total_s = _probe_total_s(cfg)
         try:
-            deadline = _monotonic() + PROBE_TOTAL_S
+            deadline = _monotonic() + total_s
             ok, detail, extra = await asyncio.wait_for(
-                _verdict(cfg, model, deadline=deadline), PROBE_TOTAL_S
+                _verdict(cfg, model, deadline=deadline), total_s
             )
         except asyncio.TimeoutError:
             raise ProbeInconclusive(
-                f"The model took longer than {PROBE_TOTAL_S:g} s. Check again when the server is less busy."
+                f"The model took longer than {total_s:g} s. Check again when the server is less busy."
             ) from None
     except ProbeInconclusive as exc:
         logger.info("Vision check: provider %s, model %s: no verdict", cfg.id, model)

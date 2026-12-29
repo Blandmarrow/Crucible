@@ -79,17 +79,18 @@ captions once captions are turned off ([chat-history.md](chat-history.md) § His
 Tool schemas travel with every request that offers tools, so holding the tool count down
 matters. With `PLAN_DRAFTING_ENABLED = True` (the default since Phase 4 PR 3 shipped the
 Plan Card UI, offering `propose_plan` and `get_guide("plan")`), every category on yields:
-datasets without attribute axes offer 18 tools (20,103 characters as compact JSON; 21,459
-with default spacing) with vision or 17 tools (18,571 compact; 19,826 default) without
-vision; datasets with at least one attribute axis add `solve_quota` for 19 tools (22,433
-compact; 23,965 default) with vision or 18 tools (20,901 compact; 22,332 default) without
+datasets without attribute axes offer 18 tools (20,275 characters as compact JSON; 21,633
+with default spacing) with vision or 17 tools (18,743 compact; 20,000 default) without
+vision; datasets with at least one attribute axis add `solve_quota` for 19 tools (22,605
+compact; 24,139 default) with vision or 18 tools (21,073 compact; 22,506 default) without
 vision. When the kill-switch `PLAN_DRAFTING_ENABLED = False` is set (tested via
 monkeypatch), hiding `propose_plan` and the `"plan"` guide topic lowers those counts to
-17 tools (19,022 compact; 20,299 default) with vision or 16 tools (17,490 compact; 18,666
-default) without vision without axes, and 18 tools (21,352 compact; 22,805 default) with
-vision or 17 tools (19,820 compact; 21,172 default) without vision with axes. Tools with
+17 tools (19,194 compact; 20,473 default) with vision or 16 tools (17,662 compact; 18,840
+default) without vision without axes, and 18 tools (21,524 compact; 22,979 default) with
+vision or 17 tools (19,992 compact; 21,346 default) without vision with axes. Tools with
 `needs=frozenset()` (`search_docs`, `read_doc`) remain offered even when every dataset
-privacy toggle is off. The nested `ToolFilter` schema is sent once (on `count_images`,
+privacy toggle is off (in which case `build_context` swaps `TOOLS_PROMPT` for the short
+`DOCS_TOOLS_PROMPT` so no unoffered dataset tools are named). The nested `ToolFilter` schema is sent once (on `count_images`,
 after Decision 25 Step 8 dropped `sample_captions`'s inline `filter` and the 2026-12-26
 prompt diet tightened descriptions).
 
@@ -154,7 +155,7 @@ call's row ([refs.md](refs.md) § Written by tools, committed by the loop).
 | `propose_plan` | `title`, `goal`, `steps` (`[{kind, title, params}]`, 1–12 steps) | numbers (plus per-step categories validated inside `validate_and_dry_run_plan`, e.g. `images` for `tag_attributes`/`visual_audit`, `identity` for axes/quota, `tags` for labels); enabled by default (`PLAN_DRAFTING_ENABLED = True`), hidden if kill-switched `False`, and refused when `in_wakeup=True` | `analyst_plan_service.validate_and_dry_run_plan`: validates VRAM phase order, CLIP coverage, privacy, Tier 1/Tier 2 rules, and dry-run token estimates; stages draft on `ToolRender.staged_plan` for commit-bound persistence on clean completion ([plan-and-run.md](plan-and-run.md)) | staged step count, per-step tier/estimate lines, warnings (numbers); plan title (identity) |
 | `get_guide` | `topic` (dynamic enum of currently offered topics from `analyst_guides.GUIDES`: `recaption`, `content_groups`, `attributes`, and `plan` unless kill-switched `False`) | numbers (plus per-guide `needs`, e.g. `identity` for `content_groups` and `attributes`; omitted when no guide is offered) | `analyst_guides.GUIDES`: Crucible's own static syntax/workflow rules (kept after dataset tools so `list_snapshots` stays tool #0 for e2e `[[fake:tool]]`); every guide fits inside `TOOL_RESULT_MIN_CHARS` (1,500) with zero truncation; `analyst_actions.prompt_section` forwards `privacy` to `guide_index_prompt`, which splits action vs. workflow wording | `- Guide: <topic>` header (read by `format_tool_digest`, never raw arguments) plus Crucible's own block syntax or workflow rules (`numbers`, `own=True`) |
 | `search_docs` | `query` (1–200 chars), `limit` ≤ 12 (default 6) | *(none)* (`frozenset()`) | `user_docs_service.search_docs` over the allowlisted top-level `docs/*.md` index | `- Docs search: N match(es).` header (read by `format_tool_digest`), ranked `[[doc:slug]]` / `[[doc:slug#anchor]]` hits with titles, headings, and excerpts (`category=None`, `own=True`) |
-| `read_doc` | `doc` (1–80 chars), optional `section` (1–120 chars), `page` ≤ 20 (default 1) | *(none)* (`frozenset()`) | `user_docs_service.read_doc` sized against `tool_result_budget`: full text for short docs (≤ 3,500 chars), section outline for long docs, or fence-safe paginated sections | `- Doc:` / `- Doc outline:` header with `[[doc:slug]]` or `[[doc:slug#anchor]]` (read by `format_tool_digest`) plus Markdown manual content (`category=None`, `own=True`) |
+| `read_doc` | `doc` (1–80 chars), optional `section` (1–120 chars, incl. `"intro"`), `offset` (0–500,000, default 0) | *(none)* (`frozenset()`) | `user_docs_service.read_doc` sized against `tool_result_budget`: full text for short docs (≤ 3,500 chars), section outline for long docs (with readable `intro`), or character-offset sliced sections (`Next: offset=K`) | `- Doc:` / `- Doc outline:` header with `[[doc:slug]]` or `[[doc:slug#anchor]]` (read by `format_tool_digest`) plus Markdown manual content (`category=None`, `own=True`) |
 
 Per-tool notes, filter rules, and breakdown view details are in
 [tool-catalog.md](tool-catalog.md); the four fixed-set tools (`make_set`,

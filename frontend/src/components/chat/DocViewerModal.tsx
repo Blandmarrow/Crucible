@@ -1,16 +1,20 @@
-import { isValidElement, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { isValidElement, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowLeft, BookOpen, X } from "lucide-react";
 import ModalShell from "../common/ModalShell";
-import { docsApi, userDocKey, useUserDocsIndex, type UserDocSection, type UserDocSummary } from "../../api/docs";
+import {
+  docsApi,
+  parseDocHref,
+  userDocKey,
+  useUserDocsIndex,
+  type DocViewerTarget,
+  type UserDocSection,
+} from "../../api/docs";
 import { apiErrorDetail } from "../../utils/apiError";
 
-export interface DocViewerTarget {
-  slug: string;
-  anchor?: string;
-}
+export type { DocViewerTarget };
 
 interface Props {
   initial: DocViewerTarget;
@@ -69,40 +73,6 @@ function mapHeadingLinesToAnchors(markdown: string, sections: UserDocSection[]):
   return result;
 }
 
-/** Parse a relative `.md` or `#anchor` link into an in-modal target; returns null for
- *  external URLs or paths outside the allowlisted top-level `docs/*.md` index. */
-function parseDocHref(
-  href: string,
-  currentSlug: string,
-  docsIndex: Map<string, UserDocSummary>,
-): DocViewerTarget | null {
-  if (href.startsWith("#")) {
-    const anchor = href.slice(1).trim().toLowerCase();
-    return anchor ? { slug: currentSlug, anchor } : null;
-  }
-  if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("//")) return null;
-  const [rawPath, rawAnchor] = href.split("#", 2);
-  const cleaned = rawPath.replace(/^\.\//, "");
-  if (cleaned.includes("/") || cleaned.includes("..") || !cleaned.toLowerCase().endsWith(".md")) {
-    return null;
-  }
-  const slug = cleaned.slice(0, -3).toLowerCase();
-  const known = docsIndex.size > 0 ? docsIndex.has(slug) : /^[a-z0-9-]+$/.test(slug);
-  if (!known) return null;
-  const anchor = rawAnchor?.trim().toLowerCase() || undefined;
-  return { slug, anchor };
-}
-
-const HIGHLIGHT_STYLE: CSSProperties = {
-  background: "color-mix(in srgb, var(--accent) 14%, transparent)",
-  boxShadow: "0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent)",
-  borderRadius: 6,
-  padding: "2px 6px",
-  marginLeft: -6,
-  marginRight: -6,
-  transition: "background 0.4s ease, box-shadow 0.4s ease",
-};
-
 interface NavState {
   current: DocViewerTarget;
   history: DocViewerTarget[];
@@ -115,7 +85,6 @@ interface NavState {
 export default function DocViewerModal({ initial, onClose }: Props) {
   const [nav, setNav] = useState<NavState>(() => ({ current: initial, history: [], tick: 0 }));
   const { current, history, tick: navTick } = nav;
-  const [highlightedAnchor, setHighlightedAnchor] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const docsIndex = useUserDocsIndex();
@@ -157,12 +126,26 @@ export default function DocViewerModal({ initial, onClose }: Props) {
     const container = scrollRef.current;
     if (!doc || !container) return;
 
+    const dialog = container.closest('[role="dialog"]');
+    const focusFellOut = () => {
+      const active = document.activeElement;
+      return !active || active === document.body || (dialog !== null && !dialog.contains(active));
+    };
+
+    for (const el of container.querySelectorAll<HTMLElement>(".doc-heading-highlight")) {
+      el.classList.remove("doc-heading-highlight");
+    }
+
     if (!current.anchor) {
       container.scrollTop = 0;
+      if (navTick > 0 && focusFellOut()) {
+        container.focus({ preventScroll: true });
+      }
       return;
     }
 
     const targetAnchor = current.anchor;
+    let highlighted: HTMLElement | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const raf = requestAnimationFrame(() => {
       const headings = container.querySelectorAll<HTMLElement>("h2[id], h3[id]");
@@ -173,18 +156,29 @@ export default function DocViewerModal({ initial, onClose }: Props) {
           break;
         }
       }
-      if (!target) return;
+      if (!target) {
+        if (navTick > 0 && focusFellOut()) {
+          container.focus({ preventScroll: true });
+        }
+        return;
+      }
       const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
       target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
-      setHighlightedAnchor(targetAnchor);
+      target.classList.add("doc-heading-highlight");
+      highlighted = target;
+      if (navTick > 0 && focusFellOut()) {
+        target.focus({ preventScroll: true });
+      }
       timer = setTimeout(() => {
-        setHighlightedAnchor((prev) => (prev === targetAnchor ? null : prev));
+        target.classList.remove("doc-heading-highlight");
+        if (highlighted === target) highlighted = null;
       }, 1600);
     });
 
     return () => {
       cancelAnimationFrame(raf);
       if (timer !== undefined) clearTimeout(timer);
+      highlighted?.classList.remove("doc-heading-highlight");
     };
   }, [doc, current.anchor, navTick]);
 
@@ -219,6 +213,7 @@ export default function DocViewerModal({ initial, onClose }: Props) {
         return (
           <h2
             id={id}
+            tabIndex={-1}
             style={{
               fontSize: 16,
               fontWeight: 600,
@@ -227,7 +222,7 @@ export default function DocViewerModal({ initial, onClose }: Props) {
               borderBottom: "1px solid var(--line)",
               color: "var(--fg)",
               scrollMarginTop: 12,
-              ...(current.anchor === id && highlightedAnchor === id ? HIGHLIGHT_STYLE : undefined),
+              outline: "none",
             }}
           >
             {children}
@@ -239,13 +234,14 @@ export default function DocViewerModal({ initial, onClose }: Props) {
         return (
           <h3
             id={id}
+            tabIndex={-1}
             style={{
               fontSize: 14,
               fontWeight: 600,
               margin: "16px 0 6px",
               color: "var(--fg)",
               scrollMarginTop: 12,
-              ...(current.anchor === id && highlightedAnchor === id ? HIGHLIGHT_STYLE : undefined),
+              outline: "none",
             }}
           >
             {children}
@@ -259,7 +255,7 @@ export default function DocViewerModal({ initial, onClose }: Props) {
       ),
       a: ({ href, children }) => {
         if (href) {
-          const internal = parseDocHref(href, current.slug, docsIndex);
+          const internal = parseDocHref(href, docsIndex, current.slug);
           if (internal) {
             return (
               <a
@@ -289,7 +285,7 @@ export default function DocViewerModal({ initial, onClose }: Props) {
         </span>
       ),
     };
-  }, [current.anchor, current.slug, doc, docsIndex, headingAnchorByLine, highlightedAnchor, navigate]);
+  }, [current.slug, doc, docsIndex, headingAnchorByLine, navigate]);
 
   const title = doc?.title ?? docsIndex.get(current.slug)?.title ?? current.slug;
 
@@ -389,6 +385,7 @@ export default function DocViewerModal({ initial, onClose }: Props) {
 
         <div
           ref={scrollRef}
+          tabIndex={-1}
           data-testid="doc-viewer-body"
           style={{
             flex: 1,
@@ -398,19 +395,20 @@ export default function DocViewerModal({ initial, onClose }: Props) {
             color: "var(--fg)",
             fontSize: 13.5,
             lineHeight: 1.6,
+            outline: "none",
           }}
         >
-          {isLoading ? (
+          {doc ? (
+            <div className="chat-md doc-viewer-md">
+              <Markdown remarkPlugins={[remarkGfm]} components={components}>
+                {doc.markdown}
+              </Markdown>
+            </div>
+          ) : isLoading ? (
             <div style={{ color: "var(--fg-mute)", fontSize: 13 }}>Loading guide…</div>
           ) : error ? (
             <div style={{ color: "var(--bad)", fontSize: 13 }}>
               {apiErrorDetail(error, "Could not load this guide.")}
-            </div>
-          ) : doc ? (
-            <div className="chat-md">
-              <Markdown remarkPlugins={[remarkGfm]} components={components}>
-                {doc.markdown}
-              </Markdown>
             </div>
           ) : null}
         </div>

@@ -391,13 +391,23 @@ function DroppedActionsNotice({ dropped }: { dropped: DroppedAction[] }) {
   );
 }
 
-/** Made-up image or filter numbers cited in prose (Decision 25 Step 3). */
+/** Made-up image/filter numbers or unknown guide links cited in prose (Decision 25 Step 3). */
 function InvalidRefsNotice({ invalidRefs }: { invalidRefs: string[] }) {
   if (!invalidRefs.length) return null;
-  const labels = invalidRefs.map((ref) => ref.replace(":", " "));
+  const numberLabels: string[] = [];
+  const docLabels: string[] = [];
+  for (const ref of invalidRefs) {
+    if (ref.startsWith("doc:")) docLabels.push(ref.slice(4));
+    else numberLabels.push(ref.replace(":", " "));
+  }
   return (
     <div style={{ fontSize: 12, color: "var(--warn)", marginTop: 6 }} data-testid="chat-invalid-refs">
-      Referenced numbers not issued by this chat (left unlinked): {labels.join(", ")}.
+      {numberLabels.length > 0 && (
+        <div>Referenced numbers not issued by this chat (left unlinked): {numberLabels.join(", ")}.</div>
+      )}
+      {docLabels.length > 0 && (
+        <div>Unknown guide links (left unlinked): {docLabels.join(", ")}.</div>
+      )}
     </div>
   );
 }

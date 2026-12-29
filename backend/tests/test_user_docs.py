@@ -131,6 +131,7 @@ def test_path_traversal_and_invalid_slugs_are_rejected():
 def test_search_docs_ranks_relevant_sections_high():
     cases = (
         ("captioning", {"captioning"}),
+        ("captions", {"captioning"}),
         ("delimiter mode", {"captioning"}),
         ("AI Toolkit", {"export"}),
         ("video frame extraction", {"video-extraction"}),
@@ -144,6 +145,12 @@ def test_search_docs_ranks_relevant_sections_high():
     delim_hits = user_docs_service.search_docs("delimiter mode", limit=4)
     assert delim_hits[0].ref == "[[doc:captioning#delimiter-mode]]"
     assert delim_hits[0].excerpt
+
+    # Natural-language questions drop filler words so plain phrasing matches keyword ranking.
+    dup_hits = user_docs_service.search_docs("how to delete duplicates", limit=6)
+    assert dup_hits and dup_hits[0].doc_slug == "duplicates", [(h.ref, h.score) for h in dup_hits]
+    hf_hits = user_docs_service.search_docs("where do I set my huggingface token", limit=6)
+    assert hf_hits and hf_hits[0].ref == "[[doc:settings#api-keys]]", [(h.ref, h.score) for h in hf_hits]
     assert user_docs_service.search_docs("   ???   ") == []
 
 
@@ -183,7 +190,7 @@ def test_read_doc_full_short_outline_long_bundled_parent_and_pagination(tmp_path
     assert r_split.ok and "Subsections" in r_split.content
     assert "child-one" in r_split.content and "child-two" in r_split.content
 
-    # 5. Clean pagination on a long section with tight max_chars (1500), never splitting a code fence.
+    # 5. Clean offset paging on a long section with tight max_chars (1500), never splitting a code fence.
     para = "Paragraph line explaining an important feature in detail. " * 6
     (tmp_path / "long-sec.md").write_text(
         "# Long Sec\n\n"
@@ -199,19 +206,189 @@ def test_read_doc_full_short_outline_long_bundled_parent_and_pagination(tmp_path
         f"{para}\n",
         encoding="utf-8",
     )
-    p1 = user_docs_service.read_doc("long-sec", section="big-section", page=1, max_chars=1500, docs_dir=tmp_path)
-    assert p1.ok and p1.total_pages >= 2 and len(p1.content) <= 1500
-    assert 'page=2) for more.' in p1.content
+    p1 = user_docs_service.read_doc("long-sec", section="big-section", offset=0, max_chars=1500, docs_dir=tmp_path)
+    assert p1.ok and p1.next_offset is not None and len(p1.content) <= 1500
+    assert f"Next: offset={p1.next_offset}" in p1.content
     assert p1.content.count("```") % 2 == 0
-    p2 = user_docs_service.read_doc("long-sec", section="big-section", page=2, max_chars=1500, docs_dir=tmp_path)
-    assert p2.ok and p2.page == 2 and len(p2.content) <= 1500
+    p2 = user_docs_service.read_doc(
+        "long-sec", section="big-section", offset=p1.next_offset, max_chars=1500, docs_dir=tmp_path,
+    )
+    assert p2.ok and p2.offset == p1.next_offset and len(p2.content) <= 1500
     assert p2.content.count("```") % 2 == 0
-    p_oob = user_docs_service.read_doc("long-sec", section="big-section", page=99, max_chars=1500, docs_dir=tmp_path)
+    p_oob = user_docs_service.read_doc("long-sec", section="big-section", offset=99999, max_chars=1500, docs_dir=tmp_path)
     assert not p_oob.ok and "out of range" in (p_oob.error or "")
 
     # 6. Unknown doc suggests close slug matches.
     r_bad = user_docs_service.read_doc("captionin")
     assert not r_bad.ok and "captioning" in r_bad.suggestions
+
+
+_READ_DOC_FOOTER_RE = re.compile(r"\n\nChars \d+[–-]\d+ of \d+.*$", re.S)
+
+
+def _strip_read_doc_footer(content: str) -> str:
+    return _READ_DOC_FOOTER_RE.sub("", content)
+
+
+def _non_empty_lines(text: str) -> list[str]:
+    return [line for line in text.splitlines() if line.strip()]
+
+
+def test_read_doc_offset_paging_survives_varying_caps_without_skipping(tmp_path):
+    """Reading a long section to completion with a different `max_chars` cap on every call
+    never skips, duplicates, or errors — including `##` sections with `###` children."""
+    privacy = {c: False for c in analyst_context.PRIVACY_CATEGORIES}
+    index = user_docs_service.get_index()
+    caps_cycle = (3000, 6000, 1500, 4800, 3600)
+
+    async def scenario():
+        for slug, anchor in (
+            ("analyst-context", "what-gets-sent"),
+            ("analyst-actions", "available-actions"),
+            ("gallery", "filtering-and-pinning"),
+        ):
+            full_text = index.docs[slug].sections_by_anchor[anchor].text.strip()
+            offset = 0
+            collected_chunks: list[str] = []
+            step = 0
+            while True:
+                cap = caps_cycle[step % len(caps_cycle)]
+                ctx = analyst_tools.ToolCtx(privacy=privacy, chat_id="vary-cap", max_chars=cap)
+                out = await analyst_tools._read_doc(
+                    None, None, analyst_tools.ReadDocArgs(doc=slug, section=anchor, offset=offset), ctx,
+                )
+                assert out.error is None, (slug, anchor, offset, cap, out.error)
+                rendered = analyst_context.render_tool_result(
+                    "Result of read_doc", out.items, privacy, max_chars=cap,
+                )
+                assert rendered.cut == 0, (slug, anchor, offset, cap, rendered.cut)
+                content = out.items[1].text
+                collected_chunks.append(_strip_read_doc_footer(content))
+                m_next = re.search(r"Next: offset=(\d+)", content)
+                if not m_next:
+                    break
+                next_off = int(m_next.group(1))
+                assert next_off > offset, (slug, anchor, offset, next_off)
+                offset = next_off
+                step += 1
+                assert step < 40
+
+            assert step >= 1, f"Expected multi-chunk read for {slug}#{anchor}"
+            # Compare normalized whitespace so even a single line longer than the tightest
+            # 1,500-char cap that wraps at a space joins back to the exact full text.
+            assert " ".join("\n".join(collected_chunks).split()) == " ".join(full_text.split())
+
+            # Direct `_slice_markdown` concatenation is byte-for-byte identical to full_text.
+            raw_parts: list[str] = []
+            off = 0
+            for idx_cap in range(40):
+                chunk, nxt = user_docs_service._slice_markdown(
+                    full_text, off, caps_cycle[idx_cap % len(caps_cycle)] - 300,
+                )
+                raw_parts.append(chunk)
+                if nxt is None:
+                    break
+                off = nxt
+            assert "".join(raw_parts) == full_text
+
+        # Parent `##` with `###` children: if call 1 couldn't bundle and returned `Next: offset=K`,
+        # call 2 with a larger cap must stay on the same split body rather than switching to bundled.
+        (tmp_path / "parent-child.md").write_text(
+            "# Parent Child\n\n"
+            "## Parent\n\n" + ("Parent overview line with useful details.\n" * 45) + "\n"
+            "### Child A\n\n" + ("Child A body text. " * 40) + "\n\n"
+            "### Child B\n\n" + ("Child B body text. " * 40) + "\n",
+            encoding="utf-8",
+        )
+        r1 = user_docs_service.read_doc("parent-child", section="parent", offset=0, max_chars=900, docs_dir=tmp_path)
+        assert r1.ok and r1.next_offset is not None
+        r2 = user_docs_service.read_doc(
+            "parent-child", section="parent", offset=r1.next_offset, max_chars=4500, docs_dir=tmp_path,
+        )
+        assert r2.ok and r2.next_offset is None
+        joined = _strip_read_doc_footer(r1.content) + "\n" + _strip_read_doc_footer(r2.content)
+        assert "Subsections (call read_doc with section=...):" in joined
+        assert "child-a" in joined and "child-b" in joined
+        assert "Child A body text." not in joined
+
+    run(scenario())
+
+
+def test_read_doc_intro_is_readable_and_paged_for_every_guide(tmp_path):
+    """Every real guide's intro can be read in full via `section='intro'` (even at the
+    tightest runtime cap), and truncated outlines name it explicitly."""
+    min_cap = analyst_context.TOOL_RESULT_MIN_CHARS
+    privacy = {c: False for c in analyst_context.PRIVACY_CATEGORIES}
+    ctx = analyst_tools.ToolCtx(privacy=privacy, chat_id="intro-test", max_chars=min_cap)
+    index = user_docs_service.get_index()
+
+    # Long intro in `caption-models` notes truncation in outline and exposes WD14 via section="intro".
+    outline = user_docs_service.read_doc("caption-models")
+    assert outline.ok and outline.mode == "outline"
+    assert "intro truncated" in outline.content
+    assert 'section="intro"' in outline.content
+    assert "- intro — Introduction" in outline.content
+    intro_full = user_docs_service.read_doc("caption-models", section="intro")
+    assert intro_full.ok and intro_full.is_intro and intro_full.ref == "[[doc:caption-models]]"
+    assert "WD14" in intro_full.content
+
+    async def scenario():
+        checked_intros = 0
+        for slug, entry in index.docs.items():
+            if not entry.intro:
+                continue
+            checked_intros += 1
+            offset = 0
+            collected: list[str] = []
+            for _ in range(25):
+                out = await analyst_tools._read_doc(
+                    None,
+                    None,
+                    analyst_tools.ReadDocArgs(doc=slug, section=entry.intro_anchor, offset=offset),
+                    ctx,
+                )
+                assert out.error is None, (slug, offset, out.error)
+                rendered = analyst_context.render_tool_result(
+                    "Result of read_doc", out.items, privacy, max_chars=min_cap,
+                )
+                assert rendered.cut == 0, (slug, "intro", offset, rendered.cut)
+                assert rendered.categories == []
+                content = out.items[1].text
+                collected.extend(_non_empty_lines(_strip_read_doc_footer(content)))
+                m_next = re.search(r"Next: offset=(\d+)", content)
+                if not m_next:
+                    break
+                offset = int(m_next.group(1))
+            expected_lines = _non_empty_lines(f"# {entry.title}\n\n{entry.intro}")
+            assert collected == expected_lines, slug
+        assert checked_intros >= 40
+
+    run(scenario())
+
+    # If a guide defines its own `## Intro` heading, the virtual top intro uses `doc-intro`.
+    (tmp_path / "has-intro.md").write_text(
+        "# Custom Guide\n\n"
+        + ("Lead-in paragraph before headings. " * 20)
+        + "\n\n## Intro\n\nHeading section body.\n",
+        encoding="utf-8",
+    )
+    idx = user_docs_service.get_index(tmp_path)
+    assert idx.docs["has-intro"].intro_anchor == "doc-intro"
+    r_real = user_docs_service.read_doc("has-intro", section="intro", docs_dir=tmp_path)
+    assert r_real.ok and not r_real.is_intro and "Heading section body." in r_real.content
+    r_top = user_docs_service.read_doc("has-intro", section="doc-intro", docs_dir=tmp_path)
+    assert r_top.ok and r_top.is_intro and "Lead-in paragraph before headings." in r_top.content
+
+
+def test_slice_markdown_avoids_near_empty_first_chunks():
+    """A short lead-in paragraph before a long list or table packs onto the first chunk
+    instead of producing a tiny stub page."""
+    index = user_docs_service.get_index()
+    for limit in (1240, 4500):
+        sec_text = index.docs["analyst-actions"].sections_by_anchor["available-actions"].text.strip()
+        chunk, nxt = user_docs_service._slice_markdown(sec_text, 0, limit)
+        if nxt is not None:
+            assert len(chunk) >= (limit - 160) * 0.5, (limit, len(chunk))
 
 
 def test_docs_rest_api_list_get_and_404(tmp_path):
@@ -296,7 +473,7 @@ def test_read_doc_fits_tool_result_min_chars_for_every_real_doc_and_section():
             assert rendered.categories == []
             assert len(out.items[1].text) <= budget
 
-            # 2. Every section (page 1)
+            # 2. Every section (first chunk + continuation if truncated)
             for sec in entry.sections:
                 sec_out = await analyst_tools._read_doc(
                     None, None, analyst_tools.ReadDocArgs(doc=slug, section=sec.anchor), ctx,
@@ -308,5 +485,18 @@ def test_read_doc_fits_tool_result_min_chars_for_every_real_doc_and_section():
                 assert sec_rendered.cut == 0, (slug, sec.anchor, sec_rendered.cut, sec_rendered.chars)
                 assert sec_rendered.categories == []
                 assert len(sec_out.items[1].text) <= budget
+                m_next = re.search(r"Next: offset=(\d+)", sec_out.items[1].text)
+                if m_next:
+                    cont_out = await analyst_tools._read_doc(
+                        None,
+                        None,
+                        analyst_tools.ReadDocArgs(doc=slug, section=sec.anchor, offset=int(m_next.group(1))),
+                        ctx,
+                    )
+                    assert cont_out.error is None, (slug, sec.anchor, "cont", cont_out.error)
+                    cont_rendered = analyst_context.render_tool_result(
+                        "Result of read_doc", cont_out.items, privacy, max_chars=min_cap,
+                    )
+                    assert cont_rendered.cut == 0, (slug, sec.anchor, "cont", cont_rendered.cut)
 
     run(scenario())

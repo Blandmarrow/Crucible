@@ -165,19 +165,32 @@ an exact version (the user's ruling of 2026-11-18). Four rules:
     number is known before the text that cites it streams in.
 - **A user-doc reference is a chip only for an allowlisted `docs/*.md` page or section.**
   `[[doc:slug]]` and `[[doc:slug#anchor]]` (`DOC_REF` in `ChatMarkdown.tsx`, matching
-  `chat_runner.DOC_REF_RE`) are checked against `useUserDocsIndex()` and turned into
+  `chat_runner.DOC_REF_RE` case-insensitively and tolerating an optional `.md` suffix) are
+  expanded only outside fenced code blocks and inline backtick code spans (the same
+  `replaceOutsideCode` guard applies to finding, image, and filter tokens so backticked
+  examples stay literal), checked against `useUserDocsIndex()`, and turned into
   `#crucible-doc-<slug>[/<anchor>]` links rendered as `DocRefChip`
   (`data-testid="doc-ref-<slug>[--<anchor>]"` with a `BookOpen` icon and Crucible's own
-  `<title>` or `<title> · <heading>` text). Unknown slugs or anchors stay plain text (and
-  backend `invalid_refs` surfaces them under the reply). Clicking a chip calls
-  `ChatRefIndex.onOpenDoc` (`chatRefIndex.ts`), opening `DocViewerModal` from `ChatView`.
-  `DocViewerModal` renders inside `ModalShell` (`closeOnBackdrop`) with safe
-  `react-markdown` + `remark-gfm` (no `rehype-raw`, images replaced with `[image not loaded]`),
-  maps `##`/`###` line numbers to `doc.sections` anchors (with GitHub-slug fallback) so IDs
-  stay deterministic under duplicate headings, smooth-scrolls and briefly highlights the
-  target anchor, provides a section-jump `<select>` and Back history stack, intercepts
-  relative `.md` and `#anchor` links in place, and opens external `http(s)` links in a new
-  tab (`noreferrer noopener`).
+  `<title>` or `<title> · <heading>` text).
+  - Relative `.md` links copied into a reply (such as
+    `[Settings](llm-providers.md#llm-providers)`) are resolved through the shared
+    `parseDocHref` helper (`frontend/src/api/docs.ts`) so allowlisted docs open in
+    `DocViewerModal` in place and unknown relative `.md` links render as plain text instead
+    of dead new-tab URLs. Unknown `[[doc:...]]` slugs or anchors stay plain text (and
+    `MessageList` surfaces them under `Unknown guide links (left unlinked)` separately from
+    unissued image/filter numbers).
+  - Clicking a chip calls `ChatRefIndex.onOpenDoc` (`chatRefIndex.ts`), opening
+    `DocViewerModal` from `ChatView`. `DocViewerModal` renders inside `ModalShell`
+    (`closeOnBackdrop`) with safe `react-markdown` + `remark-gfm` (no `rehype-raw`, images
+    replaced with `[image not loaded]`), keeps its `doc` visible across failed background
+    refetches (rendering `doc` before `error`), maps `##`/`###` line numbers to
+    `doc.sections` anchors (with GitHub-slug fallback) so IDs stay deterministic under
+    duplicate headings, keeps its `components` map stable across anchor highlights (toggling
+    `.doc-heading-highlight` via CSS class in `useEffect` so text selection survives
+    highlight fade, and moving focus to the target heading or scroll container when in-guide
+    link navigation unmounts the active link), provides a section-jump `<select>` and Back
+    history stack, intercepts relative `.md` and `#anchor` links in place, and opens
+    external `http(s)` links in a new tab (`noreferrer noopener`).
 
 The **Related findings** strip under a reply is `related_findings` (`sending.md` § Finding
 references and the strip) mapped through the current report, as compact `FindingCard`s.
@@ -225,7 +238,8 @@ reload mid-reply keeps them. Once the reply has ended the stored message's `tool
 take over.
 
 "What gets sent" says which tools the chat may call (the manifest's `tools_offered`), or
-why it has none: the chat's model has not passed the check, or the privacy allows none.
+why it has none (the chat's model has not passed the tool check — privacy checkboxes alone
+cannot disable all tools because `search_docs` and `read_doc` carry no dataset data).
 When `search_docs` or `read_doc` is offered, `ContextDialog` notes beside the list that doc
 lookup tools read only Crucible's built-in manual and carry no dataset data (since they stay
 enabled even when every dataset privacy toggle is off).

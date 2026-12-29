@@ -1641,5 +1641,14 @@ def test_docs_tools_round_trip_with_all_dataset_privacy_off_and_invalid_doc_ref(
             assert sent_cats == []
             first = _chat_requests(fake_llm)[0]
             assert _offered(first) == ["search_docs", "read_doc"]
+            # With every dataset privacy box off, the prompt uses the short docs-only prompt
+            # and never names unoffered dataset tools.
+            sys_prompt = first["messages"][0]["content"]
+            assert "search_docs" in sys_prompt and "read_doc" in sys_prompt
+            for unoffered in (
+                "count_images", "make_set", "sample_captions", "list_images",
+                "view_images", "breakdown", "search_visual", "find_near_duplicates",
+            ):
+                assert unoffered not in sys_prompt, unoffered
 
     run(scenario())

@@ -3432,7 +3432,7 @@ class SearchDocsArgs(_Args):
 class ReadDocArgs(_Args):
     doc: str = Field(min_length=1, max_length=80)
     section: str | None = Field(default=None, min_length=1, max_length=120)
-    page: int = Field(default=1, ge=1, le=20)
+    offset: int = Field(default=0, ge=0, le=500_000)
 
     @model_validator(mode="after")
     def _not_blank(self):
@@ -3477,8 +3477,14 @@ async def _read_doc(db: AsyncSession, ds: Dataset, args: ReadDocArgs, ctx: ToolC
         if res.mode == "outline":
             return f"Doc outline: [[doc:{res.doc_slug}]] — {res.doc_title}"
         if res.mode == "section":
-            page_note = f" (page {res.page}/{res.total_pages})" if res.total_pages > 1 else ""
-            return f"Doc: [[doc:{res.doc_slug}#{res.anchor}]] — {res.doc_title} · {res.heading}{page_note}"
+            range_note = (
+                f" (chars {res.offset}–{res.next_offset or res.total_chars} of {res.total_chars})"
+                if (res.offset > 0 or res.next_offset is not None)
+                else ""
+            )
+            if res.is_intro:
+                return f"Doc: [[doc:{res.doc_slug}]] — {res.doc_title} · Intro{range_note}"
+            return f"Doc: [[doc:{res.doc_slug}#{res.anchor}]] — {res.doc_title} · {res.heading}{range_note}"
         return f"Doc: [[doc:{res.doc_slug}]] — {res.doc_title}"
 
     budget = tool_result_budget("Result of read_doc", ctx.max_chars)
@@ -3486,21 +3492,21 @@ async def _read_doc(db: AsyncSession, ds: Dataset, args: ReadDocArgs, ctx: ToolC
     res = user_docs_service.read_doc(
         args.doc,
         section=args.section,
-        page=args.page,
+        offset=args.offset,
         max_chars=content_budget,
     )
     if not res.ok:
         return _fail(res.error or "Documentation page or section not found.")
     header = _header_for(res)
-    # Re-budget against the actual rendered header length (+16 chars headroom in case
-    # tightening turns a 1-page section into multi-page) so `render_tool_result` never
+    # Re-budget against the actual rendered header length (+32 chars headroom in case
+    # tightening adds a char-range suffix to the header) so `render_tool_result` never
     # drops `res.content`.
     if (len(header) + 3) + (len(res.content) + 3) > budget:
-        exact_budget = max(200, budget - (len(header) + 3) - 3 - 16)
+        exact_budget = max(200, budget - (len(header) + 3) - 3 - 32)
         res = user_docs_service.read_doc(
             args.doc,
             section=args.section,
-            page=args.page,
+            offset=args.offset,
             max_chars=exact_budget,
         )
         if not res.ok:
@@ -3946,11 +3952,11 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
     ),
     Tool(
         name="read_doc",
-        description="Read a Crucible user-doc page or section (outline if long, paginated if needed). Cite [[doc:...]].",
+        description="Read a Crucible user-doc page or section (outline if long; use section='intro' for a truncated intro and offset from Next: offset=K to continue). Cite [[doc:...]].",
         parameters=_object({
             "doc": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Slug, e.g. captioning."},
-            "section": {"type": "string", "minLength": 1, "maxLength": 120, "description": "Optional anchor/heading."},
-            "page": {**_LIMIT, "maximum": 20},
+            "section": {"type": "string", "minLength": 1, "maxLength": 120, "description": "Optional anchor/heading (or 'intro')."},
+            "offset": {"type": "integer", "minimum": 0, "maximum": 500_000, "description": "Character offset to continue a truncated section (from Next: offset=K)."},
         }, ("doc",)),
         args=ReadDocArgs, needs=frozenset(), handler=_read_doc,
     ),

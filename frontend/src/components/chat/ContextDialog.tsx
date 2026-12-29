@@ -187,7 +187,7 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
               )}
             </>
           ) : (
-            "No tools enabled. Either this model has not passed the tool check below, or the checkboxes above block all tools."
+            "No tools enabled. This model has not passed the tool check below."
           )}
         </p>
       )}

@@ -1016,6 +1016,15 @@
   .chat-md th, .chat-md td { border: 1px solid var(--line-2); padding: 4px 8px; text-align: left; }
   .chat-md th { background: var(--surface-2); font-weight: 600; }
   .chat-md hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+  .doc-viewer-md h2[id], .doc-viewer-md h3[id] { transition: background 0.4s ease, box-shadow 0.4s ease; }
+  .doc-heading-highlight {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+    border-radius: 6px;
+    padding: 2px 6px;
+    margin-left: -6px;
+    margin-right: -6px;
+  }
   .chat-cursor { display: inline-block; width: 7px; height: 14px; background: var(--fg-mute); vertical-align: text-bottom; animation: chat-blink 1s steps(1) infinite; }
   @keyframes chat-blink { 50% { opacity: 0; } }
   @media (prefers-reduced-motion: reduce) { .chat-cursor { animation: none; } }

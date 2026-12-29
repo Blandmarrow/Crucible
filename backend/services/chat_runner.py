@@ -116,7 +116,10 @@ ARGUMENTS_MAX_CHARS = 20_000
 # Fixed patterns, so stdlib `re` is safe (CLAUDE.md § client-supplied regex).
 FINDING_REF_RE = re.compile(r"\[\[finding:([a-z0-9_]+)\]\]")
 NUMBER_REF_RE = re.compile(r"\[\[(image|filter):(\d{1,7})\]\]")
-DOC_REF_RE = re.compile(r"\[\[doc:([a-z0-9-]+)(?:#([a-z0-9-]+))?\]\]")
+DOC_REF_RE = re.compile(
+    r"\[\[doc:([a-z0-9-]+(?:\.md)?)(?:#([a-z0-9-]+))?\]\]",
+    re.IGNORECASE,
+)
 _SUGGESTION_BLOCKS_RE = re.compile(
     r"```[ \t]*crucible-(?:notes|actions|content-groups|recaption)[ \t]*\r?\n.*?(?:^[ \t]*```|\Z)",
     re.DOTALL | re.IGNORECASE | re.MULTILINE,
@@ -1370,13 +1373,25 @@ async def _record_ref_state(db: AsyncSession, msg: ChatMessage, text: str) -> No
                 invalid.append(tag)
                 if len(invalid) >= MAX_INVALID_REFS:
                     break
-    for slug, anchor in DOC_REF_RE.findall(prose):
-        if len(invalid) >= MAX_INVALID_REFS:
-            break
-        if user_docs_service.resolve_doc_ref(slug, anchor or None) is None:
-            tag = f"doc:{slug}#{anchor}" if anchor else f"doc:{slug}"
-            if tag not in invalid:
-                invalid.append(tag)
+    doc_matches = DOC_REF_RE.findall(prose)
+    if doc_matches and len(invalid) < MAX_INVALID_REFS:
+        docs_index = user_docs_service.get_index()
+        seen_docs: set[tuple[str, str | None]] = set()
+        for raw_slug, raw_anchor in doc_matches:
+            if len(invalid) >= MAX_INVALID_REFS:
+                break
+            slug = raw_slug.lower()
+            if slug.endswith(".md"):
+                slug = slug[:-3]
+            anchor = raw_anchor.lower() if raw_anchor else None
+            key = (slug, anchor)
+            if key in seen_docs:
+                continue
+            seen_docs.add(key)
+            if user_docs_service.resolve_doc_ref(slug, anchor, index=docs_index) is None:
+                tag = f"doc:{slug}#{anchor}" if anchor else f"doc:{slug}"
+                if tag not in invalid:
+                    invalid.append(tag)
     msg.invalid_refs = invalid or None
 
 

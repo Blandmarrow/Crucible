@@ -201,6 +201,20 @@ read_doc instead of guessing, and cite returned [[doc:slug]] or [[doc:slug#secti
 links (use only doc refs returned by tools).\
 """
 
+# Static documentation tools that need no dataset privacy category.
+_DOC_ONLY_TOOLS = frozenset({"search_docs", "read_doc"})
+
+# Added to the system prompt instead of `TOOLS_PROMPT` when only built-in doc tools are
+# offered (e.g. every dataset privacy box is off), so the prompt never names unoffered
+# dataset tools.
+DOCS_TOOLS_PROMPT = """\
+Dataset lookup tools are disabled by this chat's privacy settings, so you can only \
+call search_docs and read_doc to read Crucible's built-in user documentation. \
+For questions about Crucible features, settings, or workflows, call search_docs and \
+read_doc instead of guessing, and cite returned [[doc:slug]] or [[doc:slug#section]] \
+links (use only doc refs returned by tools).\
+"""
+
 # Added to `TOOLS_PROMPT` only when `view_images` is offered (batch F3).
 VIEW_PROMPT = """\
 view_images shows you images (by image numbers, or from a filter, finding, or the whole \
@@ -1752,13 +1766,24 @@ def _format_reply_feedback(m: ChatMessage) -> str | None:
             )
     invalid = m.invalid_refs if isinstance(m.invalid_refs, list) else []
     if invalid:
-        refs = ", ".join(f"[[{r}]]" for r in invalid[:10])
-        if len(invalid) > 10:
-            refs += f" (+{len(invalid) - 10} more)"
-        notes.append(
-            f"Cited unissued references (not linked): {refs}; "
-            "use only numbers returned by tools or shown in context"
-        )
+        num_invalid = [r for r in invalid if not str(r).startswith("doc:")]
+        doc_invalid = [r for r in invalid if str(r).startswith("doc:")]
+        if num_invalid:
+            refs = ", ".join(f"[[{r}]]" for r in num_invalid[:10])
+            if len(num_invalid) > 10:
+                refs += f" (+{len(num_invalid) - 10} more)"
+            notes.append(
+                f"Cited unissued references (not linked): {refs}; "
+                "use only numbers returned by tools or shown in context"
+            )
+        if doc_invalid:
+            drefs = ", ".join(f"[[{r}]]" for r in doc_invalid[:10])
+            if len(doc_invalid) > 10:
+                drefs += f" (+{len(doc_invalid) - 10} more)"
+            notes.append(
+                f"Cited unknown guide links (not linked): {drefs}; "
+                "call search_docs or read_doc and cite only [[doc:...]] refs returned by those tools"
+            )
     if not notes:
         return None
     return "[Crucible note: " + ". ".join(notes) + ".]"
@@ -2241,9 +2266,13 @@ async def build_context(
     if settings := settings_prompt(privacy):
         prompt += "\n\n" + settings
     if tools:
-        prompt += "\n\n" + TOOLS_PROMPT
-        if can_view:
-            prompt += "\n\n" + VIEW_PROMPT
+        has_dataset_tools = any(t["function"]["name"] not in _DOC_ONLY_TOOLS for t in tools)
+        if has_dataset_tools:
+            prompt += "\n\n" + TOOLS_PROMPT
+            if can_view:
+                prompt += "\n\n" + VIEW_PROMPT
+        else:
+            prompt += "\n\n" + DOCS_TOOLS_PROMPT
     if actions:
         prompt += "\n\n" + analyst_actions.prompt_section(actions, tools=bool(tools), privacy=privacy)
     system = prompt + "\n\n# Context\n\n" + "\n\n".join(blocks)

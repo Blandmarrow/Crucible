@@ -1079,7 +1079,9 @@ class FakeLLM:
                         "Delimiter mode controls how a new caption combines with an existing one: "
                         "**Overwrite** replaces it completely, **Append** adds after (`existing + delimiter + new`), "
                         "and **Prepend** adds before (`new + delimiter + existing`). "
-                        "See [[doc:captioning#delimiter-mode]] for full details, and note that "
+                        "See [[doc:captioning#delimiter-mode]] (or [[doc:captioning.md#Delimiter-Mode]]) for full details, "
+                        "check [LLM Providers](llm-providers.md#llm-providers), "
+                        "write literal refs like `[[doc:captioning]]` in backticks, and note that "
                         "[[doc:no-such-page]] is not a real manual page."
                     )
                 )

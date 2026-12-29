@@ -285,28 +285,41 @@ its own privacy category so with Numbers alone it still answers with counts:
 - **`search_docs` and `read_doc` (`backend/services/user_docs_service.py`):** both register
   with `needs=frozenset()` and return `ContextItem(None, ..., own=True)` items so they remain
   offered even when every dataset privacy toggle is off and never add dataset categories to
-  the reply manifest. `get_index` scans direct top-level `docs/*.md` files only (excluding
-  `docs/dev/` and symlinks escaping `DOCS_DIR`, enforcing `^[a-z0-9-]+$` slugs), caches by
-  `(resolved_dir, sorted(name, mtime_ns, size))`, and parses `##`/`###` sections with a
-  fence-aware Markdown parser (backticks and tildes) producing GFM anchors. `search_docs`
-  ranks doc intros and sections by exact/prefix term strength, phrase hits, and term coverage,
-  returning `[[doc:slug]]` / `[[doc:slug#anchor]]` refs with excerpts. `read_doc` normalizes
-  `docs/`/`.md`, sizes its budget to `tool_result_budget("Result of read_doc", ctx.max_chars) - 180`
-  (clamped to `500`–`4,500` chars), returns full text for short docs (`<= 3,500` chars) or a
-  section outline for long docs when `section` is omitted, resolves sections by exact anchor,
-  case-insensitive heading, or unique substring, bundles a `##` section with its `###`
-  children when they fit (else lists child anchors), and paginates at block boundaries
-  without splitting fenced code blocks.
+  the reply manifest.
+  - `get_index` scans direct top-level `docs/*.md` files only (excluding `docs/dev/` and
+    symlinks escaping `DOCS_DIR`, enforcing `^[a-z0-9-]+$` slugs), caches by
+    `(resolved_dir, sorted(name, mtime_ns, size))`, and parses `##`/`###` sections with a
+    fence-aware Markdown parser (backticks and tildes) producing GFM anchors.
+  - `search_docs` drops grammatical filler stopwords when other terms remain and ranks doc
+    intros and sections by exact, singular/plural, and prefix term strength, phrase hits,
+    and term coverage, returning `[[doc:slug]]` / `[[doc:slug#anchor]]` refs with excerpts.
+  - `read_doc` normalizes `docs/`/`.md`, sizes its budget to `tool_result_budget("Result of
+    read_doc", ctx.max_chars) - 260` (clamped to `400`–`4,500` chars, then re-budgeted
+    against the actual rendered header with 32-char headroom so `render_tool_result` never
+    truncates it), returns full text for short docs (`<= 3,500` chars) or a section outline
+    for long docs when `section` is omitted, exposes the top-of-file intro as a readable,
+    offset-paged section (`section="intro"`, or `doc-intro` if a guide defines `## Intro`,
+    listed in the outline with an explicit truncation callout when cut), resolves sections
+    by exact anchor, case-insensitive heading, or unique substring, bundles a `##` section
+    with its `###` children only at `offset=0` when the bundle fits in one call (so
+    continuation calls at `offset > 0` stay on the same split body across varying caps), and
+    slices long sections by character offset (`offset`, `Next: offset=K`)—preferring
+    paragraph breaks (`\n\n`) outside fenced code blocks when at least half the budget is
+    used, falling back to line breaks (`\n`) outside fences to avoid near-empty first chunks
+    ahead of long lists/tables, and splitting inside a fenced code block line-by-line only
+    when a single fence exceeds the page limit.
 - **User-doc REST API, citation validation, and digest (`backend/routers/docs.py`,
   `chat_runner.py`, `analyst_context.py`):** `GET /api/v1/docs` and
   `GET /api/v1/docs/{slug:path}` expose the same allowlisted index (using `{slug:path}` so
   multi-segment or encoded traversal paths like `dev/tool-registry` or `..%2FCLAUDE` return
   404 JSON rather than falling through to `spa_fallback` 200 HTML when `frontend/dist`
-  exists). `chat_runner.DOC_REF_RE` validates `[[doc:...]]` refs outside suggestion blocks in
-  `_record_ref_state` and records unresolved refs in `invalid_refs` (same `MAX_INVALID_REFS`
-  cap). `analyst_context._digest_one_call` summarizes `search_docs` (`N match(es)`) and
-  `read_doc` (`slug`, `slug#anchor`, or `slug, outline`) from the facts header alone, never
-  raw model arguments.
+  exists). `chat_runner.DOC_REF_RE` matches `[[doc:...]]` case-insensitively (accepting an
+  optional `.md` suffix and normalizing slug/anchor to lowercase), fetches `get_index()` at
+  most once per reply and deduplicates cited refs in `_record_ref_state`, and records
+  unresolved refs in `invalid_refs` (same `MAX_INVALID_REFS` cap).
+  `analyst_context._digest_one_call` summarizes `search_docs` (`N match(es)`) and `read_doc`
+  (`slug`, `slug#anchor`, or `slug, outline`) from the facts header alone, never raw model
+  arguments.
 
 ## Tests
 

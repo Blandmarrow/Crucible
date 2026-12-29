@@ -12,7 +12,7 @@ For interactive chat setup and model tips, see [Analyst Chat](analyst-chat.md). 
   2. The provider's **Allow sending images in Analyst chat and Caption check** switch is enabled in Settings → [LLM Providers](llm-providers.md#llm-providers).
   3. The model has passed **Check vision**.
 - **Billed provider defaults**: Billed providers share **Numbers** only by default, so turn on **Images** (for vision steps) and **Name and goal** (for attribute axes and quota solving) in **What gets sent** before asking for a plan that uses them.
-- **One active plan per dataset**: Only one plan can run on a dataset at a time (including while a paused plan is still finishing its current step).
+- **One active plan per dataset**: Only one plan can run on a dataset at a time (including while a paused plan is still stopping its current batch).
 
 ## Reviewing a draft Plan Card
 
@@ -49,8 +49,8 @@ Completed `visual_audit` steps include a **Review Audit** button showing the fra
 
 ## Pausing, errors, budgets, and automatic summaries
 
-- **Dataset lock**: While a plan is running—and while a paused plan is still finishing its current step—Crucible locks the dataset against conflicting edits (`"Dataset is busy"`).
-- **Pause vs. Cancel**: Clicking **Pause** while a step is running marks the Plan Card **Pausing…**, lets the current step finish cleanly, keeps the dataset lock until that step settles, and pauses before the next step (click **Continue running** if you change your mind while it finishes). Clicking **Cancel** stops the running job immediately and releases the dataset lock.
+- **Dataset lock**: While a plan is running—and briefly while a pausing plan finishes its in-flight batch—Crucible locks the dataset against conflicting edits (`"Dataset is busy"`).
+- **Pause vs. Cancel**: Clicking **Pause** while a step is running stops the active job cooperatively right after its current batch finishes, saves all progress so far, marks the plan **Paused**, and releases the dataset lock so you can click **Resume** later to pick up where it stopped. Clicking **Cancel** stops the running job and marks the plan **Cancelled** (keeping any already-saved tags/scores).
 - **Errors**: If a step fails, the plan moves to **Paused on error** with **Retry step** and **Skip failed step** buttons (skipping a failed step excludes it from resume drift checks—for example, if you turned Tier 1 edits off in Settings after a Tier 1 step failed).
 - **Per-plan token cap**: If a plan hits its own token cap—whether in **Budget cap reached**, **Paused**, **Paused on error**, or **Calibration ready**—enter a higher limit directly on the Plan Card and click **Raise cap & Resume** (or **Raise cap & Retry step**, **Raise cap & Skip failed step**, **Raise cap & Continue to Backfill**, or **Raise cap & Run Full**), or clear the cap with **Resume without cap** (and its matching variants) without re-running completed steps.
 - **Daily billed token budget**: If a billed plan pauses on the daily billed cap while still under its own per-plan cap, the Plan Card directs you to Settings → [Analyst](llm-providers.md#analyst) to raise the daily limit and offers a plain **Resume** button that leaves the plan's own cap unchanged.

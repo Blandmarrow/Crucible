@@ -1002,7 +1002,7 @@ export default function PlanCard({
               data-testid="plan-pause-reason"
             >
               {isPausing
-                ? "Finishing the current step before pausing. Click Cancel to stop it now."
+                ? "Pausing… finishing the current batch. Click Cancel to abort the plan."
                 : plan.pause_reason || plan.error_msg || "Plan paused."}
             </div>
 
@@ -1314,7 +1314,7 @@ export default function PlanCard({
                 disabled={busy}
                 title={
                   hasRunningStep
-                    ? "Pause after the current step finishes (use Cancel to stop immediately)"
+                    ? "Pause after the current batch"
                     : "Pause plan"
                 }
                 onClick={() => pause.mutate()}
@@ -1361,11 +1361,11 @@ export default function PlanCard({
                 <button
                   type="button"
                   className="btn sm primary"
-                  disabled={busy}
+                  disabled={busy || isPausing}
                   onClick={() => resume.mutate({})}
                   data-testid="plan-resume-btn"
                 >
-                  <Play size={12} /> {isPausing ? "Continue running" : "Resume"}
+                  <Play size={12} /> {isPausing ? "Pausing…" : "Resume"}
                 </button>
               )}
             </>

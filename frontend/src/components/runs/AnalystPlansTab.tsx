@@ -197,7 +197,7 @@ export default function AnalystPlansTab({ datasetId }: { datasetId: string }) {
                     className="btn sm ghost"
                     disabled={pauseMut.isPending}
                     onClick={() => pauseMut.mutate(plan)}
-                    title="Pause after the current step"
+                    title="Pause after the current batch"
                   >
                     <Pause size={12} /> Pause
                   </button>

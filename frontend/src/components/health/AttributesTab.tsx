@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Edit2,
   MessageSquare,
+  Pause,
   Play,
   Plus,
   Scale,
@@ -22,6 +23,7 @@ import {
   type AttributeAxis,
   type AttributeTagRun,
 } from "../../api/attributes";
+import { jobsApi } from "../../api/jobs";
 import { invalidateAttributeScope } from "../../constants/queryKeys";
 import { useOpenChatBeside } from "../../hooks/useOpenChatBeside";
 import { usePaneNavigate } from "../../hooks/usePaneNavigate";
@@ -95,6 +97,7 @@ export default function AttributesTab({ datasetId }: Props) {
   const [reviewingRunId, setReviewingRunId] = useState<string | null>(null);
   const [resumingRun, setResumingRun] = useState<AttributeTagRun | null>(null);
   const [deletingRun, setDeletingRun] = useState<AttributeTagRun | null>(null);
+  const [pausingJobIds, setPausingJobIds] = useState<Record<string, boolean>>({});
 
   const hasActiveTagJob = useJobStore((s) =>
     [...s.activeJobs.values()].some(
@@ -268,6 +271,15 @@ export default function AttributesTab({ datasetId }: Props) {
 
   const canExpandRuns = historicalRuns.length > 5 || (!showAllRuns && tagRuns.length >= 25);
 
+  const pauseRun = async (run: AttributeTagRun) => {
+    const jobId = run.last_job_id;
+    if (!jobId || pausingJobIds[jobId]) return;
+    setPausingJobIds((prev) => ({ ...prev, [jobId]: true }));
+    await jobsApi.cancel(jobId);
+    toast.success("Pausing after the current batch");
+    void qc.invalidateQueries({ queryKey: attributeKeys.tagRuns(datasetId) });
+  };
+
   const renderRunRow = (run: AttributeTagRun) => (
     <div
       key={run.id}
@@ -317,6 +329,18 @@ export default function AttributesTab({ datasetId }: Props) {
             data-testid={`attr-review-cal-${run.id}`}
           >
             <CheckSquare size={12} /> Review calibration
+          </button>
+        )}
+        {run.running && run.last_job_id && (
+          <button
+            type="button"
+            className="btn sm"
+            disabled={!!pausingJobIds[run.last_job_id]}
+            onClick={() => void pauseRun(run)}
+            title="Pause after the current batch (progress is saved and can be resumed)"
+            data-testid={`attr-pause-run-${run.id}`}
+          >
+            <Pause size={12} /> {pausingJobIds[run.last_job_id] ? "Pausing…" : "Pause"}
           </button>
         )}
         {!run.running && (

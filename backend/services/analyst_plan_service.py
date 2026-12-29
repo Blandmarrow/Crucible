@@ -1838,23 +1838,52 @@ async def reject_plan(db: AsyncSession, chat_id: str, plan_id: str) -> AnalystPl
 
 
 async def pause_plan(db: AsyncSession, chat_id: str, plan_id: str) -> AnalystPlan:
+    active_job_ids: list[str] = []
+    pending_cancelled_jobs: list[BackgroundJob] = []
+    release_now = False
     async with _plan_lock(plan_id):
         db.expire_all()
         _chat, plan = await _get_plan_for_chat(db, chat_id, plan_id)
         if plan.status not in ("running", "waking"):
             raise HTTPException(409, f"Plan cannot be paused from status {plan.status!r}.")
         _bump_wakeup_token(plan.id)
-        has_running_step = any(s.status == "running" for s in (plan.steps or []))
+        now = datetime.utcnow()
+        has_inflight_step = False
+        for step in plan.steps or ():
+            if step.status != "running":
+                continue
+            if step.job_id:
+                jrow = await db.get(BackgroundJob, step.job_id)
+                if jrow is not None and jrow.status == "pending":
+                    jrow.status = "cancelled"
+                    jrow.finished_at = now
+                    step.status = "cancelled"
+                    step.finished_at = now
+                    pending_cancelled_jobs.append(jrow)
+                    continue
+                if jrow is not None and jrow.status == "running":
+                    active_job_ids.append(step.job_id)
+                    has_inflight_step = True
+                    continue
+            has_inflight_step = True
         plan.status = "paused"
-        if has_running_step:
-            plan.pause_reason = "Pausing after the current step finishes."
+        if has_inflight_step:
+            plan.pause_reason = "Pausing… finishing the current batch."
         else:
             plan.pause_reason = "Paused by user."
+            release_now = True
         await db.commit()
-        if not has_running_step:
-            release_plan_busy(plan.dataset_id, plan.id)
-        await db.refresh(plan)
-        return plan
+        ds_id = plan.dataset_id
+        pid = plan.id
+
+    for jrow in pending_cancelled_jobs:
+        await job_queue.settle_pending_cancel(jrow)
+    for jid in active_job_ids:
+        job_queue.request_cancel(jid)
+    if release_now:
+        release_plan_busy(ds_id, pid)
+    await db.refresh(plan)
+    return plan
 
 
 async def cancel_plan(db: AsyncSession, chat_id: str, plan_id: str) -> AnalystPlan:
@@ -1995,6 +2024,11 @@ async def resume_plan(
             if running_step is not None:
                 job = await db.get(BackgroundJob, running_step.job_id) if running_step.job_id else None
                 if job is not None and job.status in ("pending", "running"):
+                    if job_queue.cancel_requested(job.id):
+                        raise HTTPException(
+                            409,
+                            "Plan is still stopping the current batch. Try resuming in a moment.",
+                        )
                     # Child job is still executing — re-attach without starting another step.
                     plan.current_step_index = running_step.step_index
                     reattach_in_flight = True
@@ -3536,6 +3570,23 @@ async def _settle_finished_step_job(
         elif child_status == "cancelled":
             step.status = "cancelled"
             step.finished_at = job.finished_at or now
+            if job.job_type == "attribute_tag":
+                tag_id = (job.config or {}).get("tag_run_id")
+                if isinstance(tag_id, str) and tag_id:
+                    trun = await db.get(AttributeTagRun, tag_id)
+                    if trun is not None:
+                        res_d = dict(step.result_json or {})
+                        res_d.update({
+                            "tag_run_id": trun.id,
+                            "tagged_images": trun.tagged_images,
+                            "failed_images": trun.failed_images,
+                            "skipped_images": trun.skipped_images,
+                        })
+                        step.result_json = res_d
+            elif job.job_type == "visual_audit":
+                audit_id = (job.config or {}).get("audit_run_id")
+                if isinstance(audit_id, str) and audit_id:
+                    step.result_json = await visual_audit_service.audit_summary_dict(db, audit_id)
             plan.status = "paused"
             plan.pause_reason = "Child job was cancelled. Resume or cancel the plan."
             settlement.release_busy = True
@@ -3687,6 +3738,11 @@ async def advance_plan(plan_id: str, finished_job_id: str) -> None:
                     )
                     should_continue = False
                     release_busy = True
+                elif settlement.step_outcome == "cancelled":
+                    plan.status = "paused"
+                    plan.pause_reason = "Paused by user."
+                    should_continue = False
+                    release_busy = True
                 else:
                     should_continue = False
                     release_busy = True
@@ -3822,7 +3878,7 @@ async def reconcile_interrupted_plans(db: AsyncSession) -> int:
             pass
         elif was_paused:
             plan.status = "paused"
-            if (orig_pause_reason or "") == "Pausing after the current step finishes.":
+            if (orig_pause_reason or "").startswith("Pausing"):
                 if settled_done_step_index is not None:
                     plan.pause_reason = (
                         f"Paused by user after step {settled_done_step_index + 1} finished."

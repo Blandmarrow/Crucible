@@ -1314,10 +1314,27 @@ def test_resume_does_not_skip_unfinished_step(fake_llm, tmp_path, how):
         await wait_for_job(w.env, job, timeout=30)
         await asyncio.sleep(0.3)
         if how == "pause_in_calibration":
-            # Decision D: pausing during calibration lets calibration finish and settle
-            # cleanly into `awaiting_calibration` without advancing to `make_set`.
-            p_cal = await _wait_for_plan_status(w.env, w.chat, pid, {"awaiting_calibration"}, timeout=15)
+            # Immediate cooperative pause stops calibration cleanly (either paused mid-way
+            # or awaiting_calibration if the small sample already finished) without advancing
+            # to `make_set`.
+            p_after = await _wait_for_plan_status(
+                w.env, w.chat, pid, {"paused", "awaiting_calibration"}, timeout=15
+            )
             await analyst_plan_service.drain_wakeups()
+            assert p_after["steps"][1]["status"] == "pending", _plan_brief(p_after)
+            assert not dataset_busy.has_plan_busy(w.ds, pid)
+            if p_after["status"] == "paused":
+                # Resuming a paused calibration finishes the remaining calibration images
+                # and settles into `awaiting_calibration`.
+                cal_res = await w.post(pid, "resume")
+                assert cal_res.status_code == 200, cal_res.text
+                cal_job = cal_res.json()["steps"][0]["job_id"]
+                if cal_job:
+                    await wait_for_job(w.env, cal_job, timeout=30)
+                p_cal = await _wait_for_plan_status(w.env, w.chat, pid, {"awaiting_calibration"}, timeout=15)
+                await analyst_plan_service.drain_wakeups()
+            else:
+                p_cal = p_after
             assert p_cal["status"] == "awaiting_calibration", _plan_brief(p_cal)
             assert [s["status"] for s in p_cal["steps"]] == ["awaiting_calibration", "pending"]
             assert not dataset_busy.has_plan_busy(w.ds, pid)
@@ -2647,12 +2664,13 @@ def test_decision_c_audit_review_pause_overrides_sync_and_lock(fake_llm, tmp_pat
 
 
 def test_decision_d_pause_lets_step_finish_holds_busy_and_resume_reattaches(fake_llm, tmp_path):
-    """Decision D / Finding 6: Pause while a job runs retains `dataset_busy`, blocks a second
-    plan, settles step 0 without advancing to step 1, and releases `dataset_busy` once settled;
-    Resume while still finishing re-attaches cleanly (no 409); Cancel stops immediately."""
+    """Pause while a job runs cooperatively cancels the active job, retains `dataset_busy`
+    until the in-flight batch settles (blocking a second plan and refusing Resume with 409
+    while stopping), releases `dataset_busy` once paused, and resumes cleanly from saved
+    progress without skipping step 0; Cancel still stops immediately."""
     async def body(w: _PlanWorld):
         # 1. Pause while step 0 (tag_attributes) is running with slow replies.
-        fake_llm.replies += _mood_replies(4, delay=0.12) + [Reply(text="Done after resume.")]
+        fake_llm.replies += _mood_replies(8, delay=0.15) + [Reply(text="Done after resume.")]
         pid1 = await w.plan(("tag_attributes", _TAG_MOOD), ("make_set", {"take": 2}))
         pid2 = await w.plan(("make_set", {"take": 1}))
 
@@ -2660,50 +2678,73 @@ def test_decision_d_pause_lets_step_finish_holds_busy_and_resume_reattaches(fake
         assert app1.status_code == 200, app1.text
         job1 = app1.json()["steps"][0]["job_id"]
 
-        # Pause while step 0 is running -> keeps dataset_busy & blocks pid2!
+        # Wait briefly so the worker picks up job1 as `running` before pausing.
+        for _ in range(40):
+            j_now = (await w.env.client.get(f"{API}/jobs/{job1}")).json()
+            if j_now["status"] == "running":
+                break
+            await asyncio.sleep(0.02)
+
+        # Pause while step 0 is running -> requests cancel, keeps dataset_busy & blocks pid2!
         p_resp = await w.post(pid1, "pause")
         assert p_resp.status_code == 200
         assert p_resp.json()["status"] == "paused"
-        assert "current step finishes" in (p_resp.json()["pause_reason"] or "").lower()
+        assert "current batch" in (p_resp.json()["pause_reason"] or "").lower()
         assert dataset_busy.has_plan_busy(w.ds, pid1)
 
         r_other = await w.post(pid2, "approve")
         assert r_other.status_code == 409
 
-        # Wait for step 0's job to finish -> settles step 0 as done, stays paused, does NOT
-        # run step 1 (`make_set`), and NOW releases dataset_busy.
-        await wait_for_job(w.env, job1, timeout=30)
+        # Wait for step 0's job to settle -> stays paused, does NOT run step 1 (`make_set`),
+        # and NOW releases dataset_busy.
+        j1_final = await wait_for_job(w.env, job1, timeout=30)
+        assert j1_final["status"] in ("cancelled", "completed")
         await asyncio.sleep(0.15)
         p_settled = await w.get(pid1)
         assert p_settled["status"] == "paused"
-        assert p_settled["steps"][0]["status"] == "done"
+        assert p_settled["steps"][0]["status"] in ("cancelled", "done")
         assert p_settled["steps"][1]["status"] == "pending"
-        assert "after step 1 finished" in (p_settled["pause_reason"] or "").lower()
+        assert "paused by user" in (p_settled["pause_reason"] or "").lower()
         assert not dataset_busy.has_plan_busy(w.ds, pid1)
 
-        # Resume runs step 1 and completes.
-        assert (await w.post(pid1, "resume")).status_code == 200
-        await _wait_for_plan_status(w.env, w.chat, pid1, {"completed"})
+        # Resume picks up any remaining images in step 0, then runs step 1 and completes.
+        res1 = await w.post(pid1, "resume")
+        assert res1.status_code == 200, res1.text
+        await _wait_for_plan_status(w.env, w.chat, pid1, {"completed"}, timeout=30)
         await analyst_plan_service.drain_wakeups()
-        assert (await w.get(pid1))["status"] == "completed"
+        p_done = await w.get(pid1)
+        assert p_done["status"] == "completed"
+        assert [s["status"] for s in p_done["steps"]] == ["done", "done"]
 
-        # 2. Pause then immediately Resume while step 0 is still running -> re-attaches cleanly (200).
-        fake_llm.replies += _mood_replies(4, delay=0.12) + [Reply(text="Re-attached and finished.")]
+        # 2. Resume while a paused job is still stopping its in-flight batch returns 409,
+        # and once settled Resume completes the plan cleanly.
+        fake_llm.replies.clear()
+        fake_llm.replies += _mood_replies(8, delay=0.6) + [Reply(text="Resumed cleanly.")]
+        req_before = len(fake_llm.requests)
         pid3 = await w.plan(
             ("tag_attributes", {**_TAG_MOOD, "overwrite_fresh": True}),
             ("make_set", {"take": 1}),
         )
         app3 = await w.post(pid3, "approve")
         job3 = app3.json()["steps"][0]["job_id"]
-        assert (await w.post(pid3, "pause")).status_code == 200
-        assert dataset_busy.has_plan_busy(w.ds, pid3)
-
-        reattach = await w.post(pid3, "resume")
-        assert reattach.status_code == 200, reattach.text
-        assert reattach.json()["status"] == "running"
-        assert reattach.json()["steps"][0]["job_id"] == job3
+        # Wait until the worker is actually inside the slow LLM call so pause catches it mid-batch.
+        for _ in range(100):
+            if len(fake_llm.requests) > req_before:
+                break
+            await asyncio.sleep(0.02)
+        p3 = await w.post(pid3, "pause")
+        assert p3.status_code == 200
+        assert "current batch" in (p3.json()["pause_reason"] or "").lower()
+        r_early = await w.post(pid3, "resume")
+        assert r_early.status_code == 409, r_early.text
+        assert "stopping the current batch" in r_early.text.lower()
         await wait_for_job(w.env, job3, timeout=30)
-        await _wait_for_plan_status(w.env, w.chat, pid3, {"completed"})
+        await asyncio.sleep(0.15)
+        fake_llm.replies.clear()
+        fake_llm.replies += _mood_replies(8) + [Reply(text="Resumed cleanly.")]
+        res3 = await w.post(pid3, "resume")
+        assert res3.status_code == 200, res3.text
+        await _wait_for_plan_status(w.env, w.chat, pid3, {"completed"}, timeout=30)
         await analyst_plan_service.drain_wakeups()
         assert (await w.get(pid3))["status"] == "completed"
 

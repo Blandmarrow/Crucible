@@ -163,21 +163,23 @@ hold.
   Any resume from `awaiting_calibration` promotes the step to full tagging; passing
   `promote_calibration=True` also re-pins `axes_rubric_hashes` so rubrics edited during
   calibration review pass drift checks (starting a fresh full run when rubrics changed).
-- **Pause-after-step, resume, and startup reconciliation:** `pause_plan` moves the plan to
-  `paused`; when a step is still `running`, it keeps `dataset_busy` held (and
-  `_ensure_no_other_active_plan` blocks starting another plan on the dataset) until
-  `advance_plan` settles the finishing step cleanly without advancing to the next step and
-  releases `dataset_busy` right after commit (`PlanCard` displays `"Pausing…"` with
-  **Continue running** and **Cancel**; `cancel_plan` still cancels the running job
-  immediately). `resume_plan` passes `allow_plan_id=plan.id` to `ensure_not_busy` so
-  re-attaching to a finishing step succeeds without 409, checks both the per-plan cap and
-  (when billed vision steps remain) the live daily billed cap upfront (409 naming Settings
-  → Analyst), settles any `running` or `cancelled` step before advancing — re-attaching if
-  the child job is still in flight, applying `_settle_finished_step_job` if it already
-  finished (`calibration_ready` included), or resetting to `pending` — and
-  `_advance_plan_steps` refuses to step past a `running` step. `reconcile_interrupted_plans`
-  reconciles `running`, `waking`, and `paused` plans that still hold a `running` step on
-  startup.
+- **Immediate cooperative pause, resume, and startup reconciliation:** `pause_plan` moves
+  the plan to `paused`; when a step's child job is `pending` it cancels it immediately (via
+  `settle_pending_cancel`) and releases `dataset_busy`, and when `running` it requests
+  cooperative cancellation (`job_queue.request_cancel`), keeps `dataset_busy` held (and
+  `_ensure_no_other_active_plan` blocks starting another plan on the dataset) until the
+  in-flight batch finishes and `advance_plan` settles the step with saved partial progress
+  (`Paused by user.`) and releases `dataset_busy` right after commit (`PlanCard` displays
+  `"Pausing…"` with Resume disabled until the batch settles, while `cancel_plan` still
+  cancels the plan immediately). `resume_plan` refuses with HTTP 409 while
+  `job_queue.cancel_requested(job.id)` is still active, passes `allow_plan_id=plan.id` to
+  `ensure_not_busy`, checks both the per-plan cap and (when billed vision steps remain) the
+  live daily billed cap upfront (409 naming Settings → Analyst), settles any `running` or
+  `cancelled` step before advancing — resetting `cancelled` steps back to `pending` so
+  resumable `attribute_tag` / `visual_audit` / `ensure_scores` steps pick up from saved
+  progress — and `_advance_plan_steps` refuses to step past a `running` step.
+  `reconcile_interrupted_plans` reconciles `running`, `waking`, and `paused` plans that
+  still hold a `running` step on startup.
 - **Visual audit review pause and immutable backfill:** if `visual_audit` drops and flags 0
   images, a following pending `backfill_quota` step is marked `skipped` while carrying
   forward the parent quota set's `set_id`, `filter_ref`, `runner_up_filter_ref`, and counts

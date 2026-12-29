@@ -403,6 +403,7 @@ class _VisualAuditParams(_StrictModel):
     filter_number: int | None = Field(default=None, ge=1, le=1_000_000)
     batch_mode: Literal["auto", "1x1", "multi_part"] = "auto"
     image_px: int | None = Field(default=None, ge=128, le=2**31 - 1)
+    lossless_images: bool = True
 
     @model_validator(mode="after")
     def _check(self):
@@ -1303,6 +1304,13 @@ def describe_plan_step(plan: AnalystPlan, step: AnalystPlanStep) -> list[str]:
         img_px = params.get("image_px")
         if isinstance(img_px, int) and not isinstance(img_px, bool):
             lines.append(f"Image resolution: {img_px} px")
+        raw_lossless = params.get("lossless_images", True)
+        lossless = raw_lossless if isinstance(raw_lossless, bool) else True
+        lines.append(
+            "Image encoding: PNG (lossless)"
+            if lossless
+            else "Image encoding: JPEG (q=90)"
+        )
         return lines
 
     if kind == "solve_quota":
@@ -1738,6 +1746,7 @@ async def approve_and_start_plan(
     max_tokens_budget: int | None = None,
     provider_id: str | None = None,
     model: str | None = None,
+    visual_audit_lossless_images: bool | None = None,
 ) -> AnalystPlan:
     """Approve a `draft` plan, acquire its plan-scoped `dataset_busy` hold, and start executing."""
     _chat0, _plan0 = await _get_plan_for_chat(db, chat_id, plan_id)
@@ -1844,6 +1853,13 @@ async def approve_and_start_plan(
             if (claim_res.rowcount or 0) != 1:
                 await db.rollback()
                 raise HTTPException(409, "Plan was already approved or changed concurrently.")
+
+            if visual_audit_lossless_images is not None:
+                for st in plan.steps or ():
+                    if st.kind == "visual_audit":
+                        updated_params = dict(st.params_json or {})
+                        updated_params["lossless_images"] = bool(visual_audit_lossless_images)
+                        st.params_json = updated_params
 
             try:
                 ensure_not_busy(ds_id)
@@ -1977,6 +1993,7 @@ async def resume_plan(
     clear_tokens_budget: bool = False,
     skip_failed_step: bool = False,
     promote_calibration: bool = False,
+    visual_audit_lossless_images: bool | None = None,
 ) -> AnalystPlan:
     """Resume a paused, budget-paused, error-paused, or calibration-awaiting plan."""
     if clear_tokens_budget and max_tokens_budget is not None:
@@ -2004,6 +2021,13 @@ async def resume_plan(
                 plan.max_tokens_budget = None
             elif max_tokens_budget is not None:
                 plan.max_tokens_budget = max_tokens_budget
+
+            if visual_audit_lossless_images is not None:
+                for st in plan.steps or ():
+                    if st.kind == "visual_audit" and st.status != "done":
+                        updated_params = dict(st.params_json or {})
+                        updated_params["lossless_images"] = bool(visual_audit_lossless_images)
+                        st.params_json = updated_params
 
             # Re-pin rubric hashes when explicitly promoting after calibration review.
             if prev_status == "awaiting_calibration" and promote_calibration:
@@ -2827,12 +2851,16 @@ async def _exec_visual_audit(
     existing_audit_id = prev_res.get("audit_run_id")
     extra_cfg = {"analyst_plan_id": plan.id, "analyst_plan_step_id": step.id}
 
+    raw_lossless = params.get("lossless_images", True)
+    lossless_images = raw_lossless if isinstance(raw_lossless, bool) else True
+
     if isinstance(existing_audit_id, str) and existing_audit_id:
         existing_run = await db.get(VisualAuditRun, existing_audit_id)
         if existing_run is not None and existing_run.status in ("paused_budget", "paused_error", "cancelled"):
             res = await visual_audit_service.resume_run(
                 db,
                 existing_run,
+                lossless_images=lossless_images,
                 label_prefix="Plan: ",
                 extra_config=extra_cfg,
             )
@@ -2871,6 +2899,7 @@ async def _exec_visual_audit(
         image_ids=image_ids,
         batch_mode=str(params.get("batch_mode") or "auto"),
         image_px=params.get("image_px"),
+        lossless_images=lossless_images,
         plan_id=plan.id,
         label_prefix="Plan: ",
         extra_config=extra_cfg,

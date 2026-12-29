@@ -258,6 +258,7 @@ async def run_inpaint(body: InpaintRunRequest, db: AsyncSession = Depends(get_db
             # — the image is committed and serves, only the gallery tile is old.
             counts = {
                 "inpainted": 0,
+                "oom_downscaled": 0,
                 "skipped_no_detection": len(matched_ids) - len(images),
                 "skipped_name_taken": 0,
                 "failed": 0,
@@ -425,6 +426,8 @@ async def run_inpaint(body: InpaintRunRequest, db: AsyncSession = Depends(get_db
                     note_failure(failures, img.filename, str(exc))
                     continue
 
+                if info.get("oom_downscaled"):
+                    counts["oom_downscaled"] += 1
                 actual_out_path = info.get("out_path", dest_path_str)
 
                 if replace:

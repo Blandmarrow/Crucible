@@ -1571,6 +1571,7 @@ def _build_wakeup_prompt(reason: str, summary_lines: list[str]) -> str:
     header = (
         f"[Crucible Plan Update: {reason}]\n"
         "Summarize the plan results concisely for the user using the exact [[filter:N]] references below. "
+        "Do not call view_images during this automatic wakeup; summarize from the step results. "
         "If destructive or generative follow-up actions (such as move_to_rejects, delete_duplicate_copies, "
         "upscale, or recaption) are warranted, you may propose them as normal manual crucible-actions cards.\n"
     )

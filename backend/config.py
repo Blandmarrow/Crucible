@@ -46,12 +46,6 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"
     ollama_image_max_px: int = 1024  # resize images before sending to Ollama
 
-    # Scoring thresholds (exposed here so they can be tweaked via .env without code changes)
-    watermark_threshold: float = 0.6
-
-    # Thumbnail settings
-    thumbnail_size: int = 256
-
     # Network exposure (GPT-007). CRUCIBLE_HOST is read by the *launchers*, through
     # scripts/bind_host.py, before this process exists — it is declared here only so
     # the unrecognised-key check below does not flag it. CRUCIBLE_ALLOWED_HOSTS is read

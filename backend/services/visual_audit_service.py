@@ -454,6 +454,12 @@ def _parse_config_image_px(cfg: dict[str, Any] | None) -> int | None:
     return None
 
 
+def _parse_config_lossless_images(cfg: dict[str, Any] | None) -> bool:
+    if isinstance(cfg, dict) and isinstance(cfg.get("lossless_images"), bool):
+        return cfg["lossless_images"]
+    return True
+
+
 def _validate_image_px(image_px: int | None) -> int | None:
     if image_px is None:
         return None
@@ -508,6 +514,21 @@ async def resolve_run_sent_px(
         arm = "1x1"
     _single_px, _cell_px, effective_px = resolve_audit_sizing(prov, arm, image_px)
     return image_px, effective_px
+
+
+async def resolve_run_lossless_images(db: AsyncSession, run: VisualAuditRun) -> bool:
+    """Resolve `lossless_images` for a `VisualAuditRun` from its latest `BackgroundJob`
+    config/result (defaulting to True — lossless PNG)."""
+    if run.last_job_id:
+        job = await db.get(BackgroundJob, run.last_job_id)
+        if job is not None:
+            if isinstance(job.config, dict) and isinstance(job.config.get("lossless_images"), bool):
+                return job.config["lossless_images"]
+            if isinstance(job.result_data, dict) and isinstance(
+                job.result_data.get("lossless_images"), bool
+            ):
+                return job.result_data["lossless_images"]
+    return True
 
 
 def _estimate_tokens_for_audit(
@@ -616,6 +637,7 @@ async def start_run(
     image_ids: Sequence[str] | None = None,
     batch_mode: str = "auto",
     image_px: int | None = None,
+    lossless_images: bool = True,
     max_tokens_budget: int | None = None,
     plan_id: str | None = None,
     label: str | None = None,
@@ -664,6 +686,7 @@ async def start_run(
         run,
         ids,
         image_px=clean_image_px,
+        lossless_images=bool(lossless_images),
         label=label,
         label_prefix=label_prefix,
         extra_config=extra_config,
@@ -679,6 +702,7 @@ async def resume_run(
     clear_tokens_budget: bool = False,
     batch_mode: str | None = None,
     image_px: int | None = None,
+    lossless_images: bool | None = None,
     label: str | None = None,
     label_prefix: str = "",
     extra_config: dict[str, Any] | None = None,
@@ -751,12 +775,18 @@ async def resume_run(
             await db.commit()
             return {"run_id": run.id, "job_id": None, "total": 0, "message": "All images already audited."}
 
-        effective_image_px = clean_image_px
-        if effective_image_px is None and run.last_job_id:
+        last_job_cfg = None
+        if run.last_job_id and (clean_image_px is None or lossless_images is None):
             last_job = await db.get(BackgroundJob, run.last_job_id)
-            effective_image_px = _parse_config_image_px(
-                last_job.config if last_job is not None else None
-            )
+            last_job_cfg = last_job.config if last_job is not None else None
+        effective_image_px = (
+            clean_image_px if clean_image_px is not None else _parse_config_image_px(last_job_cfg)
+        )
+        effective_lossless = (
+            bool(lossless_images)
+            if lossless_images is not None
+            else _parse_config_lossless_images(last_job_cfg)
+        )
 
         run.status = "running"
         run.pause_reason = None
@@ -768,6 +798,7 @@ async def resume_run(
             run,
             remaining,
             image_px=effective_image_px,
+            lossless_images=effective_lossless,
             label=label,
             label_prefix=label_prefix,
             extra_config=extra_config,
@@ -783,6 +814,7 @@ async def _enqueue_audit_job(
     image_ids: list[str],
     *,
     image_px: int | None = None,
+    lossless_images: bool = True,
     label: str | None = None,
     label_prefix: str = "",
     extra_config: dict[str, Any] | None = None,
@@ -792,6 +824,7 @@ async def _enqueue_audit_job(
     job_cfg: dict[str, Any] = {
         "audit_run_id": run.id,
         "batch_mode": run.batch_mode,
+        "lossless_images": bool(lossless_images),
         **({"image_px": image_px} if image_px is not None else {}),
         **(extra_config or {}),
     }
@@ -817,6 +850,7 @@ async def _enqueue_audit_job(
         audit_run_id=run.id,
         image_ids=list(image_ids),
         image_px=image_px,
+        lossless_images=bool(lossless_images),
     )
     return job.id
 
@@ -874,8 +908,10 @@ async def reconcile_interrupted_visual_audits(db: AsyncSession) -> int:
 # ── Job execution loop ─────────────────────────────────────────────────────────
 
 
-def _encode_image_for_audit(path: str, max_px: int) -> str:
-    return vision_batching.encode_multi_part_urls([path], max_px=max_px)[0]
+def _encode_image_for_audit(path: str, max_px: int, lossless_images: bool = True) -> str:
+    return vision_batching.encode_multi_part_urls(
+        [path], max_px=max_px, lossless=lossless_images
+    )[0]
 
 
 async def _refresh_run_counts(s: AsyncSession, run: VisualAuditRun) -> None:
@@ -911,6 +947,7 @@ async def _run_audit_job(
     audit_run_id: str,
     image_ids: list[str],
     image_px: int | None = None,
+    lossless_images: bool | None = None,
 ) -> None:
     from backend.database import AsyncSessionLocal
     from backend.workers.progress import broadcaster
@@ -948,11 +985,15 @@ async def _run_audit_job(
         plan_id = run.plan_id
         audit_goal = run.audit_goal
         effective_override_px = image_px
-        if effective_override_px is None:
+        effective_lossless = lossless_images
+        if effective_override_px is None or effective_lossless is None:
             job_row_init = await s.get(BackgroundJob, job_id)
-            effective_override_px = _parse_config_image_px(
-                job_row_init.config if job_row_init is not None else None
-            )
+            init_cfg = job_row_init.config if job_row_init is not None else None
+            if effective_override_px is None:
+                effective_override_px = _parse_config_image_px(init_cfg)
+            if effective_lossless is None:
+                effective_lossless = _parse_config_lossless_images(init_cfg)
+        effective_lossless = bool(effective_lossless)
         single_px, cell_px, sent_px = resolve_audit_sizing(
             prov, resolved_arm, effective_override_px
         )
@@ -991,6 +1032,7 @@ async def _run_audit_job(
             cell_px=cell_px,
             single_px=single_px,
             sent_px=sent_px,
+            lossless_images=effective_lossless,
             tok_cell=tok_cell,
             tok_single=tok_single,
             has_budget_cap=has_budget_cap,
@@ -1019,6 +1061,7 @@ async def _execute_audit_waves(
     cell_px: int,
     single_px: int,
     sent_px: int,
+    lossless_images: bool = True,
     tok_cell: int,
     tok_single: int,
     has_budget_cap: bool,
@@ -1056,6 +1099,7 @@ async def _execute_audit_waves(
             "run_status": run_live.status,
             "resolved_batch_mode": resolved_arm,
             "sent_image_px": sent_px,
+            "lossless_images": lossless_images,
             "audited": audited_this_job,
             "keep_count": run_live.keep_count,
             "drop_count": run_live.drop_count,
@@ -1211,7 +1255,9 @@ async def _execute_audit_waves(
                     cancelled = True
                     break
                 try:
-                    url = await loop.run_in_executor(None, _encode_image_for_audit, fpath, single_px)
+                    url = await loop.run_in_executor(
+                        None, _encode_image_for_audit, fpath, single_px, lossless_images
+                    )
                 except Exception as exc:
                     item_errors[iid] = (f"Could not encode image: {exc}", True)
                     continue
@@ -1248,7 +1294,9 @@ async def _execute_audit_waves(
                 urls = await loop.run_in_executor(
                     None,
                     lambda: vision_batching.encode_multi_part_urls(
-                        [p for _, p in valid_pairs], max_px=cell_px
+                        [p for _, p in valid_pairs],
+                        max_px=cell_px,
+                        lossless=lossless_images,
                     ),
                 )
             except Exception:
@@ -1307,7 +1355,9 @@ async def _execute_audit_waves(
                     break
                 iid, fpath = label_to_pair[lbl]
                 try:
-                    url = await loop.run_in_executor(None, _encode_image_for_audit, fpath, single_px)
+                    url = await loop.run_in_executor(
+                        None, _encode_image_for_audit, fpath, single_px, lossless_images
+                    )
                 except Exception as exc:
                     item_errors[iid] = (f"Could not encode image: {exc}", True)
                     continue

@@ -284,9 +284,9 @@ def _resize_to_target(img, target_width: int | None, target_height: int | None):
     w, h = img.size
     if target_width and target_height:
         scale = min(target_width / w, target_height / h)
-        img = img.resize((round(w * scale), round(h * scale)), Image.LANCZOS)
+        img = img.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.LANCZOS)
     elif target_width:
-        img = img.resize((target_width, round(h * target_width / w)), Image.LANCZOS)
+        img = img.resize((max(1, target_width), max(1, round(h * target_width / w))), Image.LANCZOS)
     elif target_height:
-        img = img.resize((round(w * target_height / h), target_height), Image.LANCZOS)
+        img = img.resize((max(1, round(w * target_height / h)), max(1, target_height)), Image.LANCZOS)
     return img

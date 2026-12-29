@@ -108,12 +108,14 @@ test.describe('the remembered captioning setup', () => {
     // Waited for rather than assumed: until the models have loaded, nothing has been
     // applied, and this test would pass without reaching the path it's about.
     await expect(page.locator('.model-row.sel')).toContainText('Florence-2-large')
+    // N20: Florence-2 ignores custom prompts, so its prompt textarea is hidden.
+    await expect(page.getByPlaceholder(PROMPT_FIELD)).toHaveCount(0)
     await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
     expect(await savedWorkflow(request)).toBeNull()
 
     // An edit still saves, and carries the applied model with it.
-    await page.getByPlaceholder(PROMPT_FIELD).fill('an actual edit')
-    await expect.poll(async () => (await savedWorkflow(request))?.customPrompt).toBe('an actual edit')
+    await page.getByRole('button', { name: 'short', exact: true }).click()
+    await expect.poll(async () => (await savedWorkflow(request))?.style).toBe('short')
     expect((await savedWorkflow(request)).selectedModel).toBe('florence2_large')
   })
 

@@ -198,6 +198,8 @@ export function fromCaptionSettings(s: RunCaptionSettings): CaptionForm {
     renameOnCaption: s.rename_on_caption,
     minAesthetic: s.min_aesthetic_score == null ? "" : String(s.min_aesthetic_score),
     excludeFlags: s.exclude_flags ?? [],
+    temperature: s.temperature == null ? "" : String(s.temperature),
+    disableThinking: s.disable_thinking ?? false,
   };
 }
 

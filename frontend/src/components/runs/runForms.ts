@@ -38,6 +38,8 @@ export interface CaptionForm {
   renameOnCaption: boolean;
   minAesthetic: string;
   excludeFlags: string[];
+  temperature: string;
+  disableThinking: boolean;
 }
 
 const D = CAPTIONING_WORKFLOW_DEFAULTS;
@@ -63,6 +65,8 @@ export const CAPTION_FORM_DEFAULTS: CaptionForm = {
   renameOnCaption: D.renameOnCaption,
   minAesthetic: "",
   excludeFlags: [],
+  temperature: D.temperature == null ? "" : String(D.temperature),
+  disableThinking: D.disableThinking,
 };
 
 /** The model id the job takes: a provider's base id gets its chosen model appended. */
@@ -72,7 +76,9 @@ export function captionModelId(f: CaptionForm): string {
 
 export function toCaptionSettings(f: CaptionForm): RunCaptionSettings {
   const isWd14 = f.base.startsWith("wd14:");
+  const isOAI = f.base.startsWith("openai_compat:");
   const min = parseFloat(f.minAesthetic);
+  const temp = f.temperature.trim() === "" ? NaN : parseFloat(f.temperature);
   return {
     model: captionModelId(f),
     style: isWd14 ? "tags" : f.style,
@@ -93,6 +99,8 @@ export function toCaptionSettings(f: CaptionForm): RunCaptionSettings {
     delimiter: f.delimiterParts.join(""),
     min_aesthetic_score: Number.isFinite(min) ? min : null,
     exclude_flags: f.excludeFlags.length > 0 ? f.excludeFlags : null,
+    temperature: isOAI && Number.isFinite(temp) ? Math.min(2, Math.max(0, temp)) : null,
+    disable_thinking: isOAI ? f.disableThinking : false,
   };
 }
 

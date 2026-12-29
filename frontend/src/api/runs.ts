@@ -64,6 +64,8 @@ export interface RunCaptionSettings {
   delimiter: string;
   min_aesthetic_score: number | null;
   exclude_flags: string[] | null;
+  temperature?: number | null;
+  disable_thinking?: boolean;
 }
 
 /** `schemas/run.ExportSettings`: named as on the export requests; `exclude_flags` is a list. */

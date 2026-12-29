@@ -8,7 +8,7 @@ from typing import Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -404,6 +404,8 @@ class CaptionJobRequest(BaseModel):
     label: str | None = None
     delimiter_mode: Literal["overwrite", "append", "prepend"] = "overwrite"
     delimiter: str = ", "
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    disable_thinking: bool = False
 
     @field_validator("exclude_flags")
     @classmethod
@@ -423,6 +425,24 @@ class CaptionJobRequest(BaseModel):
 
 
 _TAG_STYLES = frozenset({"tags", "booru", "danbooru", "e621", "rule34", "booru_like"})
+
+
+def _merge_tags_ci(primary: list[str], secondary: list[str]) -> list[str]:
+    """Merge two tag lists, deduplicating case-insensitively while preserving
+    the original casing of the first kept occurrence."""
+    seen: set[str] = set()
+    merged: list[str] = []
+    for t in primary:
+        key = t.lower()
+        if key not in seen:
+            seen.add(key)
+            merged.append(t)
+    for t in secondary:
+        key = t.lower()
+        if key not in seen:
+            seen.add(key)
+            merged.append(t)
+    return merged
 
 PREVIOUS_CAPTION = "{previous_caption}"
 
@@ -908,6 +928,8 @@ async def start_caption_job(
                             record_usage=True,
                             usage_source="batch_job",
                             job_id=job_id,
+                            temperature=body.temperature,
+                            disable_thinking=body.disable_thinking,
                         )
                 elif is_wd14:
                     from backend.ml import wd14_tagger
@@ -1048,21 +1070,9 @@ async def start_caption_job(
                                     if new_tags and body.append_tags and existing_caption and body.delimiter_mode != "overwrite":
                                         existing_tags = [t.strip() for t in existing_caption.split(",") if t.strip()]
                                         if body.delimiter_mode == "append":
-                                            seen = set(existing_tags)
-                                            merged = list(existing_tags)
-                                            for t in new_tags:
-                                                if t not in seen:
-                                                    seen.add(t)
-                                                    merged.append(t)
-                                            new_tags = merged
+                                            new_tags = _merge_tags_ci(existing_tags, new_tags)
                                         else:
-                                            seen = set(new_tags)
-                                            merged = list(new_tags)
-                                            for t in existing_tags:
-                                                if t not in seen:
-                                                    seen.add(t)
-                                                    merged.append(t)
-                                            new_tags = merged
+                                            new_tags = _merge_tags_ci(new_tags, existing_tags)
                                         tags_merged = True
                                     caption = ", ".join(new_tags)
 
@@ -1281,6 +1291,8 @@ class PipelineStep(BaseModel):
     target_height: int | None = None
     delimiter_mode: Literal["overwrite", "append", "prepend"] = "overwrite"
     delimiter: str = ", "
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    disable_thinking: bool = False
 
     # On the step rather than on CaptionPipelineRequest, so every step is covered for free.
     @field_validator("model")
@@ -1631,6 +1643,8 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
                                 record_usage=True,
                                 usage_source="batch_job",
                                 job_id=job_id,
+                                temperature=step.temperature,
+                                disable_thinking=step.disable_thinking,
                             )
                     elif is_wd14:
                         from backend.ml import wd14_tagger
@@ -1740,21 +1754,9 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
                                         if new_tags and step.append_tags and existing_prev and step.delimiter_mode != "overwrite":
                                             existing_tags = [t.strip() for t in existing_prev.split(",") if t.strip()]
                                             if step.delimiter_mode == "append":
-                                                seen = set(existing_tags)
-                                                merged = list(existing_tags)
-                                                for t in new_tags:
-                                                    if t not in seen:
-                                                        seen.add(t)
-                                                        merged.append(t)
-                                                new_tags = merged
+                                                new_tags = _merge_tags_ci(existing_tags, new_tags)
                                             else:
-                                                seen = set(new_tags)
-                                                merged = list(new_tags)
-                                                for t in existing_tags:
-                                                    if t not in seen:
-                                                        seen.add(t)
-                                                        merged.append(t)
-                                                new_tags = merged
+                                                new_tags = _merge_tags_ci(new_tags, existing_tags)
                                             tags_merged = True
                                         caption = ", ".join(new_tags)
                                     # Reason C — see the matching branch in /run's loop: guarded

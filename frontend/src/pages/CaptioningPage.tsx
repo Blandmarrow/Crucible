@@ -25,7 +25,7 @@ import LastRun from "../components/captioning/LastRun";
 import PipelineStepCard from "../components/captioning/PipelineStepCard";
 import StepModelPicker, { ModelNote } from "../components/captioning/StepModelPicker";
 import WhichImages, { type ScopeOption } from "../components/captioning/WhichImages";
-import { STYLE_LABELS, modelType } from "../constants/captionStyles";
+import { STYLE_LABELS, coerceStyleForModel, modelType } from "../constants/captionStyles";
 import { captionBackend, captionModelIds, modelDisplayName, resolveModelId, takesPrompt, withPreviousCaption } from "../constants/captionModels";
 import {
   CAPTION_DEFAULT_MODEL_KEY,
@@ -77,6 +77,13 @@ function loadMode(): Mode {
 }
 
 function makeStepId() { return Math.random().toString(36).slice(2); }
+
+function parseOptionalTemp(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const n = parseFloat(trimmed);
+  return Number.isFinite(n) ? Math.min(2, Math.max(0, n)) : null;
+}
 
 function saveCaptioningWorkflow(path: string, value: object) {
   writeToServer(path, "PUT", { value });
@@ -152,6 +159,10 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
   const [wd14Threshold, setWd14Threshold] = useState(workflow.wd14Threshold);
   const [targetWidth, setTargetWidth] = useState<number | null>(workflow.targetWidth);
   const [targetHeight, setTargetHeight] = useState<number | null>(workflow.targetHeight);
+  const [temperatureInput, setTemperatureInput] = useState(
+    workflow.temperature == null ? "" : String(workflow.temperature)
+  );
+  const [disableThinking, setDisableThinking] = useState(workflow.disableThinking ?? false);
   const [scope, setScope] = useState<Scope>(() =>
     hasStoredWorkflow
       ? workflow.scope
@@ -293,7 +304,8 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
   // Persist the "workflow" config (model/prompt/style/toggles/pipeline) — global, debounced.
   const rebaselineWorkflow = useDebouncedPersist(CAPTIONING_WORKFLOW_PATH, {
     selectedModel, providerModelInput, style, customPrompt, usePreviousCaption, wd14Threshold,
-    targetWidth, targetHeight, scope, delimiterMode, delimiterParts,
+    targetWidth, targetHeight, temperature: parseOptionalTemp(temperatureInput), disableThinking,
+    scope, delimiterMode, delimiterParts,
     stripRefusals, stripThinking, stripUnderscores, stripHedges, dedupeTags,
     saveBackup, renameOnCaption,
     detectTask, detectPrompt, detectUseCaptions, detectOverwrite,
@@ -315,9 +327,8 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
       if (!candidate || !allIds.includes(candidate)) return false;
       rebaselineWorkflow();
       setSelectedModel(candidate);
-      const mt = modelType(candidate);
-      const supported = (mt ? (STYLE_LABELS[mt] ?? []) : []) as string[];
-      if (supported.length > 0 && !supported.includes(style)) setStyle(supported[0]);
+      const coerced = coerceStyleForModel(candidate, style);
+      if (coerced !== style) setStyle(coerced);
       return true;
     };
     if (selectedModel !== "") {
@@ -325,6 +336,12 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
         rebaselineWorkflow();
         setSelectedModel("");
         tryApply(localStorage.getItem(CAPTION_DEFAULT_MODEL_KEY));
+      } else {
+        const coerced = coerceStyleForModel(selectedModel, style);
+        if (coerced !== style) {
+          rebaselineWorkflow();
+          setStyle(coerced);
+        }
       }
       return;
     }
@@ -396,9 +413,10 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
   const step1Prompt = withPreviousCaption(customPrompt, step1IncludesCaption);
 
   function buildStep1(): PipelineStep {
+    const parsedTemp = parseOptionalTemp(temperatureInput);
     return {
       model: resolvedModel,
-      style: isWd14 ? "tags" : style,
+      style: isWd14 ? "tags" : coerceStyleForModel(resolvedModel, style),
       custom_prompt: step1Prompt,
       append_tags: true,
       strip_refusals: stripRefusals,
@@ -411,6 +429,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
       target_height: isWd14 ? null : targetHeight,
       delimiter_mode: delimiterMode,
       delimiter: delimiterParts.join(""),
+      ...(isOpenAICompat ? { temperature: parsedTemp, disable_thinking: disableThinking } : {}),
     };
   }
 
@@ -421,7 +440,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     const custom_prompt = withPreviousCaption(s.customPrompt, s.usePreviousCaption && takesPrompt(stepModel));
     return {
       model: stepModel,
-      style: isStepWd14 ? "tags" : s.style,
+      style: isStepWd14 ? "tags" : coerceStyleForModel(stepModel, s.style),
       custom_prompt,
       append_tags: false,
       strip_refusals: s.stripRefusals,
@@ -434,6 +453,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
       target_height: isStepWd14 ? null : s.targetHeight,
       delimiter_mode: s.delimiterMode,
       delimiter: s.delimiterParts.join(""),
+      ...(isStepOAI ? { temperature: s.temperature ?? null, disable_thinking: Boolean(s.disableThinking) } : {}),
     };
   }
 
@@ -542,10 +562,11 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
           label: jobLabel.trim() || undefined,
         });
       }
+      const parsedTemp = parseOptionalTemp(temperatureInput);
       return captioningApi.run({
         dataset_id: datasetId!,
         model: resolvedModel,
-        style: isWd14 ? "tags" : style,
+        style: isWd14 ? "tags" : coerceStyleForModel(resolvedModel, style),
         overwrite: scope !== "uncaptioned",
         custom_prompt: step1Prompt,
         image_ids: scope === "selected" ? selectedIdsForDataset : undefined,
@@ -563,6 +584,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
         label: jobLabel.trim() || undefined,
         delimiter_mode: delimiterMode,
         delimiter: delimiterParts.join(""),
+        ...(isOpenAICompat ? { temperature: parsedTemp, disable_thinking: disableThinking } : {}),
       });
     },
     onSuccess: (data) => {
@@ -664,6 +686,8 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     setWd14Threshold(CAPTIONING_WORKFLOW_DEFAULTS.wd14Threshold);
     setTargetWidth(CAPTIONING_WORKFLOW_DEFAULTS.targetWidth);
     setTargetHeight(CAPTIONING_WORKFLOW_DEFAULTS.targetHeight);
+    setTemperatureInput("");
+    setDisableThinking(CAPTIONING_WORKFLOW_DEFAULTS.disableThinking);
     setDelimiterParts(CAPTIONING_WORKFLOW_DEFAULTS.delimiterParts);
     setDetectTask(CAPTIONING_WORKFLOW_DEFAULTS.detectTask);
     setDetectPrompt(CAPTIONING_WORKFLOW_DEFAULTS.detectPrompt);
@@ -689,9 +713,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     const defaultModel = localStorage.getItem(CAPTION_DEFAULT_MODEL_KEY);
     if (defaultModel && allIds.includes(defaultModel)) {
       setSelectedModel(defaultModel);
-      const mt = modelType(defaultModel);
-      const supported = (mt ? (STYLE_LABELS[mt] ?? []) : []) as string[];
-      if (supported.length > 0 && !supported.includes(defaultStyle)) setStyle(supported[0]);
+      setStyle(coerceStyleForModel(defaultModel, defaultStyle));
     } else {
       setSelectedModel("");
     }
@@ -709,7 +731,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
   const modelSummary = [
     modelDisplayName(selectedModel, providerModelInput, { localModels, wd14Models, providers, ollamaModels }),
     availableStyles.length > 0 ? style : null,
-    !isWd14 && customPrompt.trim() ? "custom prompt" : null,
+    takesPrompt(resolvedModel) && customPrompt.trim() ? "custom prompt" : null,
   ].filter(Boolean).join(" · ");
   const writeScopeOptions: ScopeOption<Scope>[] = [
     // Each option's count is what Run would queue with it: Uncaptioned only takes every
@@ -724,7 +746,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     { label: "Normalize underscores in prose (word_word → word word)", val: stripUnderscores, set: setStripUnderscores },
     { label: "Strip hedging phrases (\"It appears to be…\" → \"…\")", val: stripHedges, set: setStripHedges },
     { label: "Merge redundant tags (drop \"tail\" when \"long tail\" present; tag styles only)", val: dedupeTags, set: setDedupeTags },
-    { label: <>Save backup of previous caption to <span className="mono">.caption.bak</span></>, val: saveBackup, set: setSaveBackup, singleOnly: true },
+    { label: <>Save backup of previous caption to <span className="mono">.txt.bak</span></>, val: saveBackup, set: setSaveBackup, singleOnly: true },
     { label: "Rename files using subfolder name and increment", val: renameOnCaption, set: setRenameOnCaption, singleOnly: true },
   ];
   const postApplicable = postOptions.filter((o) => !(isPipeline && o.singleOnly));
@@ -846,7 +868,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                   {isLoading && <span style={{ color: "var(--fg-mute)", fontSize: 12 }}>Loading models…</span>}
                   <StepModelPicker
                     selectedModel={selectedModel}
-                    setSelectedModel={(v) => { setSelectedModel(v); setStyle("detailed"); }}
+                    setSelectedModel={(v) => { setSelectedModel(v); setStyle((prev) => coerceStyleForModel(v, prev)); }}
                     providerModelInput={providerModelInput}
                     setProviderModelInput={setProviderModelInput}
                     localModels={localModels}
@@ -888,16 +910,16 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                 </Row>
               )}
 
-              {!isWd14 && (
+              {(!selectedModel || takesPrompt(resolvedModel)) && (
                 <Row title="Prompt" help={<>
-                  Override the default model prompt. Used by Ollama and OpenAI-compatible models.
+                  Override the default model prompt. Used by JoyCaption, Ollama, and OpenAI-compatible models.
                   Use <span className="mono" style={{ fontSize: 11 }}>{"{previous_caption}"}</span> to
                   insert each image's current caption.
                 </>}>
                   <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                     <PresetChips
                       current={{ model: selectedModel, style, prompt: customPrompt }}
-                      onLoad={(p) => { setCustomPrompt(p.prompt); setStyle(p.style); }}
+                      onLoad={(p) => { setCustomPrompt(p.prompt); setStyle(coerceStyleForModel(resolvedModel, p.style)); }}
                     />
                     <textarea
                       className="input"
@@ -929,6 +951,43 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                         )}
                       </label>
                     )}
+                  </div>
+                </Row>
+              )}
+
+              {isOpenAICompat && (
+                <Row
+                  title="Sampling & reasoning"
+                  help="Optional overrides for OpenAI-compatible providers. Leave temperature blank to use the model default."
+                >
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <label htmlFor={`${idBase}-temperature`} style={{ fontSize: 12.5, color: "var(--fg-mute)" }}>
+                        Temperature
+                      </label>
+                      <input
+                        id={`${idBase}-temperature`}
+                        type="number"
+                        className="input"
+                        style={{ width: 110 }}
+                        min={0}
+                        max={2}
+                        step={0.1}
+                        placeholder="Model default"
+                        value={temperatureInput}
+                        onChange={(e) => setTemperatureInput(e.target.value)}
+                      />
+                      <span style={{ fontSize: 11.5, color: "var(--fg-dim)" }}>0–2</span>
+                    </div>
+                    <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        className="checkbox"
+                        checked={disableThinking}
+                        onChange={(e) => setDisableThinking(e.target.checked)}
+                      />
+                      Disable thinking (ask reasoning models to skip thinking blocks; falls back if unsupported)
+                    </label>
                   </div>
                 </Row>
               )}
@@ -1129,6 +1188,8 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                     dedupeTags: false,
                     targetWidth: null,
                     targetHeight: null,
+                    temperature: null,
+                    disableThinking: false,
                   }])}
                 >
                   + Add Pipeline Step

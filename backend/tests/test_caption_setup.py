@@ -51,7 +51,7 @@ def test_style_labels_mirror_the_frontend():
 
 def test_style_family_mirrors_model_type():
     chain, evaluate = _ts_model_type()
-    assert len(chain) == 5, chain  # a branch the regex could not read would vanish silently
+    assert len(chain) == 6, chain  # a branch the regex could not read would vanish silently
     for model in ("ollama:llava", "paligemma2", "florence2_promptgen", "florence2_large", "florence2",
                   "joycaption_alpha_two", "wd14:vit", "openai_compat:p:m", "unknown", ""):
         assert evaluate(model) == style_family(model), (
@@ -117,7 +117,7 @@ def test_the_request_has_the_fields_the_page_sends():
     page = set(re.findall(r"(?:^\s*|\{\s*|,\s*)(\w+):", body, re.M))
     page -= {"dataset_id", "image_ids", "subfolder", "min_aesthetic_score", "exclude_flags", "label"}
     s = parse_setup({"targetWidth": 512, "targetHeight": 512})
-    ours = set(request_fields(s, "wd14:vit"))
+    ours = set(request_fields(s, "wd14:vit")) | set(request_fields(s, "openai_compat:p:m"))
     assert page == ours, f"the page sends {sorted(page - ours)} too; the action sends {sorted(ours - page)} too"
 
 
@@ -153,9 +153,9 @@ def test_the_style_follows_the_model():
     assert style_for("florence2_large", s) == ("detailed", False)
     assert style_for("joycaption_alpha_two", s) == ("descriptive", True)  # its list's first
     assert style_for("wd14:vit", s) == ("tags", True)
-    # No style list on the page: the saved style goes out as it is, since it also decides
-    # the tag handling after the reply.
-    assert style_for("openai_compat:p:m", parse_setup({"style": "danbooru"})) == ("danbooru", False)
+    # Ollama and OpenAI-compatible models expose the 4 built-in styles (detailed, short, tags, booru),
+    # so an unsupported saved style (like JoyCaption's danbooru) coerces to the list's first.
+    assert style_for("openai_compat:p:m", parse_setup({"style": "danbooru"})) == ("detailed", True)
     assert style_for("ollama:llava", parse_setup({"style": "booru"})) == ("booru", False)
     assert style_for("florence2_promptgen", parse_setup({"style": "booru"})) == ("short", True)
 

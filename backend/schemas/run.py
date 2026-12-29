@@ -135,6 +135,8 @@ class CaptionSettings(BaseModel):
     delimiter: str = Field(default=", ", max_length=20)
     min_aesthetic_score: float | None = None
     exclude_flags: list[str] | None = None
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    disable_thinking: bool = False
 
 
 class ExportSettings(BaseModel):

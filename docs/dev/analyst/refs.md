@@ -177,16 +177,20 @@ once it has left the dataset), a filter's spec and words. The page fetches them 
 chat (`GET /chats/{id}`) and again on each `tool_result` event, so a number is known before
 the reply text that cites it arrives. The chips are in [chat-ui.md](chat-ui.md).
 
-**Reply-scoped ceilings and made-up numbers (Decision 25 Step 3).** At `_finish`,
+**Reply-scoped ceilings and invalid references (Decision 25 Step 3).** At `_finish`,
 `_finish_failed` (including its final `error` SSE event), and `mark_interrupted` (the startup
 sweep over flushed `partial` rows), `chat_runner._record_ref_state` records the highest
 committed `ChatRef.n` per kind on `ChatMessage.refs_ceiling` (`{"image": int, "filter": int}`)
-and scans prose outside suggestion blocks for any `[[image:N]]` or `[[filter:N]]` not issued
-yet, storing up to `MAX_INVALID_REFS` (20) on `ChatMessage.invalid_refs`. `ChatMarkdown` only
-links numbers within `refs_ceiling` (so an invented `[[filter:8]]` never binds retroactively
-once a later turn issues filter 8), `MessageList` shows a compact notice under the reply
-(`chat-invalid-refs`), and `_history` names the unissued numbers in `[Crucible note: ...]` on
-the next turn. Only legacy pre-Step-3 rows keep `refs_ceiling = NULL` (unbounded).
+and scans prose outside suggestion blocks for any `[[image:N]]` / `[[filter:N]]` not issued
+yet or any `[[doc:...]]` (case-insensitive, optional `.md`) that does not resolve against
+`user_docs_service.get_index()` (fetched once per reply), storing up to `MAX_INVALID_REFS`
+(20) on `ChatMessage.invalid_refs`. `ChatMarkdown` only links numbers within `refs_ceiling`
+(so an invented `[[filter:8]]` never binds retroactively once a later turn issues filter 8),
+`MessageList` shows separate compact notices under the reply (`chat-invalid-refs`) for
+unissued numbers vs. unknown guide links, and `_history` names each separately in
+`[Crucible note: ...]` on the next turn (instructing the model to use only issued numbers or
+to call `search_docs`/`read_doc` for guide links). Only legacy pre-Step-3 rows keep
+`refs_ceiling = NULL` (unbounded).
 
 ## The live check (2026-12-11)
 

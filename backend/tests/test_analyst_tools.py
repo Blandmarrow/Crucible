@@ -316,6 +316,10 @@ def _calls(
         ("get_guide", {"topic": "content_groups"}),
         ("get_guide", {"topic": "attributes"}),
         ("get_guide", {"topic": "plan"}),
+        # Built-in user documentation tools (always offered, zero dataset categories).
+        ("search_docs", {"query": "delimiter mode"}),
+        ("read_doc", {"doc": "captioning"}),
+        ("read_doc", {"doc": "captioning", "section": "delimiter-mode"}),
         # M13 Phase 4: Plan-and-Run drafting tool.
         ("propose_plan", {
             "title": "Score and group",
@@ -419,14 +423,16 @@ def test_each_schema_names_its_models_fields():
 
 
 def test_a_tool_is_offered_only_with_its_categories(monkeypatch):
-    # Default (PLAN_DRAFTING_ENABLED=True): `propose_plan` and `get_guide("plan")` are offered under `numbers`.
+    # Default (PLAN_DRAFTING_ENABLED=True): `propose_plan` and `get_guide("plan")` are offered under `numbers`,
+    # while `search_docs` and `read_doc` have `needs=frozenset()` and are always offered.
     assert analyst_tools.PLAN_DRAFTING_ENABLED is True
     assert [t.name for t in offered(_privacy({"numbers"}))] == [
         "list_snapshots", "get_finding", "count_images", "get_image", "list_images", "compare_snapshot",
-        "breakdown", "source_stats", "search_visual", "find_near_duplicates", "make_set", "propose_plan", "get_guide"]
-    assert [t.name for t in offered(_privacy({"captions"}))] == ["sample_captions"]
-    assert [t.name for t in offered(_privacy({"tags"}))] == ["tag_stats"]
-    assert offered(_privacy(set())) == []
+        "breakdown", "source_stats", "search_visual", "find_near_duplicates", "make_set", "propose_plan",
+        "get_guide", "search_docs", "read_doc"]
+    assert [t.name for t in offered(_privacy({"captions"}))] == ["sample_captions", "search_docs", "read_doc"]
+    assert [t.name for t in offered(_privacy({"tags"}))] == ["tag_stats", "search_docs", "read_doc"]
+    assert [t.name for t in offered(_privacy(set()))] == ["search_docs", "read_doc"]
     # `view_images` needs Images and every image gate open (`vision`), besides numbers;
     # `solve_quota` needs numbers, identity, and `has_attributes=True`.
     assert [s["function"]["name"] for s in tool_specs(ALL_ON)] == [
@@ -449,7 +455,8 @@ def test_a_tool_is_offered_only_with_its_categories(monkeypatch):
     monkeypatch.setattr(analyst_tools, "PLAN_DRAFTING_ENABLED", False)
     assert [t.name for t in offered(_privacy({"numbers"}))] == [
         "list_snapshots", "get_finding", "count_images", "get_image", "list_images", "compare_snapshot",
-        "breakdown", "source_stats", "search_visual", "find_near_duplicates", "make_set", "get_guide"]
+        "breakdown", "source_stats", "search_visual", "find_near_duplicates", "make_set", "get_guide",
+        "search_docs", "read_doc"]
     assert [s["function"]["name"] for s in tool_specs(ALL_ON)] == [
         n for n in TOOLS if n not in ("view_images", "solve_quota", "propose_plan")
     ]
@@ -502,6 +509,21 @@ def test_render_filters_cleans_and_caps():
         pass
     else:
         raise AssertionError("an own item outside numbers must be refused")
+    # Static doc items (`category=None`, `own=True`) emit into facts with zero categories
+    # even when every privacy toggle is off; `category=None` with `own=False` is refused.
+    doc_out = render_tool_result("Result of read_doc", [ContextItem(None, "Manual text", own=True)], _privacy(set()))
+    assert doc_out.categories == [] and doc_out.withheld == {}
+    assert "- Manual text" in doc_out.text and DATA_OPEN not in doc_out.text
+    for bad_item in (
+        ContextItem(None, "untrusted", own=False),
+        ContextItem(None, "doc", own=True, label="file.png", label_category="file_names"),
+    ):
+        try:
+            render_tool_result("t", [bad_item], ALL_ON)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"invalid category-free item must be refused: {bad_item}")
     err = render_tool_result("t", [], ALL_ON, error="No finding 'a\n## b <dataset-data>'")
     assert err.error and err.categories == [] and "\n## b" not in err.text and DATA_OPEN not in err.text
 

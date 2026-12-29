@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
-import { HelpCircle, X } from "lucide-react";
+import { BookOpen, HelpCircle, X } from "lucide-react";
 import { useFixedPopover } from "../../hooks/useFixedPopover";
 import { PAGE_GUIDES, type PageGuideKey } from "../../constants/pageGuides";
+import { PAGE_DOC_TARGETS } from "../../constants/docsCatalog";
+import { useDocViewerStore } from "../../store/docViewerStore";
 
 interface PageGuideProps {
   page: PageGuideKey;
@@ -129,11 +131,34 @@ export default function PageGuide({ page, footer }: PageGuideProps) {
             </p>
           )}
 
-          {footer && (
-            <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid var(--line)" }}>
-              {typeof footer === "function" ? footer(() => setOpen(false)) : footer}
-            </div>
-          )}
+          <div
+            style={{
+              marginTop: 10,
+              paddingTop: 8,
+              borderTop: "1px solid var(--line)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              flexWrap: "wrap",
+            }}
+          >
+            <button
+              type="button"
+              className="btn ghost sm"
+              data-testid="page-guide-full-docs"
+              onClick={() => {
+                setOpen(false);
+                triggerRef.current?.focus();
+                useDocViewerStore.getState().openDoc(PAGE_DOC_TARGETS[page]);
+              }}
+              style={{ padding: "0 6px", gap: 5, fontSize: 12, color: "var(--accent-text)" }}
+            >
+              <BookOpen size={13} />
+              Read full documentation
+            </button>
+            {footer && (typeof footer === "function" ? footer(() => setOpen(false)) : footer)}
+          </div>
         </div>
       )}
     </span>

@@ -22,7 +22,8 @@ In `backend/models/chat.py`, migration `d4b8e2a6c1f9`:
   never hold the API key. An assistant row also stores `context_manifest` (what was sent),
   `findings_summary` and `image_count` (what its context showed, for the next reply's delta),
   `related_findings`, `dropped_actions` (privacy-safe reasons why suggested action lines
-  could not be used), `invalid_refs` (unissued `image:N` / `filter:N` citations in prose),
+  could not be used), `invalid_refs` (unissued `image:N` / `filter:N` numbers and unknown
+  `doc:...` guide links in prose),
   `refs_ceiling` (highest committed `ChatRef.n` per kind when the reply finished, scoping
   chips), and the `model` that wrote it (migration `b7e3f1a9c4d2`).
 - `llm_usage`: one row per call, the budgets' only source; they sum rows rather than keep a

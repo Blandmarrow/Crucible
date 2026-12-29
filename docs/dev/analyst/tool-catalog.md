@@ -18,6 +18,9 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
   [tool-sets.md](tool-sets.md)).
 - `backend/services/analyst_breakdown.py`: `VIEWS`, `breakdown`, `summary_line`, and
   `_summary_validator`.
+- `backend/services/user_docs_service.py` and `backend/routers/docs.py`: top-level
+  `docs/*.md` indexer, ranked search, section reader, ref validation, and `/api/v1/docs`
+  REST endpoints.
 
 ## `ToolFilter` and sampling
 
@@ -279,6 +282,44 @@ its own privacy category so with Numbers alone it still answers with counts:
   says so), and never reads `source_url` or `attribution` (a URL can carry a token or
   private path, an attribution is often a person's name, and neither helps advice on
   sourcing).
+- **`search_docs` and `read_doc` (`backend/services/user_docs_service.py`):** both register
+  with `needs=frozenset()` and return `ContextItem(None, ..., own=True)` items so they remain
+  offered even when every dataset privacy toggle is off and never add dataset categories to
+  the reply manifest.
+  - `get_index` scans direct top-level `docs/*.md` files only (excluding `docs/dev/` and
+    symlinks escaping `DOCS_DIR`, enforcing `^[a-z0-9-]+$` slugs), caches by
+    `(resolved_dir, sorted(name, mtime_ns, size))`, and parses `##`/`###` sections with a
+    fence-aware Markdown parser (backticks and tildes) producing GFM anchors.
+  - `search_docs` drops grammatical filler stopwords when other terms remain and ranks doc
+    intros and sections by exact, singular/plural, and prefix term strength, phrase hits,
+    and term coverage, returning `[[doc:slug]]` / `[[doc:slug#anchor]]` refs with excerpts.
+  - `read_doc` normalizes `docs/`/`.md`, sizes its budget to `tool_result_budget("Result of
+    read_doc", ctx.max_chars) - 260` (clamped to `400`–`4,500` chars, then re-budgeted
+    against the actual rendered header with 32-char headroom so `render_tool_result` never
+    truncates it), returns full text for short docs (`<= 3,500` chars) or a section outline
+    for long docs when `section` is omitted, exposes the top-of-file intro as a readable,
+    offset-paged section (`section="intro"`, or `doc-intro` if a guide defines `## Intro`,
+    listed in the outline with an explicit truncation callout when cut), resolves sections
+    by exact anchor, case-insensitive heading, or unique substring, bundles a `##` section
+    with its `###` children only at `offset=0` when the bundle fits in one call (so
+    continuation calls at `offset > 0` stay on the same split body across varying caps), and
+    slices long sections by character offset (`offset`, `Next: offset=K`)—preferring
+    paragraph breaks (`\n\n`) outside fenced code blocks when at least half the budget is
+    used, falling back to line breaks (`\n`) outside fences to avoid near-empty first chunks
+    ahead of long lists/tables, and splitting inside a fenced code block line-by-line only
+    when a single fence exceeds the page limit.
+- **User-doc REST API, citation validation, and digest (`backend/routers/docs.py`,
+  `chat_runner.py`, `analyst_context.py`):** `GET /api/v1/docs`,
+  `GET /api/v1/docs/search`, and `GET /api/v1/docs/{slug:path}` expose the same allowlisted index (using `{slug:path}` so
+  multi-segment or encoded traversal paths like `dev/tool-registry` or `..%2FCLAUDE` return
+  404 JSON rather than falling through to `spa_fallback` 200 HTML when `frontend/dist`
+  exists). `chat_runner.DOC_REF_RE` matches `[[doc:...]]` case-insensitively (accepting an
+  optional `.md` suffix and normalizing slug/anchor to lowercase), fetches `get_index()` at
+  most once per reply and deduplicates cited refs in `_record_ref_state`, and records
+  unresolved refs in `invalid_refs` (same `MAX_INVALID_REFS` cap).
+  `analyst_context._digest_one_call` summarizes `search_docs` (`N match(es)`) and `read_doc`
+  (`slug`, `slug#anchor`, or `slug, outline`) from the facts header alone, never raw model
+  arguments.
 
 ## Tests
 
@@ -324,3 +365,9 @@ are in [tool-sets.md](tool-sets.md) § Tests):
   `test_step14_sort_order_always_asc_and_inline_filter_hints`, and
   `test_step14_list_images_paging_all_22_sorts_both_directions` (plus fixed-set `list_images`
   in `test_image_sets.py` and the `ordered-browse` loop in `test_chat_view_images.py`).
+- **User-doc lookup (`backend/tests/test_user_docs.py`):** top-level `docs/*.md` allowlist
+  and `docs/dev/` exclusion, 100% internal anchor link parity across all `docs/*.md` files,
+  fence-aware heading parsing and mtime/size cache reload, GitHub duplicate-heading suffixes,
+  path-traversal rejection, `search_docs` ranking, `read_doc` full/outline/bundled/paginated
+  modes, and `/api/v1/docs` 200/404 API tests (plus `test_chat_tools.py` all-off privacy
+  round-trip and `test_analyst_memory_feedback.py` digest & `invalid_refs` checks).

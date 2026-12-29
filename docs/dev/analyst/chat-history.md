@@ -110,6 +110,10 @@ stored manifest says what the send used.
   prompt and context, the tool schemas and the reply's Max tokens are taken. With tools
   offered, history and the tool turn split it evenly, as the two fixed sizes were equal; one
   tool result is a quarter of the turn, as before. Without tools, history takes it all.
+  Because `search_docs` and `read_doc` have `needs=frozenset()`, a tool-capable model still
+  splits remaining window room evenly even when every dataset privacy box is off (while
+  swapping `TOOLS_PROMPT` for the shorter `DOCS_TOOLS_PROMPT` so no unoffered dataset tools
+  are named); models without tool support still give history the full room.
 - **Caps**: two settings in Settings → Analyst, both 6,000 to 4,000,000 characters
   (`HISTORY_SETTING_MIN_CHARS`/`HISTORY_SETTING_MAX_CHARS`). The maximum, a million tokens,
   is the largest window offered rather than a guard: a known window holds history lower

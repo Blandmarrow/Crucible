@@ -3415,6 +3415,109 @@ def _get_guide_parameters(topics: list[str] | None = None) -> dict:
     )
 
 
+# --- search_docs / read_doc --------------------------------------------------------
+
+
+class SearchDocsArgs(_Args):
+    query: str = Field(min_length=1, max_length=200)
+    limit: int = Field(default=6, ge=1, le=12)
+
+    @model_validator(mode="after")
+    def _not_blank(self):
+        if not self.query.strip():
+            raise ValueError("query must not be blank")
+        return self
+
+
+class ReadDocArgs(_Args):
+    doc: str = Field(min_length=1, max_length=80)
+    section: str | None = Field(default=None, min_length=1, max_length=120)
+    offset: int = Field(default=0, ge=0, le=500_000)
+
+    @model_validator(mode="after")
+    def _not_blank(self):
+        if not self.doc.strip():
+            raise ValueError("doc must not be blank")
+        if self.section is not None and not self.section.strip():
+            raise ValueError("section must not be blank")
+        return self
+
+
+async def _search_docs(db: AsyncSession, ds: Dataset, args: SearchDocsArgs, ctx: ToolCtx) -> Outcome:
+    from backend.services import user_docs_service
+
+    hits = user_docs_service.search_docs(args.query, limit=args.limit)
+    noun = "match" if len(hits) == 1 else "matches"
+    items: list[ContextItem] = [ContextItem(None, f"Docs search: {len(hits)} {noun}.", own=True)]
+    if not hits:
+        items.append(ContextItem(
+            None,
+            "No documentation sections matched. Try broader keywords, or call read_doc with a topic slug "
+            "(e.g. captioning, gallery, export, scoring, comfyui, settings).",
+            own=True,
+        ))
+        return Outcome(items)
+    for hit in hits:
+        label = f"{hit.ref} — {hit.doc_title} · {hit.heading}" if hit.anchor else f"{hit.ref} — {hit.doc_title}"
+        line = f"{label}: {hit.excerpt}" if hit.excerpt else label
+        items.append(ContextItem(None, line, own=True))
+    items.append(ContextItem(
+        None,
+        'Call read_doc(doc="<slug>", section="<anchor>") to read a section in full, '
+        "and cite [[doc:...]] references in your reply.",
+        own=True,
+    ))
+    return Outcome(items)
+
+
+async def _read_doc(db: AsyncSession, ds: Dataset, args: ReadDocArgs, ctx: ToolCtx) -> Outcome:
+    from backend.services import user_docs_service
+
+    def _header_for(res: user_docs_service.DocReadResult) -> str:
+        if res.mode == "outline":
+            return f"Doc outline: [[doc:{res.doc_slug}]] — {res.doc_title}"
+        if res.mode == "section":
+            range_note = (
+                f" (chars {res.offset}–{res.next_offset or res.total_chars} of {res.total_chars})"
+                if (res.offset > 0 or res.next_offset is not None)
+                else ""
+            )
+            if res.is_intro:
+                return f"Doc: [[doc:{res.doc_slug}]] — {res.doc_title} · Intro{range_note}"
+            return f"Doc: [[doc:{res.doc_slug}#{res.anchor}]] — {res.doc_title} · {res.heading}{range_note}"
+        return f"Doc: [[doc:{res.doc_slug}]] — {res.doc_title}"
+
+    budget = tool_result_budget("Result of read_doc", ctx.max_chars)
+    content_budget = max(400, min(user_docs_service.DEFAULT_READ_MAX_CHARS, budget - 260))
+    res = user_docs_service.read_doc(
+        args.doc,
+        section=args.section,
+        offset=args.offset,
+        max_chars=content_budget,
+    )
+    if not res.ok:
+        return _fail(res.error or "Documentation page or section not found.")
+    header = _header_for(res)
+    # Re-budget against the actual rendered header length (+32 chars headroom in case
+    # tightening adds a char-range suffix to the header) so `render_tool_result` never
+    # drops `res.content`.
+    if (len(header) + 3) + (len(res.content) + 3) > budget:
+        exact_budget = max(200, budget - (len(header) + 3) - 3 - 32)
+        res = user_docs_service.read_doc(
+            args.doc,
+            section=args.section,
+            offset=args.offset,
+            max_chars=exact_budget,
+        )
+        if not res.ok:
+            return _fail(res.error or "Documentation page or section not found.")
+        header = _header_for(res)
+    return Outcome([
+        ContextItem(None, header, own=True),
+        ContextItem(None, res.content, own=True),
+    ])
+
+
 # --- The registry ------------------------------------------------------------------
 
 _LIMIT = {"type": "integer", "minimum": 1}
@@ -3831,12 +3934,31 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
         }, ("title", "goal", "steps")),
         args=ProposePlanArgs, needs=frozenset({"numbers"}), handler=_propose_plan,
     ),
-    # Kept last so `list_snapshots` stays tool #0 for e2e `[[fake:tool]]`.
+    # Kept after dataset tools so `list_snapshots` stays tool #0 for e2e `[[fake:tool]]`.
     Tool(
         name="get_guide",
         description="Load syntax or workflow rules for a topic before proposing actions or running attribute workflows.",
         parameters=_get_guide_parameters(),
         args=GetGuideArgs, needs=frozenset({"numbers"}), handler=_get_guide,
+    ),
+    Tool(
+        name="search_docs",
+        description="Search Crucible's user docs for features, settings, or workflows; returns [[doc:slug#section]] matches.",
+        parameters=_object({
+            "query": {"type": "string", "minLength": 1, "maxLength": 200},
+            "limit": {**_LIMIT, "maximum": 12},
+        }, ("query",)),
+        args=SearchDocsArgs, needs=frozenset(), handler=_search_docs,
+    ),
+    Tool(
+        name="read_doc",
+        description="Read a Crucible user-doc page or section (outline if long; use section='intro' for a truncated intro and offset from Next: offset=K to continue). Cite [[doc:...]].",
+        parameters=_object({
+            "doc": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Slug, e.g. captioning."},
+            "section": {"type": "string", "minLength": 1, "maxLength": 120, "description": "Optional anchor/heading (or 'intro')."},
+            "offset": {"type": "integer", "minimum": 0, "maximum": 500_000, "description": "Character offset to continue a truncated section (from Next: offset=K)."},
+        }, ("doc",)),
+        args=ReadDocArgs, needs=frozenset(), handler=_read_doc,
     ),
 )}
 

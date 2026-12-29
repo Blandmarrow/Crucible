@@ -147,7 +147,7 @@ def test_fixed_prompt_and_tool_schema_size_ceiling():
     ])
     tools_json = json.dumps(analyst_tools.tool_specs(ALL_ON, vision=True))
     total_chars = len(static_prompt) + len(tools_json)
-    assert total_chars <= 32_000, f"Fixed prompt + tools grew to {total_chars:,} chars"
+    assert total_chars <= 33_000, f"Fixed prompt + tools grew to {total_chars:,} chars"
 
 
 def test_get_guide_runtime_privacy_unknown_topic_and_action_hint(tmp_path):

@@ -26,7 +26,7 @@ import { showImportSummaryToast } from "../../utils/importToast";
 import { formatReflagSuccessMessage } from "../../utils/reflagToast";
 import { invalidateAttributeScope, invalidateDatasetContentScope } from "../../constants/queryKeys";
 import { createThrottledInvalidator } from "../../utils/throttledInvalidate";
-import { ChevronDown, Columns2, Keyboard, RefreshCw } from "lucide-react";
+import { BookOpen, ChevronDown, Columns2, Keyboard, RefreshCw } from "lucide-react";
 import { usePopover } from "../../hooks/usePopover";
 import { handleToolbarArrowKeys } from "../../utils/keyboard";
 
@@ -494,7 +494,13 @@ function Breadcrumbs() {
   return <div className="crumbs"><span className="here">Crucible</span></div>;
 }
 
-export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => void }) {
+export default function TopBar({
+  onOpenDocs,
+  onOpenShortcuts,
+}: {
+  onOpenDocs?: () => void;
+  onOpenShortcuts?: () => void;
+}) {
   useAllJobsSSE();
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -1274,6 +1280,20 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
           <span style={{ fontSize: 12, color: "var(--fg-dim)" }}>
             {shuttingDown ? "Shutting down…" : restarting ? "Restarting…" : "Ready"}
           </span>
+        )}
+
+        {/* In-app documentation browser */}
+        {onOpenDocs && (
+          <button
+            className="icon-btn"
+            title="Documentation"
+            aria-label="Documentation"
+            data-testid="topbar-docs-btn"
+            type="button"
+            onClick={onOpenDocs}
+          >
+            <BookOpen size={15} />
+          </button>
         )}
 
         {/* Keyboard shortcuts cheat sheet */}

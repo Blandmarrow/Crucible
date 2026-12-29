@@ -168,7 +168,11 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
           {preview.manifest.tools_offered?.length ? (
             <>
               Enabled tools: <span className="mono">{preview.manifest.tools_offered.join(", ")}</span>. Tool
-              results follow the privacy checkboxes above and appear under each reply.
+              results follow the privacy checkboxes above and appear under each reply
+              {preview.manifest.tools_offered.some((t) => t === "search_docs" || t === "read_doc")
+                ? " (doc lookup tools read only Crucible's built-in manual and carry no dataset data)"
+                : ""}
+              .
               {preview.manifest.max_tool_rounds != null && preview.manifest.max_calls_per_round != null && (
                 <>
                   {" "}Up to {preview.manifest.max_tool_rounds.toLocaleString()} step
@@ -183,7 +187,7 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
               )}
             </>
           ) : (
-            "No tools enabled. Either this model has not passed the tool check below, or the checkboxes above block all tools."
+            "No tools enabled. This model has not passed the tool check below."
           )}
         </p>
       )}

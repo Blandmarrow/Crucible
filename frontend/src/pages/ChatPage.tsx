@@ -23,6 +23,7 @@ import Composer from "../components/chat/Composer";
 import ChatStatusStrip from "../components/chat/ChatStatusStrip";
 import { imagesReasonWords } from "../components/chat/imagesReason";
 import ContextDialog from "../components/chat/ContextDialog";
+import { useDocViewerStore } from "../store/docViewerStore";
 import PageGuide from "../components/common/PageGuide";
 import MessageList from "../components/chat/MessageList";
 import { useFindingActions } from "../components/health/useFindingActions";
@@ -229,6 +230,9 @@ function ChatView({ chat, datasetId, providers, threadsOpen, onToggleThreads, on
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showContentGroups, setShowContentGroups] = useState(false);
   const [reflagCheck, setReflagCheck] = useState<ReflagCheckKey | null>(null);
+  const handleOpenDoc = useCallback((slug: string, anchor?: string) => {
+    useDocViewerStore.getState().openDoc({ slug, anchor });
+  }, []);
   // A finding's images, or an action card's scope as it is now.
   const [showing, setShowing] = useState<{ title: string; filter_spec: FilterSpec | null } | null>(null);
 
@@ -256,7 +260,7 @@ function ChatView({ chat, datasetId, providers, threadsOpen, onToggleThreads, on
       return false;
     },
   });
-  const refIndex = useChatRefIndex(datasetId, detail?.refs);
+  const refIndex = useChatRefIndex(datasetId, detail?.refs, handleOpenDoc);
   const { data: report } = useHealthReport(datasetId);
   // The notes as they are now, so a suggestion whose note has gone shows as out of date.
   const { data: datasetNotes } = useQuery({ queryKey: datasetNotesKey(datasetId), queryFn: () => notesApi.dataset(datasetId).list() });

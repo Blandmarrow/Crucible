@@ -1227,3 +1227,143 @@ def test_preview_and_send_match_with_tool_digest_and_feedback(fake_llm, tmp_path
             assert chat_data["messages"][-1]["context_manifest"]["total_chars"] == prev["manifest"]["total_chars"]
 
     run(scenario())
+
+
+def test_format_tool_digest_and_invalid_refs_for_user_docs(fake_llm, tmp_path):
+    """`search_docs` and `read_doc` digests parse only Crucible's own facts header (never
+    `c.arguments`), and `_record_ref_state` flags invalid `[[doc:...]]` citations in prose
+    while leaving valid ones and suggestion-block text alone."""
+    calls = [
+        ChatToolCall(
+            message_id=1, round=0, call_id="d1", name="search_docs",
+            arguments=json.dumps({"query": "SECRET_QUERY_ARG"}),
+            status="ok",
+            result_text=(
+                "Result of search_docs\n"
+                "- Docs search: 3 matches.\n"
+                "- [[doc:captioning#delimiter-mode]] — AI Captioning · Delimiter mode: ..."
+            ),
+            categories=[], chars=120,
+        ),
+        ChatToolCall(
+            message_id=1, round=0, call_id="d2", name="search_docs",
+            arguments=json.dumps({"query": "SECRET_ZERO_ARG"}),
+            status="ok",
+            result_text="Result of search_docs\n- Docs search: 0 matches.\n- No documentation sections matched.",
+            categories=[], chars=90,
+        ),
+        ChatToolCall(
+            message_id=1, round=0, call_id="d3", name="read_doc",
+            arguments=json.dumps({"doc": "SECRET_DOC_ARG", "section": "SECRET_SEC_ARG"}),
+            status="ok",
+            result_text="Result of read_doc\n- Doc: [[doc:captioning#delimiter-mode]] — AI Captioning · Delimiter mode\n- body",
+            categories=[], chars=100,
+        ),
+        ChatToolCall(
+            message_id=1, round=0, call_id="d4", name="read_doc",
+            arguments=json.dumps({"doc": "SECRET_OUTLINE_ARG"}),
+            status="ok",
+            result_text="Result of read_doc\n- Doc outline: [[doc:captioning]] — AI Captioning\n- # AI Captioning",
+            categories=[], chars=100,
+        ),
+    ]
+    digest = format_tool_digest(calls)
+    assert digest is not None
+    assert "search_docs (3 matches)" in digest
+    assert "search_docs (0 matches)" in digest
+    assert "read_doc (captioning#delimiter-mode)" in digest
+    assert "read_doc (captioning, outline)" in digest
+    for secret in ("SECRET_QUERY_ARG", "SECRET_ZERO_ARG", "SECRET_DOC_ARG", "SECRET_SEC_ARG", "SECRET_OUTLINE_ARG"):
+        assert secret not in digest
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, prov, chat_id = await _setup(env)
+            r_probe = await env.client.post(f"{API}/providers/{prov['id']}/probe-tools", json={})
+            assert r_probe.status_code == 200 and r_probe.json()["ok"] is True
+
+            fake_llm.replies.append(Reply(text=(
+                "Valid refs: [[doc:captioning]], [[doc:captioning#delimiter-mode]], "
+                "[[doc:captioning.md]], and [[doc:Captioning#Delimiter-Mode]]. "
+                "Bad refs: [[doc:No-Such-Page.md]] and [[doc:Captioning#No-Such-Anchor]].\n\n"
+                "```crucible-notes\n"
+                "add open_item: ignore [[doc:inside-suggestion-block]]\n"
+                "```"
+            )))
+            r1, ev1 = await _send(env, chat_id, "Tell me about docs.")
+            assert r1.status_code == 200
+            final1 = ev1[-1][1]
+            assert final1["invalid_refs"] == ["doc:no-such-page", "doc:captioning#no-such-anchor"]
+
+            # Next turn's preview carries doc-specific Crucible feedback (not "use only numbers").
+            prev = (await env.client.post(
+                f"{API}/chats/{chat_id}/preview-context",
+                json={"draft": "Thanks"},
+            )).json()
+            next_user = prev["messages"][-1]["content"]
+            assert "Cited unknown guide links (not linked):" in next_user
+            assert "call search_docs or read_doc" in next_user
+            assert "use only numbers returned by tools" not in next_user
+            assert "[[doc:no-such-page]]" in next_user
+            assert "[[doc:captioning#no-such-anchor]]" in next_user
+            assert "inside-suggestion-block" not in next_user
+
+    run(scenario())
+
+
+def test_invalid_refs_feedback_separates_numbers_and_doc_links():
+    from backend.services.analyst_context import _format_reply_feedback
+
+    m_nums = ChatMessage(chat_id="c", seq=1, role="assistant", content="x", invalid_refs=["filter:1", "image:99"])
+    fb_nums = _format_reply_feedback(m_nums)
+    assert fb_nums and "Cited unissued references (not linked): [[filter:1]], [[image:99]]" in fb_nums
+    assert "unknown guide links" not in fb_nums
+
+    m_docs = ChatMessage(chat_id="c", seq=2, role="assistant", content="x", invalid_refs=["doc:no-such-page"])
+    fb_docs = _format_reply_feedback(m_docs)
+    assert fb_docs and "Cited unknown guide links (not linked): [[doc:no-such-page]]" in fb_docs
+    assert "call search_docs or read_doc" in fb_docs
+    assert "unissued references" not in fb_docs
+
+    m_both = ChatMessage(
+        chat_id="c", seq=3, role="assistant", content="x",
+        invalid_refs=["image:9", "doc:no-such-page"],
+    )
+    fb_both = _format_reply_feedback(m_both)
+    assert fb_both and "Cited unissued references (not linked): [[image:9]]" in fb_both
+    assert "Cited unknown guide links (not linked): [[doc:no-such-page]]" in fb_both
+
+
+def test_record_ref_state_scans_docs_index_at_most_once(monkeypatch):
+    """`_record_ref_state` fetches the docs index at most once per reply and skips scanning
+    completely when prose cites no `[[doc:...]]` links."""
+    from types import SimpleNamespace
+    from backend.services import user_docs_service
+
+    real_get_index = user_docs_service.get_index
+    calls = 0
+
+    def counting_get_index(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_get_index(*args, **kwargs)
+
+    monkeypatch.setattr(user_docs_service, "get_index", counting_get_index)
+
+    class _EmptyDB:
+        async def execute(self, *_args):
+            return SimpleNamespace(all=lambda: [])
+
+    async def scenario():
+        nonlocal calls
+        msg0 = SimpleNamespace(chat_id="c", refs_ceiling=None, invalid_refs=None)
+        await chat_runner._record_ref_state(_EmptyDB(), msg0, "Plain reply with no doc links.")
+        assert calls == 0 and msg0.invalid_refs is None
+
+        msg1 = SimpleNamespace(chat_id="c", refs_ceiling=None, invalid_refs=None)
+        repeated = ("[[doc:captioning]] [[doc:captioning.md]] [[doc:no-such-page]] " * 20)
+        await chat_runner._record_ref_state(_EmptyDB(), msg1, repeated)
+        assert calls == 1
+        assert msg1.invalid_refs == ["doc:no-such-page"]
+
+    run(scenario())

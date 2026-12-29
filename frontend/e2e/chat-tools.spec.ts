@@ -111,13 +111,16 @@ test('analyst tools: a checked model looks things up, and the reply shows what i
     expect(ours[0].json?.tools?.map((t) => t.function.name)).toContain('list_snapshots')
     expect(JSON.stringify(ours[1].json?.messages)).toContain('"role":"tool"')
 
-    // "What gets sent" names the tools; turning Numbers off takes the tools that read it.
+    // "What gets sent" names the tools; turning Numbers off takes the tools that read it,
+    // while static doc lookup tools stay enabled since they carry zero dataset data.
     await page.getByRole('button', { name: 'What gets sent' }).click()
     const dialog = page.getByRole('dialog', { name: 'What gets sent' })
     await expect(dialog.getByTestId('context-tools')).toContainText('list_snapshots')
     await dialog.getByRole('checkbox', { name: /^Numbers/ }).uncheck()
     await expect(dialog.getByTestId('context-tools')).not.toContainText('list_snapshots')
     await expect(dialog.getByTestId('context-tools')).toContainText('sample_captions')
+    await expect(dialog.getByTestId('context-tools')).toContainText('search_docs')
+    await expect(dialog.getByTestId('context-tools')).toContainText('read_doc')
     await dialog.getByRole('button', { name: 'Follow the provider\'s defaults again' }).click()
     await expect(dialog.getByTestId('context-tools')).toContainText('list_snapshots')
     await dialog.getByRole('button', { name: 'Close' }).click()
@@ -351,6 +354,103 @@ test('analyst step 5: combined look-for no + folder + two scores opens in galler
     await searchBox.fill('ep01_frame_0042')
     await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
     await expect(page.getByTestId('gallery-tile').first()).toContainText('ep01_frame_0042')
+  } finally {
+    await request.delete(`/api/v1/providers/${providerId}`)
+  }
+})
+
+// Built-in user documentation tools (`search_docs`, `read_doc`), `[[doc:slug#anchor]]`
+// chips, and the in-app DocViewerModal with internal cross-link navigation.
+test('analyst docs: search_docs and read_doc cite clickable chips that open DocViewerModal', async ({ page, request }) => {
+  const name = `e2e-docs-${Date.now()}`
+  const providerId = await fakeProvider(request, name)
+  try {
+    const ds = await createDatasetViaApi(request, name)
+    await uploadViaApi(request, ds.id, 'd1.png')
+    const probe = await request.post(`/api/v1/providers/${providerId}/probe-tools`, { data: {} })
+    expect(probe.status(), await probe.text()).toBe(200)
+    expect((await probe.json()).ok).toBe(true)
+
+    await page.goto(`/datasets/${ds.id}/chat`)
+    await page.getByRole('button', { name: 'Start a chat' }).click()
+    await page.getByLabel('Provider').selectOption({ label: name })
+    await expect(page.getByLabel('Provider')).toHaveValue(providerId)
+
+    const box = page.getByLabel('Message')
+    await box.fill('[[fake:docs]] How does delimiter mode work?')
+    await box.press('Enter')
+
+    const reply = page.getByTestId('chat-reply').last()
+    await expect(reply).toHaveAttribute('data-status', 'complete')
+
+    const calls = reply.getByTestId('chat-tool-call')
+    await expect(calls).toHaveCount(2)
+    await expect(calls.nth(0)).toHaveAttribute('data-tool', 'search_docs')
+    await expect(calls.nth(0)).toHaveAttribute('data-status', 'ok')
+    await expect(calls.nth(0).locator('summary')).toHaveText('Searched the docs for “delimiter mode”')
+    await expect(calls.nth(1)).toHaveAttribute('data-tool', 'read_doc')
+    await expect(calls.nth(1)).toHaveAttribute('data-status', 'ok')
+    await expect(calls.nth(1).locator('summary')).toHaveText('Read the captioning docs (delimiter-mode)')
+
+    // Valid doc references (including `.md` + mixed case) become clickable chips;
+    // backticked refs stay literal inside <code>; unknown doc ref gets doc-specific warning.
+    const docChips = reply.getByTestId('doc-ref-captioning--delimiter-mode')
+    await expect(docChips).toHaveCount(2)
+    await expect(docChips.first()).toHaveText('AI Captioning · Delimiter mode')
+    await expect(reply.locator('code', { hasText: '[[doc:captioning]]' })).toBeVisible()
+    await expect(reply).not.toContainText('#crucible-doc-')
+    await expect(reply.getByTestId('doc-ref-no-such-page')).toHaveCount(0)
+    await expect(reply).toContainText('[[doc:no-such-page]]')
+    await expect(reply.getByTestId('chat-invalid-refs')).toContainText('Unknown guide links (left unlinked): no-such-page.')
+    await expect(reply.getByTestId('chat-invalid-refs')).not.toContainText('Referenced numbers')
+
+    // Relative `.md` links copied into a reply open DocViewerModal in place instead of a dead tab.
+    await reply.getByRole('link', { name: 'LLM Providers' }).click()
+    const docModal = page.getByTestId('doc-viewer-modal')
+    await expect(docModal).toBeVisible()
+    await expect(docModal.getByTestId('doc-viewer-title')).toHaveText(/LLM Providers/i)
+    await docModal.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(docModal).toHaveCount(0)
+
+    // Clicking the chip opens DocViewerModal on AI Captioning, targeting Delimiter mode.
+    await docChips.first().click()
+    await expect(docModal).toBeVisible()
+    await expect(docModal.getByTestId('doc-viewer-title')).toHaveText('AI Captioning')
+    await expect(docModal.locator('h2#delimiter-mode')).toHaveText('Delimiter mode')
+    await expect(docModal.getByTestId('doc-viewer-section-select')).toHaveValue('delimiter-mode')
+
+    // Text selection survives highlight fade without DOM remount.
+    const selStats = await page.evaluate(async () => {
+      const p = document.querySelector('[data-testid="doc-viewer-body"] p')
+      if (!p) return { before: 0, after: 0, connected: false }
+      const r = document.createRange()
+      r.selectNodeContents(p)
+      const sel = window.getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(r)
+      const before = sel?.toString().length ?? 0
+      await new Promise((resolve) => setTimeout(resolve, 1900))
+      return { before, after: window.getSelection()?.toString().length ?? 0, connected: p.isConnected }
+    })
+    expect(selStats.before).toBeGreaterThan(0)
+    expect(selStats.after).toBe(selStats.before)
+    expect(selStats.connected).toBe(true)
+
+    // Pressing Enter on an internal `.md` link navigates in place and keeps focus inside the modal.
+    const internalLink = docModal.getByRole('link', { name: 'Caption models' })
+    await internalLink.focus()
+    await page.keyboard.press('Enter')
+    await expect(docModal.getByTestId('doc-viewer-title')).toHaveText(/Caption models/i)
+    await expect(docModal.getByTestId('doc-viewer-back')).toBeVisible()
+    await expect.poll(() =>
+      page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]'))),
+    ).toBe(true)
+
+    // Back returns to AI Captioning and Close dismisses the modal.
+    await docModal.getByTestId('doc-viewer-back').click()
+    await expect(docModal.getByTestId('doc-viewer-title')).toHaveText('AI Captioning')
+    await docModal.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(docModal).toHaveCount(0)
   } finally {
     await request.delete(`/api/v1/providers/${providerId}`)
   }

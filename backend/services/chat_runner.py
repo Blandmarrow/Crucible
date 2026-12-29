@@ -70,6 +70,7 @@ from backend.services import (
     llm_limiter,
     llm_server,
     note_proposals,
+    user_docs_service,
 )
 from backend.services.analyst_context import (
     CHARS_PER_TOKEN,
@@ -115,6 +116,10 @@ ARGUMENTS_MAX_CHARS = 20_000
 # Fixed patterns, so stdlib `re` is safe (CLAUDE.md § client-supplied regex).
 FINDING_REF_RE = re.compile(r"\[\[finding:([a-z0-9_]+)\]\]")
 NUMBER_REF_RE = re.compile(r"\[\[(image|filter):(\d{1,7})\]\]")
+DOC_REF_RE = re.compile(
+    r"\[\[doc:([a-z0-9-]+(?:\.md)?)(?:#([a-z0-9-]+))?\]\]",
+    re.IGNORECASE,
+)
 _SUGGESTION_BLOCKS_RE = re.compile(
     r"```[ \t]*crucible-(?:notes|actions|content-groups|recaption)[ \t]*\r?\n.*?(?:^[ \t]*```|\Z)",
     re.DOTALL | re.IGNORECASE | re.MULTILINE,
@@ -1344,9 +1349,10 @@ async def _related(db: AsyncSession, dataset_id: str, text: str) -> list[str]:
 
 async def _record_ref_state(db: AsyncSession, msg: ChatMessage, text: str) -> None:
     """Record the highest committed `ChatRef.n` per kind when `msg` finished, and any
-    `[[image:N]]` / `[[filter:N]]` citations in prose that had not been issued yet
-    (Decision 25 Step 3). Chips on the frontend link only within `refs_ceiling`, so a
-    made-up number never binds retroactively once a later turn issues it."""
+    `[[image:N]]` / `[[filter:N]]` / `[[doc:...]]` citations in prose that had not been
+    issued or do not resolve to a real user-doc page/section (Decision 25 Step 3). Chips
+    on the frontend link only within `refs_ceiling`, so a made-up number never binds
+    retroactively once a later turn issues it."""
     rows = (await db.execute(
         select(ChatRef.kind, ChatRef.n).where(ChatRef.chat_id == msg.chat_id)
     )).all()
@@ -1367,6 +1373,25 @@ async def _record_ref_state(db: AsyncSession, msg: ChatMessage, text: str) -> No
                 invalid.append(tag)
                 if len(invalid) >= MAX_INVALID_REFS:
                     break
+    doc_matches = DOC_REF_RE.findall(prose)
+    if doc_matches and len(invalid) < MAX_INVALID_REFS:
+        docs_index = user_docs_service.get_index()
+        seen_docs: set[tuple[str, str | None]] = set()
+        for raw_slug, raw_anchor in doc_matches:
+            if len(invalid) >= MAX_INVALID_REFS:
+                break
+            slug = raw_slug.lower()
+            if slug.endswith(".md"):
+                slug = slug[:-3]
+            anchor = raw_anchor.lower() if raw_anchor else None
+            key = (slug, anchor)
+            if key in seen_docs:
+                continue
+            seen_docs.add(key)
+            if user_docs_service.resolve_doc_ref(slug, anchor, index=docs_index) is None:
+                tag = f"doc:{slug}#{anchor}" if anchor else f"doc:{slug}"
+                if tag not in invalid:
+                    invalid.append(tag)
     msg.invalid_refs = invalid or None
 
 

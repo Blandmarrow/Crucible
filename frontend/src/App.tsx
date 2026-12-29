@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, Suspense } from "react";
+import { lazy, useCallback, useEffect, useState, Suspense } from "react";
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate, useParams } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "react-hot-toast";
@@ -33,10 +33,14 @@ import ErrorBoundary from "./components/common/ErrorBoundary";
 import ErrorConsole from "./components/common/ErrorConsole";
 import KeyboardShortcutsModal from "./components/common/KeyboardShortcutsModal";
 import FileDropGuard from "./components/common/FileDropGuard";
+
+const DocViewerModal = lazy(() => import("./components/common/DocViewerModal"));
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { setFirstPaneNavigator, usePaneStore } from "./store/paneStore";
 import { routeToView, viewToPath } from "./utils/paneRoute";
 import { useChatStore } from "./store/chatStore";
+import { useDocViewerStore } from "./store/docViewerStore";
+import { resolveCurrentPageDoc } from "./constants/docsCatalog";
 
 /** Shared fallback while a lazily-loaded page chunk is in flight. */
 const pageFallback = <div style={{ padding: 40, color: "var(--fg-mute)" }}>Loading…</div>;
@@ -161,9 +165,19 @@ function MainContent() {
 }
 
 function AppShell() {
+  const location = useLocation();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const toggleShortcuts = useCallback(() => setShortcutsOpen((v) => !v), []);
   useGlobalShortcuts(toggleShortcuts);
+
+  const openDocTarget = useDocViewerStore((s) => s.target);
+  const openDocNonce = useDocViewerStore((s) => s.openNonce);
+  const openDoc = useDocViewerStore((s) => s.openDoc);
+  const closeDoc = useDocViewerStore((s) => s.closeDoc);
+  const handleOpenDocs = useCallback(
+    () => openDoc(resolveCurrentPageDoc(location.pathname)),
+    [openDoc, location.pathname],
+  );
 
   return (
     <>
@@ -173,12 +187,19 @@ function AppShell() {
       <div style={{ "--sidebar-w": "240px", display: "grid", gridTemplateColumns: "var(--sidebar-w) 1fr", gridTemplateRows: "minmax(0, 1fr)", height: "100vh", overflow: "hidden" } as any}>
         <Sidebar />
         <div style={{ display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, overflow: "hidden" }}>
-          <TopBar onOpenShortcuts={() => setShortcutsOpen(true)} />
+          <TopBar onOpenDocs={handleOpenDocs} onOpenShortcuts={() => setShortcutsOpen(true)} />
           <StartupWarningsBanner />
           <MainContent />
         </div>
       </div>
       {shortcutsOpen && <KeyboardShortcutsModal onClose={() => setShortcutsOpen(false)} />}
+      {openDocTarget && (
+        <ErrorBoundary>
+          <Suspense fallback={null}>
+            <DocViewerModal key={openDocNonce} initial={openDocTarget} onClose={closeDoc} />
+          </Suspense>
+        </ErrorBoundary>
+      )}
       <ErrorConsole />
       <Toaster
         position="bottom-right"

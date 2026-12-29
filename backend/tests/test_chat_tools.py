@@ -86,7 +86,7 @@ def test_a_tool_round_trip(fake_llm, tmp_path):
             assert _offered(first) == ["list_snapshots", "get_finding", "sample_captions", "count_images",
                                        "get_image", "list_images", "tag_stats", "compare_snapshot", "breakdown",
                                        "source_stats", "search_visual", "find_near_duplicates", "make_set",
-                                       "propose_plan", "get_guide"]
+                                       "propose_plan", "get_guide", "search_docs", "read_doc"]
             assert first["tool_choice"] == "auto" and TOOLS_PROMPT[:40] in first["messages"][0]["content"]
             assistant, tool = second["messages"][-2:]
             assert assistant["tool_calls"][0]["function"]["name"] == "list_snapshots"
@@ -192,13 +192,13 @@ def test_privacy_decides_which_tools_are_offered(fake_llm, tmp_path):
             assert _offered(_chat_requests(fake_llm)[-1]) == ["list_snapshots", "get_finding", "count_images", "get_image",
                                                                 "list_images", "compare_snapshot", "breakdown", "source_stats",
                                                                 "search_visual", "find_near_duplicates", "make_set",
-                                                                "propose_plan", "get_guide"]
+                                                                "propose_plan", "get_guide", "search_docs", "read_doc"]
             captions_only = {c: c == "captions" for c in SHARE_ALL}
             await env.client.patch(f"{API}/chats/{chat_id}", json={"privacy": captions_only})
             await _send(env, chat_id, "Again")
-            assert _offered(_chat_requests(fake_llm)[-1]) == ["sample_captions"]
+            assert _offered(_chat_requests(fake_llm)[-1]) == ["sample_captions", "search_docs", "read_doc"]
             preview = (await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={})).json()
-            assert preview["manifest"]["tools_offered"] == ["sample_captions"]
+            assert preview["manifest"]["tools_offered"] == ["sample_captions", "search_docs", "read_doc"]
 
     run(scenario())
 
@@ -1612,5 +1612,43 @@ def test_small_window_server_overshoot_keeps_tool_floor_until_window_full(fake_l
             assert c0["status"] == "ok"
             assert c1["status"] == "error" and "tool-result size limit" in c1["result_text"]
             assert c2["status"] == "error" and "tool-result size limit" in c2["result_text"]
+
+    run(scenario())
+
+
+def test_docs_tools_round_trip_with_all_dataset_privacy_off_and_invalid_doc_ref(fake_llm, tmp_path):
+    """`search_docs` and `read_doc` stay offered with every dataset privacy toggle off,
+    never add dataset categories to the reply manifest, and invalid `[[doc:...]]` citations
+    are recorded in `invalid_refs` while valid ones are accepted."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            all_off = {c: False for c in SHARE_ALL}
+            _ds, _p, chat_id = await _setup(env, privacy=all_off)
+            r, events = await _send(env, chat_id, "How does delimiter mode work? [[fake:docs]]")
+            assert r.status_code == 200
+            final = events[-1][1]
+            assert final["status"] == "complete"
+            assert [c["name"] for c in final["tool_calls"]] == ["search_docs", "read_doc"]
+            assert all(c["status"] == "ok" for c in final["tool_calls"])
+            assert all(c["categories"] == [] for c in final["tool_calls"])
+            assert "[[doc:captioning#delimiter-mode]]" in final["content"]
+            assert final["invalid_refs"] == ["doc:no-such-page"]
+            # Reading docs never marks any dataset privacy category as sent.
+            sent_cats = [
+                cat for cat, info in final["context_manifest"]["categories"].items()
+                if (info or {}).get("sent")
+            ]
+            assert sent_cats == []
+            first = _chat_requests(fake_llm)[0]
+            assert _offered(first) == ["search_docs", "read_doc"]
+            # With every dataset privacy box off, the prompt uses the short docs-only prompt
+            # and never names unoffered dataset tools.
+            sys_prompt = first["messages"][0]["content"]
+            assert "search_docs" in sys_prompt and "read_doc" in sys_prompt
+            for unoffered in (
+                "count_images", "make_set", "sample_captions", "list_images",
+                "view_images", "breakdown", "search_visual", "find_near_duplicates",
+            ):
+                assert unoffered not in sys_prompt, unoffered
 
     run(scenario())

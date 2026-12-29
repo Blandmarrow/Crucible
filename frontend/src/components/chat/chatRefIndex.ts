@@ -8,18 +8,25 @@ export interface ChatRefIndex {
   datasetId: string;
   images: Map<number, ImageRef>;
   filters: Map<number, FilterRef>;
+  /** Open a cited Crucible user guide in `DocViewerModal`. */
+  onOpenDoc?: (slug: string, anchor?: string) => void;
 }
 
 const ChatRefsContext = createContext<ChatRefIndex | null>(null);
 
 export const ChatRefsProvider = ChatRefsContext.Provider;
 
-export function useChatRefIndex(datasetId: string, refs: ChatRefs | undefined): ChatRefIndex {
+export function useChatRefIndex(
+  datasetId: string,
+  refs: ChatRefs | undefined,
+  onOpenDoc?: (slug: string, anchor?: string) => void,
+): ChatRefIndex {
   return useMemo(() => ({
     datasetId,
     images: new Map((refs?.images ?? []).map((r) => [r.n, r])),
     filters: new Map((refs?.filters ?? []).map((r) => [r.n, r])),
-  }), [datasetId, refs]);
+    onOpenDoc,
+  }), [datasetId, refs, onOpenDoc]);
 }
 
 export function useChatRefs(): ChatRefIndex | null {

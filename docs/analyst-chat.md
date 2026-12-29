@@ -24,11 +24,13 @@ Under each reply, **Related findings** shows up to six finding cards with the sa
 
 Crucible selects these cards itself—starting with findings mentioned in the reply—so buttons work reliably even if a model formats mentions loosely. Real finding names mentioned in reply text appear as small badges; invented names stay plain text and never create fake buttons. Likewise, image and filter numbers (`[[image:N]]`, `[[filter:N]]`) only turn into clickable links when the chat had already issued them by the time that reply finished; if a model cites an unissued number, Crucible leaves it unlinked, notes it under the reply, and tells the analyst on the next turn. Earlier replies that used tools also carry a compact one-line summary of the tools, filter numbers, and counts they returned so follow-up turns do not need to repeat lookups.
 
+When tool support is enabled, the analyst can also search and read Crucible's built-in documentation to answer feature or settings questions—even when all dataset privacy toggles are off, since those lookups carry no dataset data. Valid doc citations appear as clickable guide chips that open that exact section directly inside the app (with a section selector, in-viewer links, and Back navigation); unrecognized doc references stay plain text and are noted under the reply.
+
 Replies support headings, lists, tables, and links. External images in markdown replies are never loaded, so image URLs cannot leak data.
 
 ## What the analyst sees
 
-Click **What gets sent** at the top of a chat to inspect the exact payload for your next message and choose which data categories the chat may share. Privacy controls, context limits, and token budgets are covered in [What the Analyst Sees](analyst-context.md); read-only tool lookups and clickable image/filter references are in [Analyst Tools](analyst-tools.md).
+Click **What gets sent** at the top of a chat to inspect the exact payload for your next message and choose which data categories the chat may share. Privacy controls, context limits, and token budgets are covered in [What the Analyst Sees](analyst-context.md); read-only tool lookups and clickable image, filter, and guide references are in [Analyst Tools](analyst-tools.md).
 
 ## Choosing a model
 

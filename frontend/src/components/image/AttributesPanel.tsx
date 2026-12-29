@@ -66,8 +66,6 @@ export default function AttributesPanel({ datasetId, imageId, attributes, open, 
       }),
     onSuccess: () => {
       invalidateAttributeScope(qc, datasetId);
-      qc.invalidateQueries({ queryKey: ["image", imageId] });
-      qc.invalidateQueries({ queryKey: ["images"] });
       toast.success("Marked attributes as verified");
     },
     onError: (err) => toast.error(apiErrorDetail(err, "Could not verify attributes")),

@@ -1,13 +1,15 @@
 """REST endpoints for Analyst Plan-and-Run Auto Mode and Visual Audit review (M13 Phase 4)."""
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import get_db
 from backend.models import AnalystPlan, Chat, Dataset
-from backend.models.analyst_plan import PLAN_STATUSES
+from backend.models.analyst_plan import PLAN_STATUSES, VisualAuditResult, VisualAuditRun
 from backend.schemas.analyst_plan import (
     AnalystPlanOut,
     PlanApproveRequest,
@@ -172,6 +174,26 @@ async def cancel_plan(chat_id: str, plan_id: str, db: AsyncSession = Depends(get
 # ── Visual Audit inspection & verdict override ─────────────────────────────────
 
 
+async def _serialize_visual_audit(
+    db: AsyncSession,
+    run: VisualAuditRun,
+    results: Sequence[VisualAuditResult],
+) -> VisualAuditRunOut:
+    locked, lock_reason = await analyst_plan_service.is_audit_overrides_locked(db, run)
+    image_px, sent_px = await visual_audit_service.resolve_run_sent_px(db, run)
+    lossless_images = await visual_audit_service.resolve_run_lossless_images(db, run)
+    jpeg_fallback_count = await visual_audit_service.resolve_run_jpeg_fallback_count(db, run)
+    out = VisualAuditRunOut.model_validate(run)
+    out.image_px = image_px
+    out.sent_image_px = sent_px
+    out.lossless_images = lossless_images
+    out.jpeg_fallback_count = jpeg_fallback_count
+    out.overrides_locked = locked
+    out.overrides_locked_reason = lock_reason
+    out.results = [VisualAuditResultOut.model_validate(r) for r in results]
+    return out
+
+
 @router.get(
     "/datasets/{dataset_id}/visual-audits/{audit_run_id}",
     response_model=VisualAuditRunOut,
@@ -191,19 +213,7 @@ async def get_visual_audit(
         )
     except visual_audit_service.VisualAuditError as exc:
         raise HTTPException(exc.status_code, str(exc)) from exc
-    locked, lock_reason = await analyst_plan_service.is_audit_overrides_locked(db, run)
-    image_px, sent_px = await visual_audit_service.resolve_run_sent_px(db, run)
-    lossless_images = await visual_audit_service.resolve_run_lossless_images(db, run)
-    jpeg_fallback_count = await visual_audit_service.resolve_run_jpeg_fallback_count(db, run)
-    out = VisualAuditRunOut.model_validate(run)
-    out.image_px = image_px
-    out.sent_image_px = sent_px
-    out.lossless_images = lossless_images
-    out.jpeg_fallback_count = jpeg_fallback_count
-    out.overrides_locked = locked
-    out.overrides_locked_reason = lock_reason
-    out.results = [VisualAuditResultOut.model_validate(r) for r in results]
-    return out
+    return await _serialize_visual_audit(db, run, results)
 
 
 @router.post(
@@ -229,16 +239,4 @@ async def override_visual_audit_verdict(
         results = await visual_audit_service.list_audit_results(db, dataset_id, audit_run_id)
     except visual_audit_service.VisualAuditError as exc:
         raise HTTPException(exc.status_code, str(exc)) from exc
-    locked, lock_reason = await analyst_plan_service.is_audit_overrides_locked(db, run)
-    image_px, sent_px = await visual_audit_service.resolve_run_sent_px(db, run)
-    lossless_images = await visual_audit_service.resolve_run_lossless_images(db, run)
-    jpeg_fallback_count = await visual_audit_service.resolve_run_jpeg_fallback_count(db, run)
-    out = VisualAuditRunOut.model_validate(run)
-    out.image_px = image_px
-    out.sent_image_px = sent_px
-    out.lossless_images = lossless_images
-    out.jpeg_fallback_count = jpeg_fallback_count
-    out.overrides_locked = locked
-    out.overrides_locked_reason = lock_reason
-    out.results = [VisualAuditResultOut.model_validate(r) for r in results]
-    return out
+    return await _serialize_visual_audit(db, run, results)

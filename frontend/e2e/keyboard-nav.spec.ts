@@ -427,3 +427,55 @@ test('ImportFolderModal keeps focus trapped after picking a subfolder and Escape
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
 })
+
+test('TopBar omits inert Notifications button; dataset Sidebar roving arrows reach switcher & Automate; brand links to /datasets', async ({ page, request }) => {
+  const ds = await createDatasetViaApi(request, `e2e-kb-sidebar-${Date.now()}`)
+  const { version } = await (await request.get('/api/v1/health')).json()
+  const expectedNotes = `https://github.com/Blandmarrow/Crucible/releases/tag/v${version}`
+
+  await page.goto(`/datasets/${ds.id}/stats`)
+  await expect(page.getByTestId('sidebar-dataset-switcher')).toBeVisible()
+
+  // F-03: No inert Notifications button in TopBar.
+  await expect(page.getByRole('button', { name: 'Notifications' })).toHaveCount(0)
+  await expect(page.locator('header button[title="Notifications"]')).toHaveCount(0)
+
+  // F-08: Sidebar ArrowDown/ArrowUp includes dataset switcher and Automate toggle,
+  // and skips the overlaid "Open the analyst beside this page" button.
+  const nav = page.getByRole('navigation', { name: 'Primary navigation' })
+  const datasetsLink = nav.getByTestId('sidebar-datasets-link')
+  const switcherBtn = nav.getByTestId('sidebar-dataset-switcher')
+  const automateBtn = nav.getByTestId('sidebar-group-automate')
+
+  await datasetsLink.focus()
+  await page.keyboard.press('ArrowDown')
+  await expect(switcherBtn).toBeFocused()
+  await page.keyboard.press('ArrowUp')
+  await expect(datasetsLink).toBeFocused()
+
+  // From Analyst link, ArrowDown steps straight to Captioning (skipping the side-by-side icon button).
+  const analystLink = nav.getByRole('link', { name: 'Analyst' })
+  const captioningLink = nav.getByRole('link', { name: 'Captioning' })
+  await analystLink.focus()
+  await page.keyboard.press('ArrowDown')
+  await expect(captioningLink).toBeFocused()
+
+  // Continue ArrowDown past Bulk Edit and Consolidate Tags to reach the Automate toggle button.
+  await page.keyboard.press('ArrowDown')
+  await expect(nav.getByRole('link', { name: 'Bulk Edit' })).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(nav.getByRole('link', { name: 'Consolidate Tags' })).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(automateBtn).toBeFocused()
+  await page.keyboard.press('ArrowUp')
+  await expect(nav.getByRole('link', { name: 'Consolidate Tags' })).toBeFocused()
+
+  // F-08: Sidebar brand wordmark links to /datasets while sibling version link keeps its GitHub href.
+  const versionLink = page.getByTestId('sidebar-version')
+  await expect(versionLink).toHaveAttribute('href', expectedNotes)
+  const brandLink = page.getByTestId('sidebar-brand-link')
+  await expect(brandLink).toBeVisible()
+  await brandLink.click()
+  await expect(page).toHaveURL(/\/datasets$/)
+  await expect(versionLink).toHaveAttribute('href', expectedNotes)
+})

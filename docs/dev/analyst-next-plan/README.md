@@ -161,6 +161,12 @@ full images + stress & `visual_audit` arms; full tables in
   and `GenericFolderImporter` (auto-linking via `.crucible-export.json`, copying selected
   samples to `{dataset}/.training_runs/{run_id}/samples/` using relative paths +
   `contained_path` + `unlink_retrying`).
+  - **M14-01 (sidecar probe path):** `AIToolkitImporter` and `GenericFolderImporter` must
+    probe both `<dataset_folder>/.crucible-export.json` and
+    `<dataset_folder.parent>/.crucible-export.json` when auto-linking external trainer
+    paths, because Kohya and AI-Toolkit place `.crucible-export.json` inside `dest`
+    alongside images whereas Plain exports place `.crucible-export.json` in `output_dir/`
+    one level above `output_dir/images/`.
 - Expose 3 consolidated, tools-only M14 tools — `list_training_runs`,
   `compare_training_runs` (per-field `ContextItem` privacy categories + optional **CLIP
   nearest-neighbor memorization check** against the linked training set's embeddings), and
@@ -168,6 +174,11 @@ full images + stress & `visual_audit` arms; full tables in
   batching contract) — plus `get_guide("training")` (`≤ 1,500` chars), offered only when
   `has_training_runs` is true (behind `numbers`). Update `OTHER_PAGES` in
   `backend/services/analyst_context.py` when the **Training** sidebar page ships.
+  - **M14-02 (memorization corpus resolution):** `compare_training_runs` CLIP
+    nearest-neighbor memorization checks (`cos > 0.92`) must resolve the training corpus
+    from `DatasetExport.image_ids` first, falling back to `version_id` or the live dataset
+    only when no export record is linked — keeping memorization checks accurate even
+    without a snapshot or when `version_dirty=True`.
 
 ### UI placement pass (Passes A & B landed 2026-12-28)
 

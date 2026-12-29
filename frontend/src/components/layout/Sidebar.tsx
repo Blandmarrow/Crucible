@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { NavLink, useMatch, useNavigate } from "react-router";
+import { Link, NavLink, useMatch, useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, PanelRight } from "lucide-react";
 import { datasetsApi } from "../../api/datasets";
@@ -562,30 +562,72 @@ export default function Sidebar() {
     }}>
       {/* Brand (49px, exact 5x5 CrucibleMark + stacked Crucible / v{appVersion}) */}
       <div style={{
-        padding: "14px 16px", display: "flex", alignItems: "center", gap: 10,
-        borderBottom: "1px solid var(--line)", height: 49, flexShrink: 0,
+        padding: "0 16px",
+        display: "grid",
+        gridTemplateColumns: "auto 1fr",
+        gridTemplateRows: "auto auto",
+        columnGap: 10,
+        alignContent: "center",
+        borderBottom: "1px solid var(--line)",
+        height: 49,
+        flexShrink: 0,
       }}>
-        <div style={{ flexShrink: 0, display: "flex" }}>
+        <Link
+          to="/datasets"
+          tabIndex={-1}
+          aria-hidden="true"
+          style={{
+            gridColumn: 1,
+            gridRow: "1 / span 2",
+            alignSelf: "center",
+            display: "flex",
+            textDecoration: "none",
+          }}
+        >
           <CrucibleMark size={22} />
-        </div>
-        <div>
-          <div style={{ fontWeight: 600, letterSpacing: "-0.01em", fontSize: 14 }}>Crucible</div>
-          <div style={{ color: "var(--fg-dim)", fontSize: 11, marginTop: 1, letterSpacing: ".02em", fontFamily: "Geist Mono, monospace", minHeight: 14 }}>
-            {appVersion && (
-              <a
-                href={releaseNotesUrl(appVersion)}
-                target="_blank"
-                rel="noreferrer"
-                title={`Crucible ${appVersion}: open the release notes on GitHub`}
-                data-testid="sidebar-version"
-                style={{ color: "inherit", textDecoration: "none" }}
-                onMouseEnter={(e) => { e.currentTarget.style.textDecoration = "underline"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.textDecoration = "none"; }}
-              >
-                v{appVersion}
-              </a>
-            )}
-          </div>
+        </Link>
+        <Link
+          to="/datasets"
+          data-testid="sidebar-brand-link"
+          style={{
+            gridColumn: 2,
+            gridRow: 1,
+            justifySelf: "start",
+            fontWeight: 600,
+            letterSpacing: "-0.01em",
+            fontSize: 14,
+            lineHeight: 1.2,
+            color: "var(--fg)",
+            textDecoration: "none",
+          }}
+        >
+          Crucible
+        </Link>
+        <div style={{
+          gridColumn: 2,
+          gridRow: 2,
+          color: "var(--fg-dim)",
+          fontSize: 11,
+          marginTop: 1,
+          letterSpacing: ".02em",
+          fontFamily: "Geist Mono, monospace",
+          minHeight: 14,
+          lineHeight: 1.25,
+        }}>
+          {appVersion && (
+            <a
+              href={releaseNotesUrl(appVersion)}
+              target="_blank"
+              rel="noreferrer"
+              title={`Crucible ${appVersion}: open the release notes on GitHub`}
+              data-testid="sidebar-version"
+              style={{ color: "inherit", textDecoration: "none" }}
+              onMouseEnter={(e) => { e.currentTarget.style.textDecoration = "underline"; }}
+              onMouseLeave={(e) => { e.currentTarget.style.textDecoration = "none"; }}
+            >
+              v{appVersion}
+            </a>
+          )}
         </div>
       </div>
 
@@ -629,21 +671,23 @@ export default function Sidebar() {
             return;
           }
           if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
-          const links = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("a[href]")).filter(
-            (el) => !el.closest('[role="dialog"]'),
-          );
-          if (links.length === 0) return;
+          const items = Array.from(
+            e.currentTarget.querySelectorAll<HTMLElement>(
+              'a[href], button:not(:disabled):not([data-sidebar-roving="skip"])',
+            ),
+          ).filter((el) => !el.closest('[role="dialog"], [role="menu"]') && el.getClientRects().length > 0);
+          if (items.length === 0) return;
           const active = document.activeElement as HTMLElement | null;
-          const idx = active ? links.indexOf(active) : -1;
+          const idx = active ? items.indexOf(active) : -1;
           if (idx === -1) return;
           e.preventDefault();
           let nextIdx = idx;
-          if (e.key === "ArrowDown") nextIdx = (idx + 1) % links.length;
-          else if (e.key === "ArrowUp") nextIdx = (idx - 1 + links.length) % links.length;
+          if (e.key === "ArrowDown") nextIdx = (idx + 1) % items.length;
+          else if (e.key === "ArrowUp") nextIdx = (idx - 1 + items.length) % items.length;
           else if (e.key === "Home") nextIdx = 0;
-          else if (e.key === "End") nextIdx = links.length - 1;
-          links[nextIdx]?.focus();
-          links[nextIdx]?.scrollIntoView({ block: "nearest" });
+          else if (e.key === "End") nextIdx = items.length - 1;
+          items[nextIdx]?.focus();
+          items[nextIdx]?.scrollIntoView({ block: "nearest" });
         }}
         style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}
       >
@@ -729,9 +773,11 @@ export default function Sidebar() {
                   rightPad={34}
                 />
                 <button
+                  type="button"
                   className="icon-btn"
                   aria-label="Open the analyst beside this page"
                   title="Open the analyst beside this page"
+                  data-sidebar-roving="skip"
                   onClick={() => openChatBeside(datasetId)}
                   style={{ position: "absolute", right: 4, top: "50%", transform: "translateY(-50%)", width: 26, height: 26 }}
                 >

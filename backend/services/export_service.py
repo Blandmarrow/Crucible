@@ -10,7 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 from PIL import Image as PilImage, ImageOps
-from sqlalchemy import select
+from sqlalchemy import Text, cast, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import utcnow
@@ -32,7 +32,7 @@ from backend.models import (
     VersionImageState,
 )
 from backend.models.detection import Detection
-from backend.services import attribute_service, image_set_service
+from backend.services import attribute_service, detection_service, image_set_service, version_service
 from backend.services.label_service import label_filter_clause
 from backend.utils import (
     FileInUseError,
@@ -674,13 +674,28 @@ async def _current_head_version_id(db: AsyncSession, dataset_id: str) -> str | N
     return (await db.execute(stmt)).scalar_one_or_none()
 
 
+_DIRTY_STREAM_PAGE = 2000
+
+
 async def _is_version_dirty(db: AsyncSession, dataset_id: str, version_id: str) -> bool:
     """True when the live dataset differs from head snapshot `version_id`.
 
-    Compares exact image ID membership, filename, subfolder, caption_text,
-    pixel_tag, geometry/size/format, and processing_history against
-    `VersionImageState` (`is_present=True`). O(N) on two indexed queries.
+    Short-circuiting 4-stage check matching `version_service.diff_version_to_live`
+    semantics without unbounded RAM:
+    1. Image membership (`is_present=True`), core metadata, geometry/size/format,
+       `processing_history`, `quality_flags`, `scores_stale`, `aesthetic_score`,
+       `style_similarity_score`, and image-level provenance columns (`source_name`,
+       `source_url`, `license`, `attribution`) via two indexed queries.
+    2. `label_ids` against `version_service._dataset_labels_by_image`.
+    3. `attributes` against `attribute_service.dataset_attributes_by_image`
+       (preserving `NULL` = "not recorded" on pre-migration snapshots).
+    4. `detections` streamed in 2,000-row chunks (O(chunk) RAM, preserving `NULL`
+       = "not recorded" on pre-migration snapshots).
+
+    Note: `Dataset`-level provenance defaults are not snapshotted on
+    `DatasetVersion`, so edits to dataset defaults alone are not tracked here.
     """
+    # Stage 1: membership + scalar / small-JSON columns (2 indexed queries).
     snap_rows = (await db.execute(
         select(
             VersionImageState.image_id,
@@ -693,6 +708,14 @@ async def _is_version_dirty(db: AsyncSession, dataset_id: str, version_id: str) 
             VersionImageState.file_size_bytes,
             VersionImageState.format,
             VersionImageState.processing_history,
+            VersionImageState.quality_flags,
+            VersionImageState.scores_stale,
+            VersionImageState.aesthetic_score,
+            VersionImageState.style_similarity_score,
+            VersionImageState.source_name,
+            VersionImageState.source_url,
+            VersionImageState.license,
+            VersionImageState.attribution,
         ).where(
             VersionImageState.version_id == version_id,
             VersionImageState.is_present.is_(True),
@@ -710,6 +733,14 @@ async def _is_version_dirty(db: AsyncSession, dataset_id: str, version_id: str) 
             Image.file_size_bytes,
             Image.format,
             Image.processing_history,
+            Image.quality_flags,
+            Image.scores_stale,
+            Image.aesthetic_score,
+            Image.style_similarity_score,
+            Image.source_name,
+            Image.source_url,
+            Image.license,
+            Image.attribution,
         ).where(Image.dataset_id == dataset_id)
     )).all()
 
@@ -739,8 +770,118 @@ async def _is_version_dirty(db: AsyncSession, dataset_id: str, version_id: str) 
             or live.file_size_bytes != snap.file_size_bytes
             or (live.format or "") != (snap.format or "")
             or (live.processing_history or []) != (snap.processing_history or [])
+            or (live.quality_flags or {}) != (snap.quality_flags or {})
+            or bool(live.scores_stale) != bool(snap.scores_stale)
+            or live.aesthetic_score != snap.aesthetic_score
+            or live.style_similarity_score != snap.style_similarity_score
+            or (live.source_name or "") != (snap.source_name or "")
+            or (live.source_url or "") != (snap.source_url or "")
+            or (live.license or "") != (snap.license or "")
+            or (live.attribution or "") != (snap.attribution or "")
         ):
             return True
+
+    if not snap_by_id:
+        return False
+
+    # Stage 2: label_ids.
+    snap_label_rows = (await db.execute(
+        select(
+            VersionImageState.image_id,
+            cast(VersionImageState.label_ids, Text),
+        ).where(
+            VersionImageState.version_id == version_id,
+            VersionImageState.is_present.is_(True),
+        )
+    )).all()
+    live_labels = await version_service._dataset_labels_by_image(db, dataset_id)
+    for img_id, raw_lbls in snap_label_rows:
+        if raw_lbls in (None, "", "[]", "null"):
+            snap_ids: list[str] = []
+        else:
+            parsed = json.loads(raw_lbls)
+            snap_ids = sorted(parsed) if parsed else []
+        if snap_ids != live_labels.get(img_id, []):
+            return True
+
+    # Stage 3: attributes (preserve NULL / JSON "null" = "not recorded" sentinel).
+    snap_attr_rows = (await db.execute(
+        select(
+            VersionImageState.image_id,
+            cast(VersionImageState.attributes, Text),
+        ).where(
+            VersionImageState.version_id == version_id,
+            VersionImageState.is_present.is_(True),
+            VersionImageState.attributes.is_not(None),
+        )
+    )).all()
+    recorded_attrs = [
+        (img_id, raw_attrs)
+        for img_id, raw_attrs in snap_attr_rows
+        if raw_attrs is not None and raw_attrs != "null"
+    ]
+    if recorded_attrs:
+        live_attrs_by_id = await attribute_service.dataset_attributes_by_image(db, dataset_id)
+        for img_id, raw_attrs in recorded_attrs:
+            snap_attrs = {} if raw_attrs in ("", "{}") else json.loads(raw_attrs)
+            live_attrs = live_attrs_by_id.get(img_id, {})
+            if not snap_attrs and not live_attrs:
+                continue
+            if (
+                attribute_service.attributes_diff_signature(snap_attrs)
+                != attribute_service.attributes_diff_signature(live_attrs)
+            ):
+                return True
+
+    # Stage 4: detections (chunked O(chunk) RAM; preserve NULL / JSON "null" sentinel).
+    det_stream = await db.stream(
+        select(
+            VersionImageState.image_id,
+            cast(VersionImageState.detections, Text),
+        ).where(
+            VersionImageState.version_id == version_id,
+            VersionImageState.is_present.is_(True),
+            VersionImageState.detections.is_not(None),
+        )
+    )
+    try:
+        async for part in det_stream.partitions(_DIRTY_STREAM_PAGE):
+            recorded_dets = [
+                (img_id, raw_dets)
+                for img_id, raw_dets in part
+                if raw_dets is not None and raw_dets != "null"
+            ]
+            if not recorded_dets:
+                continue
+            chunk_ids = [img_id for img_id, _ in recorded_dets]
+            det_rows = (await db.execute(
+                select(
+                    Detection.image_id,
+                    Detection.label,
+                    Detection.bbox,
+                    Detection.score,
+                    Detection.model,
+                    Detection.task,
+                    Detection.mask,
+                    Detection.detected_at,
+                ).where(Detection.image_id.in_(chunk_ids))
+            )).all()
+            live_dets_by_id: dict[str, list[dict]] = {}
+            for row in det_rows:
+                live_dets_by_id.setdefault(row.image_id, []).append(
+                    detection_service.serialize_detection(row)
+                )
+            for img_id, raw_dets in recorded_dets:
+                live_raw = live_dets_by_id.get(img_id)
+                if raw_dets in ("", "[]") and not live_raw:
+                    continue
+                snap_dets = [] if raw_dets in ("", "[]") else json.loads(raw_dets)
+                live_dets = version_service.canonical_detections(live_raw) if live_raw else []
+                if snap_dets != live_dets:
+                    return True
+    finally:
+        await det_stream.close()
+
     return False
 
 

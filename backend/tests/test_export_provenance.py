@@ -44,7 +44,10 @@ from backend.models import (
     DatasetBranch,
     DatasetExport,
     DatasetVersion,
+    Detection,
     Image,
+    ImageLabel,
+    Label,
     VersionImageState,
 )
 from backend.services import export_service
@@ -1060,3 +1063,276 @@ def test_migration_c8e4f1a2b9d3_alembic_cli_roundtrip(tmp_path):
     tables_after = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     con.close()
     assert "dataset_exports" not in tables_after
+
+
+def test_version_dirty_detects_provenance_quality_labels_attributes_and_detections(
+    tmp_path, monkeypatch
+):
+    """F-04: `_is_version_dirty` detects post-snapshot edits across all 4 stages:
+    image provenance, quality flags, scores/scores_stale, labels, attributes, and
+    detections (including multi-chunk detection streaming)."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            await env.client.patch(f"{API}/settings/thresholds", json={"versioning_mode": "manual"})
+            ds = await env.create_dataset("dirty-4stage-ds")
+            ds_id = ds["id"]
+            img_a = await upload_image(env, ds_id, "a.png", png_bytes((10, 20, 30)))
+            img_b = await upload_image(env, ds_id, "b.png", png_bytes((40, 50, 60)))
+
+            # Create a global label and an attribute axis up front.
+            async with env.Session() as db:
+                lbl = Label(name="hero")
+                db.add(lbl)
+                await db.commit()
+                lbl_id = lbl.id
+
+            r_ax = await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/axes",
+                json={
+                    "key": "subject",
+                    "display_name": "Subject",
+                    "kind": "single",
+                    "allowed_values": [
+                        {"key": "char", "label": "Char"},
+                        {"key": "bg", "label": "BG"},
+                    ],
+                },
+            )
+            assert r_ax.status_code == 201, r_ax.text
+            ax_id = r_ax.json()["id"]
+
+            async def _snapshot(name: str) -> str:
+                r = await env.client.post(f"{API}/datasets/{ds_id}/versions", json={"name": name})
+                assert r.status_code == 200, r.text
+                body = r.json()
+                if "job_id" in body:
+                    job = await wait_for_job(env, body["job_id"])
+                    assert job["status"] == "completed", job
+                    return job["result_data"]["version_id"]
+                return body["id"]
+
+            async def _is_dirty(version_id: str) -> bool:
+                async with env.Session() as db:
+                    return await export_service._is_version_dirty(db, ds_id, version_id)
+
+            async def _export_dirty(folder: str) -> bool:
+                out = tmp_path / folder
+                r = await env.client.post(f"{API}/export/plain", json={
+                    "dataset_id": ds_id, "output_dir": str(out), "captions_only": True,
+                })
+                assert r.status_code == 200, r.text
+                job = await wait_for_job(env, r.json()["job_id"])
+                assert job["status"] == "completed", job
+                doc = json.loads((out / EXPORT_SIDECAR_FILENAME).read_text(encoding="utf-8"))
+                async with env.Session() as db:
+                    row = await db.get(DatasetExport, job["result_data"]["export_id"])
+                assert row.version_dirty is doc["version_dirty"]
+                return bool(doc["version_dirty"])
+
+            # Stage 1: provenance fields (license, attribution, source_name, source_url)
+            for field, val in (
+                ("license", "CC-BY-4.0"),
+                ("attribution", "Photo by Alice"),
+                ("source_name", "Example Gallery"),
+                ("source_url", "https://example.com/item/1"),
+            ):
+                vid = await _snapshot(f"v_pre_{field}")
+                assert await _is_dirty(vid) is False
+                async with env.Session() as db:
+                    row_a = await db.get(Image, img_a["id"])
+                    setattr(row_a, field, val)
+                    await db.commit()
+                assert await _is_dirty(vid) is True
+
+            # Stage 1: quality_flags, aesthetic_score, scores_stale, style_similarity_score
+            v_qf = await _snapshot("v_pre_qf")
+            assert await _is_dirty(v_qf) is False
+            async with env.Session() as db:
+                row_a = await db.get(Image, img_a["id"])
+                row_a.quality_flags = {"blurry": True}
+                await db.commit()
+            assert await _is_dirty(v_qf) is True
+
+            v_aes = await _snapshot("v_pre_aes")
+            assert await _is_dirty(v_aes) is False
+            async with env.Session() as db:
+                row_a = await db.get(Image, img_a["id"])
+                row_a.aesthetic_score = 7.45
+                await db.commit()
+            assert await _is_dirty(v_aes) is True
+
+            v_stale = await _snapshot("v_pre_stale")
+            assert await _is_dirty(v_stale) is False
+            async with env.Session() as db:
+                row_a = await db.get(Image, img_a["id"])
+                row_a.scores_stale = True
+                await db.commit()
+            assert await _is_dirty(v_stale) is True
+
+            v_sim = await _snapshot("v_pre_sim")
+            assert await _is_dirty(v_sim) is False
+            async with env.Session() as db:
+                row_a = await db.get(Image, img_a["id"])
+                row_a.style_similarity_score = 0.88
+                await db.commit()
+            assert await _is_dirty(v_sim) is True
+
+            # Stage 2: ImageLabel add & remove
+            await _snapshot("v_pre_lbl_add")
+            assert await _export_dirty("exp_lbl_clean") is False
+            async with env.Session() as db:
+                db.add(ImageLabel(image_id=img_a["id"], label_id=lbl_id))
+                await db.commit()
+            assert await _export_dirty("exp_lbl_added") is True
+
+            v_lbl_rm = await _snapshot("v_pre_lbl_rm")
+            assert await _is_dirty(v_lbl_rm) is False
+            async with env.Session() as db:
+                await db.execute(
+                    delete(ImageLabel).where(
+                        ImageLabel.image_id == img_a["id"],
+                        ImageLabel.label_id == lbl_id,
+                    )
+                )
+                await db.commit()
+            assert await _is_dirty(v_lbl_rm) is True
+
+            # Stage 3: ImageAttribute assign & change
+            v_attr_add = await _snapshot("v_pre_attr_add")
+            assert await _is_dirty(v_attr_add) is False
+            r_as1 = await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/assign",
+                json={"image_ids": [img_a["id"]], "axis_id": ax_id, "set_values": ["char"]},
+            )
+            assert r_as1.status_code == 200, r_as1.text
+            assert await _export_dirty("exp_attr_assigned") is True
+
+            v_attr_chg = await _snapshot("v_pre_attr_chg")
+            assert await _is_dirty(v_attr_chg) is False
+            r_as2 = await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/assign",
+                json={"image_ids": [img_a["id"]], "axis_id": ax_id, "set_values": ["bg"]},
+            )
+            assert r_as2.status_code == 200, r_as2.text
+            assert await _is_dirty(v_attr_chg) is True
+
+            # Stage 4: Detection add, edit, & delete (also force chunk size = 1 to exercise
+            # multi-partition streaming across img_a and img_b).
+            monkeypatch.setattr(export_service, "_DIRTY_STREAM_PAGE", 1)
+            v_det_add = await _snapshot("v_pre_det_add")
+            assert await _is_dirty(v_det_add) is False
+            async with env.Session() as db:
+                det = Detection(
+                    image_id=img_b["id"],
+                    label="face",
+                    bbox=[0.1, 0.1, 0.5, 0.5],
+                    score=0.92,
+                    model="gdino",
+                    task="detect",
+                )
+                db.add(det)
+                await db.commit()
+                det_id = det.id
+            assert await _export_dirty("exp_det_added") is True
+
+            v_det_edit = await _snapshot("v_pre_det_edit")
+            assert await _is_dirty(v_det_edit) is False
+            async with env.Session() as db:
+                det_row = await db.get(Detection, det_id)
+                det_row.bbox = [0.2, 0.2, 0.6, 0.6]
+                await db.commit()
+            assert await _is_dirty(v_det_edit) is True
+
+            v_det_del = await _snapshot("v_pre_det_del")
+            assert await _is_dirty(v_det_del) is False
+            async with env.Session() as db:
+                await db.execute(delete(Detection).where(Detection.id == det_id))
+                await db.commit()
+            assert await _is_dirty(v_det_del) is True
+
+    run(scenario())
+
+
+def test_version_dirty_preserves_legacy_null_attributes_and_detections_sentinel(tmp_path):
+    """F-04 regression: pre-migration snapshots where `VersionImageState.detections`
+    and `VersionImageState.attributes` are NULL (SQL NULL or JSON 'null') stay
+    `version_dirty=False` even when live images carry attributes and detections."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            await env.client.patch(f"{API}/settings/thresholds", json={"versioning_mode": "manual"})
+            ds = await env.create_dataset("legacy-null-dirty-ds")
+            ds_id = ds["id"]
+            img_a = await upload_image(env, ds_id, "a.png", png_bytes((15, 25, 35)))
+            img_b = await upload_image(env, ds_id, "b.png", png_bytes((45, 55, 65)))
+
+            r_ax = await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/axes",
+                json={
+                    "key": "mood",
+                    "display_name": "Mood",
+                    "kind": "single",
+                    "allowed_values": [{"key": "calm", "label": "Calm"}],
+                },
+            )
+            assert r_ax.status_code == 201, r_ax.text
+            ax_id = r_ax.json()["id"]
+
+            r_snap = await env.client.post(f"{API}/datasets/{ds_id}/versions", json={"name": "v1"})
+            assert r_snap.status_code == 200, r_snap.text
+            body = r_snap.json()
+            if "job_id" in body:
+                job = await wait_for_job(env, body["job_id"])
+                assert job["status"] == "completed", job
+                v1 = job["result_data"]["version_id"]
+            else:
+                v1 = body["id"]
+
+            # Populate live attributes and detections after the snapshot.
+            r_as = await env.client.post(
+                f"{API}/datasets/{ds_id}/attributes/assign",
+                json={"image_ids": [img_a["id"]], "axis_id": ax_id, "set_values": ["calm"]},
+            )
+            assert r_as.status_code == 200, r_as.text
+            async with env.Session() as db:
+                db.add(Detection(
+                    image_id=img_b["id"],
+                    label="person",
+                    bbox=[0.1, 0.2, 0.7, 0.8],
+                    score=0.9,
+                    model="gdino",
+                    task="detect",
+                ))
+                # Case 1: SQL NULL (as produced by ALTER TABLE ADD COLUMN).
+                await db.execute(
+                    sa.text(
+                        "UPDATE version_image_states "
+                        "SET detections = NULL, attributes = NULL "
+                        "WHERE version_id = :vid"
+                    ),
+                    {"vid": v1},
+                )
+                await db.commit()
+
+            out_sql_null = tmp_path / "exp_sql_null"
+            r1 = await env.client.post(f"{API}/export/plain", json={
+                "dataset_id": ds_id, "output_dir": str(out_sql_null), "captions_only": True,
+            })
+            assert r1.status_code == 200, r1.text
+            job1 = await wait_for_job(env, r1.json()["job_id"])
+            assert job1["status"] == "completed", job1
+            doc1 = json.loads((out_sql_null / EXPORT_SIDECAR_FILENAME).read_text(encoding="utf-8"))
+            assert doc1["version_id"] == v1
+            assert doc1["version_dirty"] is False
+
+            # Case 2: ORM None assignment (stores JSON literal 'null' in SQLite).
+            async with env.Session() as db:
+                states = (await db.execute(
+                    select(VersionImageState).where(VersionImageState.version_id == v1)
+                )).scalars().all()
+                for st in states:
+                    st.detections = None
+                    st.attributes = None
+                await db.commit()
+                assert await export_service._is_version_dirty(db, ds_id, v1) is False
+
+    run(scenario())

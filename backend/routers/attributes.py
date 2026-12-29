@@ -91,11 +91,8 @@ async def create_axis(
         await db.rollback()
         raise HTTPException(400, str(exc)) from exc
 
-    axes, _ = await attribute_service.list_axes_with_stats(db, dataset_id)
-    for item in axes:
-        if item["id"] == axis.id:
-            return AttributeAxisOut.model_validate(item)
-    raise HTTPException(404, "Attribute axis not found")
+    item = await attribute_service.get_axis_with_stats(db, dataset_id, axis, is_new=True)
+    return AttributeAxisOut.model_validate(item)
 
 
 @router.patch("/axes/{axis_id}", response_model=AttributeAxisUpdateOut)
@@ -128,11 +125,8 @@ async def update_axis(
         await db.rollback()
         raise HTTPException(400, str(exc)) from exc
 
-    axes, _ = await attribute_service.list_axes_with_stats(db, dataset_id)
-    for item in axes:
-        if item["id"] == axis.id:
-            return AttributeAxisUpdateOut(**item, pruned_assignments=pruned)
-    raise HTTPException(404, "Attribute axis not found")
+    item = await attribute_service.get_axis_with_stats(db, dataset_id, axis, is_new=False)
+    return AttributeAxisUpdateOut(**item, pruned_assignments=pruned)
 
 
 @router.delete("/axes/{axis_id}", status_code=204)
@@ -248,6 +242,7 @@ async def estimate_tag_run(
     body: AttributeTagEstimateRequest,
     db: AsyncSession = Depends(get_db),
 ):
+    await _require_dataset(db, dataset_id)
     if body.image_ids is not None and len(body.image_ids) > image_filters.SELECT_ALL_ID_CAP:
         raise HTTPException(
             422, f"At most {image_filters.SELECT_ALL_ID_CAP} image_ids per request"
@@ -278,6 +273,7 @@ async def list_tag_runs(
     limit: int = Query(default=20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
 ):
+    await _require_dataset(db, dataset_id)
     items = await attribute_tagger.list_runs(db, dataset_id, limit=limit)
     return [AttributeTagRunOut.model_validate(it) for it in items]
 

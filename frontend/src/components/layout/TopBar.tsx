@@ -1320,13 +1320,6 @@ export default function TopBar({
           <Columns2 size={15} />
         </button>
 
-        {/* Notification bell — UI only */}
-        <button className="icon-btn" title="Notifications" type="button">
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
-            <path d="M3.5 6.5a4.5 4.5 0 119 0v2l1.5 2H2l1.5-2v-2zM6 13a2 2 0 004 0"/>
-          </svg>
-        </button>
-
         <button
           className="icon-btn"
           title="Restart server"

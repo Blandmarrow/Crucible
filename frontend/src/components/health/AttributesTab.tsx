@@ -82,7 +82,7 @@ export default function AttributesTab({ datasetId }: Props) {
   // Panel 2: Cross-Axis Coverage Matrix controls
   const [axisA, setAxisA] = useState("");
   const [axisB, setAxisB] = useState("");
-  const [shadingOn, setShadingOn] = useState(false);
+  const [shadingOn, setShadingOn] = useState(true);
   const [targetOverride, setTargetOverride] = useState<number | null>(null);
   const [shortfallsOnly, setShortfallsOnly] = useState(false);
 

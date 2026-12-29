@@ -452,12 +452,22 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     })),
   ];
   const blockingStep = stepModels.find((s) => captionBackend(s.model) === null);
+  const sendImagesBlockedStep = stepModels
+    .map((s) => {
+      if (!s.model.startsWith("openai_compat:")) return null;
+      const pid = s.model.split(":")[1];
+      const prov = providers.find((p) => p.id === pid);
+      return prov && !prov.sends_images ? { stepNumber: s.stepNumber, provider: prov } : null;
+    })
+    .find((x): x is { stepNumber: number; provider: (typeof providers)[number] } => x !== null);
   const stepPrefix = (n: number) => (isPipeline ? `Step ${n}: ` : "");
-  const modelBlockedReason = !blockingStep
-    ? undefined
-    : blockingStep.model
+  const modelBlockedReason = blockingStep
+    ? blockingStep.model
       ? `${stepPrefix(blockingStep.stepNumber)}“${blockingStep.model}” is not a captioning model.`
-      : `${stepPrefix(blockingStep.stepNumber)}No model selected.`;
+      : `${stepPrefix(blockingStep.stepNumber)}No model selected.`
+    : sendImagesBlockedStep
+      ? `${stepPrefix(sendImagesBlockedStep.stepNumber)}“${sendImagesBlockedStep.provider.name}” has Send images turned off. Turn on Send images for it in Settings → LLM Providers.`
+      : undefined;
   // The scope is remembered in the saved workflow but the selection lives only in
   // memory, so after a reload *Selected* can point at nothing. The page would then send
   // `image_ids: []`, which `/run` and `/pipeline` widen to the whole dataset with
@@ -564,7 +574,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
         toast("No images to caption");
       }
     },
-    onError: () => toast.error("Failed to start captioning"),
+    onError: (err: unknown) => toast.error(apiErrorDetail(err, "Failed to start captioning")),
   });
 
   const cancelMutation = useMutation({
@@ -787,7 +797,26 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
       </div>
 
       <div id={panelId("write")} role="tabpanel" aria-labelledby={tabId("write")} hidden={mode !== "write"}>
-        {selectedProvider?.is_remote && (
+        {selectedProvider && !selectedProvider.sends_images ? (
+          <div style={{
+            background: "color-mix(in srgb, var(--warn) 12%, transparent)",
+            border: "1px solid color-mix(in srgb, var(--warn) 40%, transparent)",
+            borderRadius: "var(--r)",
+            padding: "10px 14px",
+            fontSize: 12.5,
+            color: "var(--warn)",
+            marginBottom: 16,
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+          }}>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <path d="M8 1L15 14H1L8 1z"/>
+              <path d="M8 6v4M8 11.5v.5" strokeLinecap="round"/>
+            </svg>
+            “{selectedProvider.name}” has Send images turned off. Turn on Send images for it in Settings → LLM Providers to caption with it.
+          </div>
+        ) : selectedProvider?.is_remote && (
           <div style={{
             background: "color-mix(in srgb, var(--warn) 12%, transparent)",
             border: "1px solid color-mix(in srgb, var(--warn) 40%, transparent)",
@@ -1134,6 +1163,11 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                 </svg>
                 {runMutation.isPending ? "Starting…" : isPipeline ? `Run Pipeline (${additionalSteps.length + 1} steps)` : "Run captioning"}
               </button>
+              {sendImagesBlockedStep && (
+                <p data-testid="send-images-blocked-note" style={{ fontSize: 11.5, color: "var(--warn)", margin: 0 }}>
+                  {modelBlockedReason}
+                </p>
+              )}
             </div>
             <CaptionLiveProgress
               jobProgress={jobProgress}

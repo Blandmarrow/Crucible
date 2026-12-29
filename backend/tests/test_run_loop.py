@@ -354,6 +354,7 @@ def test_a_billed_caption_tail_captions_what_the_cap_allows(tmp_path, monkeypatc
             _fake, ds, plan_id = await _loop_plan(env, monkeypatch, _spec(GOOD, count=1), workflow=wf, outputs=("9", "10"))
             r = await env.client.post(f"{API}/providers/", json={
                 "name": "cloud", "base_url": "https://api.example.com/v1", "default_model": "vl",
+                "send_images": True,
             })
             model = f"openai_compat:{r.json()['id']}:vl"
             code, body = await _start(env, ds["id"], plan_id, ["prompts", "generate", "caption"],

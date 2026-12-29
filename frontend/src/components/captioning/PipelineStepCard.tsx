@@ -216,7 +216,7 @@ export default function PipelineStepCard({
               {([
                 { label: "Strip refusal phrases", key: "stripRefusals" as const },
                 { label: "Strip thinking blocks", key: "stripThinking" as const },
-                { label: "Normalize underscores (word_word → word word)", key: "stripUnderscores" as const },
+                { label: "Normalize underscores in prose (word_word → word word)", key: "stripUnderscores" as const },
                 { label: "Strip hedging phrases", key: "stripHedges" as const },
                 { label: "Merge redundant tags (tag styles only)", key: "dedupeTags" as const },
               ] as { label: string; key: keyof StepConfig }[]).map((opt) => (
@@ -232,7 +232,11 @@ export default function PipelineStepCard({
             </div>
           </div>
 
-          {stepProvider?.is_remote && (
+          {stepProvider && !stepProvider.sends_images ? (
+            <p style={{ fontSize: 11.5, color: "var(--warn)", margin: "0 0 8px" }}>
+              Send images is turned off for “{stepProvider.name}”. Turn on Send images for it in Settings → LLM Providers.
+            </p>
+          ) : stepProvider?.is_remote && (
             <p style={{ fontSize: 11.5, color: "var(--warn)", margin: "0 0 8px" }}>
               Remote API — images will be sent to {stepProvider.base_url}
             </p>

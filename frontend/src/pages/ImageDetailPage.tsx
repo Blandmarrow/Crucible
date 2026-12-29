@@ -1062,6 +1062,7 @@ export default function ImageDetailPage() {
   // predicate for that; membership in the offered list is informational only, since an
   // absent model may just mean Ollama is down. See `constants/captionModels.ts`.
   const aiModelBlocked = !!aiModel && captionBackend(aiModel) === null;
+  const aiSendImagesBlocked = Boolean(aiSelectedProvider && !aiSelectedProvider.sends_images);
   const aiModelUnlisted = !!modelsData && !!aiModel && !aiModelBlocked
     && !captionModelIds(modelsData, providers).includes(aiModel);
 
@@ -1657,7 +1658,7 @@ export default function ImageDetailPage() {
         toast("Caption already exists — generation skipped");
       }
     },
-    onError: () => toast.error("Failed to start captioning"),
+    onError: (err: unknown) => toast.error(apiErrorDetail(err, "Failed to start captioning")),
   });
 
   // Fix mode (#105). Every value travels in the variables, captured at click time, for
@@ -2994,20 +2995,40 @@ export default function ImageDetailPage() {
                       {providers.filter(p => !p.is_remote).map(p => {
                         const baseId = `openai_compat:${p.id}`;
                         const isSelected = aiModel.startsWith(baseId);
-                        const select = () => { setAiModel(baseId); setAiProviderModel(p.default_model); };
+                        const blocked = !p.sends_images;
+                        const select = () => {
+                          if (blocked) return;
+                          setAiModel(baseId);
+                          setAiProviderModel(p.default_model);
+                        };
                         return (
                           <div key={p.id}>
                             <div
                               role="button"
                               aria-pressed={isSelected}
+                              aria-disabled={blocked ? "true" : undefined}
                               tabIndex={0}
-                              className={`flex items-center gap-2 p-2 rounded border cursor-pointer text-xs transition-colors ${
-                                isSelected ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
+                              title={blocked ? "Send images is off for this provider. Enable it in Settings → LLM Providers." : undefined}
+                              className={`flex items-center gap-2 p-2 rounded border text-xs transition-colors ${
+                                blocked
+                                  ? "border-line-2 opacity-55 cursor-not-allowed"
+                                  : isSelected
+                                    ? "border-accent bg-accent/10 cursor-pointer"
+                                    : "border-line-2 hover:border-fg-dim cursor-pointer"
                               }`}
                               onClick={select}
                               onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
                             >
-                              <div className="flex-1 font-medium">{p.name}</div>
+                              <div className="flex-1 min-w-0">
+                                <div className="font-medium flex items-center gap-1.5 flex-wrap">
+                                  <span>{p.name}</span>
+                                  {blocked && (
+                                    <span className="badge text-[10px]" style={{ color: "var(--warn)" }}>
+                                      Send images off — enable in Settings
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
                               <span className="text-fg-dim truncate max-w-[100px]">{p.base_url}</span>
                             </div>
                             {isSelected && (
@@ -3032,20 +3053,40 @@ export default function ImageDetailPage() {
                       {providers.filter(p => p.is_remote).map(p => {
                         const baseId = `openai_compat:${p.id}`;
                         const isSelected = aiModel.startsWith(baseId);
-                        const select = () => { setAiModel(baseId); setAiProviderModel(p.default_model); };
+                        const blocked = !p.sends_images;
+                        const select = () => {
+                          if (blocked) return;
+                          setAiModel(baseId);
+                          setAiProviderModel(p.default_model);
+                        };
                         return (
                           <div key={p.id}>
                             <div
                               role="button"
                               aria-pressed={isSelected}
+                              aria-disabled={blocked ? "true" : undefined}
                               tabIndex={0}
-                              className={`flex items-center gap-2 p-2 rounded border cursor-pointer text-xs transition-colors ${
-                                isSelected ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
+                              title={blocked ? "Send images is off for this provider. Enable it in Settings → LLM Providers." : undefined}
+                              className={`flex items-center gap-2 p-2 rounded border text-xs transition-colors ${
+                                blocked
+                                  ? "border-line-2 opacity-55 cursor-not-allowed"
+                                  : isSelected
+                                    ? "border-accent bg-accent/10 cursor-pointer"
+                                    : "border-line-2 hover:border-fg-dim cursor-pointer"
                               }`}
                               onClick={select}
                               onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
                             >
-                              <div className="flex-1 font-medium">{p.name}</div>
+                              <div className="flex-1 min-w-0">
+                                <div className="font-medium flex items-center gap-1.5 flex-wrap">
+                                  <span>{p.name}</span>
+                                  {blocked && (
+                                    <span className="badge text-[10px]" style={{ color: "var(--warn)" }}>
+                                      Send images off — enable in Settings
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
                               <span className="text-fg-dim truncate max-w-[100px]">{p.base_url}</span>
                             </div>
                             {isSelected && (
@@ -3189,6 +3230,11 @@ export default function ImageDetailPage() {
                     “{aiModel}” is not a valid captioning model. Pick a model above to run.
                   </p>
                 )}
+                {aiSendImagesBlocked && (
+                  <p className="text-xs text-warn" data-testid="detail-send-images-blocked">
+                    “{aiSelectedProvider!.name}” has Send images turned off. Turn on Send images for it in Settings → LLM Providers.
+                  </p>
+                )}
                 {aiModelUnlisted && (
                   <p className="text-xs text-warn">
                     “{aiModel}” is not currently available. Check that its service is running or pick another model.
@@ -3209,7 +3255,7 @@ export default function ImageDetailPage() {
                   <button
                     className="btn-primary w-full flex items-center justify-center gap-2"
                     onClick={() => aiMutation.mutate({ imageId: imageId!, datasetId: datasetId! })}
-                    disabled={!aiModel || aiModelBlocked || aiMutation.isPending || fixMutation.isPending || aiBusy}
+                    disabled={!aiModel || aiModelBlocked || aiSendImagesBlocked || aiMutation.isPending || fixMutation.isPending || aiBusy}
                   >
                     <Sparkles size={14} />
                     {aiRunningLabel ?? "Generate Caption"}
@@ -3229,7 +3275,7 @@ export default function ImageDetailPage() {
                       targetHeight: aiTargetHeight,
                     })}
                     disabled={
-                      !takesPrompt(aiModel) || !fixNote.trim() || !captionText.trim()
+                      !takesPrompt(aiModel) || aiSendImagesBlocked || !fixNote.trim() || !captionText.trim()
                       || fixMutation.isPending || aiMutation.isPending || aiBusy
                     }
                   >

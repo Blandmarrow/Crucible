@@ -29,6 +29,26 @@ Choosing a clean seam is easiest for the session that just read the file; execut
 - **Missing seam WARN**: a file in `PENDING_SPLITS_SCOPE` (default: healthy files in `+25` hotfix headroom or over cap, and legacy files using `+25` hotfix headroom) has no heading here.
 - **Stale entry WARN**: a queued file no longer exists or has shrunk to `<= role_cap * SPLIT_TARGET_FRACTION` (default 75%), unless marked `(structural)`. Delete retired entries in the same PR as the split.
 
+## Split verification & branch workflow
+
+Agreed workflow for executing queued splits safely across sessions (starting with the urgent pre-M14 batch in order: `frontend/src/types/index.ts` → `backend/services/analyst_tools.py` → `frontend/src/pages/GalleryPage.tsx`):
+
+- **One branch, one commit per split:** Land the urgent pre-M14 splits on one branch (proposed name: refactor/pre-m14-code-splits) with one atomic, behavior-preserving commit per file split (plus a preceding commit for any new characterization test). That lets the full batch be tested together before merging to `main` while keeping each move easy to review or revert. Wait for explicit user go-ahead before creating the branch, committing, pushing, or merging.
+- **Resuming in a new session:** Check `git log main..HEAD` and `## Queue` below to see which splits have already landed, then pick up the next urgent item.
+- **Per-split safety loop (repeat for every file):**
+  1. **Baseline first:** Run the entry's `Test command` before editing and record exact pass counts.
+  2. **Close coverage gaps first:** Verify every seam being extracted is covered by an automated test (for `frontend/src/pages/GalleryPage.tsx`, specifically check the generation-metadata modal and drag-and-drop overlay). If a seam has no test, add a characterization test and confirm it passes before moving code.
+  3. **Move code only:** Move code verbatim with no bugfixes, feature edits, or logic rewrites in the split commit. For Python packages, audit every `monkeypatch`/`patch` target and confirm each new submodule imports cleanly in isolation (`python -c "import <pkg>.<submod>"`).
+  4. **Verify immediately after the split:**
+     - Re-run the entry's `Test command` and verify pass counts match or exceed baseline.
+     - For frontend splits, run `npm run build` and `npm run typecheck:e2e`.
+     - Run `python scripts/check_code_health.py --update-baseline --write` to lock in any shrunk legacy ceiling, then verify `python scripts/check_code_health.py --fail-on-shrink` exits 0.
+     - Retire (or update) the file's entry under `## Queue`, and run `python scripts/check_docs.py`.
+- **End-of-branch verification (before merging to `main`):**
+  - Run the full `qa-smoke` suite (full backend `pytest`, `npm run build`, `npm run typecheck:e2e`, `npm run lint`, and full Playwright E2E suite).
+  - Run `python scripts/check_code_health.py --fail-on-shrink --check-baseline-diff main` and `python scripts/check_docs.py`.
+  - Optionally do a quick live-browser visual check on the Gallery page for layout and styling sign-off before merging.
+
 ## Queue
 
 ## backend/services/analyst_actions.py

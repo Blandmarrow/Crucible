@@ -18,11 +18,11 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
 
 ## Next session (updated 2026-12-30)
 
-1. **Pre-M14 code splits ([decision 29](decisions/29-code-architecture.md)):** land atomic,
-   behavior-preserving split PRs for `frontend/src/types/index.ts`,
-   `backend/services/analyst_tools.py`, and `frontend/src/pages/GalleryPage.tsx` (queued in
-   `docs/dev/pending-code-splits.md` under [code-architecture.md](code-architecture.md)) before
-   M14 extends them.
+1. **Pre-M14 code splits ([decision 29](decisions/29-code-architecture.md)):** on one branch
+   (one atomic, behavior-preserving commit per file), split `frontend/src/types/index.ts`,
+   `backend/services/analyst_tools.py`, and `frontend/src/pages/GalleryPage.tsx` following the
+   verification workflow in `docs/dev/pending-code-splits.md`, then run full `qa-smoke` before
+   merging.
 2. **M14 — LoRA Training Iteration Loop (Phase 5a kickoff):** add `training_runs` schema &
    migration, `TrainerImporter` (`AI-Toolkit` + `GenericFolder` matching `.crucible-export.json`
    provenance sidecars), and CLIP memorization check —
@@ -52,7 +52,7 @@ Settings & Pipeline Hardening is archived in
 [pre-m14-settings-pipeline-hardening.md](roadmap-archive/pre-m14-settings-pipeline-hardening.md).
 Expand M14 into PR-level tasks as Phase 5 starts:
 
-- [ ] **Pre-M14 code splits** — atomic splits for `frontend/src/types/index.ts`, `backend/services/analyst_tools.py`, and `frontend/src/pages/GalleryPage.tsx` (`docs/dev/pending-code-splits.md`, [code-architecture.md](code-architecture.md), [decision 29](decisions/29-code-architecture.md))
+- [ ] **Pre-M14 code splits** — one branch, one atomic commit per split for `frontend/src/types/index.ts`, `backend/services/analyst_tools.py`, and `frontend/src/pages/GalleryPage.tsx`, verified per `docs/dev/pending-code-splits.md` ([code-architecture.md](code-architecture.md), [decision 29](decisions/29-code-architecture.md))
 - [ ] **Phase 5a — Schema, `TrainerImporter` (`AI-Toolkit` + `GenericFolder`), & CLIP memorization check**
 - [ ] **Phase 5b — Analyst training tools (`list_training_runs`, `compare_training_runs`, `view_training_samples`, `get_guide("training")`)**
 - [ ] **Phase 5c — `Training` page UI (`+1` under `SHIP & ITERATE`, 7-site routing, sample comparison, preview-first import modal)**

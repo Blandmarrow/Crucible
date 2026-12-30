@@ -1,13 +1,18 @@
 """Tests for M14 Phase 5a training schema, migration, storage safety, and dataset summaries."""
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import sqlite3
+import sys
+import types
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import sqlalchemy as sa
 from fastapi import HTTPException
 from PIL import Image as PILImage
 from sqlalchemy import inspect as sa_inspect
@@ -267,8 +272,77 @@ def test_training_fk_set_null_and_cascade_rules(tmp_path):
     run(scenario())
 
 
+def test_migration_f9a3c1d7e2b4_upgrade_and_downgrade_without_alembic(tmp_path, monkeypatch):
+    """CI-safe upgrade/downgrade test (runs even when alembic is not installed)."""
+    repo_root = Path(__file__).resolve().parents[2]
+    mig_path = repo_root / "backend" / "alembic" / "versions" / "f9a3c1d7e2b4_add_training_runs.py"
+    spec = importlib.util.spec_from_file_location("_mig_f9a3c1d7e2b4", mig_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    db_path = tmp_path / "mig_training_ci.db"
+    engine = sa.create_engine(f"sqlite:///{db_path}")
+    meta = sa.MetaData()
+    try:
+        with engine.begin() as conn:
+            for tbl in ("datasets", "dataset_versions", "dataset_exports"):
+                sa.Table(tbl, meta, sa.Column("id", sa.String(36), primary_key=True)).create(conn)
+
+            def _create_table(name: str, *items):
+                sa.Table(name, meta, *items).create(conn)
+
+            def _create_index(name: str, table_name: str, columns: list[str], unique: bool = False):
+                cols = ", ".join(columns)
+                uniq = "UNIQUE " if unique else ""
+                conn.execute(sa.text(f"CREATE {uniq}INDEX {name} ON {table_name} ({cols})"))
+
+            def _drop_index(name: str, table_name: str | None = None):
+                conn.execute(sa.text(f"DROP INDEX {name}"))
+
+            def _drop_table(name: str):
+                conn.execute(sa.text(f"DROP TABLE {name}"))
+                if name in meta.tables:
+                    meta.remove(meta.tables[name])
+
+            fake_alembic = types.ModuleType("alembic")
+            fake_alembic.op = SimpleNamespace(
+                create_table=_create_table,
+                create_index=_create_index,
+                drop_index=_drop_index,
+                drop_table=_drop_table,
+            )
+            monkeypatch.setitem(sys.modules, "alembic", fake_alembic)
+
+            mod.upgrade()
+            insp = sa_inspect(conn)
+            assert {"training_runs", "training_checkpoints", "training_samples"} <= set(
+                insp.get_table_names()
+            )
+            run_indexes = {i["name"] for i in insp.get_indexes("training_runs")}
+            assert "ix_training_runs_dataset_created" in run_indexes
+            sample_indexes = {i["name"] for i in insp.get_indexes("training_samples")}
+            assert {"ix_training_samples_run_step_idx", "ix_training_samples_run_flagged"} <= sample_indexes
+
+            mod.downgrade()
+            insp_after = sa_inspect(conn)
+            assert not (
+                {"training_runs", "training_checkpoints", "training_samples"}
+                & set(insp_after.get_table_names())
+            )
+
+            mod.upgrade()
+            insp_reup = sa_inspect(conn)
+            assert {"training_runs", "training_checkpoints", "training_samples"} <= set(
+                insp_reup.get_table_names()
+            )
+    finally:
+        engine.dispose()
+
+
 def test_alembic_training_migration_upgrade_and_downgrade(tmp_path, monkeypatch):
     """Verify f9a3c1d7e2b4 upgrades cleanly, matches metadata, and downgrades cleanly."""
+    pytest.importorskip("alembic.command")
     from alembic import command
     from alembic.config import Config
     from backend.config import settings
@@ -345,6 +419,23 @@ def test_validate_and_resolve_reject_traversal_and_malformed_paths(tmp_path, bad
     with pytest.raises(HTTPException) as exc_info:
         resolve_sample_path(ds_dir, bad_rel, base_dir=datasets_root)
     assert exc_info.value.status_code == 403
+
+
+def test_validate_destination_rejects_out_of_tree_samples_dir(tmp_path):
+    """`_validate_destination` must refuse any `samples_dir` that resolves outside `datasets_dir`."""
+    datasets_root = tmp_path / "datasets"
+    datasets_root.mkdir()
+    outside_samples = tmp_path / "outside" / "samples"
+    outside_samples.mkdir(parents=True)
+
+    with pytest.raises(ValueError, match="outside run samples dir"):
+        training_storage._validate_destination(
+            outside_samples / "step_000000100_000.png",
+            outside_samples,
+            datasets_root,
+            context="test",
+            run_id="r1",
+        )
 
 
 def test_validate_and_resolve_accept_valid_sample_path(tmp_path):

@@ -267,8 +267,9 @@ def _validate_destination(
     context: str,
     run_id: str,
 ) -> Path:
+    safe_samples_dir = contained_path(str(samples_dir), root, context=context, ident=run_id)
     safe_dst = contained_path(str(dst), root, context=context, ident=run_id)
-    if safe_dst is None or not safe_dst.is_relative_to(samples_dir.resolve()):
+    if safe_samples_dir is None or safe_dst is None or not safe_dst.is_relative_to(safe_samples_dir):
         raise ValueError(f"Sample destination resolves outside run samples dir: {dst}")
     return safe_dst
 

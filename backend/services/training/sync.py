@@ -135,6 +135,7 @@ async def sync_run(
         run_row = await db.get(TrainingRun, run_id)
         if run_row is None:
             raise TrainingNotFoundError("Training run not found")
+        canonical_run_id = run_row.id
         ds = await _require_dataset(db, run_row.dataset_id)
         if run_row.status == "notes_only" or not run_row.source_dir:
             raise TrainingValidationError("Notes-only training runs have no source directory to sync")
@@ -199,11 +200,11 @@ async def sync_run(
         existing_ckpts = {
             c.step: c
             for c in (
-                await db.execute(select(TrainingCheckpoint).where(TrainingCheckpoint.run_id == run_id))
+                await db.execute(select(TrainingCheckpoint).where(TrainingCheckpoint.run_id == canonical_run_id))
             ).scalars()
         }
         existing_sample_rows = list(
-            (await db.execute(select(TrainingSample).where(TrainingSample.run_id == run_id))).scalars()
+            (await db.execute(select(TrainingSample).where(TrainingSample.run_id == canonical_run_id))).scalars()
         )
 
         chosen_ckpts = _resolve_sync_checkpoints(parsed.checkpoints, selected_steps, import_cfg)
@@ -259,7 +260,7 @@ async def sync_run(
         # Phase 1 (PM-013): stage every new/changed sample into `.tmp_*` off the event loop.
         try:
             staged_list = await loop.run_in_executor(
-                None, storage.stage_sync_samples, ds_folder, run_id, pending_copies
+                None, storage.stage_sync_samples, ds_folder, canonical_run_id, pending_copies
             )
         except (FileInUseError, InsufficientDiskSpaceError):
             raise
@@ -276,7 +277,7 @@ async def sync_run(
             for p_ckpt in chosen_ckpts:
                 ckpt_row = existing_ckpts.get(p_ckpt.step)
                 if ckpt_row is None:
-                    ckpt_row = _make_checkpoint_row(run_id, p_ckpt, now)
+                    ckpt_row = _make_checkpoint_row(canonical_run_id, p_ckpt, now)
                     db.add(ckpt_row)
                     await db.flush()
                     existing_ckpts[p_ckpt.step] = ckpt_row
@@ -306,7 +307,7 @@ async def sync_run(
                 )
                 if item.existing is None:
                     row = _make_sample_row(
-                        run_id, ckpt_row.id, item.sample, copied_view, now, prompt_index=item.prompt_index
+                        canonical_run_id, ckpt_row.id, item.sample, copied_view, now, prompt_index=item.prompt_index
                     )
                     db.add(row)
                     samples_added += 1
@@ -327,7 +328,7 @@ async def sync_run(
                 flagged_cnt = (
                     await db.execute(
                         select(func.count(TrainingSample.id)).where(
-                            TrainingSample.run_id == run_id, TrainingSample.nn_flagged.is_(True)
+                            TrainingSample.run_id == canonical_run_id, TrainingSample.nn_flagged.is_(True)
                         )
                     )
                 ).scalar() or 0
@@ -349,7 +350,7 @@ async def sync_run(
             raise
 
         # Phase 5 (PM-013): post-commit epilogue deletes superseded old files best-effort.
-        await storage.unlink_superseded_samples(ds_folder, run_id, old_rel_paths)
+        await storage.unlink_superseded_samples(ds_folder, canonical_run_id, old_rel_paths)
 
         diff = SyncDiff(
             checkpoints_added=ckpts_added,
@@ -360,4 +361,4 @@ async def sync_run(
             new_samples_need_clip_check=bool(samples_added or samples_updated),
             warnings=tuple(sync_warnings),
         )
-        return await get_run_detail(db, run_id, include_raw_config=False), diff
+        return await get_run_detail(db, canonical_run_id, include_raw_config=False), diff

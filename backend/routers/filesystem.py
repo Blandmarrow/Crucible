@@ -91,12 +91,14 @@ async def _find_dataset_for_path(db: AsyncSession, file_path: Path) -> Dataset |
     return None
 
 
-_DATASET_LAYOUT_DIRS = frozenset({"images", "videos", "thumbnails", ".versions"})
+_DATASET_LAYOUT_DIRS = frozenset({"images", "videos", "thumbnails", ".versions", ".training_runs"})
 """The folder names a dataset's own layout owns, as rules rather than constructions.
 
-Two sources of truth: `dataset_service.create_dataset` mkdirs `images/` and
-`thumbnails/` (and `video_service` adds `videos/` on the first video ingest), and
-`version_service`'s module docstring pins `.versions/objects/{sha[:2]}/{sha[2:]}`.
+Sources of truth: `dataset_service.create_dataset` mkdirs `images/` and
+`thumbnails/` (and `video_service` adds `videos/` on the first video ingest),
+`version_service`'s module docstring pins `.versions/objects/{sha[:2]}/{sha[2:]}`,
+and `services/training/storage.py` stores imported training run samples under
+`.training_runs/{run_id}/samples/`.
 
 This is the first place the layout is stated as a *rule*; the ~20 sites that
 inline `Path(folder_path) / "images"` are unaffected and stay that way — no

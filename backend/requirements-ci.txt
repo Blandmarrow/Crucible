@@ -28,6 +28,7 @@ pydantic>=2.0
 pydantic-settings>=2.0
 fastapi>=0.116
 regex>=2023.12.25
+PyYAML>=6.0
 # The second group is what importing the real app costs: tests/conftest.py drives
 # `backend.main.app` over httpx.ASGITransport, and that import pulls in every
 # router — python-multipart (FastAPI refuses `UploadFile` params without it),

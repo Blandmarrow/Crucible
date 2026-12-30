@@ -51,7 +51,7 @@
      merge `"pending-code-splits.md"` into `NON_TOPIC_DEV_DOCS` in `scripts/check_docs.py`, and
      seed the queue for the pre-M14 split PRs (`frontend/src/types/index.ts`,
      backend/services/analyst_tools.py, `frontend/src/pages/GalleryPage.tsx`) plus
-     `backend/services/analyst_actions.py` and `backend/services/chat_runner.py`. Make all 9
+     backend/services/analyst_actions.py and backend/services/chat_runner.py. Make all 9
      backend structural guard tests (`test_scores_stale.py`, `test_gpu_executor_guard.py`,
      `test_ml_image_opens.py`, `test_prefetch_halves.py`, `test_caption_match.py`,
      `test_sql_prefix_guard.py`, `test_video_probe.py`, `test_similarity_scorer.py`,

@@ -6,7 +6,7 @@ usage every LLM call records.
 - **`privacy` on a chat is an override** of the provider's defaults, NULL meaning "follow
   the provider". It is cleared whenever the chat's provider changes, so a toggle chosen
   for a local server never carries over to a paid remote one
-  (`backend/services/analyst_context.py`).
+  (`backend/services/analyst_context/contracts.py`).
 - **`llm_usage` is the budget's only source**: one row per call, summed when a budget is
   checked, never a running counter. Its `chat_id` is `SET NULL`, so deleting a chat does
   not hand its tokens back to the daily budget.

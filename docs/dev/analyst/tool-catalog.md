@@ -129,7 +129,7 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
     Because `render_tool_result` enforces a per-call character cap (`ctx.max_chars`),
     `_list_images` peeks exact ref numbers via `analyst_refs.peek_numbers`, measures each
     candidate row and the header using the shared `tool_result_budget` and `format_tool_item`
-    helpers from `analyst_context.py`, packs only the longest prefix that fits with
+    helpers from `backend/services/analyst_context/tool_rendering.py`, packs only the longest prefix that fits with
     `cut == 0`, persists `ChatRef` numbers only for those shown rows, and reports
     `Next: offset=<offset + shown>` (or `End of list.`) so paging covers every image once
     without silent skips even when `max_chars` varies across rounds.
@@ -313,7 +313,8 @@ its own privacy category so with Numbers alone it still answers with counts:
     ahead of long lists/tables, and splitting inside a fenced code block line-by-line only
     when a single fence exceeds the page limit.
 - **User-doc REST API, citation validation, and digest (`backend/routers/docs.py`,
-  `chat_runner.py`, `analyst_context.py`):** `GET /api/v1/docs`,
+  `backend/services/chat_runner/persistence.py` for citation checks,
+  `backend/services/analyst_context/tool_rendering.py` for the digest):** `GET /api/v1/docs`,
   `GET /api/v1/docs/search`, and `GET /api/v1/docs/{slug:path}` expose the same allowlisted index (using `{slug:path}` so
   multi-segment or encoded traversal paths like `dev/tool-registry` or `..%2FCLAUDE` return
   404 JSON rather than falling through to `spa_fallback` 200 HTML when `frontend/dist`

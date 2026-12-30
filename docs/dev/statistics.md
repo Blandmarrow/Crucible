@@ -54,7 +54,7 @@ heavy `"stats"` and `"scores"` arrays remain what an eviction costs.
 
 **The analyst chat adds three more slots**, all dataset-wide and small: `"analyst_summary"`
 (`analyst_breakdown.py`, the context's one-line summary, on its own `_summary_validator`)
-and `"analyst_sample:0"` and `"analyst_sample:1"` (`analyst_context.py`, the caption sample's
+and `"analyst_sample:0"` and `"analyst_sample:1"` (`backend/services/analyst_context/dataset_sections.py`, the caption sample's
 rows). A dataset with a chat can so hold eight kinds, and the 64 entries then cover about
 eight such datasets.
 

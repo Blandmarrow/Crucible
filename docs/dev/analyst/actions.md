@@ -29,10 +29,15 @@ upscale), and [caption-edits.md](caption-edits.md) (caption edits); this file is
 
 ## Where things live
 
-- `backend/services/analyst_actions.py`: the parser, `ACTIONS`, `prompt_section` and
-  `store`. The lifecycle handlers are in [action-lifecycle.md](action-lifecycle.md), and
-  the `analyst_action` job (`_job`, `_attempt`, `settle_after_job`, `mark_interrupted`) is
-  in [action-job.md](action-job.md).
+- `backend/services/analyst_actions/`: `contracts.py` (`Scope`, `Action`, `Outcome`,
+  shared scope helpers), `registry.py` (`ACTIONS`, `offered`, `prompt_section`),
+  `parser.py` (`parse`, `parse_with_dropped`, `store`), and per-family handler modules
+  (`quality_actions.py`, `file_actions.py`, `caption_actions.py`, `vision_actions.py`,
+  `label_actions.py`, `upscale_actions.py`, `threshold_actions.py`), re-exported by
+  `__init__.py`. The lifecycle handlers (`lifecycle.py`) are in
+  [action-lifecycle.md](action-lifecycle.md), and the `analyst_action` job (`jobs.py`:
+  `_job`, `_attempt`, `settle_after_job`, `mark_interrupted`) is in
+  [action-job.md](action-job.md).
 - `backend/models/chat.py::ChatAction`, migration `e3a7c5d1f9b2`; its scope columns
   (`scope_kind`, `scope_refs`, `arg`, a nullable `finding_id`), migration `f3a9c7e5b2d4`;
   its second quoted argument `arg2`, migration `a4c8e2f6b9d1`.

@@ -37,14 +37,16 @@ reconciliation are [../backend-infrastructure.md](../backend-infrastructure.md).
   `list_audit_results` (stable `image_id ASC` order), `override_audit_verdict` (checks
   `is_audit_overrides_locked` and syncs owning plan step via `sync_audit_step_result`),
   and `dropped_image_ids`.
-- `backend/services/analyst_actions.py`: `PLAN_TIER1_ACTIONS`, `start_plan_score_job`
-  (keeps `analyst_plan_service.py` free of router imports), and `execute_plan_tier1_action`
-  (creates real `ChatAction` + `ChatActionChange` rows via `_run_inline`).
-- `backend/services/chat_runner.py`: commit-bound draft persistence in `_finish` (only when
-  `status == "complete"` and `error_kind is None`), `billed_used_for_plan`, and
-  `run_plan_wakeup`.
-- `backend/services/analyst_context.py`: `format_tool_digest` for `propose_plan` (facts
-  only, never raw arguments) and `_plans_section` (`## Active / recent plans`).
+- `backend/services/analyst_actions/plan_execution.py`: `PLAN_TIER1_ACTIONS`,
+  `start_plan_score_job` (keeps `analyst_plan_service.py` free of router imports), and
+  `execute_plan_tier1_action` (creates real `ChatAction` + `ChatActionChange` rows via
+  `lifecycle.py::_run_inline`).
+- `backend/services/chat_runner/`: commit-bound draft persistence in `_finish`
+  (`persistence.py`, only when `status == "complete"` and `error_kind is None`),
+  `billed_used_for_plan` (`budgets.py`), and `run_plan_wakeup` (`plan_wakeup.py`).
+- `backend/services/analyst_context/` (`tool_rendering.py` `format_tool_digest` for
+  `propose_plan` — facts only, never raw arguments; `activity_sections.py`
+  `_plans_section` for `## Active / recent plans`).
 - `backend/routers/analyst_plans.py`, `backend/schemas/analyst_plan.py`, and
   `backend/routers/chats.py`: REST routes under `/api/v1/chats/{chat_id}/plans`,
   `/api/v1/datasets/{dataset_id}/plans`, `/api/v1/plans` (global status-filtered list for
@@ -77,10 +79,11 @@ reconciliation are [../backend-infrastructure.md](../backend-infrastructure.md).
   click-to-override syncing the Plan Card).
 - `frontend/src/components/settings/AnalystPanel.tsx` (`PlanAutoMode`): Settings → Analyst
   controls for `analyst_plan_budget_tokens` and `analyst_plan_allow_tier1`.
-- `frontend/src/components/layout/TopBar.tsx` and `frontend/src/pages/ChatPage.tsx`:
+- `frontend/src/hooks/useTopBarJobEvents.ts`, `frontend/src/components/layout/TopBar.tsx`,
+  and `frontend/src/pages/ChatPage.tsx`:
   terminal `visual_audit` / `attribute_tag` / `quality_score` / `analyst_action` SSE
-  invalidations for `["plan"]`, `["plans"]`, `["visual-audit", ds]`, `["chat"]`, and
-  `["chat-preview"]` (plus `jobStatusKey` invalidating `ACTIVE_PLANS_KEY` and `PlanCard`
+  invalidations in `useTopBarJobEvents.ts` for `["plan"]`, `["plans"]`, `["visual-audit", ds]`, `["chat"]`, and
+  `["chat-preview"]` (plus `jobStatusKey` in `TopBar.tsx` invalidating `ACTIVE_PLANS_KEY` and `PlanCard`
   invalidating `ACTIVE_PLANS_KEY` + `datasetPlansKey(datasetId)` on status/step changes),
   plus active plan and `wakeup_pending` polling in `PlanCard` (1.5 s) and `ChatPage` (2 s,
   skipping `resumeReply` while a non-streamed plan wakeup is pending) so async wakeups

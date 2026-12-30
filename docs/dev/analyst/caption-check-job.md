@@ -154,7 +154,7 @@ and the 5b-4 action.
   on purpose: a job sending one caption about one image, as captioning sends its prompt, not
   the analyst describing a dataset.
 - **The frontend** refetches the gallery, the open image and the health report when one
-  ends (`TopBar.tsx`'s own branch); it is not an image-modifying job type.
+  ends (`frontend/src/hooks/useTopBarJobEvents.ts`'s own branch); it is not an image-modifying job type.
 
 ## Tests
 

@@ -11,9 +11,10 @@ offers the tools and calls them is [tool-loop.md](tool-loop.md).
 
 ## Where things live
 
-- `backend/services/analyst_context.py`: `ContextItem`, `ImageItem`, `ToolRender`,
+- `backend/services/analyst_context/` (`__init__.py` facade, `contracts.py` for
+  `ContextItem`, `ImageItem`, `ToolRender`, and `tool_rendering.py` for
   `tool_result_budget`, `format_tool_item`, and `render_tool_result`, the tools' privacy
-  filter. It sits beside `build_context` on purpose: these two are the only code that turns
+  filter). It sits beside `build_context` on purpose: these two are the only code that turns
   dataset data into text an LLM sees.
 - `backend/services/analyst_tools/` (`__init__.py` facade, `contracts.py`, `schemas.py`
   for `TOOLS`, and `dispatch.py` for `offered`, `tool_specs`, and `run_tool`). Per-tool

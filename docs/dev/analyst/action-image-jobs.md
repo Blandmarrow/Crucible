@@ -81,7 +81,7 @@ on any finding, numbered filter or fixed image set, numbered images, or `all`
 (`scopes = {"finding", "filter", "images", "all"}`, `findings = frozenset()`), with the folder
 path in quotes before the scope (`move_to_folder "curated/best" filter:3`). Offered only while
 the chat's `file_names` privacy category is on (`needs = {"file_names"}`), and `_format_past_action`
-in `analyst_context.py` gates the folder argument on `file_names` (and parent-reply withholding).
+in `backend/services/analyst_context/activity_sections.py` gates the folder argument on `file_names` (and parent-reply withholding).
 
 - **Route-matching guards and `rejects` separation.** `_clean_folder` validates through
   `utils.normalize_subfolder` (rejecting `..` segments, converting `\` to `/`, stripping

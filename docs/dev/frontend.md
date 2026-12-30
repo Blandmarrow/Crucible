@@ -41,5 +41,5 @@ not a see-also, and says which part of the code it owns.
 | `frontend/src/utils/apiError.ts` | `docs/dev/frontend/constants.md` § Shared non-constant helpers |
 | `frontend/src/hooks/useSSE.ts`, `frontend/src/store/jobStore.ts`, `frontend/src/utils/jobReconcile.ts` | `docs/dev/frontend/jobs.md` |
 | A job's label, the Logs page's failure line, the stale-thumbnail warning | `docs/dev/frontend/jobs.md` |
-| `frontend/src/components/layout/TopBar.tsx` (the job watcher), `frontend/src/utils/throttledInvalidate.ts`, `frontend/src/utils/detectionQueries.ts` | `docs/dev/frontend/invalidation.md`; + `docs/dev/frontend/jobs.md` for the watcher's stale-thumbnail branch |
+| `frontend/src/hooks/useTopBarJobEvents.ts` (the job watcher, mounted by `frontend/src/components/layout/TopBar.tsx`), `frontend/src/utils/throttledInvalidate.ts`, `frontend/src/utils/detectionQueries.ts` | `docs/dev/frontend/invalidation.md`; + `docs/dev/frontend/jobs.md` for the watcher's stale-thumbnail branch |
 | A new job-triggering UI, or what a finished job must refresh | `docs/dev/frontend/invalidation.md`; + `docs/dev/frontend/jobs.md` for watching its progress |

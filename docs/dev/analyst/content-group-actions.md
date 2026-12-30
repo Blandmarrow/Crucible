@@ -24,11 +24,12 @@ Undo. Shared action machinery lives in [actions.md](actions.md) and
   `prompt_section`, `config_fingerprint`, `simulate_patch`, `parse_and_prepare`,
   `action_title`, `scope_count`, `scope_ids`, `choices`, `detail`, `refusals`, `execute`,
   and `undo`.
-- `backend/services/analyst_actions.py`: registers `update_content_groups` in `ACTIONS`
-  (`scopes={"content_groups"}`, `needs={"numbers", "identity"}`, `inline=True`,
-  `snapshot="never"`, `invalidates="content_groups"`, `changes_images=False`), appends
-  `prompt_section`, calls `parse_and_prepare` in `store`, and runs `committed_claim` in
-  `_run_inline` and `undo`.
+- `backend/services/analyst_actions/`: registers `update_content_groups` in `ACTIONS`
+  and appends `prompt_section` (`registry.py`; `scopes={"content_groups"}`,
+  `needs={"numbers", "identity"}`, `inline=True`, `snapshot="never"`,
+  `invalidates="content_groups"`, `changes_images=False`), calls `parse_and_prepare` in
+  `store` (`parser.py`), and runs `committed_claim` in `_run_inline` and `undo`
+  (`lifecycle.py`).
 - `backend/services/content_groups_service.py`: `dataset_lock(dataset_id)` and `_locked`
   parameters on `regroup`, `save_custom_config`, `clear_grouping`, `delete_custom_config`,
   and `regroup_custom`.

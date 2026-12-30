@@ -65,7 +65,7 @@ problems: `<summary>` (see Logs)" when `failed_count > 0`, else the plain succes
 `crop_to_detection`, `batch_inpaint`, `video_reextract`, `restore_snapshot`,
 `checkout_branch` — are the eight jobs that re-cut an image thumbnail as
 a best-effort post-commit epilogue (PM-013); restore and checkout do it in Pass 3b. Each reports `result_data["thumbnails_stale"]`,
-and **one branch in `TopBar`** turns that into the only warning the user gets. It lives there,
+and **one branch in `TopBar`** (implemented in `frontend/src/hooks/useTopBarJobEvents.ts`, which holds `TopBar`'s global job-event watcher and job-type sets, with ComfyUI queue jobs in `frontend/src/hooks/topBarComfyJobEvents.ts`) turns that into the only warning the user gets. It lives there,
 not in the forms that start these jobs (`LutForm`, `UpscaleForm`, `InpaintForm`,
 `BulkEditPage`, `SelectionToolbar`, `ImageDetailPage`'s three handlers,
 `ReextractFramesForm`, `RestoreConfirmModal`, `BranchSelector`), because

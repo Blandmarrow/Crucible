@@ -9,7 +9,7 @@ import { SEVERITY_CLASS } from "../health/severity";
 import { useChatRefs } from "./chatRefIndex";
 import { FilterRefChip, ImageRefChip } from "./chatRefs";
 
-/** `[[finding:id]]` in a reply, as `backend/services/chat_runner.py::FINDING_REF_RE`. */
+/** `[[finding:id]]` in a reply, as `backend/services/chat_runner/state.py::FINDING_REF_RE`. */
 const FINDING_REF = /\[\[finding:([a-z0-9_]+)\]\]/g;
 const FINDING_HREF = "#crucible-finding-";
 /** `[[image:N]]` and `[[filter:N]]`: numbers a tool gave (docs/dev/analyst/refs.md). */

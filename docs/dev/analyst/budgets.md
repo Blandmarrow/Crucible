@@ -10,8 +10,9 @@ settings are [chat.md](chat.md), mid-turn budget stops between tool rounds are
 
 ## Where things live
 
-- `backend/services/chat_runner.py`: `budget_status`, `billed_used`, `billed_used_for_plan`,
-  `_hold` / `held`, `record_llm_usage`, and `live_provider_id`.
+- `backend/services/chat_runner/`: `budget_status`, `billed_used`, `billed_used_for_plan`,
+  `record_llm_usage`, and `live_provider_id` (`budgets.py`), plus `_hold` / `held`
+  (`state.py`).
 - `backend/services/llm_limiter.py`: the 2-tier priority limit (`slot`, `interactive_turn`,
   `drain`, `resize`, `sync_provider`, `forget_provider`, `in_use`, `waiting`, `SlotSkipped`)
   shared across analyst chat, plan wakeups (`plan_job`), UI probes, captioning, caption check,

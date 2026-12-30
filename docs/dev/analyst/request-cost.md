@@ -12,12 +12,13 @@ context itself is [chat.md](chat.md); the send and its usage rows are
 ## Where things live
 
 - `backend/ml/chat_stream.py`: `cached_tokens`, and `StreamResult.tokens_cached`.
-- `backend/services/chat_runner.py`: `_Run.tokens_cached` and `add_cached`, written by
-  `_record_round` and `_finish`.
+- `backend/services/chat_runner/`: `_Run.tokens_cached` and `add_cached` (`state.py`),
+  written by `_record_round` (`budgets.py`) and `_finish` (`persistence.py`).
 - `backend/models/chat.py`: `LlmUsage.tokens_cached` and `ChatMessage.tokens_cached`
   (migration `d9a3c5e7b1f4`).
-- `backend/services/analyst_context.py`: `HISTORY_STEP_SHARE`, `_step_start`, the `step`
-  of `_history`, and the section order in `build_context` (`_Parts.tail`).
+- `backend/services/analyst_context/`: `HISTORY_STEP_SHARE` (`contracts.py`), `_step_start`
+  and the `step` of `_history` (`history.py`), and the section order in `build_context`
+  (`_Parts.tail` in `builder.py`).
 - `frontend/src/components/chat/MessageList.tsx`: the reply's token line (`Ending`).
 
 ## What a prompt cache needs

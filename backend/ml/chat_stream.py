@@ -4,7 +4,7 @@ app's first streaming LLM call.
 The client comes from `openai_compat_captioner.make_client`, so it has `max_retries=0`
 (PM-023) and the `fake_llm` fixture can stand in for it. This module only reads the
 stream; who holds the provider's slot, records usage and stores the reply is
-`services/chat_runner.py`.
+`services/chat_runner/`.
 
 **Two time limits instead of one total.** A provider's `timeout_s` is tuned for one
 caption; a chat reply can stream for minutes and still be healthy. So the limits here are

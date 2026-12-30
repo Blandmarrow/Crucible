@@ -74,7 +74,8 @@ Two layers track active GPU occupancy under `_state_lock`:
   local Strata server is `unloading`, or `unloaded` under an active hold,
   `active_exclusive_gpu_reason_if_enabled(base_url)` returns the active job/model label:
   `chat_runner.start()`, the three provider probes, and one-shot `POST /comfy/generate-prompts`
-  fail fast with HTTP `409` (storing nothing), and `chat_runner._drive()` re-checks after
+  fail fast with HTTP `409` (storing nothing), and `chat_runner._execute()` in
+  `backend/services/chat_runner/execution.py` re-checks after
   acquiring each round's slot and ends the reply with `error_kind="gpu_busy"` if Strata
   unloaded between tool rounds. Remote providers are never blocked.
 

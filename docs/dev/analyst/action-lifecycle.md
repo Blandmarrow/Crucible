@@ -10,8 +10,10 @@ is [action-card.md](action-card.md), what each action does is in
 
 ## Where things live
 
-- `backend/services/analyst_actions.py`: `preview`, `confirm`, `reject`, `undo`,
-  `_run_inline`, `_after_inline` and `_put_back`.
+- `backend/services/analyst_actions/`: `lifecycle.py` (`preview`, `confirm`, `reject`,
+  `undo`, `_run_inline`, `_after_inline`, `_put_back`), `jobs.py` (`_claim`,
+  `_snapshot_options`, `_snapshot_plan`, `_in_flight`), and
+  `recaption_continuation.py` (`continue_recaption_preview`, `continue_recaption`).
 - `backend/models/chat.py`: `ChatAction.snapshot` and
   `ThresholdSettings.analyst_snapshot_before_action` (migration `e8b2d6f4a1c7`), and
   `ChatActionChange` (table `chat_action_changes`, migration `f3a9c7e5b2d4`).

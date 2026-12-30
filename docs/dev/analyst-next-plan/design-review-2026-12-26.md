@@ -73,7 +73,7 @@ fixes where noted):
 4. **LLM limiter bypass & keying gaps (Phase 2):** `backend/ml/prompt_generator.py` bypasses
    `llm_limiter.slot`; `backend/services/llm_limiter.py` keys limits by `provider_id` rather
    than local `server_root` (two local provider rows for the same server bypass
-   `max_concurrent`), and `backend/services/chat_runner.py` releases its slot between tool
+   `max_concurrent`), and `backend/services/chat_runner/` releases its slot between tool
    rounds (allowing background scans to steal the slot and evict the chat KV cache).
 5. **Billing ledger & rowid gaps (Phase 3–4):** `backend/services/look_for_service.py`,
    `backend/services/caption_check.py`, and `backend/routers/captioning.py` skip `LlmUsage`
@@ -83,7 +83,7 @@ fixes where noted):
    writes only a `BackgroundJob` pruned after 30 days, losing exported `image_ids` and
    linked `DatasetVersion` lineage.
 7. **Latent `analyst_guides.py` non-action seam (Phase 3–4):**
-   `backend/services/analyst_actions.py::prompt_section` calls
+   `backend/services/analyst_actions/registry.py::prompt_section` calls
    `analyst_guides.guide_index_prompt(action_names=all_names)` with `privacy=None`. That is
    safe today only because both shipped guides (`recaption`, `content_groups`) have
    `action != None` and inherit filtering from `action_names`. Adding any `action=None`
@@ -268,7 +268,7 @@ fixes where noted):
   batching contract). Offer M14 tools and `get_guide("training")` (`≤ 1,500` chars) only
   when `has_training_runs` is true (behind `numbers`) so datasets with 0 runs pay zero
   schema overhead while active chats retain a stable KV-cache prefix. Update `OTHER_PAGES`
-  in `backend/services/analyst_context.py` when the **Training** sidebar page ships, and
+  in `backend/services/analyst_context/contracts.py` when the **Training** sidebar page ships, and
   gate the additions with `scripts/analyst_trials.py` cases.
 - **UI placement baseline (+1 sidebar item total):** Attributes browse/filter/edit in
   **Gallery** / `ImageDetailPage` / `SelectionToolbar`, aggregate matrices + schema in a

@@ -173,7 +173,7 @@ full images + stress & `visual_audit` arms; full tables in
   `view_training_samples` (single-run or cross-run comparison via the shared Phase 1
   batching contract) — plus `get_guide("training")` (`≤ 1,500` chars), offered only when
   `has_training_runs` is true (behind `numbers`). Update `OTHER_PAGES` in
-  `backend/services/analyst_context.py` when the **Training** sidebar page ships.
+  `backend/services/analyst_context/contracts.py` when the **Training** sidebar page ships.
   - **M14-02 (memorization corpus resolution):** `compare_training_runs` CLIP
     nearest-neighbor memorization checks (`cos > 0.92`) must resolve the training corpus
     from `DatasetExport.image_ids` first, falling back to `version_id` or the live dataset

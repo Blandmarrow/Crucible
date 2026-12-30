@@ -10,8 +10,9 @@ run as this file describes; the loop between them is [tool-loop.md](tool-loop.md
 
 ## Where things live
 
-- `backend/services/chat_runner.py`: the send, the background task, usage, the events,
-  cancel and the sweeps.
+- `backend/services/chat_runner/`: the send (`send.py`), background streaming/tool task
+  (`execution.py`), flush/finish/sweeps (`persistence.py`), cancellation and listeners
+  (`lifecycle.py`), usage/budgets (`budgets.py`), and shared run state (`state.py`).
 - `backend/ml/chat_stream.py`: the one streamed chat completion, with its two time limits.
 - `backend/routers/chats.py`: the routes below.
 

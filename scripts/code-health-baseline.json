@@ -19,7 +19,6 @@
   "backend/services/analyst_refs.py": 928,
   "backend/services/attribute_service.py": 1260,
   "backend/services/attribute_tagger.py": 2642,
-  "backend/services/chat_runner.py": 1755,
   "backend/services/content_groups_service.py": 979,
   "backend/services/dataset_service.py": 1789,
   "backend/services/export_service.py": 1448,

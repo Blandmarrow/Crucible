@@ -19,7 +19,7 @@ An attached or viewed image counts at `analyst_images.image_tokens_for(provider,
   size, its 0-to-NULL mapping and address-change reset in `backend/routers/providers.py`.
 - `backend/ml/chat_stream.py` (`is_context_overflow`): classifying a server's overflow
   refusal before or during the stream.
-- `backend/services/chat_runner.py` (`length_ending`): distinguishing `context_full` from
+- `backend/services/chat_runner/budgets.py` (`length_ending`): distinguishing `context_full` from
   Max tokens.
 
 ## Where the size comes from

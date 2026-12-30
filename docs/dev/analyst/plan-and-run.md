@@ -40,9 +40,9 @@ reconciliation are [../backend-infrastructure.md](../backend-infrastructure.md).
 - `backend/services/analyst_actions.py`: `PLAN_TIER1_ACTIONS`, `start_plan_score_job`
   (keeps `analyst_plan_service.py` free of router imports), and `execute_plan_tier1_action`
   (creates real `ChatAction` + `ChatActionChange` rows via `_run_inline`).
-- `backend/services/chat_runner.py`: commit-bound draft persistence in `_finish` (only when
-  `status == "complete"` and `error_kind is None`), `billed_used_for_plan`, and
-  `run_plan_wakeup`.
+- `backend/services/chat_runner/`: commit-bound draft persistence in `_finish`
+  (`persistence.py`, only when `status == "complete"` and `error_kind is None`),
+  `billed_used_for_plan` (`budgets.py`), and `run_plan_wakeup` (`plan_wakeup.py`).
 - `backend/services/analyst_context/` (`tool_rendering.py` `format_tool_digest` for
   `propose_plan` — facts only, never raw arguments; `activity_sections.py`
   `_plans_section` for `## Active / recent plans`).

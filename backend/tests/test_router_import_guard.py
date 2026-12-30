@@ -193,6 +193,13 @@ ISOLATED_MODULES = (
     "backend.services.content_groups_service",
     "backend.services.look_for_service",
     "backend.services.chat_runner",
+    "backend.services.chat_runner.state",
+    "backend.services.chat_runner.budgets",
+    "backend.services.chat_runner.persistence",
+    "backend.services.chat_runner.lifecycle",
+    "backend.services.chat_runner.execution",
+    "backend.services.chat_runner.send",
+    "backend.services.chat_runner.plan_wakeup",
     "backend.scripts.bench_scaling",
 )
 

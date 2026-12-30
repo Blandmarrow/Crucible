@@ -9,9 +9,10 @@ manifest are [chat.md](chat.md).
 
 ## Where things live
 
-- `backend/services/chat_runner.py::_execute`: the loop, `_record_round`, `_run_tools`,
-  `_budget_stop`, `images_fitting_window`, `effective_tool_turn_chars`, `first_token_limit`,
-  `result_cap`, wrap-up notice and single-refusal fallback, and the constants below.
+- `backend/services/chat_runner/execution.py::_execute`: the loop, `_run_tools`, and
+  wrap-up/single-refusal fallback, with `_record_round`, `_budget_stop`,
+  `images_fitting_window`, `effective_tool_turn_chars`, `first_token_limit`, `result_cap`,
+  and wrap-up helpers in `backend/services/chat_runner/budgets.py`.
 - `backend/services/tool_leak_guard.py`: `ToolCallLeakFilter` (streaming) and
   `strip_leaked_tool_calls` (history cleanup).
 - `backend/services/analyst_context/builder.py::build_context`: which tools a request offers, the

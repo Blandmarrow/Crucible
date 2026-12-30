@@ -73,7 +73,7 @@ fixes where noted):
 4. **LLM limiter bypass & keying gaps (Phase 2):** `backend/ml/prompt_generator.py` bypasses
    `llm_limiter.slot`; `backend/services/llm_limiter.py` keys limits by `provider_id` rather
    than local `server_root` (two local provider rows for the same server bypass
-   `max_concurrent`), and `backend/services/chat_runner.py` releases its slot between tool
+   `max_concurrent`), and `backend/services/chat_runner/` releases its slot between tool
    rounds (allowing background scans to steal the slot and evict the chat KV cache).
 5. **Billing ledger & rowid gaps (Phase 3–4):** `backend/services/look_for_service.py`,
    `backend/services/caption_check.py`, and `backend/routers/captioning.py` skip `LlmUsage`

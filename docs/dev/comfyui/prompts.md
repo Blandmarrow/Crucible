@@ -60,7 +60,7 @@ idempotent. Pre-flight, each a real HTTP error rather than a job that dies minut
 model 400, billed daily token budget already exhausted → 409 (`_check_daily_billed_budget`),
 per-plan 409, and `existing >= target_count` → 400. Mid-job, billed calls record `LlmUsage`
 (`source="batch_job"`) and stop cleanly before the next batch with `stop_reason = "daily_budget"`
-(which `TopBar.tsx` surfaces in the completion toast for both `comfy_prompts` and `comfy_rewrite`).
+(which `frontend/src/hooks/topBarComfyJobEvents.ts` surfaces in the completion toast for both `comfy_prompts` and `comfy_rewrite`).
 The 409 is scoped by **both** `job_type` and `config["plan_id"]`: a live *run* on the same plan,
 or a prompt job on another plan, must not block it (`backend/tests/test_conflict_paths_http.py`
 pins both directions — each 409 is paired with a case that has to fall through to the next 400).
@@ -117,7 +117,7 @@ cancellable from TopBar (which the old loop was not, once the modal closed). A d
 for network-bound jobs is the known escape hatch if this proves painful; don't re-litigate it
 without that.
 
-### Frontend (`GeneratePromptsModal.tsx`, `ComfyPage.tsx`, `TopBar.tsx`)
+### Frontend (`GeneratePromptsModal.tsx`, `ComfyPage.tsx`, `topBarComfyJobEvents.ts`)
 
 `GeneratePromptsModal` — provider select + `ModelPicker`; two text fields: standing
 *Instructions* (HOW prompts are written → `system_instructions`, saved on the plan as
@@ -171,7 +171,7 @@ queue prompts + textarea lines as diverge-from context); *Generate until N* = th
   only checked between LLM calls, so at Stop time a paid batch is almost always still in flight
   and *will* be committed (`_run` commits it, then breaks). Flipping `jobStore` to `cancelled`
   optimistically fired TopBar's terminal toast right then with the count as of that instant —
-  **"stopped — 0 prompts kept"** — and `promptTerminalRef` then suppressed the real terminal
+  **"stopped — 0 prompts kept"** — and `refs.promptTerminal` then suppressed the real terminal
   event, so the rows that did land were never accounted for and the toast contradicted the
   queue. The server's terminal event carries the true count (the worker's `cancelled` emit has
   no `done`, so `jobStore`'s merge preserves the last `_emit`); let it do the talking. The

@@ -31,7 +31,7 @@ Choosing a clean seam is easiest for the session that just read the file; execut
 
 ## Split verification & branch workflow
 
-Agreed workflow for executing queued splits safely across sessions (Batch 1 on `refactor/pre-m14-code-splits` — `frontend/src/types/index.ts`, `backend/services/analyst_tools/`, and `frontend/src/pages/GalleryPage.tsx` — merged to `main` in PR #333; Batch 2 queued below ahead of M14):
+Agreed workflow for executing queued splits safely across sessions (Batch 1 on `refactor/pre-m14-code-splits` — `frontend/src/types/index.ts`, `backend/services/analyst_tools/`, and `frontend/src/pages/GalleryPage.tsx` — merged to `main` in PR #333; Batch 2 complete on `refactor/pre-m14-code-splits-2`):
 
 - **One branch, one commit per split:** Land the queued pre-M14 splits on one branch (`refactor/pre-m14-code-splits-2`) with one atomic, behavior-preserving commit per file split (plus a preceding commit for any new characterization test). That lets the full batch be tested together before merging to `main` while keeping each move easy to review or revert. Wait for explicit user go-ahead before creating the branch, committing, pushing, or merging.
 - **Batch 2 3-session grouping (`refactor/pre-m14-code-splits-2`, complete):** Session 1 split `frontend/src/components/layout/Sidebar.tsx` + `frontend/src/components/layout/TopBar.tsx`; Session 2 split `backend/services/analyst_context/` + `backend/services/chat_runner/`; Session 3 split `backend/services/analyst_actions/` and ran full `qa-smoke` before merging to `main`.

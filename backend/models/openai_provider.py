@@ -26,7 +26,7 @@ class OpenAIProvider(Base):
     billed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # What the analyst chat may send this provider, {category: bool} (M12 phase 2). NULL
     # follows `provider_is_billed`: a billed provider gets numbers only, a free one
-    # everything. See backend/services/analyst_context.py.
+    # everything. See backend/services/analyst_context/contracts.py.
     analyst_privacy: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # Whether each model passed the analyst's tool-call probe (M12 phase 3),
     # {model: {"ok": bool, "checked_at": iso, "detail": str}}. Tool support belongs to a

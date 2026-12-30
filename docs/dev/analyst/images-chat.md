@@ -17,7 +17,7 @@ the tool loop lives in [tool-loop.md](tool-loop.md); the family hub is
   `chatStore.attached`, the composer's chips, `MessageList`'s thumbnails and the
   **Ask the analyst** entry points.
 - `view_images` (F3): `analyst_tools._view_images` and `_sample_page`, `ImageItem` and
-  `ToolRender.images` in `analyst_context.py`, `VIEW_PER_CALL`, `VIEW_PER_REPLY`, and
+  `ToolRender.images` in `backend/services/analyst_context/contracts.py`, `VIEW_PER_CALL`, `VIEW_PER_REPLY`, and
   `VIEW_RESERVE_MAX_IMAGES` in `analyst_images.py`, `chat_runner._run_tools`, `_execute`,
   `images_fitting_window`, `effective_tool_turn_chars`, and `_effective_prompt_tokens`,
   `ChatToolCall.images` (migration `d4f1a7c3e9b2`); on the page, `ToolCalls.tsx`'s

@@ -132,7 +132,7 @@ async def _caption_execute(
 # Dedicated `crucible-recaption` block with multi-line prompts (including
 # `{previous_caption}` rewrites), prompt-taking model picker with remote/billed warnings,
 # unconditional snapshot asking when the setting is off, and a 5-image trial first when
-# over 5 images match. Keeps `start_caption_job` inside `analyst_actions.py` so
+# over 5 images match. Keeps `start_caption_job` inside this package so
 # `analyst_recaption.py` stays off `backend.routers` (`test_router_import_guard.py`).
 
 

@@ -107,7 +107,7 @@ _FLAG_FINDINGS: tuple[tuple[str, str, str, str, str, str | None], ...] = (
 )
 
 # The flag each flag finding reads, by finding id: the analyst's `move_to_rejects` takes
-# these findings (`analyst_actions.py`).
+# these findings (`analyst_actions/file_actions.py`).
 FLAG_FINDING_KEYS: dict[str, str] = {fid: flag_key for _k, fid, _s, _t, flag_key, _set in _FLAG_FINDINGS}
 
 _SEVERITY_ORDER = {"error": 0, "warn": 1, "info": 2}
@@ -258,7 +258,7 @@ def _aggregate_captions(captions: list[str]) -> dict:
         "singleton_tags": len(singletons),
         "singleton_examples": singletons[:10],
         "everywhere": everywhere,
-        # The analyst's Tags category (backend/services/analyst_context.py).
+        # The analyst's Tags category (backend/services/analyst_context/dataset_sections.py).
         "top": [{"tag": t, "count": n} for t, n in ranked[:TOP_TAGS]],
         # The analyst's `tag_stats` tool (backend/services/analyst_tools/stats.py).
         "ranked": [{"tag": t, "count": n} for t, n in ranked[:TAG_STATS_MAX]],

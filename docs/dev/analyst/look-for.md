@@ -154,7 +154,7 @@ every other read does, so an image moved to another dataset leaves the run. A ba
   route creates one by name; `LabelCheckList` only picks existing labels.
 - **The query keys are under `look-for`**, not `images`, so an image job's end does not
   refetch a preview. A `look_for` job's end invalidates `["images", dataset]` and
-  `["look-for", dataset]` in `TopBar.tsx`, beside the caption check's block; it is not in
+  `["look-for", dataset]` in `frontend/src/hooks/useTopBarJobEvents.ts`, beside the caption check's block; it is not in
   `IMAGE_MODIFYING_JOB_TYPES`, since no image column changes.
 - **The e2e journey** is `frontend/e2e/look-for.spec.ts`. It looks for a bare colour, which
   the fake LLM answers by the image's centre pixel (`docs/dev/backend-tests.md`), over

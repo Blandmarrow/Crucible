@@ -229,8 +229,8 @@ async def _reconcile_interrupted_plans() -> None:
 
 async def _sweep_interrupted_chats() -> None:
     """Turn analyst replies a crash left `partial` into `error: interrupted`, and actions
-    it left `running` into `failed`. Never fatal to startup (services/chat_runner.py,
-    services/analyst_actions.py)."""
+    it left `running` into `failed`. Never fatal to startup (services/chat_runner/persistence.py,
+    services/analyst_actions/jobs.py)."""
     from backend.services import analyst_actions, chat_runner
 
     try:

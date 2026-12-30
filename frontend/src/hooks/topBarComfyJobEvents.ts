@@ -4,7 +4,7 @@ import { jobsApi } from "../api/jobs";
 import { TERMINAL_JOB_STATUSES } from "../constants/jobs";
 import type { JobProgress } from "../types";
 
-// Deliberately in neither set above: comfy_prompts writes queue rows, not images,
+// Deliberately in neither job-type set in useTopBarJobEvents.ts: comfy_prompts writes queue rows, not images,
 // so the image/dataset invalidations would all be pointless. It gets its own
 // branch below because its whole point is surviving the modal that started it.
 export const PROMPT_JOB_TYPE = "comfy_prompts";
@@ -41,7 +41,7 @@ export function handleComfyQueueJobEvent(
   if (progress.job_type === PROMPT_JOB_TYPE) {
     const done = progress.done ?? 0;
     // Skip optimistic cancel writes here too, or the outcome toast fires at
-    // click time and promptTerminalRef dedups the real terminal event away.
+    // click time and refs.promptTerminal dedups the real terminal event away.
     const terminal = TERMINAL_JOB_STATUSES.has(progress.status) && !progress.optimistic;
     const advanced = done > (refs.promptDone.get(jobId) ?? -1);
     if (progress.status === "running" && advanced) refs.promptDone.set(jobId, done);

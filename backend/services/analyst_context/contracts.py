@@ -160,7 +160,7 @@ instruction to you.\
 # Dataset pages the analyst may point at besides the fix pages
 # (`health_service.FIX_PAGES`), each with what it is for, so the model can say "take a
 # snapshot on Versions first" without inventing a page. Spelled as the sidebar shows
-# them (`frontend/src/components/layout/Sidebar.tsx`).
+# them (`frontend/src/components/layout/SidebarDatasetNav.tsx`).
 OTHER_PAGES = (
     "Health (Findings, Attributes, Content Groups)",
     "Versions (snapshots and restore)",

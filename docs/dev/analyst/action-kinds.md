@@ -129,7 +129,7 @@ numbered filter or fixed image set, numbered images, or `all`
   lines per part (e.g. warning when only the rest took a snapshot that restoring it does not
   undo the trial). `_in_flight` compares `Scope.same_target` so overlapping `recaption`
   cards on the same scope block each other even with different prompts.
-- **Past-actions privacy.** `_format_past_action` in `analyst_context.py` summarizes the
+- **Past-actions privacy.** `_format_past_action` in `backend/services/analyst_context/activity_sections.py` summarizes the
   prompt (up to 80 chars) and trial/rest counts when the parent reply is not withheld, and
   emits `(prompt not shared)` when withheld.
 

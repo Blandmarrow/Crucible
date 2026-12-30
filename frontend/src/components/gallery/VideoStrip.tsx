@@ -55,7 +55,7 @@ export default function VideoStrip({ datasetId }: { datasetId: string | undefine
   // these two values through it.
   const paneCtx = usePaneContext();
   const activePaneId = usePaneStore((s) => s.activePaneId);
-  // Shift-click range anchors — the same pair GalleryPage keeps, resolved here
+  // Shift-click range anchors — the same pair `useGalleryGridNav` keeps, resolved here
   // against the strip's own order and its own set.
   const lastSelectedId = useRef<string | null>(null);
   const lastRangeEndId = useRef<string | null>(null);
@@ -73,11 +73,12 @@ export default function VideoStrip({ datasetId }: { datasetId: string | undefine
   // `videos` order, so `indexOf` misses and the next click re-anchors.
   //
   // The collapse flag rides along for the same reason: `storageKey` is recomputed
-  // per render and is already the *new* dataset's key here, but `collapsed` came
-  // from a lazy initializer that ran only on mount — and GalleryPage is not
-  // remounted on a dataset change. Worse than merely wrong, it is sticky: `toggle`
-  // writes back the key it read, so one click stamps the previous dataset's state
-  // onto this one.
+  // per render and is already the *new* dataset's key here, whereas `collapsed` came
+  // from a lazy initializer that ran only on mount. `GalleryPage` is keyed by
+  // `datasetId` today (`App.tsx` and `PageRenderer.tsx`), so it remounts on a dataset
+  // switch, but keeping this render-adjust makes `VideoStrip` self-contained if ever
+  // mounted under a parent that does not remount — without it `toggle` would stamp the
+  // previous dataset's state onto the new key.
   const [selectionFor, setSelectionFor] = useState(datasetId);
   if (selectionFor !== datasetId) {
     setSelectionFor(datasetId);
@@ -178,7 +179,7 @@ export default function VideoStrip({ datasetId }: { datasetId: string | undefine
     localStorage.setItem(storageKey, String(next));
   };
 
-  /** Ported from GalleryPage's `handleSelect`: shift extends from the anchor and
+  /** Ported from `useGalleryGridNav`'s `handleSelect`: shift extends from the anchor and
    *  *replaces* the previous range, so dragging the end backwards deselects what
    *  it passes rather than leaving a trail. */
   const handleSelect = (id: string, shiftKey: boolean) => {

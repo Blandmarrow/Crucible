@@ -14,7 +14,7 @@ This file covers how images get selected in `GalleryPage`: the `ImageCard` `onSe
 
 **Compact card attribute summary & Split View open-beside:** Below the metadata row (and above the caption preview), `ImageCard` renders an optional 1-line `.attr-tag-row` (up to 3 `.attr-tag` pills plus a monospace `.attr-tag-more` overflow counter, ordered by `(AttributeAxis.sort_order, key, value_key)` via `image_attributes_summary_and_stale_bulk`). It reads `uiPrefsStore.galleryCardAttributes` (ON by default, toggleable in Settings → Gallery), hides completely on 0-axis datasets, and shares `attributeKeys.axes(datasetId)` with `GalleryPage` so TanStack dedupes it to zero extra requests. Clicking a card opens `ImageDetailPage` via `usePaneNavigate`; `Shift+click` preserves range/toggle selection; **`Alt+click`** opens the image beside the gallery (`useOpenBeside(..., { split: true })`); and right-clicking opens a portalled `ContextMenu` (`Open`, `Open beside`, `Select` / `Deselect`).
 
-**`handleSelect` in GalleryPage** — two `useRef`s drive range tracking:
+**`handleSelect` in `frontend/src/hooks/useGalleryGridNav.ts`** — two `useRef`s drive range tracking:
 
 - `lastSelectedId` — the selection anchor; set on every plain (non-shift) toggle, and on shift+checkbox when no valid range could be computed (stale anchor). Never moved by a shift-only interaction.
 - `lastRangeEndId` — the endpoint of the last contiguous range; set each time a checkbox shift-click successfully applies a range, reset to `null` on any plain toggle.

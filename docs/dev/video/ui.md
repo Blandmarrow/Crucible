@@ -29,9 +29,12 @@ grid, keyed on `["videos", datasetId]` (already invalidated after upload and res
 Renders `null` when the dataset has no videos, so an image-only dataset looks untouched.
 Collapse state persists per dataset under `VIDEO_STRIP_COLLAPSED_KEY`, and is **re-read
 from that key whenever `datasetId` changes**, in the same render-adjust as the selection
-clear below. `GalleryPage` is not remounted on a dataset change, so a lazy `useState`
-initializer alone would show dataset A's collapse state on dataset B — and stickily, since
-`toggle` writes back the key it read. Cards show the poster (or a `Film` glyph), a duration
+clear below. `GalleryPage` is keyed by `datasetId` today (`App.tsx` and
+`PageRenderer.tsx`), so it remounts on a dataset change, and keeping this render-adjust
+makes `VideoStrip` self-contained if ever mounted under a parent that does not remount
+(otherwise a lazy `useState` initializer alone would show dataset A's collapse state on
+dataset B, and `toggle` would write it back under B's key). Cards show the poster (or a
+`Film` glyph), a duration
 badge and the filename, and open the detail view via `usePaneNavigate`.
 
 A poster that 404s is remembered **by URL, not by mount**: `VideoCard` stores the failed
@@ -47,7 +50,7 @@ container they would sit under the drag-to-upload handler.
 **Selection is local `useState<Set<string>>`, deliberately not `selectionStore`.** That
 store is image-typed down to `datasetByImageId`, so mixing video ids into it would corrupt
 `SelectionToolbar`'s cross-dataset breakdown and every bulk-op call site that reads it. The
-shift-click range algorithm is ported from `GalleryPage.handleSelect` — anchor plus
+shift-click range algorithm is ported from `useGalleryGridNav`'s `handleSelect` (`frontend/src/hooks/useGalleryGridNav.ts`) — anchor plus
 last-range-end, so dragging the end backwards deselects what it passes — but resolved
 against the strip's own `videos` order and its own set. The port also changed the *trigger*,
 deliberately: the strip has no `isCheckbox` distinction at all, so shift on the card body

@@ -53,18 +53,32 @@ it straight back into the blob it just cleared.
 
 ## GalleryPage persistence: the six edits
 
-`GalleryPage` persistence needs **six** edits, because the filter blob is
-hand-rolled there rather than using `useDebouncedPersist`: the inline type in
-`loadSavedState`, the `useState` seed that reads it, the `GalleryViewState`
-interface, the `JSON.stringify` literal in `writeSavedState` (the blob's one
-writer, shared by the debounced save, the unmount flush and Reset), the debounced
-save's dep array (a field whose own change moves no other dep is otherwise only
-written by the unmount flush, and a reload drops it), and `handleResetFilters`'
-`cleared` value. The writer never merges with what is stored, so a field missing
-from its literal is deleted on every write. The interface types `liveStateRef`,
-the debounced save's object and `cleared`, so once it has the field the compiler
-flags those three; the literal, the dep array and the read side it cannot see.
-See `docs/dev/persistence.md`.
+`GalleryPage` persistence is hand-rolled rather than using `useDebouncedPersist`,
+and now spans two files — `frontend/src/utils/galleryState.ts` and
+`frontend/src/pages/GalleryPage.tsx`:
+
+- **In `frontend/src/utils/galleryState.ts`**: `SavedGalleryState` (the read type
+  returned by `loadSavedState`), `PreviousGalleryFilters` (which `GalleryViewState`
+  extends and `DecodedFilterLinkControls` derives from), `hasAnyFilter`,
+  `sanitizePreviousFilters`, `buildResetGalleryState`, `decodeFilterLinkToControls`,
+  and the `JSON.stringify` literal in `writeSavedState` (the blob's one writer,
+  shared by the debounced save, the unmount flush, link consume, Reset, and
+  "Back to my filters").
+- **In `frontend/src/pages/GalleryPage.tsx`**: the `useState` seed reading
+  `saved?.…`, `snapshot` and `liveState`, `applyControls` (used by Reset, Restore,
+  and `?filter=` links), and the debounced save's dependency array (a field whose
+  own change moves no other dep is otherwise only written by the unmount flush,
+  and a reload drops it).
+
+`writeSavedState` never merges with what is stored, so a field missing from its
+literal is deleted on every write. Once the field is added to
+`PreviousGalleryFilters`, TypeScript flags six sites: `sanitizePreviousFilters`,
+`buildResetGalleryState`, and `decodeFilterLinkToControls` in `galleryState.ts`,
+`snapshot` and `liveState` in `GalleryPage.tsx`, plus `buildGalleryFilterParams`
+in `frontend/src/hooks/useGalleryQueries.ts`. The compiler **cannot** see
+`SavedGalleryState`, the `useState` seed, `hasAnyFilter`, `writeSavedState`'s
+literal, `applyControls`, or the debounced save's dep array — those six must be
+updated by hand. See `docs/dev/persistence.md`.
 
 **A debounced field is two of those seeds, not one.** `search` and
 `detectionLabel` each commit out of a `*Input` draft through a 350 ms timer whose

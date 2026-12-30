@@ -6,11 +6,10 @@ interface Props {
   children: (p: { setNodeRef: (el: HTMLElement | null) => void; isOver: boolean }) => ReactNode;
 }
 
-/** Render-prop wrapper around `useDroppable`. Exists because `useDroppable` only
- *  registers when it runs *inside* the `DndContext`, which `GalleryPage` renders in its
- *  own JSX — so a hook at the top of `GalleryPage` would silently never register, and
- *  the subfolder rows are built inside `renderSubfolderNode`'s closure where a hook
- *  can't go at all. */
+/** Render-prop wrapper around `useDroppable`. `useDroppable` only registers when it
+ *  runs *inside* the `DndContext` that `GalleryPage` renders, and `SubfolderSidebar`
+ *  needs two separate droppables inside it (the sidebar sentinel and the `(root)` row)
+ *  below its early-return guard. */
 export default function DropZone({ id, children }: Props) {
   const { setNodeRef, isOver } = useDroppable({ id });
   return <>{children({ setNodeRef, isOver })}</>;

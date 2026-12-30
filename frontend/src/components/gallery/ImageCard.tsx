@@ -51,7 +51,7 @@ interface Props {
 // subscribing to the whole selection store re-rendered every one of them on
 // each selection change (M9 stage 11). The boolean selector re-renders only the
 // card whose own state flipped. Keep the props stable for the memo to hold:
-// `GalleryPage`'s `handleSelect` reads `images` through a ref for that reason.
+// `useGalleryGridNav`'s `handleSelect` reads `images` through a ref for that reason.
 function ImageCardInner({
   image, onShowGenMeta, onSelect, isDraggable, isActiveDrag,
   index, isFocusedTile, onTileFocus, registerTileRef,

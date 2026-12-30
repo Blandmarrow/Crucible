@@ -15,8 +15,9 @@ offers the tools and calls them is [tool-loop.md](tool-loop.md).
   `tool_result_budget`, `format_tool_item`, and `render_tool_result`, the tools' privacy
   filter. It sits beside `build_context` on purpose: these two are the only code that turns
   dataset data into text an LLM sees.
-- `backend/services/analyst_tools.py`: the registry `TOOLS`, `offered`, `tool_specs`, and
-  `run_tool`. Per-tool handlers, `ToolFilter`, and `backend/services/analyst_breakdown.py`
+- `backend/services/analyst_tools/` (`__init__.py` facade, `contracts.py`, `schemas.py`
+  for `TOOLS`, and `dispatch.py` for `offered`, `tool_specs`, and `run_tool`). Per-tool
+  handlers, `ToolFilter`, and `backend/services/analyst_breakdown.py`
   are documented in [tool-catalog.md](tool-catalog.md); `search_visual`,
   `find_near_duplicates`, `make_set`, and `solve_quota` are documented in [tool-sets.md](tool-sets.md).
 - `backend/services/analyst_guides.py`: closed `GUIDES` registry, `offered_guides`,

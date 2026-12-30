@@ -28,8 +28,9 @@ finding ids already follow. The tools that hand numbers out are
 - `ChatDetail.refs` on `GET /chats/{id}`, `GET /datasets/{dataset_id}/image-sets/{set_id}`,
   and `POST /datasets/{dataset_id}/image-sets/{set_id}/save-as-label`
   (`backend/routers/chats.py`), read by `frontend/src/components/chat/chatRefIndex.ts` (the
-  index), `chatRefs.tsx` (the chat chips), and `GalleryPage.tsx` (the gallery set chip,
-  **Save as Label**, and **Export this Set**).
+  index), `chatRefs.tsx` (the chat chips), `frontend/src/components/gallery/GalleryActiveChips.tsx`
+  (the gallery set chip and **Export this Set**), and `frontend/src/hooks/useGalleryQueries.ts`
+  (the set query and **Save as Label**).
 
 ## Per chat, not per reply
 
@@ -142,7 +143,7 @@ later regroup so `FilterRefChip` renders muted instead of opening an unfiltered 
 
 For fixed image sets (`image_set`, Decision 25 Step 6), `FilterRefOut.is_set` marks the
 ref as a fixed set and `FilterRefOut.gone` marks one whose `ChatImageSet` row has been
-deleted. `GalleryPage.tsx` also queries `GET /datasets/{dataset_id}/image-sets/{set_id}`
+deleted. `frontend/src/hooks/useGalleryQueries.ts` also queries `GET /datasets/{dataset_id}/image-sets/{set_id}`
 so a gallery set chip always renders Crucible's recipe (marking it as a fixed set) and
 turns into a warning chip naming it as gone when its chat is deleted.
 `describe_filter_for_model` renders privacy-redacted set recipes for tool results

@@ -308,7 +308,7 @@ When M14 lands `TrainingPage`, wire all 7 pane/routing sites from
    `PAGE_LABELS`.
 7. `frontend/src/components/pane/PaneHeader.tsx` — add `Training` to `PAGE_OPTIONS`
    and `NEEDS_DATASET`.
-8. `backend/services/analyst_context.py` — add `Training` to `OTHER_PAGES`.
+8. `backend/services/analyst_context/contracts.py` — add `Training` to `OTHER_PAGES`.
 
 ### 4.2 Surface Anatomy
 

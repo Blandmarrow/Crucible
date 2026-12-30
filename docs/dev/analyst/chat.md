@@ -94,7 +94,7 @@ the rest, with defaults that follow `billed`, and an unknown category is still a
 
 ## `build_context`: the one choke point
 
-`backend/services/analyst_context.py::build_context(db, chat, *, draft="", window=None,
+`backend/services/analyst_context/builder.py::build_context(db, chat, *, draft="", window=None,
 draft_images=(), draft_filter=None, assign_numbers=True, provider_override=None,
 model_override=None, privacy_override=None)` returns the
 messages, a `ContextManifest` and the effective privacy. Plan wakeups pass the three

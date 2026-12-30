@@ -15,7 +15,6 @@
   "backend/services/analyst_actions.py": 3762,
   "backend/services/analyst_breakdown.py": 1212,
   "backend/services/analyst_content_groups.py": 1573,
-  "backend/services/analyst_context.py": 1809,
   "backend/services/analyst_plan_service.py": 3567,
   "backend/services/analyst_refs.py": 928,
   "backend/services/attribute_service.py": 1260,

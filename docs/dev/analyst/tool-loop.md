@@ -14,7 +14,7 @@ manifest are [chat.md](chat.md).
   `result_cap`, wrap-up notice and single-refusal fallback, and the constants below.
 - `backend/services/tool_leak_guard.py`: `ToolCallLeakFilter` (streaming) and
   `strip_leaked_tool_calls` (history cleanup).
-- `backend/services/analyst_context.py::build_context`: which tools a request offers, the
+- `backend/services/analyst_context/builder.py::build_context`: which tools a request offers, the
   `TOOLS_PROMPT` paragraph, and the manifest's `tools_offered`.
 - `backend/models/chat.py::ChatToolCall`, table `chat_tool_calls` (migration
   `6c65a3a41ae0`), returned as `ChatMessageOut.tool_calls`.

@@ -43,8 +43,9 @@ reconciliation are [../backend-infrastructure.md](../backend-infrastructure.md).
 - `backend/services/chat_runner.py`: commit-bound draft persistence in `_finish` (only when
   `status == "complete"` and `error_kind is None`), `billed_used_for_plan`, and
   `run_plan_wakeup`.
-- `backend/services/analyst_context.py`: `format_tool_digest` for `propose_plan` (facts
-  only, never raw arguments) and `_plans_section` (`## Active / recent plans`).
+- `backend/services/analyst_context/` (`tool_rendering.py` `format_tool_digest` for
+  `propose_plan` — facts only, never raw arguments; `activity_sections.py`
+  `_plans_section` for `## Active / recent plans`).
 - `backend/routers/analyst_plans.py`, `backend/schemas/analyst_plan.py`, and
   `backend/routers/chats.py`: REST routes under `/api/v1/chats/{chat_id}/plans`,
   `/api/v1/datasets/{dataset_id}/plans`, `/api/v1/plans` (global status-filtered list for

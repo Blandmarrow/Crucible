@@ -268,7 +268,7 @@ fixes where noted):
   batching contract). Offer M14 tools and `get_guide("training")` (`≤ 1,500` chars) only
   when `has_training_runs` is true (behind `numbers`) so datasets with 0 runs pay zero
   schema overhead while active chats retain a stable KV-cache prefix. Update `OTHER_PAGES`
-  in `backend/services/analyst_context.py` when the **Training** sidebar page ships, and
+  in `backend/services/analyst_context/contracts.py` when the **Training** sidebar page ships, and
   gate the additions with `scripts/analyst_trials.py` cases.
 - **UI placement baseline (+1 sidebar item total):** Attributes browse/filter/edit in
   **Gallery** / `ImageDetailPage` / `SelectionToolbar`, aggregate matrices + schema in a

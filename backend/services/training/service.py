@@ -415,12 +415,15 @@ async def _sync_sample_row(
     ):
         return None, 0, 0
 
-    copied = await storage.copy_single_sample(
-        ds_folder, run_id, source_path=p_sample.source_path, step=p_sample.step,
-        prompt_index=p_sample.prompt_index, source_filename=p_sample.source_filename,
-        source_mtime_ns=p_sample.source_mtime_ns,
-        existing_rel_path=existing.rel_path if existing is not None else None,
-    )
+    try:
+        copied = await storage.copy_single_sample(
+            ds_folder, run_id, source_path=p_sample.source_path, step=p_sample.step,
+            prompt_index=p_sample.prompt_index, source_filename=p_sample.source_filename,
+            source_mtime_ns=p_sample.source_mtime_ns,
+            existing_rel_path=existing.rel_path if existing is not None else None,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        raise TrainingValidationError(str(exc)) from exc
     if existing is None:
         row = _make_sample_row(run_id, ckpt_id, p_sample, copied, now)
         db.add(row)

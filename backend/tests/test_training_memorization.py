@@ -27,7 +27,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import undefer
 
 from backend.models import (
-    BackgroundJob,
     Dataset,
     DatasetExport,
     DatasetVersion,

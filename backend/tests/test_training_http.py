@@ -231,6 +231,20 @@ def test_preview_aitoolkit_with_sidecar_and_validation_errors(tmp_path, monkeypa
             assert gdata["parsed_hyperparams"]["rank"] == 8
             assert gdata["loss_summary"]["final_loss"] == 0.2
 
+            # Malformed generic YAML config -> 400 (not 500).
+            bad_yaml = gen_dir / "broken.yaml"
+            bad_yaml.write_text("lr: [unclosed\n", encoding="utf-8")
+            r_bad_yaml = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs/preview",
+                json={
+                    "trainer": "generic",
+                    "source_dir": str(gen_dir),
+                    "sample_subdir": "previews",
+                    "config_path": str(bad_yaml),
+                },
+            )
+            assert r_bad_yaml.status_code == 400, r_bad_yaml.text
+
             # Invalid relative path -> 400.
             r_rel = await env.client.post(
                 f"{API}/datasets/{ds_id}/training-runs/preview",
@@ -372,7 +386,7 @@ def test_import_selective_autolink_deferred_config_and_utc(tmp_path):
 # ── Sync / Refresh (preserve notes & unchanged embeddings, clear replaced) ───
 
 
-def test_sync_refresh_preserves_notes_and_unchanged_embeddings(tmp_path):
+def test_sync_refresh_preserves_notes_and_unchanged_embeddings(tmp_path, monkeypatch):
     async def scenario():
         async with api_env(tmp_path) as env:
             ds = await env.create_dataset("sync_ds")
@@ -484,6 +498,16 @@ def test_sync_refresh_preserves_notes_and_unchanged_embeddings(tmp_path):
                 assert db_s1.nn_cosine is None
                 assert db_s1.nn_flagged is False
                 assert db_s1.source_filename == "1700000999__000000200_1.jpg"
+
+            # Sample vanishing mid-sync returns 400 (matching import_run), not 500.
+            _write_image(run_dir / "samples" / "1700001500__000000600_0.jpg", color=(90, 90, 90))
+
+            async def _vanished(*_args, **_kwargs):
+                raise FileNotFoundError("sample vanished mid-sync")
+
+            monkeypatch.setattr(training_storage, "copy_single_sample", _vanished)
+            r_mid_err = await env.client.post(f"{API}/training-runs/{run_id}/sync", json={})
+            assert r_mid_err.status_code == 400, r_mid_err.text
 
     run(scenario())
 

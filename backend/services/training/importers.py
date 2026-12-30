@@ -65,7 +65,7 @@ _HOST_PATH_KEYS = frozenset({
     "conditioning_data_dir", "resume", "resume_from_checkpoint", "vae", "vae_path",
 })
 _MODEL_PATH_KEYS = frozenset({
-    "name_or_path", "pretrained_model_name_or_path", "base_model", "model_path",
+    "name_or_path", "pretrained_model_name_or_path", "base_model", "model_path", "model",
 })
 _NETWORK_KEYS = (
     "type", "linear", "linear_alpha", "conv", "conv_alpha",
@@ -518,7 +518,10 @@ def _load_generic_config(
     if path.suffix.lower() == ".json":
         loaded = json.loads(raw_text)
     else:
-        loaded = yaml.safe_load(raw_text)
+        try:
+            loaded = yaml.safe_load(raw_text)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"Invalid YAML in {path.name}: {exc}") from exc
     if not isinstance(loaded, dict):
         warnings.append(f"Config '{path.name}' did not parse to a mapping; ignoring contents")
         return {}, raw_text, warnings

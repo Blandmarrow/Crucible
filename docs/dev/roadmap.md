@@ -19,11 +19,11 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
 ## Next session (updated 2026-12-30)
 
 1. **Pre-M14 code splits (Batch 2):** split the 5 M14-adjacent legacy files queued in
-   [pending-code-splits.md](pending-code-splits.md) (`backend/services/chat_runner.py`,
-   `backend/services/analyst_context.py`, `backend/services/analyst_actions.py`,
-   `frontend/src/components/layout/Sidebar.tsx`, and
-   `frontend/src/components/layout/TopBar.tsx`), verified with `qa-smoke`
-   ([decision 29](decisions/29-code-architecture.md)).
+   [pending-code-splits.md](pending-code-splits.md) on `refactor/pre-m14-code-splits-2`
+   across 3 sessions ([decision 29](decisions/29-code-architecture.md)) — **Session 1:**
+   `frontend/src/components/layout/Sidebar.tsx` + `frontend/src/components/layout/TopBar.tsx`;
+   **Session 2:** `backend/services/analyst_context.py` + `backend/services/chat_runner.py`;
+   **Session 3:** `backend/services/analyst_actions.py` + `qa-smoke`.
 2. **M14 — LoRA Training Iteration Loop (Phase 5a kickoff):** add `training_runs` schema &
    migration, `TrainerImporter` (`AI-Toolkit` + `GenericFolder` matching `.crucible-export.json`
    provenance sidecars), and CLIP memorization check —
@@ -54,7 +54,9 @@ Settings & Pipeline Hardening is archived in
 Expand M14 into PR-level tasks as Phase 5 starts:
 
 - [x] **Pre-M14 code splits (Batch 1, PR #333)** — `frontend/src/types/index.ts`, `backend/services/analyst_tools/`, and `frontend/src/pages/GalleryPage.tsx` (graduated 3,062 → 531 SLOC) merged to `main` ([code-architecture.md](code-architecture.md), [decision 29](decisions/29-code-architecture.md))
-- [ ] **Pre-M14 code splits (Batch 2)** — split `backend/services/chat_runner.py`, `backend/services/analyst_context.py`, `backend/services/analyst_actions.py`, `frontend/src/components/layout/Sidebar.tsx`, and `frontend/src/components/layout/TopBar.tsx` ([pending-code-splits.md](pending-code-splits.md))
+- [ ] **Pre-M14 code splits (Batch 2, Session 1)** — split `frontend/src/components/layout/Sidebar.tsx` and `frontend/src/components/layout/TopBar.tsx` ([pending-code-splits.md](pending-code-splits.md))
+- [ ] **Pre-M14 code splits (Batch 2, Session 2)** — split `backend/services/analyst_context.py` and `backend/services/chat_runner.py` ([pending-code-splits.md](pending-code-splits.md))
+- [ ] **Pre-M14 code splits (Batch 2, Session 3)** — split `backend/services/analyst_actions.py` and run full `qa-smoke` ([pending-code-splits.md](pending-code-splits.md))
 - [ ] **Phase 5a — Schema, `TrainerImporter` (`AI-Toolkit` + `GenericFolder`), & CLIP memorization check**
 - [ ] **Phase 5b — Analyst training tools (`list_training_runs`, `compare_training_runs`, `view_training_samples`, `get_guide("training")`)**
 - [ ] **Phase 5c — `Training` page UI (`+1` under `SHIP & ITERATE`, 7-site routing, sample comparison, preview-first import modal)**

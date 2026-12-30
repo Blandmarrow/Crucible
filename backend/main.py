@@ -55,7 +55,7 @@ from backend.services.secrets_service import sync_env
 
 sync_env(None)
 from backend.services import dictionary_service
-from backend.routers import analyst_plans, app_data, attributes, booru, captions, captioning, chats, comfy, content_groups, datasets, detection, dictionary, docs, export, filesystem, health, images, inpaint, jobs, labels, look_for, lut, models, notes, providers, quality, run_recipes, runs, settings as settings_router, system, tag_consolidation, upscaling, versioning, videos
+from backend.routers import analyst_plans, app_data, attributes, booru, captions, captioning, chats, comfy, content_groups, datasets, detection, dictionary, docs, export, filesystem, health, images, inpaint, jobs, labels, look_for, lut, models, notes, providers, quality, run_recipes, runs, settings as settings_router, system, tag_consolidation, training, upscaling, versioning, videos
 from backend.workers.job_queue import job_queue, mark_interrupted_jobs, sweep_old_jobs
 
 
@@ -403,6 +403,7 @@ app.include_router(look_for.router, prefix=PREFIX)
 app.include_router(content_groups.router, prefix=PREFIX)
 app.include_router(attributes.router, prefix=PREFIX)
 app.include_router(analyst_plans.router, prefix=PREFIX)
+app.include_router(training.router, prefix=PREFIX)
 app.include_router(docs.router, prefix=PREFIX)
 
 _RESTART_SENTINEL = Path(__file__).parent.parent / ".restart"

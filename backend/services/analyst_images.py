@@ -22,11 +22,15 @@ is at most the provider's `max_image_px` (ruling 9). The re-encode carries no me
 no EXIF or GPS block goes with it. Pixels go only through `analyst_context.build_context`
 and `render_tool_result`, CLAUDE.md's invariant. See docs/dev/analyst/images.md.
 """
+from __future__ import annotations
+
 import asyncio
+from collections.abc import Sequence
 import json
 import logging
 import math
-from typing import Literal
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -34,10 +38,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
 from backend.ml import openai_compat_captioner
-from backend.models import Image
+from backend.models import Dataset, Image, TrainingRun, TrainingSample
 from backend.schemas.chat import MAX_ATTACHED_IMAGES
 from backend.schemas.openai_provider import provider_sends_images, vision_probe_capped_px, vision_verdict
 from backend.utils import contained_path
+
+if TYPE_CHECKING:
+    from backend.services.analyst_context.contracts import SampleImageItem
 
 logger = logging.getLogger(__name__)
 
@@ -270,6 +277,157 @@ async def materialize(db: AsyncSession, messages: list[dict], provider) -> tuple
                 out.append({"type": "text", "text": f"(image {n} could not be read)"})
         m["content"] = out
     return messages, unread
+
+
+def _is_readable_image(path_str: str) -> bool:
+    from backend.ml.image_utils import open_rgb
+
+    try:
+        im = open_rgb(path_str)
+        im.close()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def materialize_training_samples(
+    db: AsyncSession,
+    ds: Dataset,
+    sample_items: Sequence[SampleImageItem],
+    provider,
+) -> tuple[list[dict], int]:
+    """Turn `SampleImageItem`s into chat message content parts (`text` + `image_url`),
+    returning `(parts, encoded_image_count)` where `encoded_image_count` counts actual
+    `{"type": "image_url", ...}` parts emitted.
+
+    Enforces cross-dataset isolation (`TrainingRun.dataset_id == ds.id`) and validates
+    every path via `backend.services.training.storage.resolve_sample_path`. Items sharing
+    a non-None `sheet_group` are packed into `2x2` contact sheets on the default thread
+    pool (never the GPU thread); standalone items (`sheet_group is None`) are encoded via
+    `encode_data_url` on the default thread pool. Any missing, out-of-tree, or unreadable
+    sample becomes a text notice without failing the turn."""
+    if not sample_items or provider is None:
+        return [], 0
+
+    from backend.services import vision_batching
+    from backend.services.training.storage import resolve_sample_path
+
+    sample_ids = list(dict.fromkeys(item.sample_id for item in sample_items))
+    rows = (await db.execute(
+        select(TrainingSample)
+        .join(TrainingRun, TrainingSample.run_id == TrainingRun.id)
+        .where(
+            TrainingSample.id.in_(sample_ids),
+            TrainingRun.dataset_id == ds.id,
+        )
+    )).scalars().all()
+    by_id = {row.id: row for row in rows}
+
+    ds_folder = Path(ds.folder_path)
+    max_px = getattr(provider, "max_image_px", None)
+    sheet_px = min(1024, int(max_px or 1024))
+    loop = asyncio.get_running_loop()
+
+    def _safe_path(item: SampleImageItem) -> Path | None:
+        row = by_id.get(item.sample_id)
+        if row is None or not row.rel_path:
+            return None
+        try:
+            resolved = resolve_sample_path(ds_folder, row.rel_path)
+        except Exception:  # noqa: BLE001 — HTTPException(403), ValueError, or OSError
+            logger.warning("Analyst training sample %s rejected by path guard", item.sample_id)
+            return None
+        if not resolved.is_file():
+            return None
+        return resolved
+
+    def _build_sheet(path_strs: list[str]) -> tuple[str, list[str]]:
+        url, active_labels, _meta = vision_batching.build_contact_sheet(
+            path_strs, 2, 2, sheet_px=sheet_px,
+        )
+        return url, active_labels
+
+    # Preserve input order while grouping items that share a non-None `sheet_group`.
+    units: list[tuple[str | None, list[SampleImageItem]]] = []
+    group_index: dict[str, int] = {}
+    for item in sample_items:
+        if item.sheet_group is None:
+            units.append((None, [item]))
+        else:
+            idx = group_index.get(item.sheet_group)
+            if idx is None:
+                group_index[item.sheet_group] = len(units)
+                units.append((item.sheet_group, [item]))
+            else:
+                units[idx][1].append(item)
+
+    parts: list[dict] = []
+    encoded_count = 0
+    for group_name, group_items in units:
+        if group_name is None:
+            item = group_items[0]
+            resolved = _safe_path(item)
+            if resolved is None:
+                parts.append({"type": "text", "text": f"(sample {item.label} could not be read)"})
+                continue
+            try:
+                url = await loop.run_in_executor(
+                    None, openai_compat_captioner.encode_data_url, str(resolved), max_px,
+                )
+            except Exception:  # noqa: BLE001 — broken file is one sample, not the turn
+                logger.warning("Analyst training sample %s could not be read", item.sample_id, exc_info=True)
+                parts.append({"type": "text", "text": f"(sample {item.label} could not be read)"})
+                continue
+            parts.append({"type": "text", "text": item.label})
+            parts.append(image_part(url))
+            encoded_count += 1
+            continue
+
+        # Contact sheet chunks (up to 4 items per 2x2 sheet).
+        for start in range(0, len(group_items), 4):
+            chunk = group_items[start:start + 4]
+            valid: list[tuple[SampleImageItem, Path]] = []
+            for item in chunk:
+                resolved = _safe_path(item)
+                if resolved is None:
+                    parts.append({"type": "text", "text": f"(sample {item.label} could not be read)"})
+                else:
+                    valid.append((item, resolved))
+            if not valid:
+                continue
+            try:
+                url, active_labels = await loop.run_in_executor(
+                    None, _build_sheet, [str(p) for _, p in valid],
+                )
+            except Exception:  # noqa: BLE001 — isolate corrupt sample(s) without failing the turn
+                logger.warning("Analyst training sample contact sheet %s failed; retrying readable items",
+                               group_name, exc_info=True)
+                readable: list[tuple[SampleImageItem, Path]] = []
+                for item, p in valid:
+                    ok = await loop.run_in_executor(None, _is_readable_image, str(p))
+                    if ok:
+                        readable.append((item, p))
+                    else:
+                        parts.append({"type": "text", "text": f"(sample {item.label} could not be read)"})
+                if not readable:
+                    continue
+                valid = readable
+                try:
+                    url, active_labels = await loop.run_in_executor(
+                        None, _build_sheet, [str(p) for _, p in valid],
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.warning("Analyst training sample contact sheet %s failed after filtering",
+                                   group_name, exc_info=True)
+                    for item, _ in valid:
+                        parts.append({"type": "text", "text": f"(sample {item.label} could not be read)"})
+                    continue
+            legend = ", ".join(f"{cell}={it.label}" for cell, (it, _) in zip(active_labels, valid))
+            parts.append({"type": "text", "text": f"Contact sheet ({legend}):"})
+            parts.append(image_part(url))
+            encoded_count += 1
+
+    return parts, encoded_count
 
 
 def request_chars(messages: list[dict], *, image_tokens: int = IMAGE_TOKENS) -> int:

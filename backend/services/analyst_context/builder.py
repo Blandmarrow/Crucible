@@ -3,7 +3,7 @@
 import json
 import math
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models import (
@@ -13,6 +13,7 @@ from backend.models import (
     Image,
     OpenAIProvider,
     StyleSimilarityRun,
+    TrainingRun,
 )
 from backend.schemas.chat import (
     PRIVACY_CATEGORIES,
@@ -142,6 +143,13 @@ async def build_context(
         peeked_filters[analyst_refs.filter_key(draft_filter)] = draft_filter_n
         peek_ahead = int(is_new)
 
+    training_run_count = int(
+        await db.scalar(
+            select(func.count(TrainingRun.id)).where(TrainingRun.dataset_id == ds.id)
+        ) or 0
+    )
+    has_training_runs = training_run_count > 0
+
     action_cats: set[str] = set()
     action_carried: set[str] = set()
     plan_cats: set[str] = set()
@@ -161,6 +169,11 @@ async def build_context(
         other_lf = await _other_look_for_count(db, chat)
         if other_lf:
             cue = f"{_n_word(other_lf, 'look-for run')} outside this chat"
+            extras = f"{extras[:-1]}, {cue}." if extras and extras.endswith(".") else (
+                f"{extras}, {cue}." if extras else f"Also here: {cue}."
+            )
+        if training_run_count > 0:
+            cue = _n_word(training_run_count, "training run")
             extras = f"{extras[:-1]}, {cue}." if extras and extras.endswith(".") else (
                 f"{extras}, {cue}." if extras else f"Also here: {cue}."
             )
@@ -234,6 +247,7 @@ async def build_context(
             vision=gate is None,
             max_images=max_images,
             has_attributes=has_attributes,
+            has_training_runs=has_training_runs,
         )
         if provider is not None and tools_ok(provider, model)
         else []
@@ -265,7 +279,9 @@ async def build_context(
         else:
             prompt += "\n\n" + DOCS_TOOLS_PROMPT
     if actions:
-        prompt += "\n\n" + analyst_actions.prompt_section(actions, tools=bool(tools), privacy=privacy)
+        prompt += "\n\n" + analyst_actions.prompt_section(
+            actions, tools=bool(tools), privacy=privacy, has_training_runs=has_training_runs,
+        )
     system = prompt + "\n\n# Context\n\n" + "\n\n".join(blocks)
 
     lines, pixels, draft_line = await _attachments(db, chat, gate, history_rows, draft_images, can_view=can_view)
@@ -410,5 +426,6 @@ async def build_context(
         sizing=sizing,
         images_ok=gate is None,
         has_attributes=has_attributes,
+        has_training_runs=has_training_runs,
         filter_privacy_warnings=filter_warnings,
     )

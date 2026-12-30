@@ -52,6 +52,7 @@ const GUIDE_WORDS: Record<string, string> = {
   content_groups: "custom content groups",
   attributes: "dataset attributes & quotas",
   plan: "plan-and-run",
+  training: "training run analysis",
 };
 
 /** A call in words: what the analyst looked up. An unknown tool shows its name. */
@@ -172,6 +173,24 @@ function describeCall(name: string, raw: string): string {
     case "propose_plan": {
       const title = quoted(a.title);
       return title ? `Drafting a curation plan (“${title}”)` : "Drafting a curation plan";
+    }
+    case "list_training_runs": {
+      const status = quoted(a.status);
+      const trainer = quoted(a.trainer);
+      const bits = [status, trainer].filter((x): x is string => x !== null);
+      return bits.length ? `Listed training runs (${bits.join(", ")})` : "Listed training runs";
+    }
+    case "compare_training_runs":
+      return quoted(a.other_run_id) ? "Compared two training runs" : "Inspected a training run";
+    case "view_training_samples": {
+      const cross = Boolean(quoted(a.other_run_id));
+      const flagged = a.flagged_only === true;
+      const withNn = a.include_nearest_neighbor === true;
+      if (cross) return "Compared training samples across two runs";
+      if (flagged && withNn) return "Looked at flagged training samples with nearest neighbors";
+      if (flagged) return "Looked at memorization-flagged training samples";
+      if (withNn) return "Looked at training samples with nearest neighbors";
+      return "Looked at training run samples";
     }
     case "get_guide": {
       const rawTopic = typeof a.topic === "string" ? a.topic.trim().toLowerCase() : "";

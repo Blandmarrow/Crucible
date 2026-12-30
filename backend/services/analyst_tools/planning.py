@@ -279,11 +279,20 @@ class GetGuideArgs(_Args):
 async def _get_guide(db: AsyncSession, ds: Dataset, args: GetGuideArgs, ctx: ToolCtx) -> Outcome:
     from backend.services import analyst_guides
 
-    available = {g.topic: g for g in analyst_guides.offered_guides(ctx.privacy)}
+    available = {
+        g.topic: g
+        for g in analyst_guides.offered_guides(
+            ctx.privacy, has_training_runs=ctx.has_training_runs
+        )
+    }
     guide = available.get(args.topic)
     if guide is None:
         if args.topic == "plan" and not plan_drafting_enabled():
             return _fail("The 'plan' guide is not available yet.")
+        if args.topic == "training" and not ctx.has_training_runs:
+            return _fail(
+                "The 'training' guide is not available: this dataset has no training runs yet."
+            )
         if args.topic in analyst_guides.GUIDES:
             return _fail(
                 f"The {args.topic!r} guide is not available under this chat's privacy settings."

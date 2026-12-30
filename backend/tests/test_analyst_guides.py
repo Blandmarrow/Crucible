@@ -44,6 +44,10 @@ def test_every_guide_fits_inside_tool_result_min_chars():
             assert "propose_plan" in rendered.text
             assert "create_axes" in rendered.text
             assert 'get_guide("plan")' in rendered.text
+        elif topic == "training":
+            assert "list_training_runs" in rendered.text
+            assert "compare_training_runs" in rendered.text
+            assert "view_training_samples" in rendered.text
 
 
 def test_privacy_gates_offered_guides_and_dynamic_enum(monkeypatch):
@@ -67,6 +71,19 @@ def test_privacy_gates_offered_guides_and_dynamic_enum(monkeypatch):
     # Numbers off: get_guide is not offered at all.
     no_num = _privacy({"identity", "captions", "tags"})
     assert "get_guide" not in {t.name for t in analyst_tools.offered(no_num)}
+
+    # Training guide is gated behind has_training_runs=True (+ numbers).
+    assert "training" not in {g.topic for g in analyst_guides.offered_guides(ALL_ON)}
+    assert "training" in {g.topic for g in analyst_guides.offered_guides(ALL_ON, has_training_runs=True)}
+    assert "training" in {g.topic for g in analyst_guides.offered_guides(num_only, has_training_runs=True)}
+    assert "training" not in {g.topic for g in analyst_guides.offered_guides(no_num, has_training_runs=True)}
+    tr_specs = {s["function"]["name"]: s["function"] for s in analyst_tools.tool_specs(ALL_ON, has_training_runs=True)}
+    assert "training" in tr_specs["get_guide"]["parameters"]["properties"]["topic"]["enum"]
+    tr_prompt = analyst_actions.prompt_section(
+        analyst_actions.offered(num_only), tools=True, privacy=num_only, has_training_runs=True,
+    )
+    assert "- training:" in tr_prompt
+    assert "- training:" not in num_only_prompt_on
 
     # Kill-switch (PLAN_DRAFTING_ENABLED=False): `plan` guide is hidden from live chats.
     monkeypatch.setattr(analyst_tools, "PLAN_DRAFTING_ENABLED", False)

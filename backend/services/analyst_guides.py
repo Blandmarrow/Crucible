@@ -28,6 +28,7 @@ class Guide:
     needs: frozenset[str]
     action: str | None
     render: Callable[[bool], list[str]]
+    requires_training_runs: bool = False
 
 
 def _split_sections(topic: str, title: str, text: str) -> list[str]:
@@ -131,6 +132,29 @@ def _render_plan(tools: bool) -> list[str]:
     )
 
 
+_TRAINING_GUIDE_TEXT = """\
+Workflow:
+1. `list_training_runs` to see runs, lineage (`parent_run_id`), snapshot links, loss, and memorization status.
+2. `compare_training_runs(run_id, other_run_id?)` to inspect one run or diff v1 -> v2 (hyperparams, frozen dataset stats, loss, checkpoints, memorization). If `version_id` is linked, call `compare_snapshot` for exact dataset edits.
+3. `view_training_samples` for visual diagnosis: step progression (`steps`), v1 vs v2 side-by-side (`other_run_id`), or memorization review (`flagged_only=true`, `include_nearest_neighbor=true`).
+
+Memorization (`cos > 0.92`):
+- Visually compare flagged samples against their culprit `[[image:N]]` before diagnosing overfitting; narrow subjects can score high without copying.
+- For true copying, recommend deduplication, pose/lighting/background variety, caption dropout, or fewer repeats/steps.
+
+Grounding:
+- Never describe sample pixels without calling `view_training_samples`.
+- State clearly when memorization has not been checked yet (or if a run is `notes_only`)."""
+
+
+def _render_training(tools: bool) -> list[str]:
+    return _split_sections(
+        "training",
+        "LoRA training run analysis and dataset iteration",
+        _TRAINING_GUIDE_TEXT,
+    )
+
+
 GUIDES: dict[str, Guide] = {g.topic: g for g in (
     Guide(
         topic="recaption",
@@ -165,6 +189,15 @@ GUIDES: dict[str, Guide] = {g.topic: g for g in (
         action=None,
         render=_render_plan,
     ),
+    Guide(
+        topic="training",
+        title="LoRA training run analysis and dataset iteration",
+        summary="how to diagnose LoRA runs, compare v1 vs v2, check memorization, and plan dataset fixes",
+        needs=frozenset({"numbers"}),
+        action=None,
+        render=_render_training,
+        requires_training_runs=True,
+    ),
 )}
 
 _ACTION_TO_TOPIC: dict[str, str] = {
@@ -181,6 +214,7 @@ def offered_guides(
     privacy: dict[str, bool] | None = None,
     *,
     action_names: list[str] | set[str] | None = None,
+    has_training_runs: bool = False,
 ) -> list[Guide]:
     """Guides available under `privacy` (and optionally restricted to `action_names`)."""
     from backend.services import analyst_tools
@@ -189,6 +223,8 @@ def offered_guides(
     out: list[Guide] = []
     for g in GUIDES.values():
         if g.topic == "plan" and not analyst_tools.PLAN_DRAFTING_ENABLED:
+            continue
+        if g.requires_training_runs and not has_training_runs:
             continue
         if privacy is not None and not all(privacy.get(c) for c in g.needs):
             continue
@@ -202,9 +238,10 @@ def guide_index_prompt(
     *,
     action_names: list[str] | set[str] | None = None,
     privacy: dict[str, bool] | None = None,
+    has_training_runs: bool = False,
 ) -> str:
     """Compact system-prompt index pointing the model at `get_guide(topic)` when tools are on."""
-    guides = offered_guides(privacy, action_names=action_names)
+    guides = offered_guides(privacy, action_names=action_names, has_training_runs=has_training_runs)
     if not guides:
         return ""
     action_guides = [g for g in guides if g.action is not None]

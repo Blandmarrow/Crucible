@@ -59,7 +59,8 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                      window: int | None = None, prompt_chars: int | None = None,
                      viewed: int = 0,
                      last_actual_in: int | None = None, last_prompt_chars: int = 0,
-                     has_attributes: bool = False, in_wakeup: bool = False) -> list[tuple]:
+                     has_attributes: bool = False, has_training_runs: bool = False,
+                     in_wakeup: bool = False) -> list[tuple]:
     """Run one round's calls, store each as a `ChatToolCall` row, and merge the
     categories their results carried into the reply's manifest in the same commit, so
     the history rule withholds this reply once one of them is turned off. Returns
@@ -83,6 +84,7 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
     sent: dict[str, int] = {}
     round_chars = 0
     round_viewed = 0
+    round_sample_images = 0
     reply_images_left = images_left
     fallback = default_sizing() if sizing is None else sizing
     max_calls = fallback.max_calls_per_round
@@ -147,7 +149,10 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                         vision=images_ok, images_left=call_images_left,
                         images_window_capped=call_images_capped,
                         max_images=max_images,
-                        has_attributes=has_attributes, in_wakeup=in_wakeup)
+                        has_attributes=has_attributes,
+                        has_training_runs=has_training_runs,
+                        recommended_batch_mode=cfg.recommended_batch_mode if cfg is not None else "1x1",
+                        in_wakeup=in_wakeup)
                     if render.staged_plan is not None:
                         run.staged_plan = render.staged_plan
                     round_chars += len(render.text)
@@ -166,19 +171,31 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                         ds = await s.get(Dataset, run.dataset_id)
             parts: list[dict] = []
             went: list[int] = []
+            sample_encoded = 0
             categories = list(render.categories)
-            if render.images and cfg is None:
-                categories.remove("images")  # nothing to encode them with: none go
-            elif render.images:
-                for n, image_id in render.images:
-                    parts += [TextPart(text=f"[[image:{n}]]").model_dump(),
-                              ImagePart(number=n, image_id=image_id).model_dump()]
-                [msg_parts], unread = await analyst_images.materialize(s, [{"content": parts}], cfg)
-                parts = msg_parts["content"]
-                went = [n for n, _ in render.images if n not in unread]
-                reply_images_left -= len(went)
-                round_viewed += len(went)
-                if not went:
+            if (render.images or render.sample_images) and cfg is None:
+                if "images" in categories:
+                    categories.remove("images")  # nothing to encode them with: none go
+            else:
+                if render.sample_images and ds is not None:
+                    sample_parts, sample_encoded = await analyst_images.materialize_training_samples(
+                        s, ds, render.sample_images, cfg,
+                    )
+                    parts.extend(sample_parts)
+                if render.images:
+                    img_parts: list[dict] = []
+                    for n, image_id in render.images:
+                        img_parts += [TextPart(text=f"[[image:{n}]]").model_dump(),
+                                      ImagePart(number=n, image_id=image_id).model_dump()]
+                    [msg_parts], unread = await analyst_images.materialize(s, [{"content": img_parts}], cfg)
+                    parts.extend(msg_parts["content"])
+                    went = [n for n, _ in render.images if n not in unread]
+                total_encoded = len(went) + sample_encoded
+                if total_encoded:
+                    reply_images_left -= total_encoded
+                    round_viewed += total_encoded
+                    round_sample_images += sample_encoded
+                elif (render.images or render.sample_images) and "images" in categories:
                     categories.remove("images")
             for c in categories:
                 if c != "images":  # counted by the image, below
@@ -200,7 +217,7 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                 entry["sent"] = True
                 entry["chars"] = int(entry.get("chars") or 0) + chars
                 entry["items"] = int(entry.get("items") or 0) + 1
-            round_images = sum(len(r.images or []) for r in rows)
+            round_images = sum(len(r.images or []) for r in rows) + round_sample_images
             if round_images:
                 # Images count by the image, and carry no characters.
                 entry = categories.setdefault("images", {"sent": False, "chars": 0, "items": 0})
@@ -220,7 +237,7 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
 async def _execute(
     run: _Run, cfg: _Provider, model: str, messages: list[dict], tools: list[dict], privacy: dict[str, bool],
     window: int | None = None, sizing: Sizing | None = None, *, images_ok: bool = False,
-    has_attributes: bool = False,
+    has_attributes: bool = False, has_training_runs: bool = False,
 ) -> None:
     """`window` is the model's context size when known, for the wording of a reply that
     outgrew it (`overflow_detail`, `length_ending`). `sizing` is what `build_context`
@@ -423,13 +440,16 @@ async def _execute(
                     window=window, prompt_chars=round_base_chars,
                     sizing=sizing, tool_chars=tool_chars, viewed=viewed, first_round=(rnd == 0),
                     last_actual_in=last_actual_in, last_prompt_chars=last_prompt_chars,
-                    has_attributes=has_attributes)
+                    has_attributes=has_attributes, has_training_runs=has_training_runs)
                 messages.append(assistant_msg)
                 pictures: list[dict] = []
+                picture_tools: set[str] = set()
                 for call, text, parts in answers:
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": text})
                     tool_chars += len(text)
-                    pictures += parts
+                    if parts:
+                        pictures += parts
+                        picture_tools.add(call.name)
                 if pictures:
                     # Pixels go in a user message right after the results (ruling 7): many
                     # servers, Gemini's among them, take only text in a tool message. It stays
@@ -437,8 +457,14 @@ async def _execute(
                     # 2026-12-12), and `_request_chars` counts each image as `cfg.image_tokens * 4`.
                     # Only an image whose pixels went counts against the reply's allowance.
                     viewed += sum(1 for p in pictures if p.get("type") == "image_url")
+                    if picture_tools == {"view_images"}:
+                        intro = "The images from view_images, as its result said:"
+                    elif picture_tools == {"view_training_samples"}:
+                        intro = "The training sample images from view_training_samples, as its result said:"
+                    else:
+                        intro = "The images from the tool results above, as their results said:"
                     messages.append({"role": "user", "content": [
-                        {"type": "text", "text": "The images from view_images, as its result said:"}, *pictures]})
+                        {"type": "text", "text": intro}, *pictures]})
                 rnd += 1
                 gap = True
         if status == "complete" and error_kind is None and result is not None:

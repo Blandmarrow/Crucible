@@ -96,6 +96,8 @@ class ToolCtx:
     images_window_capped: bool = False
     max_images_per_reply: int = VIEW_PER_REPLY
     max_chars: int | None = None
+    has_training_runs: bool = False
+    recommended_batch_mode: str = "1x1"
     in_wakeup: bool = False
 
 
@@ -115,6 +117,8 @@ class Tool:
     vision: bool = False
     # Offered only when the dataset defines at least one attribute axis (M13 Phase 3).
     requires_attributes: bool = False
+    # Offered only when the dataset has at least one training run (M14 Phase 5b).
+    requires_training_runs: bool = False
 
     def spec(self) -> dict:
         return {"type": "function", "function": {

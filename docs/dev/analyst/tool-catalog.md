@@ -17,7 +17,8 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
   `resolve_filter`, `stratified_page`), `sampling.py` (`_sample_page`, `sample_captions`,
   `count_images`, `view_images`), `image_browse.py` (`get_image`, `list_images`),
   `stats.py` (`list_snapshots`, `get_finding`, `tag_stats`, `compare_snapshot`,
-  `source_stats`, `breakdown`), and `planning.py` (`get_guide`, `search_docs`, `read_doc`)
+  `source_stats`, `breakdown`), `training.py` + `training_format.py` ([training.md](../training.md)),
+  and `planning.py` (`get_guide`, `search_docs`, `read_doc`)
   (fixed-set tools `search_visual`, `find_near_duplicates`, `make_set`, and `solve_quota`
   are in [tool-sets.md](tool-sets.md)).
 - `backend/services/analyst_breakdown.py`: `VIEWS`, `breakdown`, `summary_line`, and
@@ -247,8 +248,7 @@ its own privacy category so with Numbers alone it still answers with counts:
   reports total videos (with unextracted count when any have 0 frames) beside video frames,
   and appends a compact `numbers`-only content-groups cue
   (`content groups (custom, N groups, P% covered, …)`) with zero group names. `build_context`
-  also appends a chat-scoped count cue when the dataset has Look For runs outside the
-  current chat (`_other_look_for_count`).
+  also appends other-chat Look For (`_other_look_for_count`) and training-run counts (`numbers`).
 
 ## Other tools
 
@@ -312,6 +312,7 @@ its own privacy category so with Numbers alone it still answers with counts:
     used, falling back to line breaks (`\n`) outside fences to avoid near-empty first chunks
     ahead of long lists/tables, and splitting inside a fenced code block line-by-line only
     when a single fence exceeds the page limit.
+- **Training tools (M14 Phase 5b):** see [training.md](../training.md) § Analyst training tools (Phase 5b).
 - **User-doc REST API, citation validation, and digest (`backend/routers/docs.py`,
   `backend/services/chat_runner/persistence.py` for citation checks,
   `backend/services/analyst_context/tool_rendering.py` for the digest):** `GET /api/v1/docs`,

@@ -107,6 +107,7 @@ Which gate runs where — the one place this list lives:
 | Frontend lint | `npm run lint` | `qa-smoke` | `frontend-build` | **no** — the react-hooks backlog |
 | End-to-end journeys | `npx playwright test` | `qa-smoke` | `e2e-smoke` | yes |
 | Docs drift check | `python scripts/check_docs.py` (CI runs `--self-test` first) | after any doc change | `check-docs`, every PR | its FAILs only |
+| Code health | `python scripts/check_code_health.py` (CI runs `--self-test` first) | after code edits | `check-code-health`, every PR | its FAILs only |
 | Brand-mark drift | `python scripts/check_mark.py` | after touching the mark | `check-mark` | yes |
 
 **What no gate runs** — stated so it is not discovered later:
@@ -229,6 +230,7 @@ substantial edit.
 | `docs/dev/environment-setup.md` | Working on `manage.ps1`/`manage.sh`, torch wheels, portable `.zip`, `repair_venv.py`, or `scripts/launcher.ps1` — Node check, lockfile reset, update recovery, WPF launcher | ~2850 |
 | `docs/dev/server-start.md` | Working on the bind address or `--lan`, or the startup splash at launch — `bind_host.py`/`CRUCIBLE_HOST` precedence, `splash_server.py`'s handover to uvicorn | ~1300 |
 | `docs/dev/comfyui.md` | **Start here for anything ComfyUI** — the `comfy` router, `comfy_service.py` and ComfyClient, plans, pins and prompt rows, the `comfy_generate` run and the fake ComfyUI, `ComfyPage`, the prompt library panel, Copy to plan and drag and drop, LLM prompt generation (`prompt_generator.py`), blueprints (`comfy_leaves`, `blueprint_expand.py`/`blueprint_service.py`, Apply, Top up, the `comfy_outline` draft job, the `comfy_rewrite` prose pass and `prompt_origin`), workflow sync and the bridge extension, automated runs (`Run`, `run_service.py`, `advance_run`, the Runs page) and their goal loop (`next_pass`, the gate and `rejects/`, budgets, the paid-call cap, carrying on past a cap), the snapshot stage, the dry run and shared start check (`plan_run`), run recipes (`run_recipes`, export/import) and the remembered start form; its § Where things live table routes from a code path to the file in `docs/dev/comfyui/` that owns it | ~1850 (+ details) |
+| `docs/dev/code-architecture.md` | Splitting an oversized module, planning a new file/feature, or checking module boundaries — SLOC role caps, cohesion test, Python/TS safe-splitting playbooks, `scripts/code-health-baseline.json` ratchet workflow | ~1900 |
 | `docs/dev/postmortems.md` | Doing a code review or investigating a bug — the postmortem index: past incidents as one-line rows with LIVE/MITIGATED/STRUCTURAL status, linking `docs/dev/postmortems/` | ~2750 |
 | `docs/dev/roadmap.md` | Deciding what to work on next, landing a task, or picking up a branch mid-way — order and dependencies of open work and the dated "Next session" handoff; tick it in the same session | ~1300 |
 | `docs/dev/decisions.md` | Asking *why* the project does X, or proposing to change direction — the decision log: what was decided, by whom, and what was rejected | ~2900 |
@@ -244,6 +246,14 @@ When reviewing code (any `/code-review` run or ad-hoc review request) or investi
   ignore STRUCTURAL entries (kept for history only).
 - Do not let them narrow the review. New code can fail in new ways — check for
   novel issues too, not only documented ones.
+
+## Code architecture
+
+Layer map, SLOC caps, and splitting playbooks live in [docs/dev/code-architecture.md](docs/dev/code-architecture.md); read before splitting or adding a subsystem.
+
+- **Layers & planning:** Respect layer boundaries; check SLOC caps before editing.
+- **Split first; surgical hotfixes:** Land behavior-preserving splits *before* feature diffs; on legacy hotfixes, apply the minimal fix and log the seam in `docs/dev/pending-code-splits.md`.
+- **No gaming; human-only caps:** Never golf syntax, drop docstrings/types, or make `helpers`/`misc`/`_part2` files. Only humans raise caps, add exemptions, or reset baselines; agents only tighten them. Run `python scripts/check_code_health.py`; fix every FAIL.
 
 ## Maintaining this documentation
 

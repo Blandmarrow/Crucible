@@ -133,8 +133,11 @@ MAINTENANCE_RULES = ".claude/skills/doc-maintenance/SKILL.md"
 # Map row, with ~215 words of headroom left.
 # Raised 6500 -> 6700 (2026-12-27, the user's call): adds the Map row for
 # docs/dev/attributes.md and M13 Phase 3 invariant updates to CLAUDE.md.
-MAX_CLAUDE_WORDS = 6700
-NOTE_CLAUDE_WORDS = 6700   # = MAX: no NOTE tier (2026-10-29); the queue does that job
+# Raised 6700 -> 6850 (2026-12-30, the user's call, decision 29): adds the
+# ## Code architecture stub (~89 words), Map row, and Verification gate row for
+# code-architecture v1.0.
+MAX_CLAUDE_WORDS = 6850
+NOTE_CLAUDE_WORDS = 6850   # = MAX: no NOTE tier (2026-10-29); the queue does that job
 # Topic files load on demand: one subsystem per file.
 MAX_TOPIC_WORDS = 3500
 NOTE_TOPIC_WORDS = 3500    # = MAX: no NOTE tier (2026-10-29)
@@ -185,7 +188,9 @@ SPLIT_INDEXES = {
 # docs/dev/*.md files that are not topic files and need no Documentation Map row
 # (e.g. a work queue such as pending-splits.md, Module B). roadmap-later.md holds the
 # full text of the roadmap's longer Later entries; the roadmap's own Map row routes to it.
-NON_TOPIC_DEV_DOCS: set[str] = {"pending-splits.md", "roadmap-later.md"}
+# pending-code-splits.md is the code-architecture v1.0 Module A split queue (decision 29) —
+# preserve it if docs-architecture's scaffold.py --reconfigure is ever run.
+NON_TOPIC_DEV_DOCS: set[str] = {"pending-splits.md", "pending-code-splits.md", "roadmap-later.md"}
 
 # Generated docs (Module E), exempt from budgets.
 GENERATED_DOCS: set[str] = set()

@@ -287,7 +287,9 @@ Preserves all 10 live tabs (`Gallery`, `Captioning`, `Labels`, `UI Behavior`,
 ## 4. M14 `Training` UI Blueprint (Ships in M14, Not M13 Pass)
 
 Adds **`+1` sidebar item** (`Training`, `/datasets/:id/training`) at the end of
-`SHIP & ITERATE` (`Versions → Export → Training`).
+`SHIP & ITERATE` (`Versions → Export → Training`) in
+`frontend/src/components/layout/SidebarDatasetNav.tsx` (and `SWITCHABLE_SUBPAGES` in
+`frontend/src/components/layout/DatasetSwitcherRow.tsx`).
 
 ### 4.1 7-Site Pane/Routing Checklist + Analyst Context
 
@@ -302,7 +304,7 @@ When M14 lands `TrainingPage`, wire all 7 pane/routing sites from
 4. `frontend/src/contexts/PaneContext.tsx` — add `"training"` to `PageType`.
 5. `frontend/src/utils/paneRoute.ts` — add `/training` regex above generic dataset
    match + `viewToPath`.
-6. `frontend/src/components/layout/TopBar.tsx` — `training: "Training"` in
+6. `frontend/src/components/layout/topBarConstants.ts` — `training: "Training"` in
    `PAGE_LABELS`.
 7. `frontend/src/components/pane/PaneHeader.tsx` — add `Training` to `PAGE_OPTIONS`
    and `NEEDS_DATASET`.

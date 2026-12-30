@@ -82,16 +82,6 @@ Agreed workflow for executing queued splits safely across sessions (Batch 1 on `
 - **Watch for:** `backend/tests/fake_llm.py` and 15+ chat/plan/hardening tests patch `chat_runner.*` module globals (e.g. `backend/tests/test_chat_send.py`, `backend/tests/test_chat_tools.py`, `backend/tests/test_context_sizing.py`, `backend/tests/test_context_window.py`, `backend/tests/test_analyst_plans.py`, `backend/tests/test_tool_probe.py`, `backend/tests/test_pass2b_probes_and_timeouts.py`); keep shared in-flight registries (`_active`, listeners) in one module so cancellation and `deleting()` never see split state; `backend/tests/test_router_import_guard.py` covers `chat_runner`
 - **Test command:** `pytest backend/tests/test_chat_send.py backend/tests/test_chat_tools.py backend/tests/test_context_sizing.py backend/tests/test_context_window.py backend/tests/test_analyst_plans.py backend/tests/test_tool_probe.py backend/tests/test_router_import_guard.py -q`
 
-## frontend/src/components/layout/Sidebar.tsx
-
-- **Added:** 2026-12-30 (SLOC: 854, cap: 350)
-- **Priority:** urgent (pre-M14 Batch 2)
-- **Extracts:** inline SVG navigation icons (`IcoDatasets`..`IcoGpu`), hardware meter footer (`MeterRow` + polling footer), `NavItem`, and `DatasetSwitcherRow` (popover switcher + version panel row)
-- **Proposed target:** frontend/src/components/layout/SidebarIcons.tsx, frontend/src/components/layout/SidebarMeters.tsx, frontend/src/components/layout/SidebarNavItem.tsx, frontend/src/components/layout/DatasetSwitcherRow.tsx, keeping `frontend/src/components/layout/Sidebar.tsx` as the thin layout shell
-- **Why this seam:** static SVG icons, hardware telemetry meters, and the dataset/version switcher popover have separate state and change independently from the lifecycle navigation shell; M14 adds the `Training` item under `SHIP & ITERATE`
-- **Watch for:** keep roving-tabindex arrow-key navigation intact across dataset, version, Automate, and lifecycle items (PR #331); keep `SWITCHABLE_SUBPAGES` and non-component constants in a `.ts` leaf (React Fast Refresh); verify narrow/global vs. dataset landmark alignment (`--sidebar-w: 240px`)
-- **Test command:** `cd frontend && npm run build && npm run typecheck:e2e && npx playwright test e2e/ui-placement-pass-a.spec.ts e2e/keyboard-nav.spec.ts e2e/chat-beside.spec.ts`
-
 ## frontend/src/components/layout/TopBar.tsx
 
 - **Added:** 2026-12-30 (SLOC: 1178, cap: 350)

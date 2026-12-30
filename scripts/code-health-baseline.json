@@ -66,7 +66,6 @@
   "frontend/src/components/health/NotesEditor.tsx": 453,
   "frontend/src/components/health/QuotaSolverModal.tsx": 510,
   "frontend/src/components/image/WorkflowGraph.tsx": 378,
-  "frontend/src/components/layout/Sidebar.tsx": 854,
   "frontend/src/components/layout/TopBar.tsx": 1178,
   "frontend/src/components/settings/AnalystPanel.tsx": 808,
   "frontend/src/components/video/ExtractFramesModal.tsx": 535,

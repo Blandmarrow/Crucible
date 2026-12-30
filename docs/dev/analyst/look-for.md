@@ -162,7 +162,8 @@ every other read does, so an image moved to another dataset leaves the run. A ba
 
 ## The chat action
 
-`look_for` in `services/analyst_actions.py`'s registry (ruling 16): the line is
+`look_for` in `backend/services/analyst_actions/registry.py` (handler in
+`vision_actions.py`, ruling 16): the line is
 `look_for "phrase" "not this" <scope>`, the second quoted argument optional, and the
 scope a filter, image numbers or `all`, never a finding (ruling 17).
 

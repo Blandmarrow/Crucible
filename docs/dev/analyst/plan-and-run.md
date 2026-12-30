@@ -37,9 +37,10 @@ reconciliation are [../backend-infrastructure.md](../backend-infrastructure.md).
   `list_audit_results` (stable `image_id ASC` order), `override_audit_verdict` (checks
   `is_audit_overrides_locked` and syncs owning plan step via `sync_audit_step_result`),
   and `dropped_image_ids`.
-- `backend/services/analyst_actions.py`: `PLAN_TIER1_ACTIONS`, `start_plan_score_job`
-  (keeps `analyst_plan_service.py` free of router imports), and `execute_plan_tier1_action`
-  (creates real `ChatAction` + `ChatActionChange` rows via `_run_inline`).
+- `backend/services/analyst_actions/plan_execution.py`: `PLAN_TIER1_ACTIONS`,
+  `start_plan_score_job` (keeps `analyst_plan_service.py` free of router imports), and
+  `execute_plan_tier1_action` (creates real `ChatAction` + `ChatActionChange` rows via
+  `lifecycle.py::_run_inline`).
 - `backend/services/chat_runner/`: commit-bound draft persistence in `_finish`
   (`persistence.py`, only when `status == "complete"` and `error_kind is None`),
   `billed_used_for_plan` (`budgets.py`), and `run_plan_wakeup` (`plan_wakeup.py`).

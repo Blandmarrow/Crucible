@@ -68,7 +68,8 @@ shows up in use.
 ## `recaption`
 
 Decision 25 Step 12 (`backend/services/analyst_recaption.py`, wired in
-`backend/services/analyst_actions.py`). Captions or rewrites images with a custom multi-line
+`backend/services/analyst_actions/` — `caption_actions.py`, `recaption_continuation.py`,
+and `registry.py`). Captions or rewrites images with a custom multi-line
 prompt (supporting `{previous_caption}` to refine existing captions) on any active finding,
 numbered filter or fixed image set, numbered images, or `all`
 (`scopes = {"finding", "filter", "images", "all"}`, `findings = frozenset()`, `needs = frozenset()`).
@@ -92,7 +93,9 @@ numbered filter or fixed image set, numbered images, or `all`
   and billed warnings). When the user's saved model does not take a prompt, the choice starts
   unset with a note saying why.
 - **Overwrites, prose default, asks about the snapshot, and tries 5 images first.** Runs
-  through `captioning.py::start_caption_job` (kept inside `analyst_actions.py` to satisfy
+  through `captioning.py::start_caption_job` (kept inside
+  `backend/services/analyst_actions/caption_actions.py` and
+  `backend/services/analyst_actions/recaption_continuation.py` to satisfy
   `test_router_import_guard.py`) with `overwrite=True`, `delimiter_mode="overwrite"`,
   `rename_on_caption=False`, and the saved clean-up/sizing/backup flags from `caption_setup`.
   When a block omits `style:`, `effective_style` defaults to prose (`"detailed"`, or
@@ -195,7 +198,7 @@ Its block grammar, patch simulation, inline `committed_claim` execution, save-fi
 
 ## `set_threshold`
 
-Decision 25 Step 16 (`backend/services/analyst_actions.py`, reusing
+Decision 25 Step 16 (`backend/services/analyst_actions/threshold_actions.py`, reusing
 `reflag_service.preview_reflag(..., threshold_overrides=...)`). Lets the analyst suggest a
 change to one of the five score-derived quality flag thresholds (`blur_threshold`,
 `noise_threshold`, `uniformity_threshold`, `watermark_threshold`, `nsfw_threshold`) inside

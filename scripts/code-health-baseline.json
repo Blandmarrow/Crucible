@@ -12,7 +12,6 @@
   "backend/scripts/bench_score_decode.py": 762,
   "backend/scripts/caption_agreement.py": 784,
   "backend/scripts/look_for.py": 1322,
-  "backend/services/analyst_actions.py": 3762,
   "backend/services/analyst_breakdown.py": 1212,
   "backend/services/analyst_content_groups.py": 1573,
   "backend/services/analyst_plan_service.py": 3567,

@@ -83,7 +83,7 @@ fixes where noted):
    writes only a `BackgroundJob` pruned after 30 days, losing exported `image_ids` and
    linked `DatasetVersion` lineage.
 7. **Latent `analyst_guides.py` non-action seam (Phase 3–4):**
-   `backend/services/analyst_actions.py::prompt_section` calls
+   `backend/services/analyst_actions/registry.py::prompt_section` calls
    `analyst_guides.guide_index_prompt(action_names=all_names)` with `privacy=None`. That is
    safe today only because both shipped guides (`recaption`, `content_groups`) have
    `action != None` and inherit filtering from `action_names`. Adding any `action=None`

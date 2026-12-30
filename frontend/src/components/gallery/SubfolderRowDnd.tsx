@@ -23,10 +23,9 @@ interface Props {
 /**
  * Render-prop wrapper making one subfolder row *both* a droppable and a draggable.
  *
- * It exists for the two reasons `DropZone`'s docstring gives — `useDroppable` /
- * `useDraggable` only register when they run inside the `DndContext`, which
- * `GalleryPage` renders in its own JSX, and the rows are built inside
- * `renderSubfolderNode`'s closure where a hook cannot go at all.
+ * `useDroppable` / `useDraggable` only register when they run inside the `DndContext`
+ * that `GalleryPage` renders, so `SubfolderSidebarRow` wraps each named row in this
+ * component to keep both hooks and their merged ref in one place.
  *
  * `setNodeRef` merges the two hooks' refs (the same thing `useSortable` does
  * internally). Put it on the **row**, so dnd-kit measures the whole row and the

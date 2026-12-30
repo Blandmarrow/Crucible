@@ -128,7 +128,7 @@ every other read does, so an image moved to another dataset leaves the run. A ba
 ## The gallery dialog
 
 `frontend/src/components/gallery/LookForDialog.tsx`, opened by the gallery toolbar's
-**Look for…** (`GalleryPage.tsx`, `look-for-btn`); the API wrappers and query keys are
+**Look for…** (`frontend/src/components/gallery/GalleryActionButtons.tsx`, `look-for-btn`); the API wrappers and query keys are
 `frontend/src/api/lookFor.ts`.
 
 - **The scope** is the selection in this dataset, else the whole dataset when no filter is

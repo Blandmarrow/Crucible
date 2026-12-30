@@ -49,7 +49,7 @@ function clipBox(el: HTMLElement): { left: number; right: number; top: number; b
  * entries are the same `ContextMenuAction`s rendered by the same `ContextMenuItem`,
  * and the open/close plumbing is `usePopover` (outside click, Escape returning focus
  * to the trigger). Like both of those, no arrow-key roving focus: Tab reaches the
- * entries. `GalleryPage`'s select-all caret menu predates this and is a candidate
+ * entries. `GalleryActionButtons`'s select-all caret menu predates this and is a candidate
  * to move onto it.
  *
  * `align` is a preference: a toolbar that wraps can carry the trigger to the other

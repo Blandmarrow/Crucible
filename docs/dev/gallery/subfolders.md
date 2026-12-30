@@ -30,9 +30,9 @@ The `(root)` row renders **whenever the sidebar does**, even at count 0: `rootEn
 
 Right-clicking a **named** subfolder row opens the shared `ContextMenu`
 (`components/common/ContextMenu.tsx` — see `docs/dev/menus-popovers.md` § Context menu). State
-is `folderMenu: {x, y, node}`, and the menu renders with the other overlays after
-`</DndContext>` rather than inside `renderSubfolderNode`, whose node can collapse out
-from under it.
+is `folderMenu: {x, y, node}`, and the menu renders with the other overlays in
+`components/gallery/GalleryModals.tsx` after `</DndContext>` rather than inside
+`SubfolderSidebarRow`, whose node can collapse out from under it.
 
 Six entries, most-used first and destructive last: *New subfolder inside…*, **Rename…**,
 **Move to…**, *Move to another dataset…*, *Copy to another dataset…*, *Delete*. Four of

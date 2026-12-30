@@ -31,7 +31,7 @@ This file covers the shared modules under `frontend/src/constants/` that more th
 
 ## `constants/galleryOptions.ts`
 
-`frontend/src/constants/galleryOptions.ts` — `SORT_OPTIONS` (`as const` array of `{ label, sort, order }` objects). Shared by `GalleryPage` (sort dropdown and `sortOpt` derivation), `SettingsPage` (gallery defaults sort picker), and `storage.ts` (`getGalleryDefaultSort` bounds-check). Do not redefine the array locally in any of these files. Also `MISSING_LICENSE` (`"__missing__"`) — the gallery license dropdown's sentinel for "no license at either level", which `GalleryPage` translates into `license_missing=true` rather than a `license_filter` entry (see `docs/dev/gallery/filters.md` § Gallery filters), plus the subfolder drag-and-drop id helpers — the `subfolder:` droppable namespace (`docs/dev/gallery/drag-drop.md`) and the `folder-drag:` draggable one with `canDropFolderOn` (`docs/dev/gallery/drag-gestures.md`).
+`frontend/src/constants/galleryOptions.ts` — `SORT_OPTIONS` (`as const` array of `{ label, sort, order }` objects). Shared by `GalleryFilterBar` (sort dropdown), `GalleryPage` (`sortOpt` derivation), `SettingsPage` (gallery defaults sort picker), and `storage.ts` (`getGalleryDefaultSort` bounds-check). Do not redefine the array locally in any of these files. Also `MISSING_LICENSE` (`"__missing__"`) — the gallery license dropdown's sentinel for "no license at either level", which `GalleryPage` translates into `license_missing=true` rather than a `license_filter` entry (see `docs/dev/gallery/filters.md` § Gallery filters), plus the subfolder drag-and-drop id helpers — the `subfolder:` droppable namespace (`docs/dev/gallery/drag-drop.md`) and the `folder-drag:` draggable one with `canDropFolderOn` (`docs/dev/gallery/drag-gestures.md`).
 
 ## `constants/licenses.ts`
 
@@ -39,7 +39,7 @@ This file covers the shared modules under `frontend/src/constants/` that more th
 
 ## `constants/mediaTypes.ts`
 
-`frontend/src/constants/mediaTypes.ts` — `VIDEO_EXTENSIONS`, `MEDIA_ACCEPT` (a file input's `accept`), `hasVideoExtension`, `isMediaFile`, `isMediaDragItem`; consumed by `GalleryPage`'s upload drop handler and its drag overlay. A MIME check alone is not enough client-side: browsers report `File.type` as `""` for `.mkv` and often `.avi`, so filtering on a `video/` prefix drops exactly the files a video user cares about. It mirrors `backend/media_types.py`, which stays the authority (it answers every upload with a `skipped` list) — and unlike `constants/licenses.ts`, **no test enforces the mirror**.
+`frontend/src/constants/mediaTypes.ts` — `VIDEO_EXTENSIONS`, `MEDIA_ACCEPT` (a file input's `accept`), `hasVideoExtension`, `isMediaFile`, `isMediaDragItem`; consumed by `useGalleryIngest` (`frontend/src/hooks/useGalleryIngest.ts`, upload drop handler and drag check) and `GalleryActionButtons` (`frontend/src/components/gallery/GalleryActionButtons.tsx`, hidden file input `accept`). A MIME check alone is not enough client-side: browsers report `File.type` as `""` for `.mkv` and often `.avi`, so filtering on a `video/` prefix drops exactly the files a video user cares about. It mirrors `backend/media_types.py`, which stays the authority (it answers every upload with a `skipped` list) — and unlike `constants/licenses.ts`, **no test enforces the mirror**.
 
 ## `constants/jobs.ts`
 

@@ -31,7 +31,7 @@ Choosing a clean seam is easiest for the session that just read the file; execut
 
 ## Split verification & branch workflow
 
-Agreed workflow for executing queued splits safely across sessions (urgent pre-M14 batch on `refactor/pre-m14-code-splits`: `frontend/src/types/index.ts`, `backend/services/analyst_tools/`, and `frontend/src/pages/GalleryPage.tsx` done — pending full `qa-smoke` and merge):
+Agreed workflow for executing queued splits safely across sessions (urgent pre-M14 batch on `refactor/pre-m14-code-splits`: `frontend/src/types/index.ts`, `backend/services/analyst_tools/`, and `frontend/src/pages/GalleryPage.tsx` done and verified with full `qa-smoke` — pending merge):
 
 - **One branch, one commit per split:** Land the urgent pre-M14 splits on one branch (proposed name: refactor/pre-m14-code-splits) with one atomic, behavior-preserving commit per file split (plus a preceding commit for any new characterization test). That lets the full batch be tested together before merging to `main` while keeping each move easy to review or revert. Wait for explicit user go-ahead before creating the branch, committing, pushing, or merging.
 - **Resuming in a new session:** Check `git log main..HEAD` and `## Queue` below to see which splits have already landed, then pick up the next urgent item.

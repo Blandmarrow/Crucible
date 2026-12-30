@@ -292,6 +292,10 @@ export default function GalleryPage() {
   }
   imagesRef.current = images;
 
+  // Keyed on the `images` array *identity*, not its length: with `keepPreviousData`
+  // `isLoading` stays false across a filter change, so a new result set that happens
+  // to be the same length would not re-run this and a pending scroll-to-top would sit
+  // armed until some unrelated later load consumed it.
   useEffect(() => {
     const el = scrollRef.current;
     if (isLoading || !el) return;
@@ -556,7 +560,7 @@ export default function GalleryPage() {
         genMetaImage={genMetaImage} onCloseGenMeta={() => setGenMetaImage(null)}
         showContentModal={showContentModal} onCloseContentModal={() => setShowContentModal(false)}
         onContentGrouped={handleContentGrouped} showLookFor={showLookFor}
-        selectedIdsInDataset={[...selectedIds].filter((id) => datasetByImageId.get(id) === datasetId)}
+        selectedIdsInDataset={showLookFor ? [...selectedIds].filter((id) => datasetByImageId.get(id) === datasetId) : []}
         filterParams={filterParams} onCloseLookFor={() => setShowLookFor(false)}
         showImport={showImport} onCloseImport={() => setShowImport(false)}
         sf={sf} dnd={dnd}

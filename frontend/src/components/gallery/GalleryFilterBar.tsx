@@ -51,7 +51,6 @@ export interface GalleryFilterBarProps {
   onOpenContentModal: () => void;
   datasetAxes: AttributeAxis[];
   onAttrChange: (clauses: AttrFilterClause[], stale: boolean | null) => void;
-  children?: ReactNode;
 }
 
 export default function GalleryFilterBar(props: GalleryFilterBarProps) {
@@ -291,8 +290,6 @@ export default function GalleryFilterBar(props: GalleryFilterBarProps) {
       {FILTER_KEYS.filter(isOnRow).map((k) => (
         <div key={k} style={{ display: "flex", alignItems: "center" }}>{renderFilterControl(k, "row")}</div>
       ))}
-
-      {props.children}
     </>
   );
 }

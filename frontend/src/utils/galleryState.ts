@@ -26,6 +26,12 @@ export function withoutSubtree(set: Set<string>, root: string): Set<string> {
  *  so `scoreChipLabel` and request serialization agree on values. */
 export function sanitizeScoreFilters(value: unknown): ScoreFilter[] {
   if (!Array.isArray(value)) return [];
+  // `null` = unusable, `""` = no bound. Numbers are accepted and stringified so a blob
+  // written by hand still restores. Tested with `Number`, not `parseFloat`, which stops
+  // at the first non-digit and so accepted `"5abc"` — the chip then read `≥ 5abc` while
+  // the request `scoreFiltersParam` built sent `5`. `Number("")` is `0`, hence the
+  // whitespace-only reject before it; the trimmed string is what gets kept, so the chip
+  // and the request agree on the value.
   const bound = (v: unknown): string | null => {
     if (v === "" || v === undefined || v === null) return "";
     if (typeof v !== "string" && typeof v !== "number") return null;

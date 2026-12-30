@@ -23,7 +23,7 @@ the tool loop lives in [tool-loop.md](tool-loop.md); the family hub is
   `ChatToolCall.images` (migration `d4f1a7c3e9b2`); on the page, `ToolCalls.tsx`'s
   thumbnails.
 - The drop (F4): `frontend/src/components/chat/chatDrop.ts`, `chatStore.dropHover`, and
-  the chat branch of `GalleryPage`'s drag
+  the chat branch of `frontend/src/hooks/useGalleryDnd.ts`
   ([../gallery/drag-gestures.md](../gallery/drag-gestures.md) § Dropping cards onto the
   analyst chat).
 

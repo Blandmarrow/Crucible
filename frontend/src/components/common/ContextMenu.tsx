@@ -81,7 +81,7 @@ function swallowNextClick(opener: HTMLElement) {
  * Firefox on macOS do not; there the old close-then-reopen remains.
  *
  * Not implemented on purpose: portaling, submenus. A known
- * lookalike that is *not* this component is `GalleryPage`'s select-all caret menu —
+ * lookalike that is *not* this component is `GalleryActionButtons`'s select-all caret menu —
  * it is absolutely positioned to a button rather than fixed at a pointer, so it has
  * a different anchoring contract.
  */

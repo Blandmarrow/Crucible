@@ -191,8 +191,17 @@ export function useGalleryQueries(params: UseGalleryQueriesParams) {
     onError: (err) => toast.error(apiErrorDetail(err, "Could not save set as label")),
   });
 
-  // What the detail view's ← / → step through. `ids` and `filters` must be written as
-  // one pair, so skip while `keepPreviousData` is serving placeholder tiles.
+  // What the detail view's ← / → step through. The whole `filterParams` memo goes
+  // in — the same object the grid queries with — so the boundary prefetch cannot
+  // ask for a page of a *different* result set (paging past the last image of a
+  // subfolder used to land in the middle of the whole dataset).
+  //
+  // `ids` and `filters` must be written as one pair. With `keepPreviousData` the
+  // old tiles stay on screen across a filter change while `images` keeps its
+  // previous identity, so without the bail this fires immediately with ids from
+  // filter set A and `filters` = B. Holding the old, self-consistent context until
+  // the new page lands is the correct behaviour: it still describes what is on
+  // screen.
   useEffect(() => {
     if (isPlaceholderData) return;
     if (images.length > 0 && datasetId) {

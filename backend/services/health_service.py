@@ -260,7 +260,7 @@ def _aggregate_captions(captions: list[str]) -> dict:
         "everywhere": everywhere,
         # The analyst's Tags category (backend/services/analyst_context.py).
         "top": [{"tag": t, "count": n} for t, n in ranked[:TOP_TAGS]],
-        # The analyst's `tag_stats` tool (backend/services/analyst_tools.py).
+        # The analyst's `tag_stats` tool (backend/services/analyst_tools/stats.py).
         "ranked": [{"tag": t, "count": n} for t, n in ranked[:TAG_STATS_MAX]],
     }
 

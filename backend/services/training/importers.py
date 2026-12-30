@@ -28,8 +28,14 @@ from backend.services.training.loss_parser import (
     parse_loss_csv,
     summarize_loss_series,
 )
+from backend.services.training.sanitize import (
+    clamp_sqlite_int,
+    opt_int,
+    read_capped_text,
+    sanitize_hyperparams,
+    sanitize_model_name_or_path,
+)
 from backend.services.training.types import (
-    MAX_CONFIG_BYTES,
     VALID_TRAINERS,
     LossSeries,
     ParsedCheckpoint,
@@ -43,30 +49,20 @@ from backend.utils import (
     regex_sub_deadline,
 )
 
-# Hardcoded patterns for AI-Toolkit's fixed on-disk filenames (never client input).
+_KOHYA_EPOCH_ONLY_RE = re.compile(r"_e\d{4,9}_\d{2}_\d{8,14}(?:_\d+)?\.", re.IGNORECASE)
 _AITK_SAMPLE_RE = re.compile(r"^(\d+)__(\d+)_(\d+)\.(jpg|jpeg|png|webp)$", re.IGNORECASE)
-_AITK_CKPT_RE = re.compile(r".*_(\d+)\.safetensors$", re.IGNORECASE)
 
 # Prioritized default step-extraction patterns for GenericFolderImporter (each
 # executed through `compile_user_regex` + `regex_sub_deadline`). Checked in
-# order so explicit markers (`step_N`, `__N_`) beat a leading timestamp digits run.
+# order so explicit markers (`step_N`, `__N_`, Kohya `_{step}_{idx}_{ts}`) beat
+# a standalone digits run and never confuse epoch tags (`_e000001_`) or `2000s`.
 _DEFAULT_STEP_PATTERNS = (
     r"(?i)step[_-]?(\d+)",
     r"__(\d+)_",
-    r"(?<!\d)(\d{4,})(?!\d)",
+    r"_(\d{5,9})_\d{2}_\d{8,14}(?:_\d+)?\.",
+    r"(?<![A-Za-z0-9])(\d{4,9})(?![A-Za-z0-9])",
 )
 
-_MODEL_FILE_EXTS = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".onnx")
-
-_HOST_PATH_KEYS = frozenset({
-    "training_folder", "sqlite_db_path", "folder_path", "mask_path",
-    "output_dir", "output_folder", "logging_dir", "log_dir", "cache_dir",
-    "dataset_dir", "data_dir", "train_data_dir", "reg_data_dir",
-    "conditioning_data_dir", "resume", "resume_from_checkpoint", "vae", "vae_path",
-})
-_MODEL_PATH_KEYS = frozenset({
-    "name_or_path", "pretrained_model_name_or_path", "base_model", "model_path", "model",
-})
 _NETWORK_KEYS = (
     "type", "linear", "linear_alpha", "conv", "conv_alpha",
     "lokr_full_rank", "lokr_factor",
@@ -89,75 +85,10 @@ _SAMPLE_KEYS = (
 )
 
 
-def _read_capped_text(path: Path, *, max_bytes: int = MAX_CONFIG_BYTES) -> str:
-    """Read UTF-8 text from `path`, enforcing `max_bytes` before loading."""
-    size = path.stat().st_size
-    if size > max_bytes:
-        raise ValueError(
-            f"Config file '{path.name}' exceeds maximum size ({size} > {max_bytes} bytes)"
-        )
-    return path.read_text(encoding="utf-8-sig")
-
-
-def _sanitize_model_name_or_path(raw: Any) -> str | None:
-    """Strip host directories from local model paths while preserving HF repo IDs."""
-    if not isinstance(raw, str):
-        return None
-    cleaned = raw.strip()
-    if not cleaned:
-        return None
-
-    lower = cleaned.lower()
-    has_drive = len(cleaned) >= 2 and cleaned[1] == ":" and cleaned[0].isalpha()
-    looks_local = (
-        "\\" in cleaned
-        or has_drive
-        or cleaned.startswith(("/", "~", "."))
-        or cleaned.count("/") > 1
-        or lower.endswith(_MODEL_FILE_EXTS)
-    )
-    if not looks_local:
-        return cleaned
-
-    parts = [p for p in re.split(r"[/\\]+", cleaned) if p]
-    return parts[-1] if parts else None
-
-
-def _strip_host_paths_recursive(value: Any) -> Any:
-    """Remove host-path keys and sanitize local model paths inside generic configs."""
-    if isinstance(value, dict):
-        out: dict[str, Any] = {}
-        for key, item in value.items():
-            key_str = str(key)
-            key_lower = key_str.lower()
-            if key_lower in _HOST_PATH_KEYS:
-                continue
-            if key_lower in _MODEL_PATH_KEYS and isinstance(item, str):
-                sanitized = _sanitize_model_name_or_path(item)
-                if sanitized is not None:
-                    out[key_str] = sanitized
-                continue
-            out[key_str] = _strip_host_paths_recursive(item)
-        return out
-    if isinstance(value, list):
-        return [_strip_host_paths_recursive(item) for item in value]
-    return value
-
-
 def _pick_keys(mapping: Any, keys: tuple[str, ...]) -> dict[str, Any]:
     if not isinstance(mapping, dict):
         return {}
     return {k: mapping[k] for k in keys if k in mapping and mapping[k] is not None}
-
-
-def _opt_int(val: Any) -> int | None:
-    if isinstance(val, bool):
-        return None
-    if isinstance(val, int):
-        return val
-    if isinstance(val, str) and val.strip().isdigit():
-        return int(val.strip())
-    return None
 
 
 def _load_loss_series(
@@ -178,19 +109,23 @@ def _load_loss_series(
 
 
 def _extract_step_with_deadline(compiled: Any, text: str, deadline: float) -> int | None:
-    """Run a compiled `regex` pattern via `regex_sub_deadline` to extract a step int."""
+    """Run a compiled `regex` pattern via `regex_sub_deadline` to extract a 64-bit step int."""
     captured: list[int] = []
 
     def _capture(match: Any) -> str:
         if not captured:
             for grp in match.groups():
                 if grp is not None and grp.isdigit():
-                    captured.append(int(grp))
+                    bounded = clamp_sqlite_int(int(grp), allow_negative=False)
+                    if bounded is not None:
+                        captured.append(bounded)
                     break
             else:
                 whole = match.group(0)
                 if whole.isdigit():
-                    captured.append(int(whole))
+                    bounded = clamp_sqlite_int(int(whole), allow_negative=False)
+                    if bounded is not None:
+                        captured.append(bounded)
         return match.group(0)
 
     # `regex_sub_deadline` passes `repl` straight to `regex.Pattern.sub`, which
@@ -216,7 +151,7 @@ def _extract_aitoolkit_prompts(
     sample_cfg: dict[str, Any],
 ) -> tuple[list[tuple[str, int | None]], list[str]]:
     """Extract `(prompt_text, seed)` specs from `sample.samples` or `sample.prompts`."""
-    base_seed = _opt_int(sample_cfg.get("seed"))
+    base_seed = opt_int(sample_cfg.get("seed"), allow_negative=True)
     walk_seed = bool(sample_cfg.get("walk_seed", False))
 
     raw_items: list[Any] = []
@@ -229,13 +164,20 @@ def _extract_aitoolkit_prompts(
     prompt_texts: list[str] = []
     for idx, entry in enumerate(raw_items):
         per_seed: int | None = None
+        has_explicit_seed = False
         if isinstance(entry, dict):
             prompt = str(entry.get("prompt") or "").strip()
-            per_seed = _opt_int(entry.get("seed"))
+            if "seed" in entry and entry.get("seed") is not None:
+                has_explicit_seed = True
+                per_seed = opt_int(entry.get("seed"), allow_negative=True)
         else:
             prompt = str(entry or "").strip()
-        if per_seed is None and base_seed is not None:
-            per_seed = base_seed + idx if walk_seed else base_seed
+        if not has_explicit_seed and per_seed is None and base_seed is not None:
+            per_seed = (
+                clamp_sqlite_int(base_seed + idx, allow_negative=True)
+                if walk_seed
+                else base_seed
+            )
         specs.append((prompt, per_seed))
         prompt_texts.append(prompt)
     return specs, prompt_texts
@@ -248,7 +190,7 @@ def _load_aitoolkit_config(source_dir: Path) -> tuple[dict[str, Any], str | None
     json_path = source_dir / ".job_config.json"
 
     if yaml_path.is_file():
-        raw_text = _read_capped_text(yaml_path)
+        raw_text = read_capped_text(yaml_path)
         try:
             loaded = yaml.safe_load(raw_text)
             if isinstance(loaded, dict):
@@ -258,7 +200,7 @@ def _load_aitoolkit_config(source_dir: Path) -> tuple[dict[str, Any], str | None
             warnings.append(f"Failed to parse config.yaml ({exc}); trying .job_config.json")
 
     if json_path.is_file():
-        raw_text = _read_capped_text(json_path)
+        raw_text = read_capped_text(json_path)
         try:
             loaded = json.loads(raw_text)
             if isinstance(loaded, dict):
@@ -309,7 +251,7 @@ class AIToolkitImporter:
             run_name = source_dir.name
 
         model_cfg = proc.get("model") if isinstance(proc.get("model"), dict) else {}
-        base_model = _sanitize_model_name_or_path(model_cfg.get("name_or_path"))
+        base_model = sanitize_model_name_or_path(model_cfg.get("name_or_path"))
         raw_arch = model_cfg.get("arch")
         base_model_arch = str(raw_arch).strip() if isinstance(raw_arch, str) and raw_arch.strip() else None
 
@@ -329,7 +271,7 @@ class AIToolkitImporter:
 
         sample_cfg = proc.get("sample") if isinstance(proc.get("sample"), dict) else {}
         prompt_specs, prompt_texts = _extract_aitoolkit_prompts(sample_cfg)
-        base_seed = _opt_int(sample_cfg.get("seed"))
+        base_seed = opt_int(sample_cfg.get("seed"), allow_negative=True)
         walk_seed = bool(sample_cfg.get("walk_seed", False))
 
         parsed_hyperparams: dict[str, Any] = {}
@@ -366,6 +308,11 @@ class AIToolkitImporter:
         if sample_hp:
             parsed_hyperparams["sample"] = sample_hp
 
+        manual_hp = options.get("manual_hyperparams")
+        if isinstance(manual_hp, dict) and manual_hp:
+            parsed_hyperparams.update(sanitize_hyperparams(manual_hp))
+        parsed_hyperparams = sanitize_hyperparams(parsed_hyperparams)
+
         # Scan samples/ (skipping dot-dirs like .thumbs/.tmp and non-files).
         best_samples: dict[tuple[int, int], tuple[int, str, Path]] = {}
         samples_dir = source_dir / "samples"
@@ -382,8 +329,10 @@ class AIToolkitImporter:
                 if not match:
                     continue
                 ts_ms = int(match.group(1))
-                step = int(match.group(2))
-                prompt_idx = int(match.group(3))
+                step = clamp_sqlite_int(int(match.group(2)), allow_negative=False)
+                prompt_idx = clamp_sqlite_int(int(match.group(3)), allow_negative=False)
+                if step is None or prompt_idx is None:
+                    continue
                 key = (step, prompt_idx)
                 existing = best_samples.get(key)
                 if existing is None or (ts_ms, entry.name) > (existing[0], existing[1]):
@@ -395,7 +344,15 @@ class AIToolkitImporter:
                 prompt_text, seed = prompt_specs[prompt_idx]
             else:
                 prompt_text = ""
-                seed = (base_seed + prompt_idx if walk_seed else base_seed) if base_seed is not None else None
+                seed = (
+                    (
+                        clamp_sqlite_int(base_seed + prompt_idx, allow_negative=True)
+                        if walk_seed
+                        else base_seed
+                    )
+                    if base_seed is not None
+                    else None
+                )
             try:
                 mtime_ns = path.stat().st_mtime_ns
             except OSError:
@@ -413,8 +370,21 @@ class AIToolkitImporter:
                 )
             )
 
-        # Scan run root for checkpoint safetensors.
+        # Scan run root for numbered (`{name}_{step:09d}.safetensors`) and final
+        # unnumbered (`{name}.safetensors`) checkpoints.
+        name_alts = [re.escape(run_name)]
+        if source_dir.name and source_dir.name.lower() != run_name.lower():
+            name_alts.append(re.escape(source_dir.name))
+        ckpt_step_re = re.compile(
+            rf"^(?:{'|'.join(name_alts)})_(\d{{9}})\.safetensors$", re.IGNORECASE
+        )
+        final_ckpt_names = {
+            f"{run_name}.safetensors".lower(),
+            f"{source_dir.name}.safetensors".lower(),
+        }
+
         ckpt_files: dict[int, str] = {}
+        final_ckpt_filename: str | None = None
         try:
             root_entries = sorted(source_dir.iterdir(), key=lambda p: p.name)
         except OSError as exc:
@@ -423,10 +393,14 @@ class AIToolkitImporter:
         for entry in root_entries:
             if entry.name.startswith(".") or not entry.is_file():
                 continue
-            match = _AITK_CKPT_RE.match(entry.name)
+            if entry.name.lower() in final_ckpt_names and final_ckpt_filename is None:
+                final_ckpt_filename = entry.name
+                continue
+            match = ckpt_step_re.match(entry.name)
             if match:
-                step = int(match.group(1))
-                ckpt_files.setdefault(step, entry.name)
+                step = clamp_sqlite_int(int(match.group(1)), allow_negative=False)
+                if step is not None:
+                    ckpt_files.setdefault(step, entry.name)
 
         # Read loss_log.db automatically (or optional CSV override/fallback).
         loss_series = _load_loss_series(
@@ -441,6 +415,24 @@ class AIToolkitImporter:
         has_loss_points = loss_series is not None and bool(loss_series.points)
         loss_curve = downsample_loss_curve(loss_series.points) if has_loss_points else None
         loss_summary = summarize_loss_series(loss_series) if has_loss_points else None
+        target_steps = opt_int(train_cfg.get("steps"), allow_negative=False)
+
+        # Map AI-Toolkit's unnumbered final `{run_name}.safetensors` onto the final step.
+        if final_ckpt_filename is not None:
+            observed_for_final: set[int] = set(ckpt_files) | set(samples_by_step)
+            if has_loss_points and loss_series is not None:
+                observed_for_final.add(loss_series.points[-1].step)
+            final_step: int | None = None
+            if observed_for_final:
+                max_obs = max(observed_for_final)
+                if max_obs not in ckpt_files:
+                    final_step = max_obs
+                elif target_steps is not None and target_steps > max_obs:
+                    final_step = target_steps
+            elif target_steps is not None and target_steps > 0:
+                final_step = target_steps
+            if final_step is not None:
+                ckpt_files.setdefault(final_step, final_ckpt_filename)
 
         all_steps = sorted(set(ckpt_files) | set(samples_by_step))
         checkpoints: list[ParsedCheckpoint] = []
@@ -465,10 +457,10 @@ class AIToolkitImporter:
         if has_loss_points and loss_series is not None:
             observed_steps.append(loss_series.points[-1].step)
         max_observed_step = max(observed_steps) if observed_steps else 0
-        target_steps = _opt_int(train_cfg.get("steps"))
+        status_inferred = target_steps is not None and target_steps > 0
         status = (
             "completed"
-            if target_steps is not None and target_steps > 0 and max_observed_step >= target_steps
+            if status_inferred and max_observed_step >= target_steps  # type: ignore[operator]
             else "stopped"
         )
 
@@ -485,6 +477,8 @@ class AIToolkitImporter:
             loss_summary=loss_summary,
             dataset_folders=tuple(dataset_folders),
             warnings=tuple(warnings),
+            status_inferred=status_inferred,
+            config_loaded=bool(raw_cfg),
         )
 
 
@@ -513,7 +507,7 @@ def _load_generic_config(
     path = Path(config_path)
     if not path.is_file():
         raise ValueError(f"Config file not found: {path}")
-    raw_text = _read_capped_text(path)
+    raw_text = read_capped_text(path)
     warnings: list[str] = []
     if path.suffix.lower() == ".json":
         loaded = json.loads(raw_text)
@@ -568,13 +562,14 @@ class GenericFolderImporter:
         timeout_s = float(options.get("regex_timeout_seconds", REGEX_TIMEOUT_SECONDS))
         deadline = time.monotonic() + timeout_s
 
-        cfg_data, raw_config_text, cfg_warnings = _load_generic_config(options.get("config_path"))
+        cfg_path = options.get("config_path")
+        cfg_data, raw_config_text, cfg_warnings = _load_generic_config(cfg_path)
         warnings.extend(cfg_warnings)
 
-        parsed_hyperparams: dict[str, Any] = _strip_host_paths_recursive(cfg_data)
+        parsed_hyperparams: dict[str, Any] = sanitize_hyperparams(cfg_data)
         manual_hp = options.get("manual_hyperparams")
         if isinstance(manual_hp, dict) and manual_hp:
-            parsed_hyperparams.update(_strip_host_paths_recursive(manual_hp))
+            parsed_hyperparams.update(sanitize_hyperparams(manual_hp))
 
         raw_name = options.get("name") or cfg_data.get("name")
         run_name = (
@@ -589,7 +584,7 @@ class GenericFolderImporter:
             or cfg_data.get("pretrained_model_name_or_path")
             or cfg_data.get("model")
         )
-        base_model = _sanitize_model_name_or_path(raw_base_model)
+        base_model = sanitize_model_name_or_path(raw_base_model)
         raw_arch = options.get("base_model_arch") or cfg_data.get("base_model_arch") or cfg_data.get("arch")
         base_model_arch = (
             str(raw_arch).strip() if isinstance(raw_arch, str) and raw_arch.strip() else None
@@ -605,6 +600,9 @@ class GenericFolderImporter:
         samples_by_step: dict[int, list[Path]] = {}
         unmatched_count = 0
         for img_path in image_paths:
+            if not custom_regex and _KOHYA_EPOCH_ONLY_RE.search(img_path.name):
+                unmatched_count += 1
+                continue
             rel_posix = img_path.relative_to(scan_dir).as_posix()
             targets = (img_path.name, rel_posix) if rel_posix != img_path.name else (img_path.name,)
             step: int | None = None
@@ -671,15 +669,22 @@ class GenericFolderImporter:
                 )
             )
 
-        target_steps = _opt_int(parsed_hyperparams.get("steps"))
+        target_steps = opt_int(parsed_hyperparams.get("steps"), allow_negative=False)
         observed_steps = list(samples_by_step)
         if has_loss_points and loss_series is not None:
             observed_steps.append(loss_series.points[-1].step)
         max_observed = max(observed_steps) if observed_steps else 0
-        if target_steps is not None and target_steps > 0 and max_observed < target_steps:
+        status_inferred = target_steps is not None and target_steps > 0
+        if status_inferred and max_observed < target_steps:  # type: ignore[operator]
             status = "stopped"
         else:
             status = "completed"
+
+        config_loaded = (
+            bool(cfg_data)
+            if (cfg_path is not None and str(cfg_path).strip())
+            else bool(manual_hp)
+        )
 
         return ParsedRun(
             trainer=self.trainer_id,
@@ -694,6 +699,8 @@ class GenericFolderImporter:
             loss_summary=loss_summary,
             dataset_folders=tuple(dataset_folders),
             warnings=tuple(warnings),
+            status_inferred=status_inferred,
+            config_loaded=config_loaded,
         )
 
 

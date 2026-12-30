@@ -1,8 +1,9 @@
 """Loss-log parsing, downsampling, and checkpoint windowed statistics.
 
 Supports two sources:
-- AI-Toolkit's native `loss_log.db` (WAL-mode SQLite opened strictly read-only
-  via URI `?mode=ro` so active training runs are never locked).
+- AI-Toolkit's native `loss_log.db` (WAL-mode SQLite opened read-only via URI
+  `?mode=ro`; SQLite does not modify `loss_log.db` itself, though opening a WAL
+  database may create or update sibling `-shm`/`-wal` files — never delete `-wal`).
 - Generic trainer CSV files or CSV text payloads with flexible, case-insensitive
   header aliases and a strict byte-size cap.
 """
@@ -22,6 +23,7 @@ from backend.services.training.types import (
     CHECKPOINT_LOSS_WINDOW,
     LOSS_CURVE_MAX_POINTS,
     MAX_CSV_BYTES,
+    SQLITE_INT64_MAX,
     LossPoint,
     LossSeries,
 )
@@ -44,22 +46,25 @@ def _is_finite_float(val: Any) -> float | None:
 
 
 def _parse_step_int(raw: Any) -> int | None:
-    """Parse an integer step from CSV text (accepts integer-valued floats like `100.0`)."""
+    """Parse a non-negative 64-bit integer step from CSV text (accepts integer floats like `100.0`)."""
     if raw is None or isinstance(raw, bool):
         return None
     text = str(raw).strip()
     if not text:
         return None
+    parsed: int | None = None
     try:
-        return int(text)
+        parsed = int(text)
     except ValueError:
         try:
             f = float(text)
         except ValueError:
             return None
         if math.isfinite(f) and f.is_integer():
-            return int(f)
+            parsed = int(f)
+    if parsed is None or parsed < 0 or parsed > SQLITE_INT64_MAX:
         return None
+    return parsed
 
 
 def _is_extra_loss_key(lower_key: str, primary_key: str) -> bool:
@@ -74,8 +79,14 @@ def _is_extra_loss_key(lower_key: str, primary_key: str) -> bool:
 
 
 def _sqlite_ro_uri(db_path: Path) -> str:
-    """Build a SQLite read-only URI (`file:...?mode=ro`) safe across Windows and POSIX."""
-    return f"{db_path.resolve().as_uri()}?mode=ro"
+    """Build a SQLite read-only URI (`file:...?mode=ro`) safe for local and UNC paths."""
+    uri = db_path.resolve().as_uri()
+    # SQLite URI filenames require an empty authority (`file:////server/share/...`)
+    # for UNC paths; `Path.as_uri()` emits `file://server/share/...`, which SQLite
+    # rejects with `invalid uri authority`.
+    if uri.startswith("file://") and not uri.startswith("file:///"):
+        uri = "file:////" + uri[len("file://"):]
+    return f"{uri}?mode=ro"
 
 
 def parse_aitoolkit_loss_db(db_path: Path) -> LossSeries | None:
@@ -89,9 +100,9 @@ def parse_aitoolkit_loss_db(db_path: Path) -> LossSeries | None:
         return None
 
     warnings: list[str] = []
-    uri = _sqlite_ro_uri(db_path)
     con: sqlite3.Connection | None = None
     try:
+        uri = _sqlite_ro_uri(db_path)
         con = sqlite3.connect(uri, uri=True, timeout=5.0)
         tables = {
             row[0]
@@ -168,7 +179,12 @@ def parse_aitoolkit_loss_db(db_path: Path) -> LossSeries | None:
             val = _is_finite_float(val_raw)
             if val is None:
                 continue
-            step_int = int(step_raw)
+            try:
+                step_int = int(step_raw)
+            except (TypeError, ValueError):
+                continue
+            if step_int < 0 or step_int > SQLITE_INT64_MAX:
+                continue
             by_step.setdefault(step_int, {})[key] = val
 
         points: list[LossPoint] = []

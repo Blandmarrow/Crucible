@@ -441,7 +441,8 @@ def test_memorization_job_end_to_end_cached_and_force_reembed(tmp_path: Path, mo
                 job = await enqueue_memorization_check(db, run_id, threshold=0.92, force_reembed=False)
                 assert job.job_type == "training_memorization"
                 assert job.dataset_id == ds["id"]
-                assert job.config == {"run_id": run_id, "threshold": 0.92, "force_reembed": False}
+                assert job.config == {"training_run_id": run_id, "threshold": 0.92, "force_reembed": False}
+                assert "run_id" not in job.config
 
             finished = await wait_for_job(env, job.id)
             assert finished["status"] == "completed", finished
@@ -625,3 +626,135 @@ def test_memorization_module_imports_cleanly_without_torch():
         timeout=60,
     )
     assert proc.returncode == 0, f"Isolated torch-free import failed:\n{proc.stderr}"
+
+
+def test_memorization_job_fails_when_no_sample_can_be_embedded(tmp_path: Path):
+    """Finding 7 (PM-023): when samples exist and none can be embedded, the job must fail
+    rather than completing with a misleading check date and 0 flagged."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("m14-all-fail")
+            async with env.Session() as db:
+                tr_run, _ = await _seed_run_with_samples(
+                    db,
+                    ds["id"],
+                    name="broken-samples",
+                    sample_specs=[
+                        {"clip_embedding": None, "rel_path": ".training_runs/r1/samples/missing_0.png"},
+                        {"clip_embedding": None, "rel_path": ".training_runs/r1/samples/missing_1.png"},
+                    ],
+                )
+                await db.commit()
+                run_id = tr_run.id
+
+            async with env.Session() as db:
+                job = await enqueue_memorization_check(db, run_id)
+
+            finished = await wait_for_job(env, job.id)
+            assert finished["status"] == "failed", finished
+            assert "none of the 2 sample(s) could be embedded" in (finished.get("error_msg") or "")
+
+            async with env.Session() as db:
+                refreshed = await db.get(TrainingRun, run_id)
+                assert refreshed is not None
+                assert refreshed.memorization_checked_at is None
+                assert refreshed.memorization_flagged_count == 0
+
+    run(scenario())
+
+
+def test_embed_missing_samples_skips_stale_embedding_if_sync_replaces_sample(tmp_path: Path, monkeypatch):
+    """Finding 18: if Sync replaces a sample while CLIP embedding is running, the old
+    picture's embedding must not be written onto the replaced row."""
+    import sys
+    import types
+    from contextlib import nullcontext
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("m14-race")
+            ds_folder = Path(ds["folder_path"])
+            old_rel = ".training_runs/r-race/samples/step_000000100_000.png"
+            new_rel = ".training_runs/r-race/samples/step_000000100_000_001.png"
+            old_file = ds_folder / old_rel
+            old_file.parent.mkdir(parents=True, exist_ok=True)
+            old_file.write_bytes(b"old-pixels")
+            (ds_folder / new_rel).write_bytes(b"new-pixels")
+
+            async with env.Session() as db:
+                tr_run, samples = await _seed_run_with_samples(
+                    db,
+                    ds["id"],
+                    name="race-run",
+                    sample_specs=[{
+                        "clip_embedding": None,
+                        "rel_path": old_rel,
+                        "source_filename": "old.png",
+                        "source_mtime_ns": 100,
+                    }],
+                )
+                await db.commit()
+                run_id = tr_run.id
+                sample_id = samples[0].id
+
+            async def _fake_extract(paths, _model, job_id=None, progress=None):
+                # Simulate Sync replacing the sample row mid-GPU-inference.
+                async with env.Session() as sync_db:
+                    row = await sync_db.get(TrainingSample, sample_id)
+                    assert row is not None
+                    row.rel_path = new_rel
+                    row.source_filename = "new.png"
+                    row.source_mtime_ns = 200
+                    row.clip_embedding = None
+                    await sync_db.commit()
+                return [_to_blob(_basis_vec(3)) for _ in paths]
+
+            fake_scorer = types.ModuleType("backend.ml.aesthetic_scorer")
+            fake_scorer.extract_clip_embeddings_batch = _fake_extract  # type: ignore[attr-defined]
+            fake_mm = types.ModuleType("backend.ml.model_manager")
+
+            class _ModelInUseError(Exception):
+                pass
+
+            class _FakeMM:
+                async def load_aesthetic(self, **_kwargs):
+                    return types.SimpleNamespace(model={})
+
+                def lease(self, entry):
+                    return nullcontext(entry)
+
+                async def unload(self, *_args):
+                    pass
+
+            fake_mm.ModelInUseError = _ModelInUseError  # type: ignore[attr-defined]
+            fake_mm.model_manager = _FakeMM()  # type: ignore[attr-defined]
+            monkeypatch.setitem(sys.modules, "backend.ml.aesthetic_scorer", fake_scorer)
+            monkeypatch.setitem(sys.modules, "backend.ml.model_manager", fake_mm)
+
+            async with env.Session() as db:
+                tr_run_row = await db.get(TrainingRun, run_id)
+                sample_rows = list(
+                    (
+                        await db.execute(
+                            select(TrainingSample)
+                            .options(undefer(TrainingSample.clip_embedding))
+                            .where(TrainingSample.run_id == run_id)
+                        )
+                    ).scalars().all()
+                )
+                embedded, failed = await _embed_missing_samples(db, tr_run_row, ds_folder, sample_rows)
+                assert embedded == 0
+                assert failed == 0
+
+            async with env.Session() as db:
+                final_row = (
+                    await db.execute(
+                        select(TrainingSample)
+                        .options(undefer(TrainingSample.clip_embedding))
+                        .where(TrainingSample.id == sample_id)
+                    )
+                ).scalar_one()
+                assert final_row.source_filename == "new.png"
+                assert final_row.clip_embedding is None
+
+    run(scenario())

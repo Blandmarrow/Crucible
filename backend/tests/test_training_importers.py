@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 import yaml
@@ -18,6 +19,7 @@ from backend.services.training.importers import (
     get_importer,
 )
 from backend.services.training.loss_parser import (
+    _sqlite_ro_uri,
     checkpoint_loss_stats,
     downsample_loss_curve,
     parse_aitoolkit_loss_db,
@@ -38,7 +40,8 @@ from backend.services.training.types import (
 from backend.tests.conftest import api_env, run
 from backend.utils import regex_error
 
-_REAL_AITK_RUN = Path(r"E:\SD\AI-Toolkit\AI-Toolkit\output\2000s_anime")
+_REAL_AITK_RUN_ENV = os.environ.get("CRUCIBLE_TEST_AITK_RUN_DIR", "").strip()
+_REAL_AITK_RUN = Path(_REAL_AITK_RUN_ENV) if _REAL_AITK_RUN_ENV else None
 
 
 def _write_aitk_loss_db(
@@ -93,7 +96,7 @@ def _sample_aitk_config(
     *,
     name: str = "anime_run",
     model_path: str = "circlestone-labs/Anima-Base-v1.0-Diffusers",
-    dataset_folder: str = r"E:\SD\AI-Toolkit\datasets/anime_set",
+    dataset_folder: str = r"C:\fake_trainer\datasets/anime_set",
     steps: int = 1000,
     use_legacy_prompts: bool = False,
     walk_seed: bool = False,
@@ -125,8 +128,8 @@ def _sample_aitk_config(
             "process": [
                 {
                     "type": "diffusion_trainer",
-                    "training_folder": r"E:\SD\AI-Toolkit\output",
-                    "sqlite_db_path": r"E:\SD\AI-Toolkit\aitk_db.db",
+                    "training_folder": r"C:\fake_trainer\output",
+                    "sqlite_db_path": r"C:\fake_trainer\trainer_db.db",
                     "trigger_word": "anmstyle",
                     "network": {
                         "type": "lora",
@@ -138,7 +141,7 @@ def _sample_aitk_config(
                     "datasets": [
                         {
                             "folder_path": dataset_folder,
-                            "mask_path": r"E:\SD\AI-Toolkit\datasets\masks",
+                            "mask_path": r"C:\fake_trainer\datasets\masks",
                             "resolution": [1024, 1536],
                             "num_repeats": 2,
                             "caption_dropout_rate": 0.05,
@@ -227,12 +230,13 @@ def test_aitoolkit_synthetic_run_full_parse(tmp_path: Path):
     assert parsed.status == "completed"
     assert parsed.base_model == "circlestone-labs/Anima-Base-v1.0-Diffusers"
     assert parsed.base_model_arch == "anima"
-    assert parsed.dataset_folders == (r"E:\SD\AI-Toolkit\datasets/anime_set",)
+    assert parsed.dataset_folders == (r"C:\fake_trainer\datasets/anime_set",)
     assert parsed.warnings == ()
 
     # Zero host paths anywhere in parsed_hyperparams.
     hp_blob = json.dumps(parsed.parsed_hyperparams)
-    assert "E:\\" not in hp_blob
+    assert "C:\\" not in hp_blob
+    assert "fake_trainer" not in hp_blob
     assert "training_folder" not in hp_blob
     assert "sqlite_db_path" not in hp_blob
     assert "folder_path" not in hp_blob
@@ -290,7 +294,7 @@ def test_aitoolkit_job_config_fallback_legacy_prompts_and_host_path_stripping(tm
     # No config.yaml; falls back to .job_config.json with legacy sample.prompts + local model path.
     cfg = _sample_aitk_config(
         name="[name]",  # placeholder should fall back to folder name
-        model_path=r"E:/SD/ComfyUI/models/checkpoints/my_sdxl_base.safetensors",
+        model_path=r"C:/fake_models/checkpoints/my_sdxl_base.safetensors",
         steps=2000,
         use_legacy_prompts=True,
         walk_seed=False,
@@ -304,7 +308,7 @@ def test_aitoolkit_job_config_fallback_legacy_prompts_and_host_path_stripping(tm
     assert parsed.status == "stopped"  # 200 < 2000
     assert parsed.base_model == "my_sdxl_base.safetensors"
     assert parsed.parsed_hyperparams["model"]["name"] == "my_sdxl_base.safetensors"
-    assert "ComfyUI" not in json.dumps(parsed.parsed_hyperparams)
+    assert "fake_models" not in json.dumps(parsed.parsed_hyperparams)
 
     assert len(parsed.checkpoints) == 1
     samples = parsed.checkpoints[0].samples
@@ -467,17 +471,17 @@ def test_generic_folder_importer_default_custom_config_and_csv(tmp_path: Path):
 
     # Generic string "model" host path is sanitized; dict "model" block is preserved.
     model_str_cfg = run_dir / "model_str.json"
-    model_str_cfg.write_text(json.dumps({"model": r"E:\Models\flux.safetensors"}), encoding="utf-8")
+    model_str_cfg.write_text(json.dumps({"model": r"C:\fake_models\flux.safetensors"}), encoding="utf-8")
     parsed_model_str = GenericFolderImporter().parse_run(
         run_dir, sample_subdir="samples", config_path=model_str_cfg
     )
     assert parsed_model_str.base_model == "flux.safetensors"
     assert parsed_model_str.parsed_hyperparams["model"] == "flux.safetensors"
-    assert "E:\\" not in json.dumps(parsed_model_str.parsed_hyperparams)
+    assert "C:\\" not in json.dumps(parsed_model_str.parsed_hyperparams)
 
     model_dict_cfg = run_dir / "model_dict.json"
     model_dict_cfg.write_text(
-        json.dumps({"model": {"name_or_path": r"E:\Models\sdxl.safetensors", "arch": "sdxl"}}),
+        json.dumps({"model": {"name_or_path": r"C:\fake_models\sdxl.safetensors", "arch": "sdxl"}}),
         encoding="utf-8",
     )
     parsed_model_dict = GenericFolderImporter().parse_run(
@@ -664,25 +668,146 @@ def test_resolve_sidecar_link_verifies_db_and_rejects_dangling_ids(tmp_path: Pat
 
 
 @pytest.mark.skipif(
-    not _REAL_AITK_RUN.is_dir(),
-    reason="Local AI-Toolkit 2000s_anime run folder not present on this host",
+    _REAL_AITK_RUN is None or not _REAL_AITK_RUN.is_dir(),
+    reason="Set CRUCIBLE_TEST_AITK_RUN_DIR to a local AI-Toolkit run folder to run this smoke test",
 )
-def test_aitoolkit_real_2000s_anime_read_only_smoke():
+def test_aitoolkit_real_run_env_read_only_smoke():
+    assert _REAL_AITK_RUN is not None
     parsed = AIToolkitImporter().parse_run(_REAL_AITK_RUN)
     assert parsed.trainer == "aitoolkit"
-    assert parsed.name == "2000s_anime"
-    assert parsed.base_model == "circlestone-labs/Anima-Base-v1.0-Diffusers"
-    assert parsed.base_model_arch == "anima"
-    assert len(parsed.checkpoints) >= 16
-    total_samples = sum(len(c.samples) for c in parsed.checkpoints)
-    assert total_samples >= 48
-    assert parsed.loss_summary is not None
-    assert parsed.loss_summary["source"] == "aitoolkit_db"
-    assert parsed.loss_summary["total_steps"] >= 3200
-    assert parsed.loss_curve is not None
-    assert len(parsed.loss_curve) <= 160
-    assert parsed.warnings == ()
-    # Ensure zero host paths leak into parsed_hyperparams.
+    assert bool(parsed.name)
+    assert len(parsed.checkpoints) >= 1
     hp_blob = json.dumps(parsed.parsed_hyperparams)
-    assert "E:\\" not in hp_blob
-    assert "E:/" not in hp_blob
+    assert str(_REAL_AITK_RUN.parent) not in hp_blob
+
+
+def test_aitoolkit_final_unnumbered_checkpoint_and_numeric_run_name(tmp_path: Path):
+    """Finding 3: `{name}.safetensors` maps to the final step; `anime_2000.safetensors`
+    must not create a bogus step 2000 checkpoint."""
+    run_dir = tmp_path / "anime_2000"
+    samples_dir = run_dir / "samples"
+    samples_dir.mkdir(parents=True)
+    cfg = _sample_aitk_config(name="anime_2000", steps=300)
+    (run_dir / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    (samples_dir / "1700000200__000000200_0.jpg").write_bytes(b"s200")
+    (samples_dir / "1700000300__000000300_0.jpg").write_bytes(b"s300")
+    (run_dir / "anime_2000_000000200.safetensors").write_bytes(b"ckpt200")
+    (run_dir / "anime_2000.safetensors").write_bytes(b"final")
+
+    parsed = AIToolkitImporter().parse_run(run_dir)
+    assert parsed.status == "completed"
+    assert [(c.step, c.filename) for c in parsed.checkpoints] == [
+        (200, "anime_2000_000000200.safetensors"),
+        (300, "anime_2000.safetensors"),
+    ]
+
+
+def test_generic_sanitizes_all_host_paths_secrets_and_yaml_dates(tmp_path: Path):
+    """Findings 5 & 10: strip absolute host paths on arbitrary keys, drop secrets,
+    keep legitimate ML keys like `max_token_length`, and make YAML dates JSON-safe."""
+    run_dir = tmp_path / "gen_sec"
+    run_dir.mkdir()
+    (run_dir / "a_step100.png").write_bytes(b"img")
+
+    cfg_path = run_dir / "kohya.yaml"
+    cfg_path.write_text(
+        "\n".join([
+            "created: 2026-12-01",
+            "steps: 100",
+            "max_token_length: 225",
+            "clip_l: C:/Users/Alice/models/clip_l.safetensors",
+            "t5xxl: /mnt/models/t5xxl.safetensors",
+            "ae: ~/models/ae.safetensors",
+            "sample_prompts: C:/Users/Alice/prompts.txt",
+            "network_weights: C:/Users/Alice/prev.safetensors",
+            "dataset_config: /home/alice/ds.toml",
+            "huggingface_token: hf_SECRET_VALUE",
+            "wandbApiKey: WANDB_SECRET",
+            "clientSecret: CS_SECRET",
+            "db_password: pw",
+            "datasets:",
+            "  - image_dir: C:/Users/Alice/Pictures",
+            "    resolution: 1024",
+        ]),
+        encoding="utf-8",
+    )
+
+    parsed = GenericFolderImporter().parse_run(
+        run_dir,
+        config_path=cfg_path,
+        manual_hyperparams={
+            "custom_path": r"D:\private\secret_dir\weights.safetensors",
+            "openai_api_key": "sk-secret",
+        },
+    )
+    hp = parsed.parsed_hyperparams
+    blob = json.dumps(hp)  # must not raise on YAML date
+    assert hp["created"] == "2026-12-01"
+    assert hp["max_token_length"] == 225
+    assert hp["clip_l"] == "clip_l.safetensors"
+    assert hp["t5xxl"] == "t5xxl.safetensors"
+    assert hp["ae"] == "ae.safetensors"
+    assert hp["sample_prompts"] == "prompts.txt"
+    assert hp["network_weights"] == "prev.safetensors"
+    assert hp["dataset_config"] == "ds.toml"
+    assert hp["datasets"] == [{"image_dir": "Pictures", "resolution": 1024}]
+    assert hp["custom_path"] == "weights.safetensors"
+    for secret_key in ("huggingface_token", "wandbApiKey", "clientSecret", "db_password", "openai_api_key"):
+        assert secret_key not in hp
+    for forbidden in ("Alice", "Users", "/mnt/", "/home/", "D:\\", "hf_SECRET", "WANDB_SECRET", "CS_SECRET", "sk-secret"):
+        assert forbidden not in blob
+
+
+def test_kohya_default_step_pattern_and_epoch_exclusion(tmp_path: Path):
+    """Finding 14: `2000s_anime_000200_00_20261201120000_42.png` maps to step 200,
+    while `_e000001_` epoch files are not misread as step 2000 or step 1."""
+    run_dir = tmp_path / "kohya_samples"
+    run_dir.mkdir()
+    for step_str in ("000200", "000400", "000600"):
+        (run_dir / f"2000s_anime_{step_str}_00_20261201120000_42.png").write_bytes(b"img")
+    (run_dir / "2000s_anime_e000001_00_20261201120000_42.png").write_bytes(b"epoch_only")
+    (run_dir / "2000s_anime_e000002_00_20261201120000_123456.png").write_bytes(b"epoch_long_seed")
+
+    parsed = GenericFolderImporter().parse_run(run_dir)
+    assert [(c.step, len(c.samples)) for c in parsed.checkpoints] == [
+        (200, 1),
+        (400, 1),
+        (600, 1),
+    ]
+    assert any("Skipped 2 image(s)" in w for w in parsed.warnings)
+
+
+def test_sqlite_int64_bounds_for_seeds_and_steps(tmp_path: Path):
+    """Finding 12: seeds and steps above SQLite's signed 64-bit limit become None/skipped."""
+    run_dir = tmp_path / "int64_run"
+    samples_dir = run_dir / "samples"
+    samples_dir.mkdir(parents=True)
+    cfg = _sample_aitk_config(name="int64_run", steps=200)
+    cfg["config"]["process"][0]["sample"]["samples"][0]["seed"] = (1 << 63) + 5
+    (run_dir / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    (samples_dir / "1700000000__000000100_0.jpg").write_bytes(b"img")
+
+    parsed = AIToolkitImporter().parse_run(run_dir)
+    assert parsed.checkpoints[0].samples[0].seed is None
+
+    gen_dir = tmp_path / "gen_huge"
+    gen_dir.mkdir()
+    (gen_dir / "img_step99999999999999999999.png").write_bytes(b"img")
+    (gen_dir / "img_step100.png").write_bytes(b"img")
+    parsed_gen = GenericFolderImporter().parse_run(gen_dir)
+    assert [c.step for c in parsed_gen.checkpoints] == [100]
+
+
+def test_sqlite_ro_uri_rewrites_unc_authority(monkeypatch, tmp_path: Path):
+    """Finding 9: UNC paths (`file://server/share/...`) rewrite to `file:////server/share/...?mode=ro`."""
+    class _FakeUncPath:
+        def resolve(self):
+            return PureWindowsPath(r"\\fileserver\runs\loss_log.db")
+
+    uri = _sqlite_ro_uri(_FakeUncPath())  # type: ignore[arg-type]
+    assert uri == "file:////fileserver/runs/loss_log.db?mode=ro"
+
+    local_uri = _sqlite_ro_uri(tmp_path / "loss_log.db")
+    assert local_uri.startswith("file:///")
+    assert not local_uri.startswith("file:////")
+    assert local_uri.endswith("?mode=ro")

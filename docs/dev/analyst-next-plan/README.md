@@ -168,8 +168,9 @@ full images + stress & `visual_audit` arms; full tables in
     alongside images whereas Plain exports place `.crucible-export.json` in `output_dir/`
     one level above `output_dir/images/`.
 - Expose 3 consolidated, tools-only M14 tools — `list_training_runs`,
-  `compare_training_runs` (per-field `ContextItem` privacy categories + optional **CLIP
-  nearest-neighbor memorization check** against the linked training set's embeddings), and
+  `compare_training_runs` (per-field `ContextItem` privacy categories + reading stored
+  **CLIP nearest-neighbor memorization check** results produced by the Phase 5a
+  `training_memorization` background job), and
   `view_training_samples` (single-run or cross-run comparison via the shared Phase 1
   batching contract) — plus `get_guide("training")` (`≤ 1,500` chars), offered only when
   `has_training_runs` is true (behind `numbers`). Update `OTHER_PAGES` in
@@ -215,4 +216,5 @@ when each phase starts:
    contract).
 3. ~~Formal Decision record for optional Tier 1 auto-execution in Plan-and-Run (Phase 4)~~
    — **settled by [decision 27](../decisions/27-analyst-plan-and-run.md)**.
-4. Final AI-Toolkit sample filename variants and optional CSV loss schema (Phase 5).
+4. ~~Final AI-Toolkit sample filename variants and optional CSV loss schema (Phase 5)~~ —
+   **settled by Phase 5a** (`docs/dev/training.md`).

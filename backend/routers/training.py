@@ -1,9 +1,7 @@
 """Thin HTTP router for M14 Phase 5a LoRA training runs.
 
 All domain logic lives in `backend/services/training/`. Client-supplied
-filesystem paths are validated at the HTTP boundary via `utils.sanitize_abs_path`,
-and static routes (`/training-runs/samples/{sample_id}/file`) are registered
-before parameterized `/training-runs/{run_id}` routes.
+filesystem paths are validated at the HTTP boundary via `utils.sanitize_abs_path`.
 """
 
 from __future__ import annotations
@@ -108,7 +106,7 @@ async def create_training_run(
     body: TrainingImportRequest,
     db: AsyncSession = Depends(get_db),
 ):
-    source_dir = sanitize_abs_path(body.source_dir.strip())
+    source_dir = _optional_abs_path(body.source_dir)
     config_path = _optional_abs_path(body.config_path)
     loss_csv_path = _optional_abs_path(body.loss_csv_path)
     try:
@@ -119,6 +117,8 @@ async def create_training_run(
             source_dir=source_dir,
             name=body.name,
             status=body.status,
+            base_model=body.base_model,
+            base_model_arch=body.base_model_arch,
             parent_run_id=body.parent_run_id,
             version_id=body.version_id,
             version_dirty=body.version_dirty,
@@ -152,7 +152,6 @@ async def list_training_runs(
     return [TrainingRunSummaryOut.model_validate(it) for it in items]
 
 
-# Static route MUST be registered before `/training-runs/{run_id}`.
 @router.get("/training-runs/samples/{sample_id}/file")
 async def serve_training_sample_file(
     sample_id: str,

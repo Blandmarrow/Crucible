@@ -7,11 +7,10 @@ paths under `{dataset}/.training_runs/{run_id}/samples/`.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import shutil
-import statistics
-from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -21,22 +20,11 @@ from uuid import uuid4
 from fastapi import HTTPException
 from PIL import Image as PILImage
 from PIL import ImageOps
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
 from backend.media_types import IMAGE_EXTENSIONS
-from backend.models import (
-    AttributeAxis,
-    Dataset,
-    DatasetExport,
-    DatasetVersion,
-    Image,
-    ImageAttribute,
-    VersionImageState,
-)
+from backend.services.training.summary import build_dataset_summary
 from backend.utils import (
-    chunked,
     contained_path,
     replace_retrying,
     require_free_space,
@@ -49,21 +37,23 @@ logger = logging.getLogger(__name__)
 TRAINING_RUNS_DIR = ".training_runs"
 SAMPLES_SUBDIR = "samples"
 
-_SCORE_FIELDS: tuple[tuple[str, str], ...] = (
-    ("aesthetic", "aesthetic_score"),
-    ("blur", "blur_score"),
-    ("noise", "noise_score"),
-    ("uniformity", "uniformity_score"),
-    ("watermark", "watermark_score"),
-    ("nsfw", "nsfw_score"),
-    ("style_similarity", "style_similarity_score"),
-)
-_SUMMARY_COL_NAMES: tuple[str, ...] = (
-    "width",
-    "height",
-    "caption_text",
-    *(col for _, col in _SCORE_FIELDS),
-)
+__all__ = [
+    "CopiedSample",
+    "SAMPLES_SUBDIR",
+    "StagedSample",
+    "TRAINING_RUNS_DIR",
+    "build_dataset_summary",
+    "cleanup_staged_paths",
+    "copy_run_samples",
+    "copy_single_sample",
+    "delete_run_files",
+    "ensure_run_samples_dir",
+    "resolve_sample_path",
+    "sample_file_exists",
+    "stage_sync_samples",
+    "unlink_superseded_samples",
+    "validate_rel_path",
+]
 
 
 @dataclass(frozen=True)
@@ -75,6 +65,20 @@ class CopiedSample:
     height: int | None
     source_filename: str
     source_mtime_ns: int | None
+
+
+@dataclass(frozen=True)
+class StagedSample:
+    """One sample copied to a `.tmp_*` file ahead of DB flush, swap, and commit (PM-013)."""
+
+    tmp_path: Path
+    target_dst: Path
+    rel_path: str
+    width: int | None
+    height: int | None
+    source_filename: str
+    source_mtime_ns: int | None
+    old_rel_path: str | None = None
 
 
 def _datasets_root(base_dir: Path | None) -> Path:
@@ -223,6 +227,38 @@ def _read_image_dimensions(path: Path) -> tuple[int | None, int | None]:
             img.close()
 
 
+def sample_file_exists(
+    dataset_folder: Path,
+    rel_path: str,
+    *,
+    base_dir: Path | None = None,
+) -> bool:
+    """Return True when a stored sample `rel_path` safely resolves to an existing file."""
+    try:
+        resolved = resolve_sample_path(dataset_folder, rel_path, base_dir=base_dir)
+        return resolved.is_file()
+    except (HTTPException, ValueError, OSError):
+        return False
+
+
+def _cleanup_empty_run_dirs(samples_dir: Path) -> None:
+    """Best-effort remove empty `samples/` and `{run_id}/` dirs after a failed copy."""
+    for folder in (samples_dir, samples_dir.parent):
+        try:
+            folder.rmdir()
+        except OSError:
+            break
+
+
+def cleanup_staged_paths(paths: Sequence[Path]) -> None:
+    """Best-effort unlink of temporary or uncommitted staged sample files."""
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("training.storage: failed to clean up staged file %s", path)
+
+
 def _validate_destination(
     dst: Path,
     samples_dir: Path,
@@ -300,9 +336,100 @@ def copy_run_samples(
                 path.unlink(missing_ok=True)
             except OSError:
                 logger.warning("training.storage: failed to clean up %s after copy error", path)
+        _cleanup_empty_run_dirs(samples_dir)
         raise
 
     return copied
+
+
+def stage_sync_samples(
+    dataset_folder: Path,
+    run_id: str,
+    items: Sequence[Any],
+    *,
+    base_dir: Path | None = None,
+) -> list[StagedSample]:
+    """Stage new and replacement samples into `.tmp_*` files for PM-013 Sync.
+
+    Synchronous (call via `loop.run_in_executor`). Every item gets a brand-new
+    collision-safe `target_dst` so existing live files are never overwritten or
+    unlinked before DB commit. Cleans up all written `.tmp_*` files on any error.
+    """
+    _validate_run_id(run_id)
+    if not items:
+        return []
+
+    source_paths: list[Path] = []
+    total_bytes = 0
+    for item in items:
+        src = Path(item.source_path)
+        if not src.is_file():
+            raise FileNotFoundError(f"Training sample source not found: {src}")
+        total_bytes += src.stat().st_size
+        source_paths.append(src)
+
+    root = _datasets_root(base_dir)
+    ds_dir = Path(dataset_folder)
+    require_free_space(ds_dir, needed_bytes=total_bytes)
+    samples_dir = ensure_run_samples_dir(ds_dir, run_id, base_dir=root)
+
+    planned: set[str] = set()
+    written_tmps: list[Path] = []
+    staged: list[StagedSample] = []
+    ctx = "training.stage_sync_samples"
+
+    try:
+        for item, src in zip(items, source_paths):
+            ext = _normalize_sample_suffix(src, getattr(item, "source_filename", ""))
+            filename = _pick_sample_filename(samples_dir, int(item.step), int(item.prompt_index), ext, planned)
+            target_dst = _validate_destination(samples_dir / filename, samples_dir, root, context=ctx, run_id=run_id)
+            safe_tmp = _validate_destination(
+                samples_dir / f".tmp_{uuid4().hex}{ext}", samples_dir, root, context=ctx, run_id=run_id
+            )
+            shutil.copy2(src, safe_tmp)
+            written_tmps.append(safe_tmp)
+            width, height = _read_image_dimensions(safe_tmp)
+            staged.append(
+                StagedSample(
+                    tmp_path=safe_tmp,
+                    target_dst=target_dst,
+                    rel_path=_sample_rel_posix(run_id, filename),
+                    width=width,
+                    height=height,
+                    source_filename=str(item.source_filename),
+                    source_mtime_ns=item.source_mtime_ns,
+                    old_rel_path=getattr(item, "existing_rel_path", None),
+                )
+            )
+    except Exception:
+        cleanup_staged_paths(written_tmps)
+        raise
+
+    return staged
+
+
+async def unlink_superseded_samples(
+    dataset_folder: Path,
+    run_id: str,
+    rel_paths: Sequence[str],
+    *,
+    base_dir: Path | None = None,
+) -> None:
+    """Post-commit epilogue: best-effort unlink superseded sample copies (PM-013)."""
+    if not rel_paths:
+        return
+    _validate_run_id(run_id)
+    root = _datasets_root(base_dir)
+    ds_dir = Path(dataset_folder)
+    samples_dir = ds_dir / TRAINING_RUNS_DIR / run_id / SAMPLES_SUBDIR
+    ctx = "training.unlink_superseded_samples"
+    for rel in rel_paths:
+        try:
+            rel_obj = validate_rel_path(rel)
+            safe_old = _validate_destination(ds_dir / rel_obj, samples_dir, root, context=ctx, run_id=run_id)
+            await unlink_retrying(safe_old, missing_ok=True)
+        except Exception:
+            logger.warning("%s %s: failed to unlink superseded sample %s", ctx, run_id, rel, exc_info=True)
 
 
 async def copy_single_sample(
@@ -318,70 +445,60 @@ async def copy_single_sample(
     base_dir: Path | None = None,
     check_free_space: bool = True,
 ) -> CopiedSample:
-    """Copy or atomically replace one sample image (for Sync / Refresh).
-
-    When `existing_rel_path` is provided and shares the normalized suffix, copies into a
-    temp file in `samples/` and swaps it into place via `utils.replace_retrying` so open
-    preview handles on Windows raise `FileInUseError` (HTTP 409) instead of failing raw.
-    When the extension changed, writes a collision-safe new file and unlinks the old file
-    via `utils.unlink_retrying`.
-    """
+    """Copy or atomically replace one sample image (offloads disk I/O to executor)."""
     _validate_run_id(run_id)
     src = Path(source_path)
-    if not src.is_file():
-        raise FileNotFoundError(f"Training sample source not found: {src}")
-
     root = _datasets_root(base_dir)
     ds_dir = Path(dataset_folder)
-    if check_free_space:
-        require_free_space(ds_dir, needed_bytes=src.stat().st_size)
-
-    samples_dir = ensure_run_samples_dir(ds_dir, run_id, base_dir=root)
-    ext = _normalize_sample_suffix(src, source_filename)
     ctx = "training.copy_single_sample"
+    loop = asyncio.get_running_loop()
 
-    old_to_unlink: Path | None = None
-    target_dst: Path | None = None
-    rel_posix = ""
+    def _prepare_tmp() -> tuple[Path, Path, str, Path | None]:
+        if not src.is_file():
+            raise FileNotFoundError(f"Training sample source not found: {src}")
+        if check_free_space:
+            require_free_space(ds_dir, needed_bytes=src.stat().st_size)
+        samples_dir = ensure_run_samples_dir(ds_dir, run_id, base_dir=root)
+        ext = _normalize_sample_suffix(src, source_filename)
 
-    if existing_rel_path:
-        existing_rel = validate_rel_path(existing_rel_path)
-        safe_existing = _validate_destination(ds_dir / existing_rel, samples_dir, root, context=ctx, run_id=run_id)
-        if existing_rel.suffix.lower() == ext:
-            target_dst = safe_existing
-            rel_posix = existing_rel.as_posix()
-        else:
-            old_to_unlink = safe_existing
+        old_to_unlink: Path | None = None
+        target_dst: Path | None = None
+        rel_posix = ""
+        if existing_rel_path:
+            existing_rel = validate_rel_path(existing_rel_path)
+            safe_existing = _validate_destination(ds_dir / existing_rel, samples_dir, root, context=ctx, run_id=run_id)
+            if existing_rel.suffix.lower() == ext:
+                target_dst = safe_existing
+                rel_posix = existing_rel.as_posix()
+            else:
+                old_to_unlink = safe_existing
 
-    if target_dst is None:
-        filename = _pick_sample_filename(samples_dir, step, prompt_index, ext, set())
-        target_dst = _validate_destination(samples_dir / filename, samples_dir, root, context=ctx, run_id=run_id)
-        rel_posix = _sample_rel_posix(run_id, filename)
+        if target_dst is None:
+            filename = _pick_sample_filename(samples_dir, step, prompt_index, ext, set())
+            target_dst = _validate_destination(samples_dir / filename, samples_dir, root, context=ctx, run_id=run_id)
+            rel_posix = _sample_rel_posix(run_id, filename)
 
-    safe_tmp = _validate_destination(
-        samples_dir / f".tmp_{uuid4().hex}{ext}", samples_dir, root, context=ctx, run_id=run_id
-    )
-    try:
+        safe_tmp = _validate_destination(
+            samples_dir / f".tmp_{uuid4().hex}{ext}", samples_dir, root, context=ctx, run_id=run_id
+        )
         shutil.copy2(src, safe_tmp)
+        return safe_tmp, target_dst, rel_posix, old_to_unlink
+
+    safe_tmp, target_dst, rel_posix, old_to_unlink = await loop.run_in_executor(None, _prepare_tmp)
+    try:
         await replace_retrying(safe_tmp, target_dst)
     except Exception:
-        try:
-            safe_tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
+        cleanup_staged_paths((safe_tmp,))
         raise
 
     if old_to_unlink is not None and old_to_unlink != target_dst:
         try:
             await unlink_retrying(old_to_unlink, missing_ok=True)
         except Exception:
-            try:
-                target_dst.unlink(missing_ok=True)
-            except OSError:
-                pass
+            cleanup_staged_paths((target_dst,))
             raise
 
-    width, height = _read_image_dimensions(target_dst)
+    width, height = await loop.run_in_executor(None, _read_image_dimensions, target_dst)
     return CopiedSample(
         rel_path=rel_posix,
         width=width,
@@ -446,208 +563,3 @@ async def delete_run_files(
         safe_run_dir.rmdir()
     except OSError:
         logger.warning("%s %s: could not remove run dir %s", ctx, run_id, safe_run_dir)
-
-
-def _aggregate_rows(
-    rows: Sequence[Any],
-) -> tuple[int, int, dict[str, Any], dict[str, float], dict[str, int]]:
-    """Aggregate counts, resolution summary, and score means over image/state rows."""
-    captioned_count = 0
-    short_sides: list[int] = []
-    long_sides: list[int] = []
-    aspect_buckets = {"portrait": 0, "square": 0, "landscape": 0}
-    score_sums: dict[str, float] = {k: 0.0 for k, _ in _SCORE_FIELDS}
-    score_counts: dict[str, int] = {k: 0 for k, _ in _SCORE_FIELDS}
-
-    for row in rows:
-        if (row.caption_text or "").strip():
-            captioned_count += 1
-        w, h = row.width, row.height
-        if w and h and w > 0 and h > 0:
-            short_sides.append(min(w, h))
-            long_sides.append(max(w, h))
-            if abs(w - h) / max(w, h) <= 0.05:
-                aspect_buckets["square"] += 1
-            elif h > w:
-                aspect_buckets["portrait"] += 1
-            else:
-                aspect_buckets["landscape"] += 1
-        for key, col_name in _SCORE_FIELDS:
-            val = getattr(row, col_name, None)
-            if val is not None:
-                score_sums[key] += float(val)
-                score_counts[key] += 1
-
-    resolution: dict[str, Any] = {
-        "min_short_side": min(short_sides) if short_sides else None,
-        "median_short_side": int(statistics.median(short_sides)) if short_sides else None,
-        "max_short_side": max(short_sides) if short_sides else None,
-        "min_long_side": min(long_sides) if long_sides else None,
-        "median_long_side": int(statistics.median(long_sides)) if long_sides else None,
-        "max_long_side": max(long_sides) if long_sides else None,
-        "aspect_buckets": aspect_buckets,
-    }
-    score_means = {
-        key: round(score_sums[key] / score_counts[key], 4)
-        for key, _ in _SCORE_FIELDS
-        if score_counts[key] > 0
-    }
-    score_coverage = {key: score_counts[key] for key, _ in _SCORE_FIELDS if score_counts[key] > 0}
-    return len(rows), captioned_count, resolution, score_means, score_coverage
-
-
-async def _load_live_attribute_counts(
-    db: AsyncSession,
-    dataset_id: str,
-    image_ids: Sequence[str] | None = None,
-) -> tuple[dict[str, dict[str, int]], int]:
-    """Return `({axis_key: {value_key: count}}, axis_count)` for a dataset or id subset."""
-    axes = (
-        await db.execute(
-            select(AttributeAxis.id, AttributeAxis.key)
-            .where(AttributeAxis.dataset_id == dataset_id)
-            .order_by(AttributeAxis.sort_order, AttributeAxis.key)
-        )
-    ).all()
-    if not axes:
-        return {}, 0
-
-    axis_key_by_id = {row.id: row.key for row in axes}
-    axis_ids = list(axis_key_by_id)
-    counts: dict[str, dict[str, int]] = defaultdict(dict)
-    batches: list[Sequence[str] | None] = (
-        [None] if image_ids is None else list(chunked(list(dict.fromkeys(image_ids))))
-    )
-
-    for id_batch in batches:
-        stmt = (
-            select(ImageAttribute.axis_id, ImageAttribute.value_key, func.count(ImageAttribute.id))
-            .where(ImageAttribute.axis_id.in_(axis_ids))
-            .group_by(ImageAttribute.axis_id, ImageAttribute.value_key)
-        )
-        if id_batch is not None:
-            stmt = stmt.where(ImageAttribute.image_id.in_(id_batch))
-        for axis_id, value_key, cnt in (await db.execute(stmt)).all():
-            axis_key = axis_key_by_id.get(axis_id)
-            if axis_key is not None:
-                counts[axis_key][value_key] = counts[axis_key].get(value_key, 0) + int(cnt)
-
-    ordered = {k: dict(sorted(v.items())) for k, v in sorted(counts.items()) if v}
-    return ordered, len(axes)
-
-
-def _aggregate_snapshot_attributes(
-    state_rows: Sequence[Any],
-) -> tuple[dict[str, dict[str, int]], bool]:
-    """Count `{axis_key: {value_key: count}}` from `VersionImageState.attributes`."""
-    has_recorded = False
-    counts: dict[str, dict[str, int]] = defaultdict(dict)
-    for row in state_rows:
-        attrs = row.attributes
-        if attrs is None:
-            continue
-        has_recorded = True
-        if not isinstance(attrs, dict):
-            continue
-        for axis_key, items in attrs.items():
-            if not isinstance(items, list):
-                continue
-            for item in items:
-                if isinstance(item, dict) and item.get("value_key"):
-                    vkey = str(item["value_key"])
-                    counts[str(axis_key)][vkey] = counts[str(axis_key)].get(vkey, 0) + 1
-    ordered = {k: dict(sorted(v.items())) for k, v in sorted(counts.items()) if v}
-    return ordered, has_recorded
-
-
-async def build_dataset_summary(
-    db: AsyncSession,
-    dataset_id: str,
-    *,
-    export_id: str | None = None,
-    version_id: str | None = None,
-) -> dict[str, Any]:
-    """Freeze compact dataset statistics partitioned into `numbers`, `tags`, and `identity`.
-
-    Scope precedence mirrors M14-02: linked `export_id`'s `image_ids` -> linked
-    `version_id`'s present `VersionImageState` rows -> live `Image` rows. Never stores
-    host filesystem paths (`folder_path`, `output_dir`).
-    """
-    ds = await db.get(Dataset, dataset_id)
-    if ds is None:
-        return {"numbers": {"source": "live", "image_count": 0}, "tags": {}, "identity": {}}
-
-    export_row = await db.get(DatasetExport, export_id) if export_id else None
-    if export_row is not None and export_row.dataset_id != dataset_id:
-        export_row = None
-
-    effective_version_id = version_id or (export_row.version_id if export_row else None)
-    version_row = await db.get(DatasetVersion, effective_version_id) if effective_version_id else None
-    if version_row is not None and version_row.dataset_id != dataset_id:
-        version_row = None
-
-    image_cols = tuple(getattr(Image, name) for name in _SUMMARY_COL_NAMES)
-    export_image_count: int | None = None
-
-    if export_row is not None and export_row.image_ids:
-        source = "export"
-        unique_ids = list(dict.fromkeys(str(i) for i in export_row.image_ids))
-        export_image_count = len(unique_ids)
-        rows = []
-        for id_batch in chunked(unique_ids):
-            stmt = select(*image_cols).where(Image.dataset_id == dataset_id, Image.id.in_(id_batch))
-            rows.extend((await db.execute(stmt)).all())
-        attr_counts, axis_count = await _load_live_attribute_counts(db, dataset_id, unique_ids)
-    elif version_row is not None:
-        source = "version"
-        state_cols = (*(getattr(VersionImageState, name) for name in _SUMMARY_COL_NAMES), VersionImageState.attributes)
-        rows = (
-            await db.execute(
-                select(*state_cols).where(
-                    VersionImageState.version_id == version_row.id,
-                    VersionImageState.is_present.is_(True),
-                )
-            )
-        ).all()
-        attr_counts, has_recorded = _aggregate_snapshot_attributes(rows)
-        axis_count = len(attr_counts) if has_recorded else 0
-    else:
-        source = "live"
-        rows = (await db.execute(select(*image_cols).where(Image.dataset_id == dataset_id))).all()
-        attr_counts, axis_count = await _load_live_attribute_counts(db, dataset_id)
-
-    image_count, captioned_count, resolution, score_means, score_coverage = _aggregate_rows(rows)
-    numbers: dict[str, Any] = {
-        "source": source,
-        "image_count": image_count,
-        "captioned_count": captioned_count,
-        "captioned_ratio": round(captioned_count / image_count, 4) if image_count else 0.0,
-        "resolution": resolution,
-        "score_means": score_means,
-        "score_coverage": score_coverage,
-        "target_resolution": ds.target_resolution,
-        "caption_token_limit": ds.caption_token_limit,
-        "version_dirty": export_row.version_dirty if export_row is not None else None,
-        "export_kind": export_row.export_kind if export_row is not None else None,
-    }
-    if export_image_count is not None:
-        numbers["export_image_count"] = export_image_count
-        missing_live = max(0, export_image_count - image_count)
-        if missing_live:
-            numbers["missing_live_count"] = missing_live
-
-    identity: dict[str, Any] = {
-        "dataset_id": dataset_id,
-        "dataset_name": ds.name,
-        "goal": ds.goal or "",
-        "version_id": version_row.id if version_row else None,
-        "version_name": version_row.name if version_row else None,
-        "export_id": export_row.id if export_row else None,
-        "export_created_at": export_row.created_at.isoformat() if export_row and export_row.created_at else None,
-        "version_created_at": version_row.created_at.isoformat() if version_row and version_row.created_at else None,
-    }
-    return {
-        "numbers": numbers,
-        "tags": {"attributes": attr_counts, "axis_count": axis_count},
-        "identity": identity,
-    }

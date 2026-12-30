@@ -502,10 +502,10 @@ def test_sync_refresh_preserves_notes_and_unchanged_embeddings(tmp_path, monkeyp
             # Sample vanishing mid-sync returns 400 (matching import_run), not 500.
             _write_image(run_dir / "samples" / "1700001500__000000600_0.jpg", color=(90, 90, 90))
 
-            async def _vanished(*_args, **_kwargs):
+            def _vanished(*_args, **_kwargs):
                 raise FileNotFoundError("sample vanished mid-sync")
 
-            monkeypatch.setattr(training_storage, "copy_single_sample", _vanished)
+            monkeypatch.setattr(training_storage, "stage_sync_samples", _vanished)
             r_mid_err = await env.client.post(f"{API}/training-runs/{run_id}/sync", json={})
             assert r_mid_err.status_code == 400, r_mid_err.text
 

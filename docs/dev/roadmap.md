@@ -27,7 +27,8 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
    memorization badges, and checkpoint sample comparison —
    [ui-placement-plan.md § 4](analyst-next-plan/ui-placement-plan.md#4-m14-training-ui-blueprint-ships-in-m14-not-m13-pass).
 
-Earlier handoffs: [roadmap-archive/handoff-2026-12-28.md](roadmap-archive/handoff-2026-12-28.md),
+Earlier handoffs: [roadmap-archive/handoff-2026-12-30.md](roadmap-archive/handoff-2026-12-30.md),
+[roadmap-archive/handoff-2026-12-28.md](roadmap-archive/handoff-2026-12-28.md),
 [roadmap-archive/pre-m14-settings-pipeline-hardening.md](roadmap-archive/pre-m14-settings-pipeline-hardening.md).
 
 ## Now

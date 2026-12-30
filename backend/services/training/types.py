@@ -29,6 +29,10 @@ CHECKPOINT_LOSS_WINDOW = 25
 VALID_TRAINERS = ("aitoolkit", "generic")
 VALID_RUN_STATUSES = ("running", "completed", "stopped", "failed", "notes_only")
 
+# SQLite INTEGER / BigInteger signed 64-bit bounds.
+SQLITE_INT64_MIN = -(1 << 63)
+SQLITE_INT64_MAX = (1 << 63) - 1
+
 
 @dataclass(frozen=True)
 class ParsedSample:
@@ -114,6 +118,8 @@ class ParsedRun:
     loss_summary: dict[str, Any] | None
     dataset_folders: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
+    status_inferred: bool = False
+    config_loaded: bool = False
 
 
 @dataclass(frozen=True)

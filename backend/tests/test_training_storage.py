@@ -467,8 +467,8 @@ def test_copy_run_samples_enforces_free_space_and_cleans_up_on_error(tmp_path, m
             [_SampleSpec(src1, 100, 0, "a.png"), _SampleSpec(src2, 100, 1, "b.png")],
             base_dir=datasets_root,
         )
-    samples_dir = ds_dir / TRAINING_RUNS_DIR / "run-partial" / "samples"
-    assert list(samples_dir.iterdir()) == []
+    # Failed copy removes both copied files and empty run directory (Finding 11).
+    assert not (ds_dir / TRAINING_RUNS_DIR / "run-partial").exists()
 
 
 def test_copy_single_sample_replaces_atomically_and_handles_ext_change(tmp_path, monkeypatch):
@@ -766,8 +766,10 @@ def test_filesystem_layout_guard_protects_training_runs_dir(tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
             ds = await env.create_dataset("guard_training_dir")
+            ds_other = await env.create_dataset("guard_training_other")
             runs_dir = Path(ds["folder_path"]) / TRAINING_RUNS_DIR
             runs_dir.mkdir(parents=True, exist_ok=True)
+            (runs_dir / "keep.txt").write_text("ok", encoding="utf-8")
 
             resp = await env.client.post(
                 f"{API}/filesystem/rename",
@@ -777,4 +779,49 @@ def test_filesystem_layout_guard_protects_training_runs_dir(tmp_path):
             assert ".training_runs/" in resp.json()["detail"]
             assert runs_dir.exists()
 
+            # Finding 16: `/filesystem/move` must also refuse moving `.training_runs`.
+            resp_move = await env.client.post(
+                f"{API}/filesystem/move",
+                json={"src": str(runs_dir), "dst_dir": str(Path(ds_other["folder_path"]))},
+            )
+            assert resp_move.status_code == 409, resp_move.text
+            assert ".training_runs/" in resp_move.json()["detail"]
+            assert (runs_dir / "keep.txt").is_file()
+
     run(scenario())
+
+
+def test_stage_sync_samples_cleans_up_tmps_on_partial_failure(tmp_path, monkeypatch):
+    """Finding 2: `stage_sync_samples` never touches existing files and cleans all `.tmp_*` on error."""
+    datasets_root = tmp_path / "datasets"
+    ds_dir = datasets_root / "ds1"
+    samples_dir = ds_dir / TRAINING_RUNS_DIR / "run-stage" / "samples"
+    samples_dir.mkdir(parents=True)
+    existing = samples_dir / "step_000000100_000.png"
+    existing.write_bytes(b"original-bytes")
+
+    src1 = _write_rgb_image(tmp_path / "src" / "a.jpg")
+    src2 = _write_rgb_image(tmp_path / "src" / "b.png")
+    real_copy2 = shutil.copy2
+    calls = 0
+
+    def _fail_second(src, dst):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("disk read error on second sample")
+        return real_copy2(src, dst)
+
+    monkeypatch.setattr(training_storage.shutil, "copy2", _fail_second)
+    with pytest.raises(OSError, match="disk read error"):
+        training_storage.stage_sync_samples(
+            ds_dir,
+            "run-stage",
+            [
+                _SampleSpec(src1, 100, 0, "a.jpg"),
+                _SampleSpec(src2, 200, 0, "b.png"),
+            ],
+            base_dir=datasets_root,
+        )
+    assert [p.name for p in samples_dir.iterdir()] == ["step_000000100_000.png"]
+    assert existing.read_bytes() == b"original-bytes"

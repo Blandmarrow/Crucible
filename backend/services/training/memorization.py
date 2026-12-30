@@ -28,7 +28,7 @@ from typing import Any
 
 import numpy as np
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
@@ -318,6 +318,7 @@ async def _embed_missing_samples(
 
     valid_samples: list[TrainingSample] = []
     valid_paths: list[str] = []
+    snapshots: list[tuple[str, str, str, int | None]] = []
     failed_count = 0
 
     for sample in targets:
@@ -333,6 +334,7 @@ async def _embed_missing_samples(
             continue
         valid_samples.append(sample)
         valid_paths.append(str(resolved))
+        snapshots.append((sample.id, sample.rel_path, sample.source_filename, sample.source_mtime_ns))
 
     if not valid_samples:
         return (0, failed_count)
@@ -371,15 +373,36 @@ async def _embed_missing_samples(
                 logger.exception("Auto-unload of aesthetic failed after memorization (job %s)", job_id)
 
     embedded_count = 0
-    for sample, blob in zip(valid_samples, blobs):
-        if _is_valid_blob(blob):
-            sample.clip_embedding = bytes(blob)  # type: ignore[arg-type]
+    for (snap_id, snap_rel, snap_fname, snap_mtime), blob in zip(snapshots, blobs):
+        if not _is_valid_blob(blob):
+            failed_count += 1
+            continue
+        mtime_cond = (
+            TrainingSample.source_mtime_ns.is_(None)
+            if snap_mtime is None
+            else TrainingSample.source_mtime_ns == snap_mtime
+        )
+        res = await db.execute(
+            update(TrainingSample)
+            .where(
+                TrainingSample.id == snap_id,
+                TrainingSample.rel_path == snap_rel,
+                TrainingSample.source_filename == snap_fname,
+                mtime_cond,
+            )
+            .values(clip_embedding=bytes(blob))  # type: ignore[arg-type]
+        )
+        if (res.rowcount or 0) > 0:
             embedded_count += 1
         else:
-            failed_count += 1
+            logger.info(
+                "training.memorization: skipping stale embedding for sample %s (replaced or deleted during check)",
+                snap_id,
+            )
 
     if embedded_count > 0:
         await db.commit()
+    db.expire_all()
     if job_id:
         job_queue.raise_if_cancelled(job_id)
     return (embedded_count, failed_count)
@@ -426,24 +449,49 @@ async def run_memorization_check_job(
         )
 
         job_queue.raise_if_cancelled(job_id)
+        db.expire_all()
+        run = await db.get(TrainingRun, run_id)
+        if run is None:
+            raise ValueError(f"Training run {run_id} not found")
+
+        samples = list(
+            (
+                await db.execute(
+                    select(TrainingSample)
+                    .options(undefer(TrainingSample.clip_embedding))
+                    .where(TrainingSample.run_id == run_id)
+                    .order_by(TrainingSample.step, TrainingSample.prompt_index, TrainingSample.id)
+                )
+            ).scalars().all()
+        )
+        total_samples = len(samples)
+
         await _emit_progress(
             job_id, run.dataset_id, done=total_samples, total=total_samples, percent=80.0,
             message="Comparing training samples against training corpus...",
         )
 
-        corpus_source, corpus_total, corpus_ids, corpus_blobs = await resolve_memorization_corpus(db, run)
-
         valid_samples: list[TrainingSample] = []
         sample_ids: list[str] = []
         sample_blobs: list[bytes] = []
         unembedded_samples: list[TrainingSample] = []
+        sample_snaps: dict[str, tuple[str, str, int | None]] = {}
         for sample in samples:
+            sample_snaps[sample.id] = (sample.rel_path, sample.source_filename, sample.source_mtime_ns)
             if _is_valid_blob(sample.clip_embedding):
                 valid_samples.append(sample)
                 sample_ids.append(sample.id)
                 sample_blobs.append(bytes(sample.clip_embedding))  # type: ignore[arg-type]
             else:
                 unembedded_samples.append(sample)
+
+        if total_samples > 0 and not valid_samples:
+            raise RuntimeError(
+                f"Memorization check failed: none of the {total_samples} sample(s) could be embedded "
+                f"({embed_failed} failed)"
+            )
+
+        corpus_source, corpus_total, corpus_ids, corpus_blobs = await resolve_memorization_corpus(db, run)
 
         loop = asyncio.get_running_loop()
         matches = await loop.run_in_executor(
@@ -456,19 +504,56 @@ async def run_memorization_check_job(
         job_queue.raise_if_cancelled(job_id)
 
         match_by_id = {m.sample_id: m for m in matches}
+        checked_written = 0
+        flagged_written = 0
+        written_cosines: list[float] = []
         for sample in valid_samples:
+            snap_rel, snap_fname, snap_mtime = sample_snaps[sample.id]
+            mtime_cond = (
+                TrainingSample.source_mtime_ns.is_(None)
+                if snap_mtime is None
+                else TrainingSample.source_mtime_ns == snap_mtime
+            )
             match = match_by_id[sample.id]
-            sample.nn_image_id = match.nn_image_id
-            sample.nn_cosine = match.nn_cosine
-            sample.nn_flagged = match.nn_flagged
+            res = await db.execute(
+                update(TrainingSample)
+                .where(
+                    TrainingSample.id == sample.id,
+                    TrainingSample.rel_path == snap_rel,
+                    TrainingSample.source_filename == snap_fname,
+                    mtime_cond,
+                )
+                .values(
+                    nn_image_id=match.nn_image_id,
+                    nn_cosine=match.nn_cosine,
+                    nn_flagged=match.nn_flagged,
+                )
+            )
+            if (res.rowcount or 0) > 0:
+                checked_written += 1
+                if match.nn_flagged:
+                    flagged_written += 1
+                if match.nn_cosine is not None:
+                    written_cosines.append(match.nn_cosine)
         for sample in unembedded_samples:
-            sample.nn_image_id = None
-            sample.nn_cosine = None
-            sample.nn_flagged = False
+            snap_rel, snap_fname, snap_mtime = sample_snaps[sample.id]
+            mtime_cond = (
+                TrainingSample.source_mtime_ns.is_(None)
+                if snap_mtime is None
+                else TrainingSample.source_mtime_ns == snap_mtime
+            )
+            await db.execute(
+                update(TrainingSample)
+                .where(
+                    TrainingSample.id == sample.id,
+                    TrainingSample.rel_path == snap_rel,
+                    TrainingSample.source_filename == snap_fname,
+                    mtime_cond,
+                )
+                .values(nn_image_id=None, nn_cosine=None, nn_flagged=False)
+            )
 
-        flagged_count = sum(1 for m in matches if m.nn_flagged)
-        cosines = [m.nn_cosine for m in matches if m.nn_cosine is not None]
-        max_cosine = max(cosines) if cosines else None
+        max_cosine = max(written_cosines) if written_cosines else None
         corpus_embedded = len(corpus_ids)
 
         run.memorization_checked_at = utcnow()
@@ -476,12 +561,12 @@ async def run_memorization_check_job(
         run.memorization_corpus_count = corpus_total
         run.memorization_corpus_embedded = corpus_embedded
         run.memorization_threshold = float(threshold)
-        run.memorization_flagged_count = flagged_count
+        run.memorization_flagged_count = flagged_written
 
         result_data: dict[str, Any] = {
             "run_id": run_id,
-            "checked": len(valid_samples),
-            "flagged": flagged_count,
+            "checked": checked_written,
+            "flagged": flagged_written,
             "threshold": float(threshold),
             "corpus_source": corpus_source,
             "corpus_total": corpus_total,
@@ -528,7 +613,7 @@ async def enqueue_memorization_check(
         label=(label or f"CLIP memorization check — {run.name}")[:200],
         total_items=sample_count,
         config={
-            "run_id": run_id,
+            "training_run_id": run_id,
             "threshold": float(threshold),
             "force_reembed": bool(force_reembed),
         },

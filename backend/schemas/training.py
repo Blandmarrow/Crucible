@@ -92,11 +92,21 @@ class TrainingImportPreviewOut(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
-class TrainingImportRequest(TrainingImportPreviewRequest):
-    """Request body for importing an external training run into a dataset."""
+class TrainingImportRequest(BaseModel):
+    """Request body for importing an external training run (or creating a notes-only run)."""
 
+    trainer: TrainerLiteral = "generic"
+    source_dir: str | None = Field(default=None, max_length=1024)
+    step_regex: str | None = Field(default=None, max_length=500)
+    sample_subdir: str | None = Field(default=None, max_length=512)
+    config_path: str | None = Field(default=None, max_length=1024)
+    loss_csv_path: str | None = Field(default=None, max_length=1024)
+    loss_csv_text: str | None = None
+    manual_hyperparams: dict[str, Any] | None = None
     name: str | None = Field(default=None, max_length=255)
     status: RunStatusLiteral | None = None
+    base_model: str | None = Field(default=None, max_length=512)
+    base_model_arch: str | None = Field(default=None, max_length=64)
     parent_run_id: str | None = Field(default=None, max_length=36)
     version_id: str | None = Field(default=None, max_length=36)
     version_dirty: bool | None = None
@@ -230,6 +240,7 @@ class TrainingRunDetailOut(TrainingRunSummaryOut):
 
     raw_config_text: str | None = None
     checkpoints: list[TrainingCheckpointOut] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class TrainingSyncDiffOut(BaseModel):

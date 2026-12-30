@@ -1,9 +1,11 @@
 """M14-01 `.crucible-export.json` sidecar probing and DB verification.
 
 External trainers (such as AI-Toolkit) record the dataset folder path in their
-config — sometimes with mixed Windows/POSIX slashes and pointing either at a
-concept subfolder (Kohya/AI-Toolkit export) or a child of a Plain export folder.
-This module probes both `<folder>/.crucible-export.json` and
+config — sometimes with mixed Windows/POSIX slashes. For Kohya and AI-Toolkit
+exports Crucible writes `.crucible-export.json` directly inside the concept
+folder alongside the images, whereas for Plain exports Crucible writes it in
+`output_dir/` one level above `output_dir/images/`. This module probes
+`<folder>/.crucible-export.json` first and then
 `<folder.parent>/.crucible-export.json`, validates schema v1 within a 64 KB cap,
 and verifies every referenced ID against Crucible's live database so dangling
 IDs from deleted datasets, exports, or snapshots are never trusted.

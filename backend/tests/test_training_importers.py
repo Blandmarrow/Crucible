@@ -459,6 +459,35 @@ def test_generic_folder_importer_default_custom_config_and_csv(tmp_path: Path):
     with pytest.raises(ValueError, match="relative path"):
         GenericFolderImporter().parse_run(run_dir, sample_subdir="../outside")
 
+    # Malformed YAML config raises ValueError (maps to HTTP 400).
+    bad_yaml = run_dir / "broken.yaml"
+    bad_yaml.write_text("lr: [unclosed\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid YAML"):
+        GenericFolderImporter().parse_run(run_dir, sample_subdir="samples", config_path=bad_yaml)
+
+    # Generic string "model" host path is sanitized; dict "model" block is preserved.
+    model_str_cfg = run_dir / "model_str.json"
+    model_str_cfg.write_text(json.dumps({"model": r"E:\Models\flux.safetensors"}), encoding="utf-8")
+    parsed_model_str = GenericFolderImporter().parse_run(
+        run_dir, sample_subdir="samples", config_path=model_str_cfg
+    )
+    assert parsed_model_str.base_model == "flux.safetensors"
+    assert parsed_model_str.parsed_hyperparams["model"] == "flux.safetensors"
+    assert "E:\\" not in json.dumps(parsed_model_str.parsed_hyperparams)
+
+    model_dict_cfg = run_dir / "model_dict.json"
+    model_dict_cfg.write_text(
+        json.dumps({"model": {"name_or_path": r"E:\Models\sdxl.safetensors", "arch": "sdxl"}}),
+        encoding="utf-8",
+    )
+    parsed_model_dict = GenericFolderImporter().parse_run(
+        run_dir, sample_subdir="samples", config_path=model_dict_cfg
+    )
+    assert parsed_model_dict.parsed_hyperparams["model"] == {
+        "name_or_path": "sdxl.safetensors",
+        "arch": "sdxl",
+    }
+
 
 def test_generic_folder_importer_regex_validation_and_catastrophic_timeout(tmp_path: Path):
     run_dir = tmp_path / "regex_run"

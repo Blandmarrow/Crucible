@@ -31,7 +31,7 @@ Choosing a clean seam is easiest for the session that just read the file; execut
 
 ## Split verification & branch workflow
 
-Agreed workflow for executing queued splits safely across sessions (urgent pre-M14 batch on `refactor/pre-m14-code-splits`: `frontend/src/types/index.ts` and `backend/services/analyst_tools/` done; `frontend/src/pages/GalleryPage.tsx` remaining next before full `qa-smoke` and merge):
+Agreed workflow for executing queued splits safely across sessions (urgent pre-M14 batch on `refactor/pre-m14-code-splits`: `frontend/src/types/index.ts`, `backend/services/analyst_tools/`, and `frontend/src/pages/GalleryPage.tsx` done — pending full `qa-smoke` and merge):
 
 - **One branch, one commit per split:** Land the urgent pre-M14 splits on one branch (proposed name: refactor/pre-m14-code-splits) with one atomic, behavior-preserving commit per file split (plus a preceding commit for any new characterization test). That lets the full batch be tested together before merging to `main` while keeping each move easy to review or revert. Wait for explicit user go-ahead before creating the branch, committing, pushing, or merging.
 - **Resuming in a new session:** Check `git log main..HEAD` and `## Queue` below to see which splits have already landed, then pick up the next urgent item.
@@ -70,13 +70,3 @@ Agreed workflow for executing queued splits safely across sessions (urgent pre-M
 - **Why this seam:** `run_plan_wakeup` (~630 raw lines) and pure budget/context-window sizing (~350 raw lines) are distinct responsibilities from interactive streaming and cancellation tracking
 - **Watch for:** `backend/tests/fake_llm.py` and 15+ chat/plan/hardening tests patch `chat_runner.*` module globals (e.g. `backend/tests/test_chat_send.py`, `backend/tests/test_chat_tools.py`, `backend/tests/test_context_sizing.py`, `backend/tests/test_context_window.py`, `backend/tests/test_analyst_plans.py`, `backend/tests/test_tool_probe.py`, `backend/tests/test_pass2b_probes_and_timeouts.py`); keep shared in-flight registries (`_active`, listeners) in one module so cancellation and `deleting()` never see split state; `backend/tests/test_router_import_guard.py` covers `chat_runner`
 - **Test command:** `pytest backend/tests/test_chat_send.py backend/tests/test_chat_tools.py backend/tests/test_context_sizing.py backend/tests/test_context_window.py backend/tests/test_analyst_plans.py backend/tests/test_tool_probe.py backend/tests/test_router_import_guard.py -q`
-
-## frontend/src/pages/GalleryPage.tsx
-
-- **Added:** 2026-12-30 (SLOC: 3062, cap: 600)
-- **Priority:** urgent (pre-M14 split PR)
-- **Extracts:** pure filter/saved-state sanitizers (`sanitizeScoreFilters`, `sanitizeAttrClauses`, `sanitizePreviousFilters`, `isLinkSpecStillActive`, `loadSavedState`, `writeSavedState`, `isInSubtree`, `withoutSubtree`), subfolder tree sidebar & context menu, drag-and-drop/chat-drop overlay (`DragOverlay`), filter toolbar row & removable filter/attribute chips, and generation-metadata modal
-- **Proposed target:** frontend/src/utils/galleryState.ts (leaf sanitizers & localStorage state), frontend/src/components/gallery/SubfolderSidebar.tsx, frontend/src/components/gallery/GalleryFilterBar.tsx, frontend/src/components/gallery/GalleryDragOverlay.tsx, and a drag/subfolder hook under frontend/src/hooks/
-- **Why this seam:** pure localStorage/link sanitizers, sidebar tree rendering, filter bar presentation, and drag-overlay JSX are independently testable regions around `GalleryPage`'s core query/selection coordinator
-- **Watch for:** **PM-012 mount/debounce effect coupling** (`docs/dev/postmortems/PM-012-mount-debounce-reset-restored-gallery-page.md`): do NOT split mutually dependent `useState`/`useEffect` chains for `loadSavedState`, debounced filter inputs (`input === committed` bail), `appliedSubfolder`/`linkedSubfolder` deep-link refs, and `writeSavedState` across separate files — keep those coupled lifecycle effects together in one hook/file; respect `react-refresh/only-export-components` (pure helpers in .ts, components in .tsx)
-- **Test command:** `cd frontend && npm run build && npm run typecheck:e2e && npx playwright test e2e/gallery-restore.spec.ts e2e/gallery-filter-row.spec.ts e2e/gallery-subfolders.spec.ts e2e/gallery-select-all.spec.ts e2e/gallery-nav-filters.spec.ts`

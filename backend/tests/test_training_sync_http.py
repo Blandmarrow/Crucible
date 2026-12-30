@@ -1,0 +1,488 @@
+"""HTTP regression tests for M14 Phase 5a Sync, sidecar guards, error handling, and notes-only runs."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+from backend.models import DatasetExport, DatasetVersion
+from backend.services.training import storage as training_storage
+from backend.tests.conftest import API, api_env, run
+from backend.tests.test_training_http import _build_aitk_run_dir, _write_image
+from backend.utils import FileInUseError
+
+
+def test_sync_preserves_pasted_loss_and_stored_settings_on_missing_sources(tmp_path):
+    """Finding 1: plain Sync must not erase pasted CSV loss or stored hyperparams when
+    source files vanish or are empty; emits warnings instead."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id = (await env.create_dataset("f1_ds"))["id"]
+
+            # Case 1: pasted loss_csv_text preserved across plain Sync.
+            gen_dir = tmp_path / "f1_gen"
+            _write_image(gen_dir / "a_step100.png")
+            r_imp = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={
+                    "trainer": "generic",
+                    "source_dir": str(gen_dir),
+                    "loss_csv_text": "step,loss,lr\n50,0.5,1e-4\n100,0.4,5e-5\n",
+                },
+            )
+            assert r_imp.status_code == 201, r_imp.text
+            run_id = r_imp.json()["id"]
+            assert len(r_imp.json()["loss_curve_json"]) == 2
+            assert r_imp.json()["checkpoints"][0]["loss_mean"] == pytest.approx(0.45)
+
+            r_sync = await env.client.post(f"{API}/training-runs/{run_id}/sync", json={})
+            assert r_sync.status_code == 200, r_sync.text
+            body = r_sync.json()
+            assert len(body["run"]["loss_curve_json"]) == 2
+            assert body["run"]["checkpoints"][0]["loss_mean"] == pytest.approx(0.45)
+            assert body["diff"]["loss_steps_total"] == 2
+            assert any("loss" in w.lower() for w in body["diff"]["warnings"])
+
+            # Case 2: deleted loss_log.db and emptied config.yaml keep stored data + warn.
+            aitk_dir = _build_aitk_run_dir(tmp_path / "f1_aitk", dataset_folder=tmp_path / "none")
+            r_a = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"trainer": "aitoolkit", "source_dir": str(aitk_dir)},
+            )
+            assert r_a.status_code == 201, r_a.text
+            aid = r_a.json()["id"]
+            orig_hp = r_a.json()["parsed_hyperparams_json"]
+            orig_curve = r_a.json()["loss_curve_json"]
+            assert orig_hp and orig_curve
+
+            (aitk_dir / "loss_log.db").unlink()
+            (aitk_dir / "config.yaml").write_text("", encoding="utf-8")
+
+            r_as = await env.client.post(f"{API}/training-runs/{aid}/sync", json={})
+            assert r_as.status_code == 200, r_as.text
+            abody = r_as.json()
+            assert abody["run"]["loss_curve_json"] == orig_curve
+            assert abody["run"]["parsed_hyperparams_json"] == orig_hp
+            assert len(abody["diff"]["warnings"]) >= 2
+
+            # Case 3: generic run with config_path + manual_hyperparams -> deleted config_path
+            # must keep stored config hyperparams rather than overwriting with manual only.
+            g_both = tmp_path / "f1_gen_both"
+            _write_image(g_both / "a_step100.png")
+            cfg_both = tmp_path / "both.yaml"
+            cfg_both.write_text("lr: 0.0002\nsteps: 100\n", encoding="utf-8")
+            r_gb = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={
+                    "trainer": "generic",
+                    "source_dir": str(g_both),
+                    "config_path": str(cfg_both),
+                    "manual_hyperparams": {"note_tag": "v1"},
+                },
+            )
+            assert r_gb.status_code == 201, r_gb.text
+            gb_id = r_gb.json()["id"]
+            assert r_gb.json()["parsed_hyperparams_json"]["lr"] == pytest.approx(0.0002)
+            cfg_both.unlink()
+            r_gbs = await env.client.post(f"{API}/training-runs/{gb_id}/sync", json={})
+            assert r_gbs.status_code == 200, r_gbs.text
+            assert r_gbs.json()["run"]["parsed_hyperparams_json"]["lr"] == pytest.approx(0.0002)
+            assert r_gbs.json()["run"]["parsed_hyperparams_json"]["note_tag"] == "v1"
+
+    run(scenario())
+
+
+def test_sync_partial_failure_leaves_existing_files_and_db_consistent(tmp_path, monkeypatch):
+    """Finding 2 (PM-013): AI-Toolkit sample #1 changes extension at the same (step, prompt_index)
+    and sample #2 fails in Phase 1 (staging) OR Phase 3 (swap after sample #1 already swapped) ->
+    DB rolls back, original sample #1 serves 200 with original bytes, and zero stray files remain."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("f2_ds")
+            ds_id = ds["id"]
+            aitk_dir = _build_aitk_run_dir(tmp_path / "f2_aitk", dataset_folder=tmp_path / "none")
+
+            r_imp = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"trainer": "aitoolkit", "source_dir": str(aitk_dir)},
+            )
+            assert r_imp.status_code == 201, r_imp.text
+            run_data = r_imp.json()
+            run_id = run_data["id"]
+            s0_id = run_data["checkpoints"][0]["samples"][0]["id"]
+            orig_bytes = (await env.client.get(f"{API}/training-runs/samples/{s0_id}/file")).content
+            samples_dir = Path(ds["folder_path"]) / ".training_runs" / run_id / "samples"
+            files_before = sorted(p.name for p in samples_dir.iterdir())
+
+            # Replace (200, 0) with a newer .png (extension change!) and (200, 1) with a newer .jpg.
+            _write_image(aitk_dir / "samples" / "1700000900__000000200_0.png", color=(200, 10, 10))
+            _write_image(aitk_dir / "samples" / "1700000901__000000200_1.jpg", color=(10, 200, 10))
+
+            # Part A: Phase 1 staging failure on the 2nd sample.
+            real_copy2 = training_storage.shutil.copy2
+
+            def _fail_second_copy(src, dst, **kwargs):
+                if "000000200_1" in str(src):
+                    raise FileNotFoundError(src)
+                return real_copy2(src, dst, **kwargs)
+
+            monkeypatch.setattr(training_storage.shutil, "copy2", _fail_second_copy)
+            r_sync1 = await env.client.post(f"{API}/training-runs/{run_id}/sync", json={})
+            monkeypatch.setattr(training_storage.shutil, "copy2", real_copy2)
+            assert r_sync1.status_code == 400, r_sync1.text
+            r_file1 = await env.client.get(f"{API}/training-runs/samples/{s0_id}/file")
+            assert r_file1.status_code == 200 and r_file1.content == orig_bytes
+            assert sorted(p.name for p in samples_dir.iterdir()) == files_before
+
+            # Part B: Phase 3 swap failure on the 2nd sample AFTER sample #1 has already swapped.
+            real_replace = training_storage.replace_retrying
+            swap_calls = 0
+
+            async def _fail_second_swap(src, dst, **kwargs):
+                nonlocal swap_calls
+                swap_calls += 1
+                if swap_calls == 2:
+                    raise FileInUseError("locked on swap 2")
+                return await real_replace(src, dst, **kwargs)
+
+            monkeypatch.setattr(training_storage, "replace_retrying", _fail_second_swap)
+            r_sync2 = await env.client.post(f"{API}/training-runs/{run_id}/sync", json={})
+            monkeypatch.setattr(training_storage, "replace_retrying", real_replace)
+            assert r_sync2.status_code == 409, r_sync2.text
+            assert swap_calls == 2
+            r_file2 = await env.client.get(f"{API}/training-runs/samples/{s0_id}/file")
+            assert r_file2.status_code == 200 and r_file2.content == orig_bytes
+            assert sorted(p.name for p in samples_dir.iterdir()) == files_before
+
+    run(scenario())
+
+
+def test_sync_preserves_user_choices_steps_base_model_and_status(tmp_path):
+    """Findings 4a, 4b, 4c (Decisions B & C): excluded steps stay excluded on plain Sync,
+    user-edited base_model/arch are preserved, and generic running/stopped status stays put."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id = (await env.create_dataset("f4_ds"))["id"]
+            gen_dir = tmp_path / "f4_gen"
+            _write_image(gen_dir / "a_step100.png")
+            _write_image(gen_dir / "a_step200.png")
+            _write_image(gen_dir / "a_step300.png")
+
+            # 4a + 4c: import only step 300 with status="running" and no target steps.
+            r_imp = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={
+                    "trainer": "generic",
+                    "source_dir": str(gen_dir),
+                    "selected_steps": [300],
+                    "status": "running",
+                },
+            )
+            assert r_imp.status_code == 201, r_imp.text
+            run_id = r_imp.json()["id"]
+            assert [c["step"] for c in r_imp.json()["checkpoints"]] == [300]
+            assert r_imp.json()["status"] == "running"
+
+            # Add brand-new step 400; plain Sync adds 400 without pulling excluded 100/200,
+            # and leaves status="running" untouched.
+            _write_image(gen_dir / "a_step400.png")
+            r_sync = await env.client.post(f"{API}/training-runs/{run_id}/sync", json={})
+            assert r_sync.status_code == 200, r_sync.text
+            assert [c["step"] for c in r_sync.json()["run"]["checkpoints"]] == [300, 400]
+            assert r_sync.json()["run"]["status"] == "running"
+
+            # Explicit selected_steps=[100] pulls step 100 in.
+            r_exp = await env.client.post(
+                f"{API}/training-runs/{run_id}/sync",
+                json={"selected_steps": [100]},
+            )
+            assert r_exp.status_code == 200, r_exp.text
+            assert [c["step"] for c in r_exp.json()["run"]["checkpoints"]] == [100, 300, 400]
+
+            # 4b: user-edited base_model and base_model_arch are preserved on Sync,
+            # and refilled only when cleared to None.
+            aitk_dir = _build_aitk_run_dir(tmp_path / "f4_aitk", dataset_folder=tmp_path / "none")
+            r_a = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"trainer": "aitoolkit", "source_dir": str(aitk_dir)},
+            )
+            assert r_a.status_code == 201
+            aid = r_a.json()["id"]
+            await env.client.patch(
+                f"{API}/training-runs/{aid}",
+                json={"base_model": "my-custom-base", "base_model_arch": "custom-arch"},
+            )
+            r_as = await env.client.post(f"{API}/training-runs/{aid}/sync", json={})
+            assert r_as.json()["run"]["base_model"] == "my-custom-base"
+            assert r_as.json()["run"]["base_model_arch"] == "custom-arch"
+
+            await env.client.patch(
+                f"{API}/training-runs/{aid}",
+                json={"base_model": None, "base_model_arch": None},
+            )
+            r_refill = await env.client.post(f"{API}/training-runs/{aid}/sync", json={})
+            assert r_refill.json()["run"]["base_model"] == "circlestone-labs/Anima-Base-v1.0-Diffusers"
+            assert r_refill.json()["run"]["base_model_arch"] == "anima"
+
+    run(scenario())
+
+
+def test_import_skips_stale_and_snapshot_conflicting_sidecar_exports(tmp_path):
+    """Finding 8 (Decision D): stale sidecars and sidecars belonging to another snapshot
+    are not auto-linked and emit warnings."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id = (await env.create_dataset("f8_ds"))["id"]
+            async with env.Session() as db:
+                ver_a = DatasetVersion(dataset_id=ds_id, name="snap-A")
+                ver_b = DatasetVersion(dataset_id=ds_id, name="snap-B")
+                db.add_all([ver_a, ver_b])
+                await db.flush()
+                exp_a = DatasetExport(
+                    dataset_id=ds_id,
+                    output_dir=str(tmp_path / "exp_a"),
+                    export_kind="plain",
+                    image_ids=["img-1"],
+                    image_count=1,
+                    version_id=ver_a.id,
+                    version_dirty=True,
+                )
+                db.add(exp_a)
+                await db.commit()
+                ver_b_id, exp_a_id = ver_b.id, exp_a.id
+
+            # Case 1: stale sidecar -> preview warns, import skips export_id + warns.
+            stale_exp_dir = tmp_path / "exp_stale"
+            stale_exp_dir.mkdir()
+            (stale_exp_dir / ".crucible-export.json").write_text(
+                json.dumps({"schema_version": 1, "export_id": exp_a_id, "dataset_id": ds_id, "stale": True}),
+                encoding="utf-8",
+            )
+            run_stale = _build_aitk_run_dir(tmp_path / "run_stale", dataset_folder=stale_exp_dir)
+            r_prev = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs/preview",
+                json={"trainer": "aitoolkit", "source_dir": str(run_stale)},
+            )
+            assert r_prev.status_code == 200
+            assert r_prev.json()["sidecar_link"]["stale"] is True
+            assert any("stale" in w.lower() for w in r_prev.json()["warnings"])
+
+            r_imp_stale = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"trainer": "aitoolkit", "source_dir": str(run_stale)},
+            )
+            assert r_imp_stale.status_code == 201, r_imp_stale.text
+            assert r_imp_stale.json()["export_id"] is None
+            assert any("stale" in w.lower() for w in r_imp_stale.json()["warnings"])
+
+            # Case 2: fresh sidecar for snap-A, user explicitly chose snap-B -> skip linking exp_a.
+            fresh_exp_dir = tmp_path / "exp_fresh"
+            fresh_exp_dir.mkdir()
+            (fresh_exp_dir / ".crucible-export.json").write_text(
+                json.dumps({"schema_version": 1, "export_id": exp_a_id, "dataset_id": ds_id}),
+                encoding="utf-8",
+            )
+            run_conflict = _build_aitk_run_dir(tmp_path / "run_conflict", dataset_folder=fresh_exp_dir)
+            r_imp_b = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"trainer": "aitoolkit", "source_dir": str(run_conflict), "version_id": ver_b_id},
+            )
+            assert r_imp_b.status_code == 201, r_imp_b.text
+            body_b = r_imp_b.json()
+            assert body_b["version_id"] == ver_b_id
+            assert body_b["export_id"] is None
+            assert body_b["version_dirty"] is None
+            assert any("different snapshot" in w.lower() for w in body_b["warnings"])
+
+    run(scenario())
+
+
+def test_import_error_handling_locked_source_yaml_date_and_notes_only(tmp_path, monkeypatch):
+    """Findings 10, 11, 12 + Decision E: YAML date 201, locked source 400 with zero orphan dir,
+    and notes-only creation without source_dir."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("f10_ds")
+            ds_id = ds["id"]
+            ds_folder = Path(ds["folder_path"])
+
+            # Finding 10: YAML date imports 201 and lists cleanly.
+            d_date = tmp_path / "d_date"
+            _write_image(d_date / "a_step100.png")
+            cfg = tmp_path / "date.yaml"
+            cfg.write_text("created: 2026-12-01\nsteps: 100\n", encoding="utf-8")
+            r_date = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"trainer": "generic", "source_dir": str(d_date), "config_path": str(cfg)},
+            )
+            assert r_date.status_code == 201, r_date.text
+            assert r_date.json()["parsed_hyperparams_json"]["created"] == "2026-12-01"
+
+            # Finding 11: PermissionError copying source sample -> 400 + zero orphan folder.
+            d_lock = tmp_path / "d_lock"
+            _write_image(d_lock / "a_step100.png")
+            _write_image(d_lock / "b_step200.png")
+            runs_root = ds_folder / ".training_runs"
+            before_dirs = set(runs_root.iterdir()) if runs_root.is_dir() else set()
+            real_copy2 = training_storage.shutil.copy2
+
+            def _locked(src, dst, **kwargs):
+                if "b_step200" in str(src):
+                    raise PermissionError(13, "locked", str(src))
+                return real_copy2(src, dst, **kwargs)
+
+            monkeypatch.setattr(training_storage.shutil, "copy2", _locked)
+            r_lock = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"trainer": "generic", "source_dir": str(d_lock)},
+            )
+            monkeypatch.setattr(training_storage.shutil, "copy2", real_copy2)
+            assert r_lock.status_code == 400, r_lock.text
+            after_dirs = set(runs_root.iterdir()) if runs_root.is_dir() else set()
+            assert after_dirs == before_dirs
+
+            # Decision E: notes-only run without source_dir succeeds 201; Sync returns 400;
+            # non-notes-only without source_dir returns 400.
+            r_notes = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={
+                    "status": "notes_only",
+                    "name": "External cloud run v1",
+                    "base_model": "org/cloud-base",
+                    "notes": "Trained on cloud GPU, overfit after step 1200",
+                    "manual_hyperparams": {"lr": 1e-4, "hf_token": "secret"},
+                },
+            )
+            assert r_notes.status_code == 201, r_notes.text
+            nbody = r_notes.json()
+            assert nbody["status"] == "notes_only"
+            assert nbody["source_dir"] is None
+            assert nbody["last_synced_at"] is None
+            assert nbody["base_model"] == "org/cloud-base"
+            assert nbody["parsed_hyperparams_json"] == {"lr": 1e-4}
+
+            r_sync_notes = await env.client.post(f"{API}/training-runs/{nbody['id']}/sync", json={})
+            assert r_sync_notes.status_code == 400
+
+            r_bad_no_dir = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"status": "completed", "name": "Missing folder"},
+            )
+            assert r_bad_no_dir.status_code == 400
+
+            r_notes_no_name = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"status": "notes_only", "name": "   "},
+            )
+            assert r_notes_no_name.status_code == 400
+
+            # PATCH base_model strips local host paths too.
+            r_patch_bm = await env.client.patch(
+                f"{API}/training-runs/{nbody['id']}",
+                json={"base_model": r"C:\Users\Alice\models\patched_base.safetensors"},
+            )
+            assert r_patch_bm.status_code == 200
+            assert r_patch_bm.json()["base_model"] == "patched_base.safetensors"
+
+    run(scenario())
+
+
+def test_sync_concurrency_generic_delete_missing_copy_and_nonblocking_io(tmp_path, monkeypatch):
+    """Findings 13, 15, 16, 17: concurrent Syncs serialize without UNIQUE 500, deleting a
+    generic sample preserves siblings cleanly, missing stored copy is restored, and slow
+    copies do not block the event loop."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("f13_ds")
+            ds_id = ds["id"]
+            ds_folder = Path(ds["folder_path"])
+
+            # Finding 15: delete `a` from `a, b, c` -> Sync produces zero duplicates.
+            g_del = tmp_path / "g_del"
+            for ch in ("a", "b", "c"):
+                _write_image(g_del / f"{ch}_step100.png")
+            r_g = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"trainer": "generic", "source_dir": str(g_del)},
+            )
+            assert r_g.status_code == 201
+            gid = r_g.json()["id"]
+            (g_del / "a_step100.png").unlink()
+            r_gs = await env.client.post(f"{API}/training-runs/{gid}/sync", json={})
+            assert r_gs.status_code == 200
+            names = [s["source_filename"] for s in r_gs.json()["run"]["checkpoints"][0]["samples"]]
+            assert names == ["a_step100.png", "b_step100.png", "c_step100.png"]
+            assert r_gs.json()["diff"]["samples_updated"] == 0
+
+            # Finding 16: delete stored sample copy under `.training_runs` -> Sync restores it.
+            s_b = r_gs.json()["run"]["checkpoints"][0]["samples"][1]
+            stored_b = ds_folder / s_b["rel_path"]
+            stored_b.unlink()
+            r_restore = await env.client.post(f"{API}/training-runs/{gid}/sync", json={})
+            assert r_restore.status_code == 200
+            assert r_restore.json()["diff"]["samples_updated"] == 1
+            r_serve = await env.client.get(f"{API}/training-runs/samples/{s_b['id']}/file")
+            assert r_serve.status_code == 200
+
+            # Finding 13: two overlapping Syncs on the same run both return 200 cleanly.
+            g_conc = tmp_path / "g_conc"
+            for i in range(1, 12):
+                _write_image(g_conc / f"s_step{i:04d}.png")
+            r_c = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"trainer": "generic", "source_dir": str(g_conc), "selected_steps": [1]},
+            )
+            assert r_c.status_code == 201
+            cid = r_c.json()["id"]
+            all_steps = list(range(1, 12))
+            res1, res2 = await asyncio.gather(
+                env.client.post(f"{API}/training-runs/{cid}/sync", json={"selected_steps": all_steps}),
+                env.client.post(f"{API}/training-runs/{cid}/sync", json={"selected_steps": all_steps}),
+            )
+            assert res1.status_code == 200, res1.text
+            assert res2.status_code == 200, res2.text
+            assert res1.json()["diff"]["samples_added"] + res2.json()["diff"]["samples_added"] == 10
+
+            # Finding 17: slow copy runs off the event loop so tick coroutine keeps running.
+            g_slow = tmp_path / "g_slow"
+            for i in range(1, 8):
+                _write_image(g_slow / f"p_step{i:04d}.png")
+            r_s = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"trainer": "generic", "source_dir": str(g_slow), "selected_steps": [1]},
+            )
+            sid = r_s.json()["id"]
+            real_copy2 = training_storage.shutil.copy2
+
+            def _slow_copy(src, dst, **kwargs):
+                time.sleep(0.025)
+                return real_copy2(src, dst, **kwargs)
+
+            monkeypatch.setattr(training_storage.shutil, "copy2", _slow_copy)
+            ticks = 0
+            stop = False
+
+            async def _ticker():
+                nonlocal ticks
+                while not stop:
+                    await asyncio.sleep(0.005)
+                    ticks += 1
+
+            ticker_task = asyncio.create_task(_ticker())
+            try:
+                r_slow = await env.client.post(
+                    f"{API}/training-runs/{sid}/sync",
+                    json={"selected_steps": list(range(1, 8))},
+                )
+                assert r_slow.status_code == 200
+            finally:
+                stop = True
+                await ticker_task
+                monkeypatch.setattr(training_storage.shutil, "copy2", real_copy2)
+            assert ticks >= 5
+
+    run(scenario())

@@ -1,0 +1,174 @@
+"""Read queries and response serializers for M14 Phase 5a training runs."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import undefer
+
+from backend.models import (
+    Dataset,
+    DatasetVersion,
+    TrainingCheckpoint,
+    TrainingRun,
+    TrainingSample,
+)
+from backend.services.training import storage
+
+_SAMPLE_OUT_FIELDS = (
+    "id", "run_id", "checkpoint_id", "step", "prompt_index", "prompt_text",
+    "seed", "rel_path", "source_filename", "source_mtime_ns", "width", "height",
+    "nn_image_id", "nn_cosine", "nn_flagged", "created_at",
+)
+_CKPT_OUT_FIELDS = (
+    "id", "run_id", "step", "epoch", "filename", "loss_mean", "lr",
+    "metrics_json", "notes", "created_at",
+)
+_RUN_OUT_FIELDS = (
+    "id", "dataset_id", "parent_run_id", "version_id", "version_dirty",
+    "export_id", "name", "trainer", "status", "base_model", "base_model_arch",
+    "source_dir", "loss_curve_json", "loss_summary_json", "notes",
+    "memorization_checked_at", "memorization_corpus_source",
+    "memorization_corpus_count", "memorization_corpus_embedded",
+    "memorization_threshold", "memorization_flagged_count",
+    "last_synced_at", "created_at", "updated_at",
+)
+
+
+def serialize_sample(sample: TrainingSample) -> dict[str, Any]:
+    return {k: getattr(sample, k) for k in _SAMPLE_OUT_FIELDS}
+
+
+def serialize_checkpoint(ckpt: TrainingCheckpoint, samples: list[dict[str, Any]]) -> dict[str, Any]:
+    return {**{k: getattr(ckpt, k) for k in _CKPT_OUT_FIELDS}, "samples": samples}
+
+
+def serialize_run_summary(
+    run: TrainingRun,
+    *,
+    checkpoint_count: int,
+    sample_count: int,
+    version_name: str | None,
+    parent_run_name: str | None,
+) -> dict[str, Any]:
+    return {
+        **{k: getattr(run, k) for k in _RUN_OUT_FIELDS},
+        "parsed_hyperparams_json": run.parsed_hyperparams_json or {},
+        "dataset_summary_json": run.dataset_summary_json or {},
+        "version_name": version_name,
+        "parent_run_name": parent_run_name,
+        "checkpoint_count": checkpoint_count,
+        "sample_count": sample_count,
+    }
+
+
+async def load_link_names(
+    db: AsyncSession, version_ids: list[str], parent_ids: list[str]
+) -> tuple[dict[str, str], dict[str, str]]:
+    version_names = (
+        dict((await db.execute(select(DatasetVersion.id, DatasetVersion.name).where(DatasetVersion.id.in_(version_ids)))).all())
+        if version_ids else {}
+    )
+    parent_names = (
+        dict((await db.execute(select(TrainingRun.id, TrainingRun.name).where(TrainingRun.id.in_(parent_ids)))).all())
+        if parent_ids else {}
+    )
+    return version_names, parent_names
+
+
+async def list_runs(db: AsyncSession, dataset_id: str) -> list[dict[str, Any]]:
+    """Return lightweight training run summaries for `dataset_id` (newest first)."""
+    from backend.services.training.service import _require_dataset
+
+    await _require_dataset(db, dataset_id)
+    runs = (await db.execute(
+        select(TrainingRun).where(TrainingRun.dataset_id == dataset_id).order_by(TrainingRun.created_at.desc())
+    )).scalars().all()
+    if not runs:
+        return []
+
+    run_ids = [r.id for r in runs]
+    ckpt_counts = dict((await db.execute(
+        select(TrainingCheckpoint.run_id, func.count(TrainingCheckpoint.id))
+        .where(TrainingCheckpoint.run_id.in_(run_ids)).group_by(TrainingCheckpoint.run_id)
+    )).all())
+    sample_counts = dict((await db.execute(
+        select(TrainingSample.run_id, func.count(TrainingSample.id))
+        .where(TrainingSample.run_id.in_(run_ids)).group_by(TrainingSample.run_id)
+    )).all())
+    version_names, parent_names = await load_link_names(
+        db,
+        list({r.version_id for r in runs if r.version_id is not None}),
+        list({r.parent_run_id for r in runs if r.parent_run_id is not None}),
+    )
+    return [
+        serialize_run_summary(
+            r,
+            checkpoint_count=int(ckpt_counts.get(r.id, 0)),
+            sample_count=int(sample_counts.get(r.id, 0)),
+            version_name=version_names.get(r.version_id) if r.version_id else None,
+            parent_run_name=parent_names.get(r.parent_run_id) if r.parent_run_id else None,
+        )
+        for r in runs
+    ]
+
+
+async def get_run_detail(
+    db: AsyncSession, run_id: str, *, include_raw_config: bool = False
+) -> dict[str, Any]:
+    """Return full run detail with ordered checkpoints and samples."""
+    from backend.services.training.service import TrainingNotFoundError
+
+    stmt = select(TrainingRun).where(TrainingRun.id == run_id)
+    if include_raw_config:
+        stmt = stmt.options(undefer(TrainingRun.raw_config_text))
+    run_row = (await db.execute(stmt)).scalar_one_or_none()
+    if run_row is None:
+        raise TrainingNotFoundError("Training run not found")
+
+    version_names, parent_names = await load_link_names(
+        db,
+        [run_row.version_id] if run_row.version_id else [],
+        [run_row.parent_run_id] if run_row.parent_run_id else [],
+    )
+    ckpts = (await db.execute(
+        select(TrainingCheckpoint).where(TrainingCheckpoint.run_id == run_id).order_by(TrainingCheckpoint.step.asc())
+    )).scalars().all()
+    samples = (await db.execute(
+        select(TrainingSample).where(TrainingSample.run_id == run_id)
+        .order_by(TrainingSample.step.asc(), TrainingSample.prompt_index.asc())
+    )).scalars().all()
+
+    samples_by_ckpt: dict[str, list[dict[str, Any]]] = {}
+    for s in samples:
+        samples_by_ckpt.setdefault(s.checkpoint_id, []).append(serialize_sample(s))
+
+    summary = serialize_run_summary(
+        run_row, checkpoint_count=len(ckpts), sample_count=len(samples),
+        version_name=version_names.get(run_row.version_id) if run_row.version_id else None,
+        parent_run_name=parent_names.get(run_row.parent_run_id) if run_row.parent_run_id else None,
+    )
+    summary["raw_config_text"] = run_row.raw_config_text if include_raw_config else None
+    summary["checkpoints"] = [serialize_checkpoint(c, samples_by_ckpt.get(c.id, [])) for c in ckpts]
+    summary["warnings"] = []
+    return summary
+
+
+async def get_sample_file_path(db: AsyncSession, sample_id: str) -> Path:
+    """Resolve and validate the on-disk path of a copied `TrainingSample`."""
+    from backend.services.training.service import TrainingNotFoundError, _require_dataset
+
+    sample = await db.get(TrainingSample, sample_id)
+    if sample is None:
+        raise TrainingNotFoundError("Training sample not found")
+    run_row = await db.get(TrainingRun, sample.run_id)
+    if run_row is None:
+        raise TrainingNotFoundError("Training run not found")
+    ds: Dataset = await _require_dataset(db, run_row.dataset_id)
+    resolved = storage.resolve_sample_path(Path(ds.folder_path), sample.rel_path)
+    if not resolved.is_file():
+        raise TrainingNotFoundError("Training sample file not found on disk")
+    return resolved

@@ -21,7 +21,7 @@ You can create folders, rename files and folders, and delete items directly from
 
 Several dataset-managed paths are protected:
 
-- **Cannot be renamed** — a dataset's own folder (rename it on the Datasets page instead), any parent folder above a dataset, a dataset's internal `images`, `videos`, `thumbnails`, or `.versions` folders, and any folder containing dataset-tracked media, thumbnails, or posters. Renaming a file is also refused if the target name already exists or collides with another image's thumbnail filename.
+- **Cannot be renamed** — a dataset's own folder (rename it on the Datasets page instead), any parent folder above a dataset, a dataset's internal `images`, `videos`, `thumbnails`, `.versions`, or `.training_runs` folders, and any folder containing dataset-tracked media, thumbnails, or posters. Renaming a file is also refused if the target name already exists or collides with another image's thumbnail filename.
 - **Moving files across datasets** — File Browser does not move files; use the gallery's **More → Move to Dataset** action to move images between datasets while preserving captions, provenance, and thumbnails. Dataset-tracked files must remain directly inside their dataset's `images` or `videos` folder → [how this affects rescan](datasets.md#getting-images-in).
 - **Unregistered files and folders** — your own folders and files not tracked by any dataset can be renamed and deleted freely.
 

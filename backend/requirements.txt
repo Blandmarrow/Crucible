@@ -33,6 +33,9 @@ tiktoken>=0.7
 # Client-supplied regexes only: unlike stdlib `re`, it honours timeout= and
 # releases the GIL, so a catastrophic pattern can't hang the process.
 regex>=2023.12.25
+# Training-run config parsing (AI-Toolkit config.yaml and generic YAML configs
+# via yaml.safe_load); pure-Python / torch-free.
+PyYAML>=6.0
 psutil>=5.9
 spandrel>=0.4
 spandrel_extra_arches>=0.1

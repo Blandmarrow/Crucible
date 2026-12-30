@@ -91,12 +91,14 @@ async def _find_dataset_for_path(db: AsyncSession, file_path: Path) -> Dataset |
     return None
 
 
-_DATASET_LAYOUT_DIRS = frozenset({"images", "videos", "thumbnails", ".versions"})
+_DATASET_LAYOUT_DIRS = frozenset({"images", "videos", "thumbnails", ".versions", ".training_runs"})
 """The folder names a dataset's own layout owns, as rules rather than constructions.
 
-Two sources of truth: `dataset_service.create_dataset` mkdirs `images/` and
-`thumbnails/` (and `video_service` adds `videos/` on the first video ingest), and
-`version_service`'s module docstring pins `.versions/objects/{sha[:2]}/{sha[2:]}`.
+Sources of truth: `dataset_service.create_dataset` mkdirs `images/` and
+`thumbnails/` (and `video_service` adds `videos/` on the first video ingest),
+`version_service`'s module docstring pins `.versions/objects/{sha[:2]}/{sha[2:]}`,
+and `services/training/storage.py` stores imported training run samples under
+`.training_runs/{run_id}/samples/`.
 
 This is the first place the layout is stated as a *rule*; the ~20 sites that
 inline `Path(folder_path) / "images"` are unaffected and stay that way — no
@@ -104,42 +106,9 @@ repo-wide layout-constant refactor rides along with this guard.
 """
 
 
-async def _guard_directory_rename(db: AsyncSession, p: Path) -> None:
-    """Refuse a directory rename that would strand rows, a `Dataset` or the object store.
-
-    Renaming is a same-parent move, so there is no prefix rewrite to be had —
-    the conclusion `/move` reached too when V-21 deleted its own: the only
-    directories that can hold registered media are
-    structural ones, and rewriting their paths leaves the DB agreeing with disk
-    while the *dataset* stays broken (a renamed `images/` makes `rescan_dataset`
-    take its no-`images_dir` early return and the next upload recreate the
-    folder; a renamed `videos/` makes `_rescan_videos` report every row missing
-    forever; a renamed `{ds}` leaves `Dataset.folder_path` stale, which no path
-    rewrite touches). A rename also never had anything to validate a rewrite
-    against — `/move` could at least ask `_find_dataset_for_path(db, new_path)`
-    for a destination dataset, while a rename's new name is arbitrary — but that
-    distinction stopped mattering when `/move` gave up rewriting as well. So
-    this only ever refuses.
-
-    Guards run **C → D → A → B**: most specific and most actionable first, each
-    next one the more general fallback. `{ds}` holding rows should get C's
-    "rename the dataset instead", not A's generic message.
-
-    Comparisons are plain string compares against stored paths, which is sound
-    because every route canonicalizes its input once at entry with
-    `canonical_abs_path` — resolved, then rebased onto the unresolved
-    `settings.datasets_dir` that `Dataset.folder_path` and `Image.file_path` are
-    built from. Before that, `{ds}/images/../images` slipped past all four guards
-    here, `/move`'s two and `/delete`'s scope predicate alike (GPT-011). Do not
-    `.resolve()` here instead: a resolved string matches no stored one when
-    `datasets_dir` sits under a symlink.
-    """
-    old_prefix = str(p) + os.sep
-
-    # C — a dataset's own folder, or any folder above one. The prefix arm is not
-    # redundant with A: `p` can be `settings.datasets_dir` itself, which A only
-    # catches when some dataset under it is non-empty. This is the guard `/move`
-    # lacks entirely.
+async def _guard_dataset_and_layout(db: AsyncSession, p: Path, old_prefix: str, *, verb: str) -> None:
+    """Guards C (dataset root/ancestor) and D (`_DATASET_LAYOUT_DIRS` direct child)."""
+    is_move = verb.lower() == "moving"
     ds_row = (await db.execute(
         select(Dataset.folder_path).where(
             or_(
@@ -147,14 +116,16 @@ async def _guard_directory_rename(db: AsyncSession, p: Path) -> None:
                 sql_has_path_prefix(Dataset.folder_path, old_prefix),
             )
         )
-        # Shortest first, so an exact match beats a descendant to the one row we
-        # keep: only then does a folder that is both a dataset's own and a
-        # dataset's parent get the more actionable of the two messages.
         .order_by(func.length(Dataset.folder_path))
         .limit(1)
     )).first()
     if ds_row is not None:
         if path_str_equals(ds_row[0], str(p)):
+            if is_move:
+                raise HTTPException(
+                    409,
+                    "This is a dataset's own folder and cannot be moved through the File Browser.",
+                )
             raise HTTPException(
                 409,
                 "This is a dataset's own folder. Use the Datasets page's edit "
@@ -162,28 +133,10 @@ async def _guard_directory_rename(db: AsyncSession, p: Path) -> None:
             )
         raise HTTPException(
             409,
-            "This folder contains a dataset's own folder. Renaming it would "
+            f"This folder contains a dataset's own folder. {verb} it would "
             "strand every dataset under it.",
         )
 
-    # D — structural names, empty or not. A, B and C are all content-based, so a
-    # brand-new dataset's `images/` passes every one of them. Checked only when
-    # the name is in the set (an ordinary folder costs zero extra queries) and
-    # only for a **direct** child of a dataset folder.
-    #
-    # `.versions` is the strongest member of the set, not the marginal one: no
-    # row anywhere stores a path under it, so A, B and C are blind to it
-    # *permanently*, even for a full dataset. Rename it and `restore_version`
-    # takes its `elif needs_restore:` branch — `files_unavailable += 1`, every
-    # snapshot silently restoring nothing — `_prune_objects_sync` returns zeros
-    # forever, and the next `mark_image_deleted_in_versions` mkdirs a fresh
-    # `.versions/objects`, splitting the store across two folders.
-    #
-    # An empty `{ds}/thumbnails` is in the set for legibility — one rule, "a
-    # dataset's structural folders are not renameable" — rather than because it
-    # is dangerous. `{ds}/videos/thumbnails` is deliberately *not* covered: not a
-    # direct child, caught by B the moment a poster exists, and inert when empty
-    # (`get_video_poster` backfills into a re-derived path).
     if p.name in _DATASET_LAYOUT_DIRS:
         parent_ds = (await db.execute(
             select(Dataset.id).where(sql_path_equals(Dataset.folder_path, str(p.parent))).limit(1)
@@ -191,15 +144,14 @@ async def _guard_directory_rename(db: AsyncSession, p: Path) -> None:
         if parent_ds is not None:
             raise HTTPException(
                 409,
-                f"{p.name}/ is part of a dataset's folder layout. Renaming it "
+                f"{p.name}/ is part of a dataset's folder layout. {verb} it "
                 "would split the dataset across two folders.",
             )
 
-    # A — rows under the prefix, through `sql_has_path_prefix` for the reason
-    # `/move` and `/delete` both document: no `_` wildcard (and `_name_to_slug`
-    # puts one in every multi-word dataset folder), and case matched the way the
-    # filesystem matches it. Here an over-match is an over-*refusal* rather than
-    # a delete, and an under-match lets a rename strand rows.
+
+async def _guard_rows_and_derived(db: AsyncSession, old_prefix: str, *, verb: str) -> None:
+    """Guards A (tracked media rows) and B (derived thumbnails/posters)."""
+    is_move = verb.lower() == "moving"
     for model in (Image, Video):
         hit = (await db.execute(
             select(model.id).where(
@@ -207,18 +159,18 @@ async def _guard_directory_rename(db: AsyncSession, p: Path) -> None:
             ).limit(1)
         )).first()
         if hit is not None:
+            if is_move:
+                raise HTTPException(
+                    409,
+                    "This folder holds files that belong to a dataset. Use the "
+                    "gallery's 'Move to dataset' action to move them.",
+                )
             raise HTTPException(
                 409,
                 "This folder holds files that belong to a dataset. Renaming it "
                 "would strand every one of their rows.",
             )
 
-    # B — derived artifacts under the prefix while `file_path` is not. Lifted
-    # from `/move`'s guard of the same shape, same two conjuncts: for `{ds}/videos`
-    # the poster is under the prefix but so is `file_path` (second conjunct
-    # False), for `{ds}/images` the thumbnails are in the sibling
-    # `{ds}/thumbnails/` (first conjunct False), and for a folder holding only
-    # derived files both hold.
     for model, derived in ((Image, "thumbnail_path"), (Video, "poster_path")):
         col = getattr(model, derived)
         stranded = (await db.execute(
@@ -230,9 +182,29 @@ async def _guard_directory_rename(db: AsyncSession, p: Path) -> None:
         if stranded is not None:
             raise HTTPException(
                 409,
-                "This folder holds thumbnails or posters belonging to a dataset "
-                "whose files are elsewhere. Renaming it would strand them.",
+                f"This folder holds thumbnails or posters belonging to a dataset "
+                f"whose files are elsewhere. {verb} it would strand them.",
             )
+
+
+async def _guard_directory_mutation(
+    db: AsyncSession, p: Path, *, verb: str = "Renaming"
+) -> None:
+    """Refuse a directory rename or move that would strand rows, a `Dataset`, or layout folders.
+
+    `/rename` runs **C → D → A → B** (most specific dataset/layout message first),
+    while `/move` runs **A → B → C → D** so folders holding registered media or
+    derived caches keep their existing move-action messages and empty/untracked
+    layout folders (`.versions`, `.training_runs`, empty `images/`, dataset roots)
+    are still refused.
+    """
+    old_prefix = str(p) + os.sep
+    if verb.lower() == "moving":
+        await _guard_rows_and_derived(db, old_prefix, verb=verb)
+        await _guard_dataset_and_layout(db, p, old_prefix, verb=verb)
+    else:
+        await _guard_dataset_and_layout(db, p, old_prefix, verb=verb)
+        await _guard_rows_and_derived(db, old_prefix, verb=verb)
 
 
 # ── Drive roots ──────────────────────────────────────────────────────────────
@@ -354,9 +326,6 @@ async def move_path(req: MoveRequest, db: AsyncSession = Depends(get_db)):
     # pointing at nothing.
     src_is_file = src.is_file()
     src_is_dir = src.is_dir()
-    # The directory branch's prefix is derived from `src` for the same reason:
-    # it has to be captured while `src` still means something.
-    old_prefix = str(src) + os.sep
 
     # Look the row up before the move too, so the 409 below lands with the
     # filesystem still untouched — the convention every other guard in this file
@@ -409,87 +378,11 @@ async def move_path(req: MoveRequest, db: AsyncSession = Depends(get_db)):
                     f"{canonical}/ folder.",
                 )
 
-    # The directory branch's guards run before the move, so each can refuse with
-    # the filesystem untouched — the convention every guard in this file follows.
-    # The original code queried only *after* `shutil.move`, which is why it had
-    # nowhere to put a containment check.
+    # Run the shared C -> D -> A -> B directory guards before `shutil.move` so
+    # dataset roots, layout dirs (`.versions`, `.training_runs`, `images`,
+    # `videos`, `thumbnails`), media rows, and derived caches are protected.
     if src_is_dir:
-        for model in (Image, Video):
-            # `sql_has_path_prefix`, never a bare column `startswith`, which
-            # compiles to a SQL LIKE. LIKE reads `_` as a single-character
-            # wildcard — and `_` is the *normal* case in a dataset folder path,
-            # since `_name_to_slug` collapses whitespace to it and the collision
-            # fallback appends `_{ds_id[:8]}` — so `{ds}/my_dataset` matched
-            # `{ds}/myXdataset`. LIKE also ignores ASCII case, which is right on
-            # Windows (the stored root's spelling drifts between launches) and
-            # wrong on Linux (PM-034); the helper picks per platform. The
-            # over-match is an over-*refusal* rather than a wrong rewrite, but it is
-            # still a refusal of somebody else's perfectly good move. Same
-            # reasoning as `_guard_directory_rename`'s A.
-            hit = (await db.execute(
-                select(model.id).where(
-                    sql_has_path_prefix(model.file_path, old_prefix)
-                ).limit(1)
-            )).first()
-            if hit is not None:
-                # Refused wherever it goes, not only across a dataset boundary.
-                # A registered file has exactly one supported home — directly in
-                # its dataset's `images/` or `videos/` — which is what the file
-                # branch above enforces per row; a folder move can only ever land
-                # its contents one level *deeper* than that (`new_path.exists()`
-                # already refuses a move back onto the original), so there is no
-                # destination this branch could permit that the file branch would
-                # not refuse file by file.
-                #
-                # Same-dataset was permitted here until V-21, together with a
-                # prefix rewrite that kept every row consistent with the new
-                # location. The rows were right and the app was still wrong:
-                # `rescan_dataset`/`_rescan_videos` glob the canonical folders
-                # non-recursively, so every moved row is reported missing forever
-                # while its file is fine, and `thumbnail_path_for`'s `parent.parent`
-                # resolves into a `thumbnails/` beside the *new* parent, orphaning
-                # the real thumbnail at the next rename. Supporting the layout
-                # instead would mean a recursive rescan and stored-not-derived
-                # thumbnail paths at eleven sites, against CLAUDE.md's flat-storage
-                # invariant. So this endpoint refuses to create a layout the rest
-                # of the app cannot read, and the rewrite went with the permission.
-                raise HTTPException(
-                    409,
-                    "This folder holds files that belong to a dataset. Use the "
-                    "gallery's 'Move to dataset' action to move them.",
-                )
-
-        # A folder of *derived* artifacts — `{ds}/thumbnails` or
-        # `{ds}/videos/thumbnails` — holds no `file_path` at all, so the guard
-        # above sees nothing: every stored `thumbnail_path`/`poster_path` in it
-        # would be stranded and the move would return 200. The predicate is
-        # "derived under the prefix while `file_path` is NOT", which is what
-        # distinguishes it from a media folder whose derived files travel along:
-        #
-        #   {ds}/videos            → poster under the prefix, but so is file_path
-        #                            → second conjunct False; refused above instead.
-        #   {ds}/images            → thumbnails are in the *sibling*
-        #                            {ds}/thumbnails/ → first conjunct False; also
-        #                            refused above.
-        #   {ds}/thumbnails        → both True → refused, here. This is the only
-        #                            arm that still refuses anything on its own,
-        #                            since a folder holding `file_path`s never
-        #                            reaches it.
-        #   {ds}                   → both under the prefix → refused above.
-        for model, derived in ((Image, "thumbnail_path"), (Video, "poster_path")):
-            col = getattr(model, derived)
-            stranded = (await db.execute(
-                select(model.id).where(
-                    sql_has_path_prefix(col, old_prefix),
-                    ~sql_has_path_prefix(model.file_path, old_prefix),
-                ).limit(1)
-            )).first()
-            if stranded is not None:
-                raise HTTPException(
-                    409,
-                    "This folder holds thumbnails or posters belonging to a "
-                    "dataset whose files are elsewhere. Moving it would strand them.",
-                )
+        await _guard_directory_mutation(db, src, verb="Moving")
 
     try:
         shutil.move(str(src), str(new_path))
@@ -531,9 +424,9 @@ async def rename_path(req: RenameRequest, db: AsyncSession = Depends(get_db)):
     either be taken as typed or refused. It refuses, matching the endpoint's
     other conflicts.
 
-    A **directory** takes neither arm — `_guard_directory_rename` refuses it
+    A **directory** takes neither arm — `_guard_directory_mutation` refuses it
     outright whenever it touches a dataset, since a rename has no coherent
-    prefix rewrite to offer the way `/move` does.
+    prefix rewrite to offer.
     """
     # ":" too: on Windows `p.parent / "B:x.jpg"` discards `p.parent` (a drive
     # change replaces the whole path), moving the file to that drive's cwd.
@@ -549,12 +442,7 @@ async def rename_path(req: RenameRequest, db: AsyncSession = Depends(get_db)):
         raise HTTPException(409, "A file or folder with that name already exists")
 
     if p.is_dir():
-        # A directory matches neither arm below (both key on the row's
-        # `file_path` naming `p` itself), and a rename has no coherent prefix rewrite to offer in
-        # their place — so every directory that touches a dataset is refused
-        # here instead. No `ensure_not_busy`: every dataset-touching case is a
-        # refusal, and a permitted rename touches no dataset row at all.
-        await _guard_directory_rename(db, p)
+        await _guard_directory_mutation(db, p, verb="Renaming")
 
     # Gather. Only a file can match; a directory has already been through the
     # guard above and holds nothing registered.

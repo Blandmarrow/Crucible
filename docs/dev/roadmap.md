@@ -18,18 +18,17 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
 
 ## Next session (updated 2026-12-30)
 
-1. **M14 — LoRA Training Iteration Loop (Phase 5a kickoff):** merge
-   `refactor/pre-m14-code-splits-2` (Batch 2 complete), then add `training_runs` schema &
-   migration, `TrainerImporter` (`AI-Toolkit` + `GenericFolder` matching `.crucible-export.json`
-   provenance sidecars), and CLIP memorization check —
+1. **M14 — Phase 5b (Analyst training tools):** implement `list_training_runs`,
+   `compare_training_runs`, `view_training_samples`, and `get_guide("training")` over the
+   Phase 5a backend (`docs/dev/training.md`) —
    [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14).
-2. **M14 — Phase 5b (Analyst training tools):** implement `list_training_runs`,
-   `compare_training_runs`, `view_training_samples`, and `get_guide("training")`.
-3. **M14 — Phase 5c (`Training` page UI):** add `+1` page under `SHIP & ITERATE` (7-site
-   routing), preview-first import modal, and checkpoint sample comparison —
+2. **M14 — Phase 5c (`Training` page UI):** add `+1` page under `SHIP & ITERATE` (7-site
+   routing), preview-first import modal, Sync / Refresh, loss curve chart, CLIP
+   memorization badges, and checkpoint sample comparison —
    [ui-placement-plan.md § 4](analyst-next-plan/ui-placement-plan.md#4-m14-training-ui-blueprint-ships-in-m14-not-m13-pass).
 
-Earlier handoffs: [roadmap-archive/handoff-2026-12-28.md](roadmap-archive/handoff-2026-12-28.md),
+Earlier handoffs: [roadmap-archive/handoff-2026-12-30.md](roadmap-archive/handoff-2026-12-30.md),
+[roadmap-archive/handoff-2026-12-28.md](roadmap-archive/handoff-2026-12-28.md),
 [roadmap-archive/pre-m14-settings-pipeline-hardening.md](roadmap-archive/pre-m14-settings-pipeline-hardening.md).
 
 ## Now
@@ -38,7 +37,7 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-28.md](roadmap-archive/handof
 
 | Milestone | Goal | Design / Plan | Status |
 |---|---|---|---|
-| **M14 — LoRA Training Iteration Loop** | Track external LoRA runs (AI-Toolkit and other trainers — configs, linked Snapshots/Exports, checkpoint samples, notes) so the Analyst can guide `v1 → v2` dataset iteration | [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14), [ui-placement-plan.md § 4](analyst-next-plan/ui-placement-plan.md#4-m14-training-ui-blueprint-ships-in-m14-not-m13-pass) | Next up (Phase 5a ready) |
+| **M14 — LoRA Training Iteration Loop** | Track external LoRA runs (AI-Toolkit and other trainers — configs, linked Snapshots/Exports, checkpoint samples, notes) so the Analyst can guide `v1 → v2` dataset iteration | [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14), [ui-placement-plan.md § 4](analyst-next-plan/ui-placement-plan.md#4-m14-training-ui-blueprint-ships-in-m14-not-m13-pass) | In progress (Phase 5a complete; Phase 5b next) |
 
 ### M14 — LoRA Training Iteration Loop (Phase 5)
 
@@ -49,10 +48,8 @@ Settings & Pipeline Hardening is archived in
 Expand M14 into PR-level tasks as Phase 5 starts:
 
 - [x] **Pre-M14 code splits (Batch 1, PR #333)** — `frontend/src/types/index.ts`, `backend/services/analyst_tools/`, and `frontend/src/pages/GalleryPage.tsx` (graduated 3,062 → 531 SLOC) merged to `main` ([code-architecture.md](code-architecture.md), [decision 29](decisions/29-code-architecture.md))
-- [x] **Pre-M14 code splits (Batch 2, Session 1)** — split `frontend/src/components/layout/Sidebar.tsx` (854 → 254 SLOC) and `frontend/src/components/layout/TopBar.tsx` (1,178 → 319 SLOC) on `refactor/pre-m14-code-splits-2` ([pending-code-splits.md](pending-code-splits.md))
-- [x] **Pre-M14 code splits (Batch 2, Session 2)** — split `backend/services/analyst_context/` (1,809 SLOC → 7 files, max 385) and `backend/services/chat_runner/` (1,755 SLOC → 8 files, max 553) on `refactor/pre-m14-code-splits-2` ([pending-code-splits.md](pending-code-splits.md))
-- [x] **Pre-M14 code splits (Batch 2, Session 3)** — split `backend/services/analyst_actions/` (3,762 SLOC → 15 files, max 455) on `refactor/pre-m14-code-splits-2` and ran full `qa-smoke` ([pending-code-splits.md](pending-code-splits.md))
-- [ ] **Phase 5a — Schema, `TrainerImporter` (`AI-Toolkit` + `GenericFolder`), & CLIP memorization check**
+- [x] **Pre-M14 code splits (Batch 2, PR #334)** — merged `refactor/pre-m14-code-splits-2` to `main`: split `frontend/src/components/layout/Sidebar.tsx` (854 → 254 SLOC), `frontend/src/components/layout/TopBar.tsx` (1,178 → 319 SLOC), `backend/services/analyst_context/` (1,809 SLOC → 7 files, max 385), `backend/services/chat_runner/` (1,755 SLOC → 8 files, max 553), and `backend/services/analyst_actions/` (3,762 SLOC → 15 files, max 455), verified with full `qa-smoke` ([pending-code-splits.md](pending-code-splits.md))
+- [x] **Phase 5a — Schema, `TrainerImporter` (`AI-Toolkit` + `GenericFolder`), Sync / Refresh, native `loss_log.db`, & CLIP memorization check** (`docs/dev/training.md`)
 - [ ] **Phase 5b — Analyst training tools (`list_training_runs`, `compare_training_runs`, `view_training_samples`, `get_guide("training")`)**
 - [ ] **Phase 5c — `Training` page UI (`+1` under `SHIP & ITERATE`, 7-site routing, sample comparison, preview-first import modal)**
 

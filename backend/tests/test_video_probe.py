@@ -208,6 +208,37 @@ def test_undecodable_files_are_rejected(tmp_path):
             probe_video(p)
 
 
+HEAVY_DECODER_MODULES = {"cv2", "scenedetect", "imageio_ffmpeg", "PIL"}
+
+
+def _top_level_heavy_imports(mod_path: Path) -> list[str]:
+    """Return `file: imports` hits for module-level heavy-decoder imports.
+
+    When `mod_path` is a package `__init__.py`, every `.py` file under the
+    package directory is scanned so splitting a service into a subpackage
+    cannot hide a top-level import in a submodule.
+    """
+    import ast
+
+    paths = sorted(mod_path.parent.rglob("*.py")) if mod_path.name == "__init__.py" else [mod_path]
+    root = mod_path.parent
+    hits: list[str] = []
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        top_level: set[str] = set()
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                top_level.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                if node.module:
+                    top_level.add(node.module.split(".")[0])
+                top_level.update(alias.name.split(".")[0] for alias in node.names)
+        bad = sorted(top_level & HEAVY_DECODER_MODULES)
+        if bad:
+            hits.append(f"{path.relative_to(root).as_posix()}: {', '.join(bad)}")
+    return hits
+
+
 @pytest.mark.parametrize(
     "module", ["backend.services.video_service", "backend.services.video_extract"]
 )
@@ -221,17 +252,19 @@ def test_heavy_decoders_are_imported_lazily(module):
     some function body, and a text split cannot tell an indented lazy import
     above the split point from a module-level one below it.
     """
-    import ast
     import importlib
 
-    source = Path(importlib.import_module(module).__file__).read_text()
-    top_level = {
-        alias.name.split(".")[0]
-        for node in ast.parse(source).body
-        if isinstance(node, (ast.Import, ast.ImportFrom))
-        for alias in getattr(node, "names", [])
-    }
-    for node in ast.parse(source).body:
-        if isinstance(node, ast.ImportFrom) and node.module:
-            top_level.add(node.module.split(".")[0])
-    assert not top_level & {"cv2", "scenedetect", "imageio_ffmpeg", "PIL"}
+    mod_path = Path(importlib.import_module(module).__file__)
+    hits = _top_level_heavy_imports(mod_path)
+    assert not hits, f"heavy decoders imported at module scope in {module}: {hits}"
+
+
+def test_lazy_import_guard_scans_package_submodules(tmp_path):
+    """Splitting `video_extract.py` into a package must not hide top-level `import cv2` (PM-028)."""
+    pkg = tmp_path / "video_extract"
+    pkg.mkdir()
+    init = pkg / "__init__.py"
+    init.write_text("from .decode import extract\n", encoding="utf-8")
+    (pkg / "decode.py").write_text("import cv2\n\ndef extract():\n    return cv2\n", encoding="utf-8")
+
+    assert _top_level_heavy_imports(init) == ["decode.py: cv2"]

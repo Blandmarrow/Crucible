@@ -4,7 +4,7 @@ This file covers the job queue and what surrounds it: the CI workflows, the SSE 
 
 ### CI workflows
 
-**The CI jobs.** Six workflows run on pull requests: `backend-tests.yml` runs the pytest suite
+**The CI jobs.** Seven workflows run on pull requests: `backend-tests.yml` runs the pytest suite
 and the `migration-drift` job (`docs/dev/database.md` § Migration drift check); `backend-lint.yml` runs `ruff check backend` as its own
 status check, kept separate so `backend-tests.yml`'s carefully curated dependency list stays
 intact; `frontend-build.yml` runs `npm run build` then `npm run typecheck:e2e` (both blocking)
@@ -13,8 +13,8 @@ the check while the pre-existing react-hooks backlog stands; `e2e-smoke.yml` run
 whose webServer is the Node launcher `frontend/e2e/serve.mjs` (Node rather than bash so it
 also starts on Windows); `check-docs.yml` runs `scripts/check_docs.py --self-test` and then
 `scripts/check_docs.py` on every PR, unfiltered, where only its FAIL checks block (broken
-links and anchors, missing inline-code paths, the `@docs/` footgun, a stale link label); and `check-mark.yml` runs `scripts/check_mark.py`, the brand-mark drift
-check (`docs/dev/styling.md`), only when a file it compares changes. A seventh workflow,
+links and anchors, missing inline-code paths, the `@docs/` footgun, a stale link label); `check-code-health.yml` runs `scripts/check_code_health.py --self-test`, `--fail-on-shrink`, and (on PRs without `allow-baseline-increase`) `--check-baseline-diff` to enforce SLOC caps, import boundaries, and monotonic baselines (`docs/dev/code-architecture.md`); and `check-mark.yml` runs `scripts/check_mark.py`, the brand-mark drift
+check (`docs/dev/styling.md`), only when a file it compares changes. An eighth workflow,
 `release-portable.yml` (the only workflow triggered by a published GitHub Release — plus
 `workflow_dispatch` dry runs — and the only one with `permissions: contents: write`), builds
 and verifies the Windows portable zip via `scripts/build_portable.py` and uploads the archive

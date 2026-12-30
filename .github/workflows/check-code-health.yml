@@ -1,0 +1,46 @@
+name: check-code-health
+
+# Runs the modular code-health check (scripts/check_code_health.py). FAILs the build on files
+# exceeding role cap + fixed hotfix headroom (without exemption/baseline), EXEMPT_CAPS
+# violations, ratcheted legacy files exceeding ceiling + fixed hotfix headroom, un-tightened
+# shrunk/graduated legacy files (--fail-on-shrink), import-boundary violations, and PR baseline
+# raises (--check-baseline-diff, unless labeled `allow-baseline-increase`). Hotfix headroom
+# usage, suspicious split names, stale/zero-match rules, and split-queue drift are warnings only.
+#
+# Deliberately stdlib-only: no install step. If a new check seems to need a package,
+# reconsider the check's design (or wire a native linter job) before adding an install step.
+#
+# No path filter on purpose: the check runs in seconds and catches renames, config drift, and
+# cross-layer imports across the whole repo. If you add a filter, include all SOURCE_ROOTS,
+# scripts/check_code_health.py, scripts/code-health-baseline.json, docs/dev/pending-code-splits.md,
+# and this workflow, keeping pull_request and push lists identical.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Nothing here writes back to the repo. Pin the token to the minimum required permission.
+permissions:
+  contents: read
+
+jobs:
+  check-code-health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Code-health check verifies itself (seeded errors must fail)
+        run: python scripts/check_code_health.py --self-test
+      - name: Code-health check
+        run: python scripts/check_code_health.py --fail-on-shrink
+      - name: Enforce monotonic baseline (no new keys or raised ceilings on PRs)
+        if: >-
+          github.event_name == 'pull_request' &&
+          !contains(github.event.pull_request.labels.*.name, 'allow-baseline-increase')
+        run: |
+          git fetch --no-tags --depth=1 origin ${{ github.event.pull_request.base.sha }}
+          python scripts/check_code_health.py --check-baseline-diff ${{ github.event.pull_request.base.sha }}

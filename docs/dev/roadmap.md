@@ -16,15 +16,20 @@ rationale in [decisions.md](decisions.md).
 
 Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **Landed**.
 
-## Next session (updated 2026-12-29)
+## Next session (updated 2026-12-30)
 
-1. **M14 — LoRA Training Iteration Loop (Phase 5a kickoff):** add `training_runs` schema &
+1. **Pre-M14 code splits ([decision 29](decisions/29-code-architecture.md)):** land atomic,
+   behavior-preserving split PRs for `frontend/src/types/index.ts`,
+   `backend/services/analyst_tools.py`, and `frontend/src/pages/GalleryPage.tsx` (queued in
+   `docs/dev/pending-code-splits.md` under [code-architecture.md](code-architecture.md)) before
+   M14 extends them.
+2. **M14 — LoRA Training Iteration Loop (Phase 5a kickoff):** add `training_runs` schema &
    migration, `TrainerImporter` (`AI-Toolkit` + `GenericFolder` matching `.crucible-export.json`
    provenance sidecars), and CLIP memorization check —
    [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14).
-2. **M14 — Phase 5b (Analyst training tools):** implement `list_training_runs`,
+3. **M14 — Phase 5b (Analyst training tools):** implement `list_training_runs`,
    `compare_training_runs`, `view_training_samples`, and `get_guide("training")`.
-3. **M14 — Phase 5c (`Training` page UI):** add `+1` page under `SHIP & ITERATE` (7-site
+4. **M14 — Phase 5c (`Training` page UI):** add `+1` page under `SHIP & ITERATE` (7-site
    routing), preview-first import modal, and checkpoint sample comparison —
    [ui-placement-plan.md § 4](analyst-next-plan/ui-placement-plan.md#4-m14-training-ui-blueprint-ships-in-m14-not-m13-pass).
 
@@ -47,6 +52,7 @@ Settings & Pipeline Hardening is archived in
 [pre-m14-settings-pipeline-hardening.md](roadmap-archive/pre-m14-settings-pipeline-hardening.md).
 Expand M14 into PR-level tasks as Phase 5 starts:
 
+- [ ] **Pre-M14 code splits** — atomic splits for `frontend/src/types/index.ts`, `backend/services/analyst_tools.py`, and `frontend/src/pages/GalleryPage.tsx` (`docs/dev/pending-code-splits.md`, [code-architecture.md](code-architecture.md), [decision 29](decisions/29-code-architecture.md))
 - [ ] **Phase 5a — Schema, `TrainerImporter` (`AI-Toolkit` + `GenericFolder`), & CLIP memorization check**
 - [ ] **Phase 5b — Analyst training tools (`list_training_runs`, `compare_training_runs`, `view_training_samples`, `get_guide("training")`)**
 - [ ] **Phase 5c — `Training` page UI (`+1` under `SHIP & ITERATE`, 7-site routing, sample comparison, preview-first import modal)**
@@ -119,6 +125,7 @@ items here are unlikely to be built soon and may be cut. Long entries live in
 
 | Date | Shipped | Key links |
 |---|---|---|
+| 2026-12-30 | **Code architecture guardrails (v1.1)** ([decision 29](decisions/29-code-architecture.md)): SLOC role caps & `+25` hotfix buffer, 83-file monotonic baseline (`scripts/code-health-baseline.json`), CI `--fail-on-shrink` + `--check-baseline-diff`, 3 `IMPORT_RULES` (+ `test_router_import_guard.py`), 9 subpackage-safe backend guard tests, and seeded pre-M14 split queue | [code-architecture.md](code-architecture.md), [decision 29](decisions/29-code-architecture.md) |
 | 2026-12-30 | **v1.10.0** (PRs #330–#331): in-app Documentation browser (`DocViewerModal`, TopBar book button, `? Guide` → **Read full documentation**) & Analyst `search_docs`/`read_doc` tools with clickable guide chips, plus v1.9.0 review fixes (Quota Solver `NumberField` + next unused pair + duplicate guard, faster solver/axis updates, export version dirty-check parity, sidebar/TopBar polish) | [tool-catalog.md](analyst/tool-catalog.md), [chat-ui.md](analyst/chat-ui.md), [export.md](export.md) |
 | 2026-12-30 | **v1.9.0 review fixes** (PR #331): quota solver form (`NumberField` inputs, next unused axis/value pair, duplicate guard), sidebar arrow keys reach the dataset, version and Automate buttons, inert TopBar bell removed, export dirty check covers labels, attributes, detections and scores, unknown-dataset 404s on tag runs, less allocation in `quota_solver.py`; structural refactors F-09/F-10 deferred | [export.md](export.md), [keyboard.md](keyboard.md), [attributes.md](attributes.md) |
 | 2026-12-29 | **Analyst user-documentation lookup & in-app guide viewer** (PR #330): `search_docs` and `read_doc` tools over `docs/*.md` (always enabled with `needs=frozenset()`, offset-based paging, readable `intro` section, stopword/plural search, short `DOCS_TOOLS_PROMPT` when all dataset toggles are off), `GET /api/v1/docs` routes, clickable `[[doc:slug#section]]` chips & relative `.md` links opening `DocViewerModal` | [tool-catalog.md](analyst/tool-catalog.md), [tool-registry.md](analyst/tool-registry.md), [chat-ui.md](analyst/chat-ui.md) |

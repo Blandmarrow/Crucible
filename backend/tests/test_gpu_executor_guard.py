@@ -110,10 +110,50 @@ def _imports_torch(tree: ast.Module) -> bool:
     return False
 
 
-def torch_modules() -> set[str]:
-    """Stems of the `backend/ml` modules whose code can run on the accelerator."""
-    found = {p.stem for p in ML_DIR.glob("*.py") if _imports_torch(_parse(p))}
-    return found | set(GPU_MODULES_WITHOUT_TORCH)
+def _ml_module_key(path: Path, ml_dir: Path = ML_DIR) -> str:
+    """Dotted module path relative to `ml_dir` (e.g. `foo`, `pkg.__init__`, `pkg.sub`).
+
+    Using the relative dotted path instead of bare `path.stem` prevents a nested
+    `pkg/__init__.py` from colliding with top-level `__init__` in `CPU_ONLY_MODULES`.
+    """
+    return ".".join(path.relative_to(ml_dir).with_suffix("").parts)
+
+
+def _expand_package_prefixes(modules: set[str]) -> set[str]:
+    """Propagate torch status from any submodule up to its owning package(s).
+
+    When `backend/ml/pkg/loaders.py` imports torch while `backend/ml/pkg/__init__.py`
+    re-exports facade functions, callers write `from backend.ml.pkg import fn`;
+    propagating `"pkg"` keeps Rule B enforced on facade calls.
+    """
+    expanded = set(modules)
+    for mod in modules:
+        parts = mod.split(".")
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+        for i in range(1, len(parts) + 1):
+            expanded.add(".".join(parts[:i]))
+    return expanded
+
+
+def torch_modules(ml_dir: Path = ML_DIR) -> set[str]:
+    """Dotted `backend/ml` module names (and package prefixes) that can run on the accelerator."""
+    found = {
+        _ml_module_key(p, ml_dir)
+        for p in ml_dir.rglob("*.py")
+        if _imports_torch(_parse(p))
+    }
+    if ml_dir == ML_DIR:
+        found |= set(GPU_MODULES_WITHOUT_TORCH)
+    return _expand_package_prefixes(found)
+
+
+def _torch_free_ml_modules(ml_dir: Path = ML_DIR) -> set[str]:
+    return {
+        _ml_module_key(p, ml_dir)
+        for p in ml_dir.rglob("*.py")
+        if not _imports_torch(_parse(p))
+    }
 
 
 def _is_executor_call(node: ast.AST) -> bool:
@@ -167,22 +207,24 @@ def _dotted(expr: ast.AST) -> list[str] | None:
     return parts[::-1]
 
 
-def _ml_imports(tree: ast.Module) -> dict[str, tuple[str, str | None]]:
-    """Local name → (ml module stem, function or None for the module itself)."""
-    out: dict[str, tuple[str, str | None]] = {}
+def _ml_imports(tree: ast.Module) -> dict[str, tuple[str, bool]]:
+    """Local name → (dotted path under `backend.ml`, is_module_import)."""
+    out: dict[str, tuple[str, bool]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module:
             if node.module == "backend.ml":
                 for a in node.names:
-                    out[a.asname or a.name] = (a.name, None)
+                    if a.name != "*":
+                        out[a.asname or a.name] = (a.name, True)
             elif node.module.startswith("backend.ml."):
-                stem = node.module.split(".")[2]
+                prefix = node.module[len("backend.ml."):]
                 for a in node.names:
-                    out[a.asname or a.name] = (stem, a.name)
+                    if a.name != "*":
+                        out[a.asname or a.name] = (f"{prefix}.{a.name}", False)
         elif isinstance(node, ast.Import):
             for a in node.names:
                 if a.name.startswith("backend.ml.") and a.asname:
-                    out[a.asname] = (a.name.split(".")[2], None)
+                    out[a.asname] = (a.name[len("backend.ml."):], True)
     return out
 
 
@@ -276,19 +318,18 @@ class _Resolver:
             parts = _dotted(expr)
             if parts is None:
                 return set()
-            if parts[:2] == ["backend", "ml"] and len(parts) >= 4:  # `import backend.ml.x`
-                return {f"{parts[2]}.{parts[3]}"}
+            if parts[:2] == ["backend", "ml"] and len(parts) >= 4:  # `import backend.ml.x[.y]`
+                return {".".join(parts[2:])}
             if parts[0] in self.imports:
-                stem, func = self.imports[parts[0]]
-                if func is None:
-                    return {f"{stem}.{parts[1]}"}
+                ml_path, _ = self.imports[parts[0]]
+                return {f"{ml_path}.{'.'.join(parts[1:])}"}
             if MODEL_ENTRY_ATTRS & set(parts[1:]):
                 return {f"{MODEL_ENTRY}.{'.'.join(parts[1:])}"}
             return set()
         if isinstance(expr, ast.Name):
             if expr.id in self.imports:
-                stem, func = self.imports[expr.id]
-                return {f"{stem}.{func or '*'}"}
+                ml_path, is_mod = self.imports[expr.id]
+                return {f"{ml_path}.*" if is_mod else ml_path}
             found: set[str] = set()
             for value in self._bindings(expr):
                 found |= self.targets(value, hops + 1)
@@ -332,6 +373,11 @@ def rule_a_offenders(sources: dict[str, str]) -> list[str]:
     return offenders
 
 
+def _is_gpu_target(target: str, gpu_roots: set[str]) -> bool:
+    parts = target.split(".")
+    return any(".".join(parts[:i]) in gpu_roots for i in range(1, len(parts)))
+
+
 def rule_b_offenders(sources: dict[str, str], torch_mods: set[str]) -> list[str]:
     """Dispatches off the GPU thread whose callable reaches GPU code."""
     offenders = []
@@ -348,31 +394,52 @@ def rule_b_offenders(sources: dict[str, str], torch_mods: set[str]) -> list[str]
             resolver = resolver or _Resolver(tree)
             hits = sorted(
                 t for t in resolver.targets(target)
-                if t.split(".")[0] in gpu_roots and t not in CPU_CALLEES_IN_TORCH_MODULES
+                if _is_gpu_target(t, gpu_roots) and t not in CPU_CALLEES_IN_TORCH_MODULES
             )
             if hits:
                 offenders.append(f"{name}:{node.lineno} → {', '.join(hits)}")
     return offenders
 
 
-def _sources(*dirs: Path) -> dict[str, str]:
+# Everything outside `backend/ml` that dispatches work: routers, services,
+# workers, and top-level modules (`main.py`, `utils.py`, or any future subpackage).
+# `ml/` is covered by Rule A; tests, migrations, and standalone scripts are not app code.
+RULE_B_EXCLUDED_TOP_DIRS = frozenset({"ml", "tests", "alembic", "scripts"})
+
+
+def _ml_sources(ml_dir: Path = ML_DIR) -> dict[str, str]:
     return {
-        f"{p.parent.name}/{p.name}" if p.parent != ML_DIR else p.name: p.read_text(encoding="utf-8")
-        for d in dirs for p in d.glob("*.py")
+        p.relative_to(ml_dir).as_posix(): p.read_text(encoding="utf-8")
+        for p in sorted(ml_dir.rglob("*.py"))
     }
 
 
-# Everything outside `backend/ml` that dispatches work: the routers and services
-# hold nearly all of it, but a worker or a top-level module (`main.py`, `utils.py`)
-# can dispatch too. Tests and migrations are not app code.
-RULE_B_DIRS = (BACKEND, BACKEND / "routers", BACKEND / "services", BACKEND / "workers")
+def _rule_b_sources(backend_dir: Path = BACKEND) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for p in sorted(backend_dir.rglob("*.py")):
+        rel = p.relative_to(backend_dir)
+        if rel.parts[0] in RULE_B_EXCLUDED_TOP_DIRS:
+            continue
+        out[rel.as_posix()] = p.read_text(encoding="utf-8")
+    return out
+
+
+def _resolve_ml_module_files(dotted_module: str, ml_dir: Path = ML_DIR) -> list[Path]:
+    """Resolve a dotted `backend/ml` module name to its source file(s), supporting packages."""
+    base = ml_dir.joinpath(*dotted_module.split("."))
+    file_path = base.with_suffix(".py")
+    if file_path.is_file():
+        return [file_path]
+    if (base / "__init__.py").is_file():
+        return sorted(base.rglob("*.py"))
+    return []
 
 
 # ── The rules over the real tree ───────────────────────────────────────────────
 
 
 def test_ml_modules_dispatch_gpu_work_only_through_run_on_gpu():
-    offenders = rule_a_offenders(_sources(ML_DIR))
+    offenders = rule_a_offenders(_ml_sources())
     assert offenders == [], (
         "these backend/ml executor calls run on asyncio's default pool; GPU work must "
         "go through `device.run_on_gpu`, and genuine CPU work needs an entry in "
@@ -381,9 +448,7 @@ def test_ml_modules_dispatch_gpu_work_only_through_run_on_gpu():
 
 
 def test_routers_and_services_send_torch_calls_to_the_gpu_thread():
-    offenders = rule_b_offenders(
-        _sources(*RULE_B_DIRS), torch_modules()
-    )
+    offenders = rule_b_offenders(_rule_b_sources(), torch_modules())
     assert offenders == [], (
         "these default-pool dispatches reach a torch-importing backend/ml function; "
         "use `device.run_on_gpu` instead, or, for CPU work in such a module, add it "
@@ -395,7 +460,7 @@ def test_every_torch_free_ml_module_is_triaged():
     """A module that reaches the GPU without importing torch is invisible to Rule B
     unless it is named, so every torch-free module is accounted for, and no list
     names a module that has gone or now imports torch."""
-    torch_free = {p.stem for p in ML_DIR.glob("*.py") if not _imports_torch(_parse(p))}
+    torch_free = _torch_free_ml_modules()
     listed = set(GPU_MODULES_WITHOUT_TORCH) | set(CPU_ONLY_MODULES)
     assert not set(GPU_MODULES_WITHOUT_TORCH) & set(CPU_ONLY_MODULES)
     assert torch_free - listed == set(), (
@@ -410,13 +475,21 @@ def test_every_torch_free_ml_module_is_triaged():
 def test_every_exemption_still_exists():
     """A stale entry would silently exempt the next function given that name."""
     for (module, fn) in ML_CPU_DISPATCHES:
-        tree = _parse(ML_DIR / module)
+        path = ML_DIR / module
+        assert path.is_file(), f"ML_CPU_DISPATCHES names {module}, which no longer exists"
+        tree = _parse(path)
         names = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
         assert fn in names, f"ML_CPU_DISPATCHES names {module}::{fn}, which no longer exists"
     for dotted in CPU_CALLEES_IN_TORCH_MODULES:
-        module, fn = dotted.split(".")
-        tree = _parse(ML_DIR / f"{module}.py")
-        names = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        module, fn = dotted.rsplit(".", 1)
+        paths = _resolve_ml_module_files(module)
+        assert paths, f"CPU_CALLEES_IN_TORCH_MODULES names {dotted}, whose module no longer exists"
+        names = {
+            n.name
+            for p in paths
+            for n in ast.walk(_parse(p))
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
         assert fn in names, f"CPU_CALLEES_IN_TORCH_MODULES names {dotted}, which no longer exists"
 
 
@@ -551,3 +624,86 @@ def test_rule_a_flags_any_executor_call_outside_device_py():
     assert rule_a_offenders({"new_scorer.py": src, "device.py": src}) == [
         "new_scorer.py:3 (in score)", "new_scorer.py:4 (in score)",
     ]
+
+
+def test_rule_a_scans_nested_ml_subpackages(tmp_path):
+    """Splitting an `ml/` module into `ml/pkg/sub.py` must not bypass Rule A (PM-028)."""
+    sub = tmp_path / "pkg" / "sub.py"
+    sub.parent.mkdir(parents=True)
+    (tmp_path / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    sub.write_text(
+        "async def infer(loop, fn):\n"
+        "    return await loop.run_in_executor(None, fn)\n",
+        encoding="utf-8",
+    )
+    assert rule_a_offenders(_ml_sources(tmp_path)) == ["pkg/sub.py:2 (in infer)"]
+
+
+def test_rule_b_scans_nested_services_and_excludes_non_app_dirs(tmp_path):
+    """Rule B recurses into `services/pkg/sub.py` (and future `utils/` packages)
+    without walking `ml/`, `tests/`, `alembic/`, or `scripts/` (PM-028)."""
+    bad_src = (
+        "from backend.ml.upscaler import upscale_image_sync\n"
+        "async def work(loop):\n"
+        "    return await loop.run_in_executor(None, upscale_image_sync, 1)\n"
+    )
+    for rel in (
+        "services/pkg/sub.py",
+        "utils/nested.py",
+        "ml/ignored.py",
+        "tests/ignored.py",
+        "alembic/ignored.py",
+        "scripts/ignored.py",
+    ):
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(bad_src, encoding="utf-8")
+
+    assert rule_b_offenders(_rule_b_sources(tmp_path), _TORCH) == [
+        "services/pkg/sub.py:3 → upscaler.upscale_image_sync",
+        "utils/nested.py:3 → upscaler.upscale_image_sync",
+    ]
+
+
+def test_facade_propagation_and_submodule_imports_catch_split_torch_packages(tmp_path):
+    """When `ml/pkg/loaders.py` imports torch and `ml/pkg/__init__.py` re-exports
+    without importing torch, Rule B catches facade calls and every submodule import form."""
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("from .loaders import fn\n", encoding="utf-8")
+    (pkg / "loaders.py").write_text("import torch\n\ndef fn():\n    return torch\n", encoding="utf-8")
+
+    mods = torch_modules(tmp_path)
+    assert {"pkg", "pkg.loaders"} <= mods
+
+    src = (
+        "import backend.ml.pkg.loaders\n"
+        "import backend.ml.pkg.loaders as ld\n"
+        "from backend.ml.pkg import fn, loaders\n"
+        "from backend.ml.pkg.loaders import fn as direct_fn\n"
+        "async def route(loop):\n"
+        "    await loop.run_in_executor(None, fn)\n"
+        "    await loop.run_in_executor(None, loaders.fn)\n"
+        "    await loop.run_in_executor(None, backend.ml.pkg.loaders.fn)\n"
+        "    await loop.run_in_executor(None, ld.fn)\n"
+        "    await loop.run_in_executor(None, direct_fn)\n"
+    )
+    assert rule_b_offenders({"services/pkg/caller.py": src}, mods) == [
+        "services/pkg/caller.py:6 → pkg.fn",
+        "services/pkg/caller.py:7 → pkg.loaders.fn",
+        "services/pkg/caller.py:8 → pkg.loaders.fn",
+        "services/pkg/caller.py:9 → pkg.loaders.fn",
+        "services/pkg/caller.py:10 → pkg.loaders.fn",
+    ]
+
+
+def test_nested_package_init_does_not_collide_with_root_cpu_only_init(tmp_path):
+    """`ml/pkg/__init__.py` must key as `pkg.__init__`, not `__init__`."""
+    (tmp_path / "__init__.py").write_text("", encoding="utf-8")
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("from .sub import helper\n", encoding="utf-8")
+
+    torch_free = _torch_free_ml_modules(tmp_path)
+    assert torch_free == {"__init__", "pkg.__init__"}
+    assert "pkg.__init__" in (torch_free - set(CPU_ONLY_MODULES))

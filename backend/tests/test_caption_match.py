@@ -252,15 +252,38 @@ def _core_caption_writes(source: str, label: str) -> list[str]:
     return hits
 
 
-def test_no_router_or_service_writes_caption_text_through_core():
+def _scan_core_caption_writes(backend_dir: Path = BACKEND) -> list[str]:
     hits = []
     for folder in ("routers", "services", "workers"):
-        for path in sorted((BACKEND / folder).glob("*.py")):
-            hits += _core_caption_writes(path.read_text(encoding="utf-8"), f"{folder}/{path.name}")
+        root = backend_dir / folder
+        if not root.exists():
+            continue
+        for path in sorted(root.rglob("*.py")):
+            hits += _core_caption_writes(
+                path.read_text(encoding="utf-8"),
+                path.relative_to(backend_dir).as_posix(),
+            )
+    return hits
+
+
+def test_no_router_or_service_writes_caption_text_through_core():
+    hits = _scan_core_caption_writes()
     assert hits == [], (
         "A Core update(Image) writes caption_text, which skips the ORM listener and "
         f"leaves caption_hash and caption_token_count wrong: {hits}"
     )
+
+
+def test_the_guard_scans_nested_subpackages(tmp_path):
+    """Splitting a router/service/worker into a subpackage must not bypass the guard (PM-028)."""
+    sub = tmp_path / "services" / "pkg" / "sub.py"
+    sub.parent.mkdir(parents=True)
+    sub.write_text(
+        "def bad(db, img_id, text):\n"
+        "    return db.execute(update(Image).where(Image.id == img_id).values(caption_text=text))\n",
+        encoding="utf-8",
+    )
+    assert _scan_core_caption_writes(tmp_path) == ["services/pkg/sub.py:2"]
 
 
 def test_the_guard_can_see_each_shape():

@@ -207,7 +207,11 @@ def test_rebuilding_thumbnails_does_not_set_the_bit(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _hand_rolled_history_appends() -> list[str]:
+def _hand_rolled_history_appends(
+    dirs: tuple[Path, ...] = (BACKEND / "routers", BACKEND / "services"),
+    *,
+    root: Path = BACKEND,
+) -> list[str]:
     """Every `<x>.processing_history = <something> + <something>` outside utils.
 
     The list-concat form is the append idiom: `img.processing_history =
@@ -218,8 +222,8 @@ def _hand_rolled_history_appends() -> list[str]:
     one and must not touch `scores_stale`.
     """
     hits: list[str] = []
-    for path in sorted([*(BACKEND / "routers").glob("*.py"),
-                        *(BACKEND / "services").glob("*.py")]):
+    paths = sorted(p for d in dirs for p in d.rglob("*.py"))
+    for path in paths:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Assign):
@@ -228,7 +232,7 @@ def _hand_rolled_history_appends() -> list[str]:
                 continue
             for target in node.targets:
                 if isinstance(target, ast.Attribute) and target.attr == "processing_history":
-                    hits.append(f"{path.relative_to(BACKEND)}:{node.lineno}")
+                    hits.append(f"{path.relative_to(root).as_posix()}:{node.lineno}")
     return hits
 
 
@@ -259,6 +263,20 @@ def test_the_guard_can_see_a_hand_rolled_append():
     assert isinstance(node, ast.Assign)
     assert isinstance(node.value, ast.BinOp) and isinstance(node.value.op, ast.Add)
     assert node.targets[0].attr == "processing_history"
+
+
+def test_the_guard_sees_a_hand_rolled_append_in_a_nested_subpackage(tmp_path):
+    """Splitting a router or service into a subpackage must not bypass the guard (PM-028)."""
+    nested = tmp_path / "routers" / "pkg" / "sub.py"
+    nested.parent.mkdir(parents=True)
+    nested.write_text(
+        "def edit(img):\n"
+        "    img.processing_history = (img.processing_history or []) + [{'op': 'x'}]\n",
+        encoding="utf-8",
+    )
+    assert _hand_rolled_history_appends(dirs=(tmp_path / "routers",), root=tmp_path) == [
+        "routers/pkg/sub.py:2"
+    ]
 
 
 def test_record_in_place_writes_both_columns_and_cannot_raise():

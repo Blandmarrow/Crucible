@@ -5,10 +5,10 @@ the chat's override and through the provider's, no disabled category's sentinel 
 the messages — not from the context, and not from an earlier reply in the history — and
 no absolute path or unread column ever does.
 """
-import re
 import ast
-import inspect
 import itertools
+import re
+from pathlib import Path
 
 import pytest
 from sqlalchemy import select
@@ -597,27 +597,54 @@ def test_system_prompt_names_every_fix_page():
     assert "{fix_pages}" not in analyst_context.SYSTEM_PROMPT
 
 
+def _scan_fix_calls(mod_path: Path, valid_pages: set[str] | dict[str, str]) -> tuple[int, list[str]]:
+    """Scan a module file (or every `.py` under a split package) for `_fix(...)` calls."""
+    paths = sorted(mod_path.parent.rglob("*.py")) if mod_path.name == "__init__.py" else [mod_path]
+    root = mod_path.parent
+    total = 0
+    errors: list[str] = []
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        rel = path.relative_to(root).as_posix()
+        for call in ast.walk(tree):
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "_fix"):
+                continue
+            total += 1
+            page = call.args[0] if call.args else next(
+                (k.value for k in call.keywords if k.arg == "page"), None)
+            if not (isinstance(page, ast.Constant) and isinstance(page.value, str)):
+                errors.append(f"{rel}:{call.lineno} must name its page as a string literal")
+            elif page.value not in valid_pages:
+                errors.append(f"{rel}:{call.lineno} names {page.value!r}, not in FIX_PAGES")
+    return total, errors
+
+
 def test_every_fix_call_names_a_listed_page():
     """Every `_fix` call in the catalogue names a page in `FIX_PAGES`, as a string
     literal, positional or keyword. Scanned on the AST because most findings fire only
     on particular data, so a bad page would otherwise surface as a failing report on
     some user's dataset rather than here."""
-    tree = ast.parse(inspect.getsource(health_service))
-    calls = [
-        n for n in ast.walk(tree)
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_fix"
-    ]
-    assert calls, "the scan found no _fix calls"
-    for call in calls:
-        page = call.args[0] if call.args else next(
-            (k.value for k in call.keywords if k.arg == "page"), None)
-        assert isinstance(page, ast.Constant) and isinstance(page.value, str), (
-            f"_fix at line {call.lineno} must name its page as a string literal")
-        assert page.value in health_service.FIX_PAGES, (
-            f"_fix at line {call.lineno} names {page.value!r}, not in FIX_PAGES")
+    total, errors = _scan_fix_calls(Path(health_service.__file__), health_service.FIX_PAGES)
+    assert total > 0, "the scan found no _fix calls"
+    assert not errors, "; ".join(errors)
     # The guard itself: a page the prompt does not list is refused.
     with pytest.raises(ValueError):
         health_service._fix("image-review", "Review them")
+
+
+def test_fix_call_guard_scans_package_submodules(tmp_path):
+    """Splitting `health_service.py` into a package must not blind the `_fix` AST guard (PM-028)."""
+    pkg = tmp_path / "health_service"
+    pkg.mkdir()
+    init = pkg / "__init__.py"
+    init.write_text("from .checks import run\n", encoding="utf-8")
+    (pkg / "checks.py").write_text(
+        'def run():\n    return _fix("not-a-page", "Bad fix")\n',
+        encoding="utf-8",
+    )
+    total, errors = _scan_fix_calls(init, health_service.FIX_PAGES)
+    assert total == 1
+    assert errors == ["checks.py:2 names 'not-a-page', not in FIX_PAGES"]
 
 
 def test_finding_line_names_its_fix():
@@ -655,8 +682,6 @@ def test_a_note_longer_than_the_old_limit_reaches_the_model_whole(tmp_path):
 def test_the_frontend_lists_the_same_categories():
     """`frontend/src/api/chats.ts` mirrors `PRIVACY_CATEGORIES`, in order, and gives each
     a label: both toggle UIs map over it, so a category missing there has no box."""
-    from pathlib import Path
-
     src =(Path(__file__).parents[2] / "frontend" / "src" / "api" / "chats.ts").read_text(encoding="utf-8")
     listed = re.search(r"export const PRIVACY_CATEGORIES = \[([^\]]*)\]", src)
     assert listed, "PRIVACY_CATEGORIES not found in chats.ts"

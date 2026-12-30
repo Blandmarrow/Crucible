@@ -327,3 +327,17 @@ Captioning alongside `contained_path`, and `strip_underscores` applies to prose 
 Amends [decision 21](#21-the-llm-chat-is-a-dataset-analyst-built-on-crucibles-own-findings).
 Full record:
 [decisions/28-provider-caps-and-captioning-defaults.md](decisions/28-provider-caps-and-captioning-defaults.md).
+
+## 29. Code architecture guardrails
+
+**Decided** (2026-12-30, by the user): adopt code-architecture v1.1 in Retrofit mode with
+Modules A (Split Queue, `docs/dev/pending-code-splits.md`, seeded for pre-M14 splits) and B
+(3 `IMPORT_RULES`, leaving router isolation solely to `backend/tests/test_router_import_guard.py`),
+enforced by `scripts/check_code_health.py` in `.github/workflows/check-code-health.yml` with
+`--fail-on-shrink` (flat `25` SLOC) and PR `--check-baseline-diff`; freeze 83 legacy files in
+`scripts/code-health-baseline.json` with a `+25` SLOC hotfix buffer for both healthy and legacy
+files; make all 9 backend structural guard tests subpackage-safe; exempt `frontend/src/index.css`
+(`cap: 1400`); defer Modules C and D; and raise `MAX_CLAUDE_WORDS` from 6,700 to 6,850. Amends
+[decision 1](#1-documentation-architecture) and
+[decision 2](#2-claudemd-budget-and-hub-routing). Full record:
+[decisions/29-code-architecture.md](decisions/29-code-architecture.md).

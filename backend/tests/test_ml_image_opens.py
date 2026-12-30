@@ -117,16 +117,31 @@ def test_the_path_and_bytes_opens_agree_on_orientation(tmp_path):
         from_bytes.close()
 
 
-def test_no_inference_module_opens_an_image_without_the_helper():
-    """Structural guard: a bare `Image.open` in an inference module is the bug.
+INFERENCE_STEM_SUFFIXES = ("_scorer", "_captioner", "_predictor", "_tagger")
+INFERENCE_SUFFIXES = tuple(f"{s}.py" for s in INFERENCE_STEM_SUFFIXES)
 
-    Matches attribute calls named `open` on any PIL alias (`Image`, `PILImage`),
-    which is every spelling these modules have used. `image_utils` itself is
-    excluded — it is where the sanctioned open lives.
+
+def _discover_inference_candidates(ml_dir: Path = ML_DIR) -> set[str]:
+    """Relative POSIX paths under `ml_dir` matching inference naming conventions.
+
+    Matches either a filename ending with `INFERENCE_SUFFIXES` (e.g. `sub/zz_scorer.py`)
+    or any module living inside a split inference package whose directory ends with
+    `INFERENCE_STEM_SUFFIXES` (e.g. `aesthetic_scorer/clip.py`).
     """
+    found: set[str] = set()
+    for p in ml_dir.rglob("*.py"):
+        rel = p.relative_to(ml_dir)
+        if rel.name.endswith(INFERENCE_SUFFIXES) or any(
+            part.endswith(INFERENCE_STEM_SUFFIXES) for part in rel.parts[:-1]
+        ):
+            found.add(rel.as_posix())
+    return found
+
+
+def _bare_image_opens(ml_dir: Path, modules: list[str] | set[str]) -> list[str]:
     offenders = []
-    for name in INFERENCE_MODULES:
-        source = (ML_DIR / name).read_text(encoding="utf-8")
+    for name in sorted(modules):
+        source = (ml_dir / name).read_text(encoding="utf-8")
         tree = ast.parse(source)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
@@ -139,6 +154,17 @@ def test_no_inference_module_opens_an_image_without_the_helper():
                 and fn.value.id in {"Image", "PILImage"}
             ):
                 offenders.append(f"{name}:{node.lineno}")
+    return offenders
+
+
+def test_no_inference_module_opens_an_image_without_the_helper():
+    """Structural guard: a bare `Image.open` in an inference module is the bug.
+
+    Matches attribute calls named `open` on any PIL alias (`Image`, `PILImage`),
+    which is every spelling these modules have used. `image_utils` itself is
+    excluded — it is where the sanctioned open lives.
+    """
+    offenders = _bare_image_opens(ML_DIR, INFERENCE_MODULES)
 
     assert offenders == [], (
         "these ML inference sites open an image without EXIF transposition; "
@@ -156,11 +182,7 @@ def test_the_module_list_covers_every_inference_module():
     fails on the *next* one instead, and takes either answer: list it, or say why
     it is not an inference path in `NOT_INFERENCE`.
     """
-    suffixes = ("_scorer.py", "_captioner.py", "_predictor.py", "_tagger.py")
-    on_disk = {
-        p.name for p in ML_DIR.glob("*.py")
-        if p.name.endswith(suffixes)
-    }
+    on_disk = _discover_inference_candidates()
     untriaged = sorted(on_disk - set(INFERENCE_MODULES) - NOT_INFERENCE)
     assert untriaged == [], (
         "new ML modules are covered by neither list; add each to "
@@ -169,3 +191,30 @@ def test_the_module_list_covers_every_inference_module():
     )
     stale = sorted(set(INFERENCE_MODULES) - on_disk)
     assert stale == [], "INFERENCE_MODULES names files that no longer exist: " + ", ".join(stale)
+
+
+def test_nested_scorer_and_split_inference_package_are_detected(tmp_path):
+    """Both a nested `*_scorer.py` and a submodule inside a split inference package
+    like `aesthetic_scorer/clip.py` must be discovered and scanned (PM-028)."""
+    nested = tmp_path / "sub" / "zz_scorer.py"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("from PIL import Image\nimg = Image.open('a.jpg')\n", encoding="utf-8")
+
+    split_mod = tmp_path / "aesthetic_scorer" / "clip.py"
+    split_mod.parent.mkdir(parents=True)
+    (tmp_path / "aesthetic_scorer" / "__init__.py").write_text("", encoding="utf-8")
+    split_mod.write_text("from PIL import Image as PILImage\nimg = PILImage.open('b.jpg')\n", encoding="utf-8")
+
+    unrelated = tmp_path / "sub" / "helper.py"
+    unrelated.write_text("x = 1\n", encoding="utf-8")
+
+    candidates = _discover_inference_candidates(tmp_path)
+    assert candidates == {
+        "aesthetic_scorer/__init__.py",
+        "aesthetic_scorer/clip.py",
+        "sub/zz_scorer.py",
+    }
+    assert _bare_image_opens(tmp_path, candidates) == [
+        "aesthetic_scorer/clip.py:2",
+        "sub/zz_scorer.py:2",
+    ]

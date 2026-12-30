@@ -10,6 +10,9 @@ A silent retune has no symptom a user could report — every score simply moves 
 the constants are asserted directly, and so is the fact that the two independent
 implementations of the blend agree.
 """
+import ast
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -128,7 +131,6 @@ def test_the_frontend_default_layer_agrees_with_the_backend():
     AST guard and `test_video_lineage_mirrors.py`'s structural check.
     """
     import re
-    from pathlib import Path
 
     ts = Path(__file__).resolve().parents[2] / "frontend/src/constants/styleModes.ts"
     m = re.search(r"export const DEFAULT_DINO_LAYER\s*=\s*(\d+)", ts.read_text(encoding="utf-8"))
@@ -138,17 +140,47 @@ def test_the_frontend_default_layer_agrees_with_the_backend():
     )
 
 
+def _torch_imports_in_module(mod_path: Path) -> list[str]:
+    """Return relative paths under `mod_path` that import `torch`.
+
+    When `mod_path` is a package `__init__.py`, every `.py` file under the
+    package directory is scanned so splitting `similarity_scorer.py` into a
+    package cannot hide a `torch` import in a submodule.
+    """
+    paths = sorted(mod_path.parent.rglob("*.py")) if mod_path.name == "__init__.py" else [mod_path]
+    root = mod_path.parent
+    hits: list[str] = []
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        imported: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.update(a.name.split(".")[0] for a in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".")[0])
+        if "torch" in imported:
+            hits.append(path.relative_to(root).as_posix())
+    return hits
+
+
 def test_the_module_imports_no_torch():
     """The whole reason the slicer moved here. Structural, not a string search — the
     module docstring says "import torch" while explaining why it must not do it."""
-    import ast
     import backend.ml.similarity_scorer as mod
 
-    tree = ast.parse(open(mod.__file__).read())
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported.update(a.name.split(".")[0] for a in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imported.add(node.module.split(".")[0])
-    assert "torch" not in imported, f"similarity_scorer must stay numpy-only; imports {imported}"
+    hits = _torch_imports_in_module(Path(mod.__file__))
+    assert not hits, f"similarity_scorer must stay numpy-only; torch imported in {hits}"
+
+
+def test_no_torch_guard_scans_package_submodules(tmp_path):
+    """Splitting `similarity_scorer.py` into a package must not hide a torch import (PM-028)."""
+    pkg = tmp_path / "similarity_scorer"
+    pkg.mkdir()
+    init = pkg / "__init__.py"
+    init.write_text("from .blend import blend_scores\n", encoding="utf-8")
+    (pkg / "blend.py").write_text(
+        "def blend_scores():\n    import torch\n    return torch\n",
+        encoding="utf-8",
+    )
+
+    assert _torch_imports_in_module(init) == ["blend.py"]

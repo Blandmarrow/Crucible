@@ -36,8 +36,11 @@ FORBIDDEN_ATTRS = {"model"}
 FORBIDDEN_KEYS = {"model", "clip", "mlp"}
 
 
-def _modules() -> list[tuple[str, ast.Module]]:
-    return [(p.name, ast.parse(p.read_text(encoding="utf-8"))) for p in sorted(ML_DIR.glob("*.py"))]
+def _modules(ml_dir: Path = ML_DIR) -> list[tuple[str, ast.Module]]:
+    return [
+        (p.relative_to(ml_dir).as_posix(), ast.parse(p.read_text(encoding="utf-8")))
+        for p in sorted(ml_dir.rglob("*.py"))
+    ]
 
 
 def _call_name(node: ast.Call) -> str | None:
@@ -48,11 +51,28 @@ def _call_name(node: ast.Call) -> str | None:
     return None
 
 
-def _prepare_functions():
-    for name, tree in _modules():
+def _prepare_functions(ml_dir: Path = ML_DIR):
+    for name, tree in _modules(ml_dir):
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and node.name.startswith("prepare_"):
                 yield name, node
+
+
+def _device_offenders(ml_dir: Path = ML_DIR) -> list[str]:
+    offenders = []
+    for module, fn in _prepare_functions(ml_dir):
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Call) and _call_name(node) in FORBIDDEN_CALLS:
+                offenders.append(f"{module}:{fn.name} line {node.lineno}: calls {_call_name(node)}")
+            if isinstance(node, ast.Attribute) and node.attr in FORBIDDEN_ATTRS:
+                offenders.append(f"{module}:{fn.name} line {node.lineno}: reads .{node.attr}")
+            if (
+                isinstance(node, ast.Subscript)
+                and isinstance(node.slice, ast.Constant)
+                and node.slice.value in FORBIDDEN_KEYS
+            ):
+                offenders.append(f"{module}:{fn.name} line {node.lineno}: reads [{node.slice.value!r}]")
+    return offenders
 
 
 def test_there_are_prepare_halves_to_check():
@@ -67,20 +87,20 @@ def test_there_are_prepare_halves_to_check():
 
 
 def test_no_prepare_half_reaches_the_device_or_a_model():
-    offenders = []
-    for module, fn in _prepare_functions():
-        for node in ast.walk(fn):
-            if isinstance(node, ast.Call) and _call_name(node) in FORBIDDEN_CALLS:
-                offenders.append(f"{module}:{fn.name} line {node.lineno}: calls {_call_name(node)}")
-            if isinstance(node, ast.Attribute) and node.attr in FORBIDDEN_ATTRS:
-                offenders.append(f"{module}:{fn.name} line {node.lineno}: reads .{node.attr}")
-            if (
-                isinstance(node, ast.Subscript)
-                and isinstance(node.slice, ast.Constant)
-                and node.slice.value in FORBIDDEN_KEYS
-            ):
-                offenders.append(f"{module}:{fn.name} line {node.lineno}: reads [{node.slice.value!r}]")
+    offenders = _device_offenders()
     assert not offenders, "a prepare_* half runs on the default pool:\n" + "\n".join(offenders)
+
+
+def test_prepare_half_guard_scans_nested_ml_subpackages(tmp_path):
+    """Splitting a scorer into `ml/pkg/sub.py` must not hide a `.to(device)` in `prepare_*` (PM-028)."""
+    sub = tmp_path / "pkg" / "sub.py"
+    sub.parent.mkdir(parents=True)
+    sub.write_text(
+        "def prepare_nested(path, preprocess, device):\n"
+        "    return preprocess(path).to(device)\n",
+        encoding="utf-8",
+    )
+    assert _device_offenders(tmp_path) == ["pkg/sub.py:prepare_nested line 2: calls to"]
 
 
 def test_every_prepare_half_opens_through_the_helper_and_closes():
@@ -127,7 +147,7 @@ def _backend_modules() -> list[tuple[str, ast.Module]]:
     for p in sorted(BACKEND.rglob("*.py")):
         if "tests" in p.relative_to(BACKEND).parts:
             continue
-        out.append((str(p.relative_to(BACKEND)), ast.parse(p.read_text(encoding="utf-8"))))
+        out.append((p.relative_to(BACKEND).as_posix(), ast.parse(p.read_text(encoding="utf-8"))))
     return out
 
 

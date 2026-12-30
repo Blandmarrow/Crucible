@@ -61,8 +61,27 @@ PATH_COLUMNS = FULL_PATH_COLUMNS | {"subfolder", "category"}
 # `startswith`/`endswith`/`contains` all compile to LIKE on a column.
 LIKE_METHODS = {"like", "ilike", "startswith", "endswith", "contains", "istartswith", "iendswith", "icontains"}
 EXACT_HELPERS = {"sql_has_prefix", "sql_subtree"}
-# Every prefix in this module is a full stored path, so the exact helpers never belong.
+# Every prefix in this module (or split package) is a full stored path, so the
+# exact helpers never belong.
 FULL_PATH_ONLY_MODULES = {"routers/filesystem.py"}
+
+
+def _matches_module_or_package(module: str, spec: str) -> bool:
+    """Match either a flat module (`routers/filesystem.py`) or any file inside a
+    split package (`routers/filesystem/browse.py`)."""
+    if module == spec:
+        return True
+    if spec.endswith(".py"):
+        return module.startswith(f"{spec[:-3]}/")
+    return module.startswith(f"{spec.rstrip('/')}/")
+
+
+def _is_full_path_only(module: str) -> bool:
+    return any(_matches_module_or_package(module, spec) for spec in FULL_PATH_ONLY_MODULES)
+
+
+def _is_utils_module(module: str) -> bool:
+    return _matches_module_or_package(module, "utils.py")
 
 
 def _match(rows: list[str], clause_for) -> set[str]:
@@ -170,7 +189,7 @@ def _offending_calls(tree: ast.AST, module: str) -> list[int]:
             continue
         # `autoescape=` belongs to a column's LIKE operators only; `utils` owns the one
         # sanctioned use, inside `sql_has_path_prefix`.
-        if module != "utils.py" and any(k.arg == "autoescape" for k in node.keywords):
+        if not _is_utils_module(module) and any(k.arg == "autoescape" for k in node.keywords):
             hits.append(node.lineno)
             continue
         # An exact helper applied to a full stored path, or anywhere in a module whose
@@ -179,7 +198,7 @@ def _offending_calls(tree: ast.AST, module: str) -> list[int]:
         if name in EXACT_HELPERS:
             first = node.args[0] if node.args else None
             on_full_path = isinstance(first, ast.Attribute) and first.attr in FULL_PATH_COLUMNS
-            if on_full_path or module in FULL_PATH_ONLY_MODULES:
+            if on_full_path or _is_full_path_only(module):
                 hits.append(node.lineno)
     return hits
 
@@ -192,7 +211,7 @@ def _offending_compares(tree: ast.AST, module: str) -> list[int]:
     (`img.file_path == x`, `row.folder_path != y`) is a Python read of an ORM
     instance: an already-loaded value, legitimately exact, so it is not flagged.
     """
-    if module not in FULL_PATH_ONLY_MODULES:
+    if not _is_full_path_only(module):
         return []
     hits = []
     for node in ast.walk(tree):
@@ -281,3 +300,16 @@ def test_the_guard_sees_an_exact_match_on_a_path_column_in_the_file_browser():
     ])
     assert _offending_compares(ast.parse(src), "routers/filesystem.py") == [1, 2, 3, 4, 8, 9]
     assert _offending_compares(ast.parse(src), "services/x.py") == []
+
+
+def test_the_guard_follows_filesystem_and_utils_when_split_into_packages():
+    """Splitting `routers/filesystem.py` or `utils.py` into a package must not
+    silently drop full-path enforcement (PM-034, PM-028)."""
+    nested_fs = "routers/filesystem/browse.py"
+    assert _offending_compares(ast.parse("Image.file_path == str(p)"), nested_fs) == [1]
+    assert _offending_compares(ast.parse("q.filter_by(file_path=x)"), nested_fs) == [1]
+    assert _offending_calls(ast.parse("sql_has_prefix(col, p)"), nested_fs) == [1]
+    # A sibling sharing the name prefix is still a separate module.
+    assert _offending_compares(ast.parse("Image.file_path == str(p)"), "routers/filesystem_other.py") == []
+    # `utils/` retains the sanctioned `autoescape=` exception.
+    assert _offending_calls(ast.parse("col.startswith(p, autoescape=True)"), "utils/paths.py") == []

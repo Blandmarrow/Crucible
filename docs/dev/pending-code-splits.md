@@ -31,7 +31,7 @@ Choosing a clean seam is easiest for the session that just read the file; execut
 
 ## Split verification & branch workflow
 
-Agreed workflow for executing queued splits safely across sessions (starting with the urgent pre-M14 batch in order: `frontend/src/types/index.ts` → `backend/services/analyst_tools.py` → `frontend/src/pages/GalleryPage.tsx`):
+Agreed workflow for executing queued splits safely across sessions (urgent pre-M14 batch on `refactor/pre-m14-code-splits`: `frontend/src/types/index.ts` and `backend/services/analyst_tools/` done; `frontend/src/pages/GalleryPage.tsx` remaining next before full `qa-smoke` and merge):
 
 - **One branch, one commit per split:** Land the urgent pre-M14 splits on one branch (proposed name: refactor/pre-m14-code-splits) with one atomic, behavior-preserving commit per file split (plus a preceding commit for any new characterization test). That lets the full batch be tested together before merging to `main` while keeping each move easy to review or revert. Wait for explicit user go-ahead before creating the branch, committing, pushing, or merging.
 - **Resuming in a new session:** Check `git log main..HEAD` and `## Queue` below to see which splits have already landed, then pick up the next urgent item.
@@ -60,16 +60,6 @@ Agreed workflow for executing queued splits safely across sessions (starting wit
 - **Why this seam:** action parsing, confirmation/undo lifecycle, and individual action families share only `Scope`/`Action`/`Outcome` contracts and mutate independent domains
 - **Watch for:** `backend/tests/test_router_import_guard.py` pins exact `(file, router)` allowlist pairs (`analyst_actions.py` holds 9 imports across 2 routers — update allowlist paths if those move); 15+ test files monkeypatch `analyst_actions.*` (e.g. `backend/tests/test_chat_actions.py`, `backend/tests/test_chat_action_snapshot.py`, `backend/tests/test_analyst_plans.py`, `backend/tests/test_pass1c_hardening.py`) — grep `monkeypatch`/`patch` before moving callers into submodules; `backend/workers/job_queue.py` imports `settle_after_job`
 - **Test command:** `pytest backend/tests/test_chat_actions.py backend/tests/test_chat_action_snapshot.py backend/tests/test_chat_caption_action.py backend/tests/test_chat_caption_edits.py backend/tests/test_chat_check_action.py backend/tests/test_chat_content_groups_action.py backend/tests/test_chat_file_actions.py backend/tests/test_chat_label_action.py backend/tests/test_chat_look_for_action.py backend/tests/test_chat_recaption_action.py backend/tests/test_chat_scoped_actions.py backend/tests/test_chat_threshold_action.py backend/tests/test_chat_upscale_action.py backend/tests/test_analyst_plans.py backend/tests/test_router_import_guard.py -q`
-
-## backend/services/analyst_tools.py
-
-- **Added:** 2026-12-30 (SLOC: 3499, cap: 600)
-- **Priority:** urgent (pre-M14 split PR)
-- **Extracts:** leaf contracts and filter resolution (`Outcome`, `ToolCtx`, `Tool`, `ScoreBound`, `AttrClause`, `ToolFilter`, `resolve_filter`, `stratified_page`), read/browse tools (`list_snapshots`, `get_finding`, `sample_captions`, `count_images`, `get_image`, `view_images`, `list_images`, `tag_stats`, `compare_snapshot`, `source_stats`, `breakdown`), search/dedupe/set tools (`search_visual`, `find_near_duplicates`, `make_set`), planning/quota/docs tools (`solve_quota`, `propose_plan`, `get_guide`, `search_docs`, `read_doc`), and registry dispatch (`offered`, `tool_specs`, `run_tool`)
-- **Proposed target:** backend/services/analyst_tools/ package (leaf filter/contracts, browse/stats tools, search/sets tools, planning/docs tools, and registry) with a thin __init__.py facade
-- **Why this seam:** M14 Phase 5b adds 4 training tools (`list_training_runs`, `compare_training_runs`, `view_training_samples`, `get_guide("training")`); splitting by tool family lets M14 land cleanly in a dedicated training-tools submodule rather than appending to a 3,500-SLOC monolith
-- **Watch for:** `backend/tests/test_router_import_guard.py` lists `analyst_tools` in `ISOLATED_MODULES`; tests monkeypatch `analyst_tools.*` (`backend/tests/test_analyst_tools.py`, `backend/tests/test_analyst_guides.py`, `backend/tests/test_analyst_plans.py`, `backend/tests/test_quota_solver.py`, `backend/tests/test_look_for_runs.py`, `backend/tests/test_chat_content_groups_action.py`, `backend/tests/test_pass3_audit_and_cleanup.py`) — keep facade re-exports or update patch targets atomically; `resolve_filter` and `ToolFilter` are imported by `backend/services/analyst_actions.py`, `backend/services/analyst_breakdown.py`, and `backend/services/analyst_plan_service.py`
-- **Test command:** `pytest backend/tests/test_analyst_tools.py backend/tests/test_analyst_guides.py backend/tests/test_analyst_refs.py backend/tests/test_image_sets.py backend/tests/test_make_set.py backend/tests/test_near_duplicates.py backend/tests/test_user_docs.py backend/tests/test_router_import_guard.py -q`
 
 ## backend/services/chat_runner.py
 

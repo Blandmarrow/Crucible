@@ -15,9 +15,10 @@ and the remaining read-only tools, [tool-registry.md](tool-registry.md) for `Con
 
 ## Where things live
 
-- `backend/services/analyst_tools.py`: `SearchVisualArgs`, `_search_visual`,
-  `FindNearDuplicatesArgs`, `_find_near_duplicates`, `MakeSetArgs`, `_make_set`,
-  `SolveQuotaArgs`, `_solve_quota`.
+- `backend/services/analyst_tools/`: `visual_search.py` (`SearchVisualArgs`,
+  `_search_visual`), `near_duplicates.py` (`FindNearDuplicatesArgs`,
+  `_find_near_duplicates`), `sets.py` (`MakeSetArgs`, `_make_set`), and `planning.py`
+  (`SolveQuotaArgs`, `_solve_quota`).
 - `backend/services/near_duplicate_service.py`: pure-NumPy CPU pairwise CLIP cosine
   near-duplicate grouping (`find_near_duplicates`, `compute_near_duplicates_sync`,
   `phash_distance`).

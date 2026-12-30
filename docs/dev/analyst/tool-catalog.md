@@ -12,10 +12,14 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
 
 ## Where things live
 
-- `backend/services/analyst_tools.py`: `ToolFilter`, `_filter_refusal`, `_stored_refusal`,
-  `resolve_filter`, `stratified_page`, `_sample_page`, and each tool handler (fixed-set
-  tools `search_visual`, `find_near_duplicates`, `make_set`, and `solve_quota` are in
-  [tool-sets.md](tool-sets.md)).
+- `backend/services/analyst_tools/`: `filter_models.py` (`ToolFilter`, `_merge_filters`,
+  `_validation_message`), `filter_resolve.py` (`_filter_refusal`, `_stored_refusal`,
+  `resolve_filter`, `stratified_page`), `sampling.py` (`_sample_page`, `sample_captions`,
+  `count_images`, `view_images`), `image_browse.py` (`get_image`, `list_images`),
+  `stats.py` (`list_snapshots`, `get_finding`, `tag_stats`, `compare_snapshot`,
+  `source_stats`, `breakdown`), and `planning.py` (`get_guide`, `search_docs`, `read_doc`)
+  (fixed-set tools `search_visual`, `find_near_duplicates`, `make_set`, and `solve_quota`
+  are in [tool-sets.md](tool-sets.md)).
 - `backend/services/analyst_breakdown.py`: `VIEWS`, `breakdown`, `summary_line`, and
   `_summary_validator`.
 - `backend/services/user_docs_service.py` and `backend/routers/docs.py`: top-level

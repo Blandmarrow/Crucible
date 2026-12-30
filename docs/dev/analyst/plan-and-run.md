@@ -18,11 +18,11 @@ reconciliation are [../backend-infrastructure.md](../backend-infrastructure.md).
 - `backend/services/analyst_guides.py`: on-demand `get_guide("plan")` workflow guide
   (`needs={"numbers"}`, fits inside `TOOL_RESULT_MIN_CHARS` with zero truncation; hidden
   only if `analyst_tools.PLAN_DRAFTING_ENABLED` is set `False`).
-- `backend/services/analyst_tools.py`: `PLAN_DRAFTING_ENABLED` gate (`True` by default
-  since Phase 4 PR 3 shipped the Plan Card UI) and `propose_plan` tool (`ProposePlanArgs`,
-  `PlanStepArg`, `_propose_plan`), returning validated draft data in `Outcome.staged_plan`
-  (carried through `ToolRender.staged_plan`) and refusing calls when `ToolCtx.in_wakeup`
-  is `True`.
+- `backend/services/analyst_tools/` (`__init__.py` `PLAN_DRAFTING_ENABLED` gate, `True`
+  by default since Phase 4 PR 3 shipped the Plan Card UI; `planning.py` `propose_plan`
+  tool — `ProposePlanArgs`, `PlanStepArg`, `_propose_plan`), returning validated draft data
+  in `Outcome.staged_plan` (carried through `ToolRender.staged_plan`) and refusing calls
+  when `ToolCtx.in_wakeup` is `True`.
 - `backend/services/analyst_plan_service.py`: `validate_and_dry_run_plan`, lifecycle
   operations (`create_draft_plan`, `approve_and_start_plan`, `reject_plan`, `pause_plan`,
   `resume_plan`, `cancel_plan`), server-authored step descriptions (`describe_plan_step`),

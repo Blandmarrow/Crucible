@@ -18,7 +18,6 @@
   "backend/services/analyst_context.py": 1809,
   "backend/services/analyst_plan_service.py": 3567,
   "backend/services/analyst_refs.py": 928,
-  "backend/services/analyst_tools.py": 3499,
   "backend/services/attribute_service.py": 1260,
   "backend/services/attribute_tagger.py": 2642,
   "backend/services/chat_runner.py": 1755,

@@ -20,7 +20,7 @@ from backend.services import version_service
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BACKEND_DIR = REPO_ROOT / "backend"
-FRONTEND_TYPES = REPO_ROOT / "frontend" / "src" / "types" / "index.ts"
+FRONTEND_TYPES = REPO_ROOT / "frontend" / "src" / "types" / "versioning.ts"
 VERSIONS_PAGE = REPO_ROOT / "frontend" / "src" / "pages" / "VersionsPage.tsx"
 
 
@@ -96,12 +96,12 @@ def test_frontend_version_source_types_and_badges_match_schema():
 
     types_src = FRONTEND_TYPES.read_text(encoding="utf-8")
     m_iface = re.search(r"export interface Version\s*\{(.*?)\}", types_src, re.S)
-    assert m_iface is not None, "Could not locate `export interface Version` in frontend/src/types/index.ts"
+    assert m_iface is not None, "Could not locate `export interface Version` in frontend/src/types/versioning.ts"
     m_source = re.search(r"source:\s*([^;]+);", m_iface.group(1))
     assert m_source is not None, "Could not locate `source:` field on `interface Version`"
     ts_sources = set(re.findall(r'"([^"]+)"', m_source.group(1)))
     assert ts_sources == allowed, (
-        f"frontend/src/types/index.ts Version.source {sorted(ts_sources)} != "
+        f"frontend/src/types/versioning.ts Version.source {sorted(ts_sources)} != "
         f"VersionOut.source {sorted(allowed)}"
     )
 

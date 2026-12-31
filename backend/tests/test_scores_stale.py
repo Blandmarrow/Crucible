@@ -496,6 +496,8 @@ def _patch_scorers(monkeypatch, *, technical=True, aesthetic=True, watermark=Tru
     import sys
     import types
 
+    import backend.main  # noqa: F401 - ensure real technical_scorer is imported before stubbing
+
     def _cut(items):
         return items if truncate_at is None else items[:truncate_at]
 

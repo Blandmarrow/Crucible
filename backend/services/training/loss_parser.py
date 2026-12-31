@@ -1,4 +1,5 @@
-"""Loss-log parsing, downsampling, and checkpoint windowed statistics.
+"""Loss-log parsing (downsampling and checkpoint windowed statistics live in
+`loss_stats.py` and are re-exported here).
 
 Supports two sources:
 - AI-Toolkit's native `loss_log.db` (WAL-mode SQLite opened read-only via URI

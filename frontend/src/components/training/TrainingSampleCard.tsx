@@ -4,8 +4,6 @@ import { trainingSampleFileUrl } from "../../api/training";
 import type { TrainingSample } from "../../types/training";
 import { formatSampleMetaLine } from "../../utils/trainingFormat";
 
-export type { ZoomSampleItem } from "./SampleZoomModal";
-
 const SCRIM_BG = { background: "rgba(0, 0, 0, 0.72)" };
 
 export function PromptGroupCard(p: {

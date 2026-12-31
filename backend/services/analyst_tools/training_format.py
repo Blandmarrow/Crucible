@@ -1,5 +1,7 @@
-"""Pure formatting, sample ordering/packing, and privacy-partitioning helpers for
-Analyst training tools (`backend/services/analyst_tools/training.py`).
+"""Pure formatting helpers for Analyst training tools
+(`backend/services/analyst_tools/training.py`). Sample ordering/packing lives in
+`training_samples.py` and hyperparameter privacy partitioning lives in
+`training_hyperparams.py` (re-exported here for callers).
 
 Every untrusted string is emitted as a non-`own` `ContextItem` under its exact
 privacy category (Analyst Invariant #1). Host paths, secrets, `raw_config_text`,

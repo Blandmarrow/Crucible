@@ -188,7 +188,7 @@ scope a filter, image numbers or `all`, never a finding (ruling 17).
   the snapshot setting. **No privacy category
   is needed** beyond the numbers that offer any action: the images go to the vision model
   the user picks on the card, as `check_captions`' do, not to the chat's model.
-- **What the model sees**: `analyst_context._look_for_lines` lists the chat's runs, newest
+- **What the model sees**: `backend/services/analyst_context/activity_sections.py::_look_for_lines` lists the chat's runs, newest
   first and at most ten, in the numbers section, each with its counts and both its yeses
   (`number_filter` on `{look_for_run}`) and its noes (`number_filter` on
   `{look_for_run, look_for_answer: "no"}`, Decision 25 Step 5) as filter numbers, so

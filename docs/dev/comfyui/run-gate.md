@@ -61,5 +61,5 @@ The Gate section of `components/runs/RunLoopFields.tsx` (the other sections are
 `docs/dev/comfyui/run-loop.md` § The Runs page) holds the `GATE_FLAGS` checkboxes (from `FLAG_OPTIONS`) and the aesthetic minimum,
 disabled while aesthetic scoring is off.
 
-The gate's `run_gate` job is in `TopBar`'s `IMAGE_MODIFYING_JOB_TYPES` and the Stats
+The gate's `run_gate` job is in `frontend/src/hooks/useTopBarJobEvents.ts`'s `IMAGE_MODIFYING_JOB_TYPES` and the Stats
 page's live set, so the gallery and the `gate_rejected` count refresh when it ends.

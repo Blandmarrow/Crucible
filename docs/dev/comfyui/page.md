@@ -14,7 +14,7 @@ prompts* is `docs/dev/comfyui/prompts.md` and *Sync from canvas* `docs/dev/comfy
 
 Dataset-scoped page at `/datasets/:datasetId/comfy` (PageType `"comfy"`, registered in App
 routes, `PageRenderer`, `PaneHeader` `PAGE_OPTIONS`+`NEEDS_DATASET`, Sidebar). Job type
-`comfy_generate` is in TopBar's `IMAGE_MODIFYING_JOB_TYPES` and `LIVE_IMAGE_JOB_TYPES`; it is
+`comfy_generate` is in `frontend/src/hooks/useTopBarJobEvents.ts`'s `IMAGE_MODIFYING_JOB_TYPES` and `LIVE_IMAGE_JOB_TYPES`; it is
 the one job type whose live branch also invalidates `["dataset", id]`, because it is the one
 whose worker refreshes the stored counters per row (see `docs/dev/frontend/invalidation.md`). API module
 `frontend/src/api/comfy.ts` (`comfyApi`).
@@ -126,8 +126,8 @@ hand check: the fake has no pause.
   `["subfolders", datasetId]`, `["comfy","plans",datasetId]`, and `["datasets"]`, fires the
   completion/failure toast, and drops the run from the map — every tracked run gets its
   invalidations and toast even if a different plan is selected when it finishes.
-  - **Live gallery refresh during a run is driven by TopBar**, not this page:
-  `comfy_generate` is in TopBar's `LIVE_IMAGE_JOB_TYPES`, so TopBar re-invalidates
+  - **Live gallery refresh during a run is driven by `useTopBarJobEvents`**, not this page:
+  `comfy_generate` is in `frontend/src/hooks/useTopBarJobEvents.ts`'s `LIVE_IMAGE_JOB_TYPES`, so `TopBar` re-invalidates
   `["images", datasetId]` (+ `["subfolders"]`) as the job's `done` count advances, at most every
   2 s — the gallery fills in as images import, regardless of which pane is showing it.
 - **The prompt library** is a side panel since M6 §8c, toggled by the Rows toolbar's

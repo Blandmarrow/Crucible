@@ -17,7 +17,7 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
   `resolve_filter`, `stratified_page`), `sampling.py` (`_sample_page`, `sample_captions`,
   `count_images`, `view_images`), `image_browse.py` (`get_image`, `list_images`),
   `stats.py` (`list_snapshots`, `get_finding`, `tag_stats`, `compare_snapshot`,
-  `source_stats`, `breakdown`), `training.py` + `training_format.py` ([training.md](../training.md)),
+  `source_stats`, `breakdown`), `training.py` + `training_format.py` + `training_hyperparams.py` ([training/analyst.md](../training/analyst.md)),
   and `planning.py` (`get_guide`, `search_docs`, `read_doc`)
   (fixed-set tools `search_visual`, `find_near_duplicates`, `make_set`, and `solve_quota`
   are in [tool-sets.md](tool-sets.md)).
@@ -312,7 +312,7 @@ its own privacy category so with Numbers alone it still answers with counts:
     used, falling back to line breaks (`\n`) outside fences to avoid near-empty first chunks
     ahead of long lists/tables, and splitting inside a fenced code block line-by-line only
     when a single fence exceeds the page limit.
-- **Training tools (M14 Phase 5b):** see [training.md](../training.md) § Analyst training tools (Phase 5b).
+- **Training tools (M14 Phase 5b):** see [training/analyst.md](../training/analyst.md).
 - **User-doc REST API, citation validation, and digest (`backend/routers/docs.py`,
   `backend/services/chat_runner/persistence.py` for citation checks,
   `backend/services/analyst_context/tool_rendering.py` for the digest):** `GET /api/v1/docs`,
@@ -323,7 +323,7 @@ its own privacy category so with Numbers alone it still answers with counts:
   optional `.md` suffix and normalizing slug/anchor to lowercase), fetches `get_index()` at
   most once per reply and deduplicates cited refs in `_record_ref_state`, and records
   unresolved refs in `invalid_refs` (same `MAX_INVALID_REFS` cap).
-  `analyst_context._digest_one_call` summarizes `search_docs` (`N match(es)`) and `read_doc`
+  `backend/services/analyst_context/tool_rendering.py::_digest_one_call` summarizes `search_docs` (`N match(es)`) and `read_doc`
   (`slug`, `slug#anchor`, or `slug, outline`) from the facts header alone, never raw model
   arguments.
 

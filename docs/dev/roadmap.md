@@ -18,8 +18,13 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
 
 ## Next session (updated 2026-12-31)
 
-1. **Cut the next release (`v1.11.0`)** via the `release` skill once M14 Phase 5c
-   (`feat/m14-phase-5c-training-ui`) is merged and `qa-smoke` passes on `main`.
+1. **Merge pre-`v1.11.0` review fixes & cut `v1.11.0`:** M14 Phase 5c is merged on `main`,
+   and the pre-`v1.11.0` release-review fixes (small-context chat tool omission, automatic
+   model probe hold-off/key-change handling, training config/CSV validation hardening,
+   write-lock-safe Sync, Kohya sidecar probing, Analyst training tool fixes, Training UI
+   and gallery scroll fixes, code-health checker hardening, and doc splits/audits) are
+   implemented on `fix/pre-v1.11.0-review`. Merge after `qa-smoke`, then cut `v1.11.0` via
+   the `release` skill.
 2. **Pick the next milestone or maintenance batch:** choose the next priority from
    **Later** below, or execute queued splits from `docs/dev/pending-splits.md` /
    `docs/dev/pending-code-splits.md`.
@@ -147,6 +152,7 @@ items here are unlikely to be built soon and may be cut. Long entries live in
   [m14-lora-training-loop.md](roadmap-archive/m14-lora-training-loop.md).
 - **Executed doc splits:**
   [splits-executed.md](roadmap-archive/splits-executed.md),
+  [splits-executed-2026-12.md](roadmap-archive/splits-executed-2026-12.md),
   [splits-executed-2026-11.md](roadmap-archive/splits-executed-2026-11.md).
 - **Session handoffs:**
   [handoff-2026-11.md](roadmap-archive/handoff-2026-11.md),

@@ -27,7 +27,7 @@ Every step from raw images to a training-ready export, in order:
 5. **Refine** — Consolidate duplicate and synonymous tags, batch-edit captions, crop, resize, upscale, apply LUT color grades, detect and segment objects, remove watermarks, and reorder images manually ([details](docs/editing.md)).
 6. **Version** — Capture named snapshots and branches, compare changes between them, and restore any prior dataset state ([details](docs/versioning.md)).
 7. **Export** — Output to Kohya, AI Toolkit, or a plain folder — ready to train Stable Diffusion, SDXL, Flux, and more — with per-export filtering (including attributes and fixed image / quota sets), resizing, loss masks, `.crucible-export.json` export history, and `CREDITS.md` / `licenses.csv` attribution manifests ([details](docs/export.md)).
-8. **Train & Iterate** — Import external LoRA runs (AI-Toolkit, Kohya, Generic Folder, or Notes-Only), auto-link `.crucible-export.json` export receipts, sync live runs, compare `Run A vs Run B` loss curves and checkpoint samples, check CLIP memorization against your training corpus, and review iterations with Analyst Chat ([details](docs/training.md)).
+8. **Train & Iterate** — Import external LoRA runs (AI-Toolkit, Generic Folder—including Kohya, SimpleTuner, and OneTrainer—or Notes-Only), auto-link `.crucible-export.json` export receipts, sync live runs, compare `Run A vs Run B` loss curves and checkpoint samples, check CLIP memorization against your training corpus, and review iterations with Analyst Chat ([details](docs/training.md)).
 
 Want to automate the loop end to end? [Automated Runs](docs/runs.md) chain fill, generation, scoring, captioning, and export into repeating pipelines with reusable recipes.
 

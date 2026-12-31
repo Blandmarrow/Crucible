@@ -75,7 +75,7 @@ literal is deleted on every write. Once the field is added to
 `PreviousGalleryFilters`, TypeScript flags six sites: `sanitizePreviousFilters`,
 `buildResetGalleryState`, and `decodeFilterLinkToControls` in `galleryState.ts`,
 `snapshot` and `liveState` in `GalleryPage.tsx`, plus `buildGalleryFilterParams`
-in `frontend/src/hooks/useGalleryQueries.ts`. The compiler **cannot** see
+in `frontend/src/utils/galleryFilterSummary.ts` (consumed by `frontend/src/hooks/useGalleryQueries.ts`). The compiler **cannot** see
 `SavedGalleryState`, the `useState` seed, `hasAnyFilter`, `writeSavedState`'s
 literal, `applyControls`, or the debounced save's dep array — those six must be
 updated by hand. See `docs/dev/persistence.md`.

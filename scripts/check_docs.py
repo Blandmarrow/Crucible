@@ -136,8 +136,11 @@ MAINTENANCE_RULES = ".claude/skills/doc-maintenance/SKILL.md"
 # Raised 6700 -> 6850 (2026-12-30, the user's call, decision 29): adds the
 # ## Code architecture stub (~89 words), Map row, and Verification gate row for
 # code-architecture v1.0.
-MAX_CLAUDE_WORDS = 6850
-NOTE_CLAUDE_WORDS = 6850   # = MAX: no NOTE tier (2026-10-29); the queue does that job
+# Raised 6850 -> 7000 (2026-12-31, the user's call): accommodates missing invariant
+# entries (`continue_recaption`, `unlink_superseded_samples`) and `model_probes.py` Map
+# keywords without compressing accurate prose.
+MAX_CLAUDE_WORDS = 7000
+NOTE_CLAUDE_WORDS = 7000   # = MAX: no NOTE tier (2026-10-29); the queue does that job
 # Topic files load on demand: one subsystem per file.
 MAX_TOPIC_WORDS = 3500
 NOTE_TOPIC_WORDS = 3500    # = MAX: no NOTE tier (2026-10-29)
@@ -183,6 +186,7 @@ SPLIT_INDEXES = {
     "docs/dev/analyst": "docs/dev/analyst.md",
     "docs/dev/frontend": "docs/dev/frontend.md",
     "docs/dev/models": "docs/dev/models.md",
+    "docs/dev/training": "docs/dev/training.md",
 }
 
 # docs/dev/*.md files that are not topic files and need no Documentation Map row

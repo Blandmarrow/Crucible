@@ -6,7 +6,7 @@ Open **Look for…** from the Gallery toolbar, or confirm a search suggested by 
 
 ## Before you start
 
-You need an LLM provider with **Allow sending images to this provider** enabled and a vision model. Unchecked models are fine—Crucible runs **Check vision** (verifies the model sees images at the provider's **Max image size**) and **Check logprobs** (verifies the server returns token probabilities so the model can answer yes or no consistently) automatically when you start, while models that failed a check or were capped at 256 px stay blocked until you lower **Max image size** and re-check or switch models. Configure your preferred model once in **Captioning → Check captions** ([Checking captions against images](caption-check.md)); the **Look for** dialog remembers your choice, and **Change** lets you switch models.
+You need an LLM provider with **Allow sending images to this provider** enabled and a vision model. Unchecked models show *"Will check vision and logprobs automatically before starting."*—Crucible runs **Check vision** (verifies the model sees images at the provider's **Max image size**) and **Check logprobs** (verifies the server returns token probabilities so the model can answer yes or no consistently) automatically when you start. If an automatic check fails or cannot finish, the Look for job fails immediately without asking any image. Models that failed a check stay blocked until you re-check or switch models; models capped at 256 px stay blocked until you lower **Max image size** in Settings → [LLM Providers](llm-providers.md#llm-providers), after which the next run re-checks automatically (or you can re-check manually beforehand). Configure your preferred model once in **Captioning → Check captions** ([Checking captions against images](caption-check.md)); the **Look for** dialog remembers your choice, and **Change** lets you switch models.
 
 The recommended model is **Gemma 4 31B with thinking off**. On real datasets, it catches roughly 93% of true matches with about 2% false positives. Other models may flag matches more loosely.
 
@@ -19,7 +19,7 @@ The recommended model is **Gemma 4 31B with thinking off**. On real datasets, it
 
 Click **Run on all N** to skip the 25-image trial and check every image at once.
 
-Each image uses one model request (typically 1 to 2 seconds on a local model), and the dialog estimates the time remaining. On billed providers, the dialog warns before you start, and each call counts toward today's daily billed token budget in Settings → [Analyst](llm-providers.md#analyst) without stopping the Look for run itself (so a large billed run can exhaust the daily budget for Analyst Chat until tomorrow). Click **Stop** to pause partway—completed answers are saved, and **Run the rest** later checks remaining and failed images.
+Each image uses one model request (typically 1 to 2 seconds on a local model), and the dialog estimates the time remaining. On billed providers, the dialog warns before you start, and each call counts toward today's daily billed token budget in Settings → [Analyst](llm-providers.md#analyst) without stopping the Look for run itself once started (though an automatic first-use model check is refused if the remaining daily budget cannot cover it, and a large billed run can exhaust the daily budget for Analyst Chat until tomorrow). Click **Stop** to pause partway—completed answers are saved, and **Run the rest** later checks remaining and failed images.
 
 ## Using the matches
 

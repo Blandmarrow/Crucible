@@ -64,7 +64,7 @@ Agreed workflow for executing queued splits safely across sessions (Batch 1 on `
 
 ## backend/tests/test_attribute_tagger.py
 
-- **Added:** 2026-12-31 (SLOC: 1158, legacy ceiling: 1136, cap: 600)
+- **Added:** 2026-12-31 (SLOC: 1158, legacy ceiling: 1136, cap: 900)
 - **Priority:** next-touch
 - **Extracts:** resume/retry, rubric-drift, untried-before-failed ordering, `resume-estimate`, shutdown reconciliation, and `/tag-options` route serialization tests (`test_retry_old_calibration_job_refused_after_calibration_ready_or_full` through `test_tag_options_route_serializes_vision_status_and_cap_fields`)
 - **Proposed target:** backend/tests/test_attribute_tagger_resume.py
@@ -74,7 +74,7 @@ Agreed workflow for executing queued splits safely across sessions (Batch 1 on `
 
 ## backend/tests/test_chat_tools.py
 
-- **Added:** 2026-12-31 (SLOC: 1280, legacy ceiling: 1274, cap: 600)
+- **Added:** 2026-12-31 (SLOC: 1280, legacy ceiling: 1274, cap: 900)
 - **Priority:** next-touch
 - **Extracts:** vision-window budgeting, measured `image_tokens`, and Round 2+ `tokens_in` safety-net tests (`_setup_vision_many`, `_send_images`, `test_viewing_past_eight_images_trims_later_tool_text_to_fit_window` through `test_small_window_server_overshoot_keeps_tool_floor_until_window_full`)
 - **Proposed target:** backend/tests/test_chat_tools_vision_budget.py
@@ -84,7 +84,7 @@ Agreed workflow for executing queued splits safely across sessions (Batch 1 on `
 
 ## frontend/src/components/health/BatchTaggerModal.tsx
 
-- **Added:** 2026-12-31 (SLOC: 540, legacy ceiling: 533, cap: 400)
+- **Added:** 2026-12-31 (SLOC: 540, legacy ceiling: 533, cap: 350)
 - **Priority:** next-touch
 - **Extracts:** pre-run estimator card (`formatSentResolution`, `freshEmptyMultiAxes`, token/batch/budget/auto-probe summary markup) and input validation/sizing helpers (`effective1x1Px`, `effectiveCellPx`, `effectiveSheetPx`)
 - **Proposed target:** frontend/src/components/health/BatchTaggerEstimatePanel.tsx

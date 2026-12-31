@@ -6,11 +6,11 @@ For interactive chat setup and model tips, see [Analyst Chat](analyst-chat.md). 
 
 ## Prerequisites and setup
 
-- **Tool support**: The chat's model must pass **Check tool support** before the analyst can draft plans (`propose_plan`).
+- **Tool support**: The chat's model must pass **Check tool support** before the analyst can draft plans (`propose_plan`). Crucible runs this check automatically on your first chat message (running it beforehand in Settings or **What gets sent** is optional).
 - **Vision steps**: Plans that include `tag_attributes` or `visual_audit` send dataset images to the model and require all three image gates (matching interactive [image sharing](analyst-context.md#what-gets-sent)):
   1. The chat's **Images** toggle is enabled in **What gets sent**.
   2. The provider's **Allow sending images to this provider** switch is enabled in Settings → [LLM Providers](llm-providers.md#llm-providers).
-  3. The model has passed **Check vision**.
+  3. The model has passed **Check vision**—or is still unchecked, in which case Crucible runs **Check vision** automatically when the first vision step starts (failed or 256 px-capped models are still blocked).
 - **Billed provider defaults**: Billed providers share **Numbers** only by default, so turn on **Images** (for vision steps) and **Name and goal** (for attribute axes and quota solving) in **What gets sent** before asking for a plan that uses them.
 - **One active plan per dataset**: Only one plan can run on a dataset at a time (including while a paused plan is still stopping its current batch).
 

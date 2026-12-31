@@ -41,11 +41,28 @@ class _CheckOption:
     warning: str | None
     local: bool  # neither remote nor billed: preferred when two options are otherwise alike
     pin: tuple
+    provider_pin: tuple
+    thinking: str | None = None
     needs_probe: bool = False
 
     @property
     def same(self) -> str:
         return _model_and_side(self.config)
+
+
+def _pin_hash(pin: tuple) -> str:
+    return hashlib.sha256(repr(pin).encode()).hexdigest()[:16]
+
+
+def _option_pins(options: list[_CheckOption]) -> dict[str, dict]:
+    return {
+        o.value: {
+            "provider_pin": _pin_hash(o.provider_pin),
+            "was_verified": not o.needs_probe,
+            "thinking": o.thinking,
+        }
+        for o in options
+    }
 
 
 # `config_label`'s thinking part. A model probed with thinking off can still think on some
@@ -112,10 +129,13 @@ def _check_preview_filter(s: Scope) -> dict:
     return spec
 
 
-async def _check_options(db: AsyncSession) -> tuple[list[_CheckOption], int]:
+async def _check_options(db: AsyncSession, *, include_all: bool = False) -> tuple[list[_CheckOption], int]:
     """The card's options: verified models (both logprobs and vision passed) first, then
     unchecked models on Send-images providers that have no stored fail or resolution cap
-    (auto-probed at job Step 0); plus how many providers were left out for Send images off."""
+    (auto-probed at job Step 0); plus how many providers were left out for Send images off.
+    When `include_all=True` (used at execute time), returns both verified and unchecked
+    candidates so a picked unchecked model stays offered even if another model became
+    verified while the action was queued."""
     from backend.services.caption_check import check_options, config_label
 
     out = await check_options(db)
@@ -156,6 +176,7 @@ async def _check_options(db: AsyncSession) -> tuple[list[_CheckOption], int]:
                 continue
             is_verified = lp_state is True and v_state is True
             thinking = lp.thinking if lp is not None else None
+            provider_pin = (p.id, p.host, p.is_remote, p.is_billed, p.side, m_name)
             opt = _CheckOption(
                 value=f"{p.id}:{m_name}",
                 label=f"{p.name} · {m_name}",
@@ -165,16 +186,43 @@ async def _check_options(db: AsyncSession) -> tuple[list[_CheckOption], int]:
                 measured=bool(lp.measured) if lp is not None and is_verified else False,
                 warning=p.warning,
                 local=not (p.is_remote or p.is_billed),
-                pin=(p.id, p.host, p.is_remote, p.is_billed, p.side, m_name, thinking, lp_state, v_state),
+                pin=(*provider_pin, thinking, lp_state, v_state),
+                provider_pin=provider_pin,
+                thinking=thinking,
                 needs_probe=not is_verified,
             )
             if is_verified:
                 verified.append(opt)
             else:
                 auto_candidates.append(opt)
+    if include_all:
+        return (verified + auto_candidates), out.images_off
     # Offer verified models when any exist (preserving ruling 15's verdict matching);
     # otherwise offer unchecked non-failed models so fresh providers work on first use.
     return (verified if verified else auto_candidates), out.images_off
+
+
+async def _validate_confirmed_pick(
+    db: AsyncSession, choice: dict, confirmed: dict, *, verb: str,
+) -> tuple[_CheckOption | None, str | None]:
+    """Verify the picked model is still offered under the confirmed provider settings.
+    Already-verified picks also require probe state and thinking mode to stay unchanged;
+    unchecked picks may stay unchecked or finish passing before execution."""
+    picked_val = choice.get("model") or ""
+    options = {o.value: o for o in (await _check_options(db, include_all=True))[0]}
+    picked = options.get(picked_val)
+    if picked is None:
+        return None, f"The model you picked is no longer offered. Nothing was {verb}; ask again."
+    pinned = (confirmed.get("option_pins") or {}).get(picked_val)
+    drift_err = (
+        "A provider's settings or a model's logprobs or vision check changed after you "
+        f"confirmed, so this is no longer what the card showed. Nothing was {verb}; ask again."
+    )
+    if pinned is None or _pin_hash(picked.provider_pin) != pinned.get("provider_pin"):
+        return None, drift_err
+    if pinned.get("was_verified") and (picked.needs_probe or picked.thinking != pinned.get("thinking")):
+        return None, drift_err
+    return picked, None
 
 
 async def _verdict_split(db: AsyncSession, dataset_id: str) -> dict[str, int]:
@@ -253,7 +301,7 @@ async def _check_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
         "verdict; current verdicts are kept.",
         "Each image is sent to the provider with its caption.",
     ]
-    return {"options_key": key, "notes": notes}
+    return {"options_key": key, "option_pins": _option_pins(options), "notes": notes}
 
 
 async def _no_check_option_refusal(db: AsyncSession, lead: str) -> list[str]:
@@ -291,16 +339,11 @@ async def _check_execute(
 
     if not ids:
         return Outcome("stale", error="No captions were left to check by the time the action ran.")
-    # The providers' pin only: a scoped action's confirmed detail also carries its
+    # The picked model's pin only: a scoped action's confirmed detail also carries its
     # `scope_key`, which `_attempt` has already checked.
-    if (await _check_detail(db, dataset_id, s))["options_key"] != confirmed.get("options_key"):
-        return Outcome("failed", error="A provider's settings or a model's logprobs or vision check changed after you "
-                                       "confirmed, so this is no longer what the card showed. Nothing was "
-                                       "checked; ask again.")
-    options = {o.value: o for o in (await _check_options(db))[0]}
-    picked = options.get(choice.get("model") or "")
-    if picked is None:
-        return Outcome("failed", error="The model you picked is no longer offered. Nothing was checked; ask again.")
+    picked, err = await _validate_confirmed_pick(db, choice, confirmed, verb="checked")
+    if err is not None or picked is None:
+        return Outcome("failed", error=err)
     body = CaptionCheckRequest(dataset_id=dataset_id, provider_id=picked.provider_id, model=picked.model,
                                image_ids=ids)
     res = await start_caption_check(db, body, label_prefix="Analyst: ",
@@ -384,7 +427,7 @@ async def _look_for_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
 
     options, _ = await _check_options(db)
     key = hashlib.sha256(repr(sorted(o.pin for o in options)).encode()).hexdigest()[:16]
-    return {"options_key": key, "notes": [
+    return {"options_key": key, "option_pins": _option_pins(options), "notes": [
         f"Asks each image: {look_for_question(s.arg or '', s.arg2)}",
         "Each image is sent to the provider. No image is changed: the answers are kept with the run, and a "
         "label is added only if you ask for one.",
@@ -404,15 +447,11 @@ async def _look_for_execute(db: AsyncSession, dataset_id: str, s: Scope, ids: li
 
     if not ids:
         return Outcome("stale", error="No images were left to look at by the time the action ran.")
-    # The providers' pin only: a scoped action's confirmed detail also carries its
+    # The picked model's pin only: a scoped action's confirmed detail also carries its
     # `scope_key`, which confirm has already checked.
-    if (await _look_for_detail(db, dataset_id, s))["options_key"] != confirmed.get("options_key"):
-        return Outcome("failed", error="A provider's settings or a model's logprobs or vision check changed after you "
-                                       "confirmed, so this is no longer what the card showed. Nothing was asked; "
-                                       "ask again.")
-    picked = {o.value: o for o in (await _check_options(db))[0]}.get(choice.get("model") or "")
-    if picked is None:
-        return Outcome("failed", error="The model you picked is no longer offered. Nothing was asked; ask again.")
+    picked, err = await _validate_confirmed_pick(db, choice, confirmed, verb="asked")
+    if err is not None or picked is None:
+        return Outcome("failed", error=err)
     words = "every image in the dataset" if s.kind == "all" else f"{_plural(len(ids))} the analyst chose"
     body = LookForRequest(
         dataset_id=dataset_id, image_ids=ids, description=words, phrase=s.arg or "", exclude=s.arg2,

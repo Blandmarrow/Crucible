@@ -9,6 +9,8 @@ export interface TagOptionModel {
   max_image_px?: number | null;
   vision_regime?: string | null;
   recommended_batch_mode?: string | null;
+  capped_by_probe?: boolean;
+  failed_px?: number | null;
 }
 
 export interface TagOptionProvider {

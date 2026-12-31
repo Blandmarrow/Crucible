@@ -8,11 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.database import utcnow
 from backend.models import Chat, ChatMessage, OpenAIProvider
 from backend.schemas.chat import CategoryManifest
-from backend.schemas.openai_provider import (
-    provider_is_billed,
-    provider_sends_images,
-    vision_probe_capped_px,
-)
+from backend.schemas.openai_provider import provider_is_billed
 from backend.services import (
     analyst_images,
     analyst_refs,
@@ -138,12 +134,8 @@ async def _begin(
     await db.commit()
 
     privacy_now = preview.privacy if preview is not None else {}
-    need_tools = model_probes.needs_tools(provider, model)
-    need_vision = (
-        provider_sends_images(provider)
-        and bool(privacy_now.get("images"))
-        and model_probes.needs_vision(provider, model, include_stale_px=False)
-        and vision_probe_capped_px(provider, model) is None
+    need_tools, need_vision = model_probes.chat_probes_needed(
+        provider, model, want_vision=bool(privacy_now.get("images")),
     )
     auto_probe = (need_tools, need_vision) if (need_tools or need_vision) else None
 

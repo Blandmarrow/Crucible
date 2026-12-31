@@ -7,9 +7,10 @@ it goes stale is in docs/dev/analyst/caption-check.md; this module fills those c
 
 - **One start path.** `start_caption_check` serves the route, the retry handler and the
   analyst's action. It refuses a provider whose send-images switch is off, or whose model
-  has not passed both the logprobs and vision probes (or whose vision probe is
-  `capped_by_probe`, `check_eligible`), and the job checks all of them again when it
-  starts running, since the queue is one at a time and any may have changed meanwhile.
+  has a stored vision/logprobs failure or is `capped_by_probe` (`check_start_eligible`),
+  while allowing unchecked models that auto-probe at Step 0; the job enforces the strict
+  `eligibility_error` check right after Step 0 and before each image, since the queue is
+  one at a time and any setting may have changed meanwhile.
 - **Scope.** Captioned images (`caption_text != ""`) that need a check (no verdict, or a
   stale one), or every captioned image with `recheck_all`, less those answered since
   `checked_before` when a retry resumes a re-check. `image_ids` narrows it; an empty list is
@@ -412,14 +413,14 @@ async def _run_check(job_id: str, dataset_id: str, provider_id: str, model: str,
     from backend.workers.progress import broadcaster
 
     # The queue may have held this job while the user changed the provider: check again.
-    # If the model is unchecked (or vision px is stale), run Step-0 auto-probes first.
-    probe_err = await model_probes.ensure_for_job(
+    # If the model is unchecked (or vision was capped and max_image_px changed), run Step-0 auto-probes first.
+    probe_issue = await model_probes.ensure_for_job(
         provider_id, model, need_vision=True, need_logprobs=True,
         job_id=job_id, job_type=JOB_TYPE, dataset_id=dataset_id,
         total=len(items), broadcaster=broadcaster,
     )
-    if probe_err:
-        raise RuntimeError(f"The check did not start: {probe_err}")
+    if probe_issue:
+        raise RuntimeError(f"The check did not start: {probe_issue.message}")
 
     async with AsyncSessionLocal() as s:
         row = await s.get(OpenAIProvider, provider_id)

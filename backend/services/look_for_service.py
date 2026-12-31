@@ -2,8 +2,9 @@
 <phrase>?" about every image in a scope, and keep the answers with the run.
 
 - **One start path.** `start_run` serves the gallery's dialog and the analyst's `look_for`
-  action (G2c). It checks the provider as the caption check does (`check_eligible`: send
-  images on, the model through both the logprobs and vision probes and not `capped_by_probe`), pins the run's images and their order
+  action (G2c). It checks the provider as the caption check does (`check_start_eligible`:
+  send images on, no stored vision/logprobs failure, and not `capped_by_probe`; unchecked
+  models auto-probe at Step 0), pins the run's images and their order
   in `look_for_results`, and queues the trial: the first `trial_size` rows (ruling 13).
   `queue_answers` asks the rows with no answer yet, or a failed one: "Run the rest", and a
   retry of a stopped job, which keeps that job's limit.
@@ -284,13 +285,13 @@ async def _run_job(job_id: str, run_id: str, items: list[tuple[str, str]]) -> No
 
     if not provider_id:
         raise RuntimeError("The provider was deleted before the run started.")
-    probe_err = await model_probes.ensure_for_job(
+    probe_issue = await model_probes.ensure_for_job(
         provider_id, model, need_vision=True, need_logprobs=True,
         job_id=job_id, job_type=JOB_TYPE, dataset_id=dataset_id,
         total=len(items), broadcaster=broadcaster,
     )
-    if probe_err:
-        raise RuntimeError(f"The run did not start: {probe_err}")
+    if probe_issue:
+        raise RuntimeError(f"The run did not start: {probe_issue.message}")
 
     async with AsyncSessionLocal() as s:
         run = await s.get(LookForRun, run_id)

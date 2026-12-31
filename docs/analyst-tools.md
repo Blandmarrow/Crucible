@@ -4,7 +4,7 @@ This page covers the read-only lookup tools that [Analyst Chat](analyst-chat.md)
 
 ## What the analyst can look up
 
-A model that passes **Check tool support** can look up details on demand while answering instead of relying only on the up-front summary. Settings → [Analyst](llm-providers.md#analyst) checks each provider's default model; a chat using another model checks it inside **What gets sent**.
+A model that passes **Check tool support** can look up details on demand while answering instead of relying only on the up-front summary. Crucible runs this check automatically on your first message in chat; running it beforehand in Settings → [Analyst](llm-providers.md#analyst) (for each provider's default model) or inside **What gets sent** (for any other model) is optional.
 
 The analyst can look up:
 
@@ -38,7 +38,7 @@ The analyst can look up:
   - **Training runs:** Training run tools appear only on datasets with saved training runs. Numeric stats, allowlisted technical text settings (such as optimizer, scheduler, dtype, sampler, and network type), sanitized base model names or local base model filenames, loss curves, and memorization scores need **Numbers** (unrecognized text settings are never sent—only how many were omitted); run, parent, and snapshot names, config run/output/metadata names, and frozen dataset attributes follow **Name and goal**; run and checkpoint notes follow **Notes**; trigger words follow **Tags**; config captions (`default_caption`, `caption_prefix`, `caption_suffix`) follow **Captions**; sample and config prompts follow **Prompts**; sample and culprit file names follow **File names**; and sample images follow **Images** and the provider's vision gates (toggling **Images** off later withholds earlier replies that viewed training samples). Host paths, raw config files, and checkpoint filenames are never sent.
   - **Built-in documentation:** `search_docs` and `read_doc` read only Crucible's own user manual and carry no dataset data, so they stay enabled even when all privacy toggles are turned off (**What gets sent** notes this beside **Enabled tools**).
 - **Limits**: Each reply follows the **Tool loop limits** in Settings → [Analyst](llm-providers.md#analyst) (by default up to 12 lookup steps and 10 calls per step on local providers, or 4 steps and 5 calls per step on billed providers), plus the turn's tool-result character cap (sized from the history limit, with each result capped at a quarter of the turn). **What gets sent** displays the active limits for the chat, and every step counts toward token budgets. At a limit, the analyst is told to answer from what it has already found.
-- **Compatibility**: Models that have not passed **Check tool support** chat without tools. Models tested during development—such as Qwen 4 35B-A3B, Qwen 3.8 27B, Qwen 3.8 Flash, Gemma 4 12B, and Gemini 2.5 Flash—pass the check (see [Choosing a model](analyst-chat.md#choosing-a-model)).
+- **Compatibility**: Unchecked models are checked automatically on your first message; models that fail **Check tool support** (or whose check cannot finish) chat without tools. Models tested during development—such as Qwen 4 35B-A3B, Qwen 3.8 27B, Qwen 3.8 Flash, Gemma 4 12B, and Gemini 2.5 Flash—pass the check (see [Choosing a model](analyst-chat.md#choosing-a-model)).
 
 ## Images and filters in a reply
 

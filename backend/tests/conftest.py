@@ -111,14 +111,16 @@ def _clear_clip_text_cache():
 
 @pytest.fixture(autouse=True)
 def _reset_llm_coordination():
-    """Keep `llm_server` and `llm_limiter` module-level state isolated between tests."""
-    from backend.services import llm_limiter, llm_server
+    """Keep `llm_server`, `llm_limiter`, and `model_probes` module-level state isolated between tests."""
+    from backend.services import llm_limiter, llm_server, model_probes
 
     llm_server.reset_state_for_tests()
     llm_limiter.reset_for_tests()
+    model_probes.reset_for_tests()
     yield
     llm_server.reset_state_for_tests()
     llm_limiter.reset_for_tests()
+    model_probes.reset_for_tests()
 
 
 class RefusingOpenAIClient:

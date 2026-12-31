@@ -111,6 +111,7 @@ TagRunModeLiteral = Literal["calibration", "full"]
 class TagOptionModelOut(BaseModel):
     model: str
     ok: bool
+    vision_status: Literal["passed", "unchecked", "failed", "capped"] = "unchecked"
     checked_at: str
     detail: str
     image_tokens: int | None = None
@@ -118,6 +119,8 @@ class TagOptionModelOut(BaseModel):
     max_image_px: int | None = None
     vision_regime: str | None = None
     recommended_batch_mode: str | None = None
+    capped_by_probe: bool = False
+    failed_px: int | None = None
 
 
 class TagOptionProviderOut(BaseModel):

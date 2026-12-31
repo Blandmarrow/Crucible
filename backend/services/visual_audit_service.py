@@ -993,10 +993,6 @@ async def _run_audit_job(
     async def _fail_early(msg: str) -> None:
         await _settle_early("failed", msg)
 
-    async def _cancel_early() -> None:
-        interrupted = job_queue.interrupted_by_stop(job_id)
-        await _settle_early("paused_error" if interrupted else "cancelled", "Interrupted while checking model capabilities." if interrupted else "")
-
     async with AsyncSessionLocal() as s:
         run = await s.get(VisualAuditRun, audit_run_id)
         if run is None or not run.provider_id:
@@ -1007,7 +1003,7 @@ async def _run_audit_job(
     await model_probes.ensure_vision_run_step0(
         init_provider_id, init_model, job_id=job_id, job_type=JOB_TYPE,
         dataset_id=init_dataset_id, total=len(image_ids), broadcaster=broadcaster,
-        on_fail=_fail_early, on_cancel=_cancel_early, prefix="The visual audit did not start",
+        on_settle=_settle_early, prefix="The visual audit did not start",
     )
 
     async with AsyncSessionLocal() as s:

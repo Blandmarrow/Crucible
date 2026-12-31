@@ -6,7 +6,7 @@ Open **Look for…** from the Gallery toolbar, or confirm a search suggested by 
 
 ## Before you start
 
-You need an LLM provider with a vision model that has passed both **Check logprobs** (verifies the server returns token probabilities so the model can answer yes or no consistently) and **Check vision** (verifies the model sees images at the provider's **Max image size**). Configure it once in **Captioning → Check captions** ([Checking captions against images](caption-check.md)); the **Look for** dialog remembers your choice, and **Change** lets you switch models.
+You need an LLM provider with **Allow sending images to this provider** enabled and a vision model. Unchecked models are fine—Crucible runs **Check vision** (verifies the model sees images at the provider's **Max image size**) and **Check logprobs** (verifies the server returns token probabilities so the model can answer yes or no consistently) automatically when you start, while models that failed a check or were capped at 256 px stay blocked until you lower **Max image size** and re-check or switch models. Configure your preferred model once in **Captioning → Check captions** ([Checking captions against images](caption-check.md)); the **Look for** dialog remembers your choice, and **Change** lets you switch models.
 
 The recommended model is **Gemma 4 31B with thinking off**. On real datasets, it catches roughly 93% of true matches with about 2% false positives. Other models may flag matches more loosely.
 

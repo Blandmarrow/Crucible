@@ -63,11 +63,12 @@ failed one, within a `limit` on the rank: the trial's size for the trial, none f
 rest". Its config is `{look_for_run_id, phase, limit}`, **never `run_id`**, which
 `job_retry` reads as an automated ComfyUI run and refuses.
 
-- **Eligibility is the caption check's** (`caption_check.check_eligible` and
-  `eligibility_error`): Send images on for the provider, and the model through both the
-  logprobs probe **and** the vision probe (`vision_verdict is True`). It is checked at
-  start, at each queue, when the job begins and before each image; a provider that changes
-  mid-run halts it, and the images it reached keep their answers.
+- **Eligibility is the caption check's**: start and queue use `caption_check.check_start_eligible`
+  (Send images on and no stored logprobs/vision failure or `capped_by_probe`, allowing unchecked
+  models to start and auto-probe at Step 0 via `model_probes.ensure_for_job`). The strict
+  `caption_check.eligibility_error` (requiring both probes passed and uncapped) runs after
+  Step 0 and before each image; a provider that changes mid-run halts it, and the images it
+  reached keep their answers.
 - **Asking is `services/yes_no_image.py`'s `ImageAsker`**, shared with the caption check:
   thinking as the probe found it, the thinking-off fields dropped for a server that refuses
   them, initial and `RETRY_CAP_FACTOR` cut-off retry caps clamped to `cfg.max_tokens`
@@ -137,8 +138,8 @@ every other read does, so an image moved to another dataset leaves the run. A ba
   `GET /images/ids`. Past its 20,000 cap the dialog refuses and asks for a narrower filter,
   rather than running on a truncated list.
 - **The model choice is the caption check's** (`useCheckChoice`, `CheckModelPicker`), so
-  one remembered choice serves both, and a model is ready only once it passed the logprobs
-  probe.
+  one remembered choice serves both; Start is enabled (`canRun`) for any model without a
+  stored failure or 256 px cap (unchecked models auto-probe at Step 0).
 - **The views**: the form (phrase, "Not this", the model, the scope's counts and the
   no-vector note, the billed warning, **Try on 25** or **Run on all N**, and Recent runs),
   then one run (`RunView`: progress through `useJobSSE` and the job store, as Check mode
@@ -174,11 +175,14 @@ scope a filter, image numbers or `all`, never a finding (ruling 17).
   work as the action's for as long as any of it runs. Done once the job is queued; the result carries `look_for_run_id`
   and `look_for_job_id`.
 - **The card's choices**: the model, from the caption check's options (`_check_options`:
-  Send images on, both logprobs and vision probes passed and not `capped_by_probe`), the measured configuration first; and, past
+  Send images on, verified models — both logprobs and vision passed and not `capped_by_probe` —
+  first, falling back to unchecked non-failed models when none is verified so fresh providers
+  work on first use), the measured configuration first; and, past
   25 images, **Try on 25** (the default) or **All N at once**. Its notes give the question
-  word for word, the "not this" sentence included. The detail pins the providers'
-  `options_key`, which execute checks again; the scope is pinned by `scope_key` as every
-  scoped action's is.
+  word for word, the "not this" sentence included. The detail pins `options_key` (checked on
+  confirm) and per-option `option_pins` (checked at execute time via `_validate_confirmed_pick`,
+  letting a picked unchecked model finish passing before execution while still blocking
+  provider-setting drift); the scope is pinned by `scope_key` as every scoped action's is.
 - **No snapshot and no Undo** (`snapshot="never"`, `changes_images=False`): no image
   changes, and the card says so ("No snapshot: it changes no image") rather than blaming
   the snapshot setting. **No privacy category

@@ -64,7 +64,7 @@ export default function VisionCheck({ providerId, model, verdict, compact, maxIm
           )}
         </div>
       )}
-      {verdict?.ok && verdict.capped_by_probe && (
+      {verdict?.ok && verdict.capped_by_probe && !staleResolution && (
         <div
           style={{ fontSize: 11.5, color: "var(--warn)", marginTop: 4 }}
           data-testid="vision-check-capped-warning"
@@ -75,9 +75,16 @@ export default function VisionCheck({ providerId, model, verdict, compact, maxIm
             : ""}. Lower Max image size and re-check so jobs do not send oversized images.
         </div>
       )}
-      {staleResolution && (
+      {staleResolution && verdict?.capped_by_probe && verdict.failed_px != null && maxImagePx != null && (
         <div style={{ fontSize: 11.5, color: "var(--fg-dim)", marginTop: 4 }} data-testid="vision-check-stale-px">
-          Max image size changed ({verdict!.max_image_px!.toLocaleString()} → {maxImagePx!.toLocaleString()} px).
+          Max image size changed ({verdict.failed_px.toLocaleString()} → {maxImagePx.toLocaleString()} px)
+          {" "}since the {(verdict.probe_px ?? 256).toLocaleString()} px cap. Click Check vision to re-verify,
+          or it will re-check automatically on next use.
+        </div>
+      )}
+      {staleResolution && !verdict?.capped_by_probe && verdict?.max_image_px != null && maxImagePx != null && (
+        <div style={{ fontSize: 11.5, color: "var(--fg-dim)", marginTop: 4 }} data-testid="vision-check-stale-px">
+          Max image size changed ({verdict.max_image_px.toLocaleString()} → {maxImagePx.toLocaleString()} px).
           Click Check vision to re-measure tokens/image.
         </div>
       )}

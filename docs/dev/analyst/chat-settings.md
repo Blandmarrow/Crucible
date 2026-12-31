@@ -86,10 +86,11 @@ Settings → LLM Providers, Settings → Analyst, and "What gets sent") shows th
 (`tools.md` § The probe). A pass or a fail refetches the providers and every chat's preview,
 since it changes which tools those chats are offered.
 
-- **"Checking…" is read from the mutation cache**, by the key `["probe-tools", provider,
-  model]` through `useIsMutating`, not from the component's own mutation. A check can take
-  minutes; leaving the tab and coming back must still show it running, and must not let a
-  second click start another (the server would answer 409).
+- **"Checking…" is read from the mutation cache**, by both the check's own key (e.g.
+  `["probe-tools", provider, model]`) and `["probe-all", provider, model]` through
+  `useIsMutating`, not from the component's own mutation. A check can take minutes; leaving
+  the tab and coming back must still show it running, and must not let a second click start
+  another (the server would answer 409) or collide with **Check all**.
 - **A 502 or 409, no verdict, shows its reason and changes nothing**, until a newer verdict
   lands: the reason is kept with the verdict it was made against, and hidden once that
   changes.

@@ -1,23 +1,30 @@
 """Orchestrator for model capability probes (`tool_probe`, `vision_probe`, `logprobs_probe`).
 
-Provides two entry points:
+Provides three entry points:
 - `probe_all(...)`: powers `POST /providers/{id}/probe-all` (Settings "Check all" button).
   Runs all missing/stale applicable probes for one `(provider, model)` — in parallel when
   `max_concurrent > 1`, or sequentially (vision → logprobs → tools, short-circuiting
-  logprobs if vision fails) on single-slot local servers. Preserves partial results on 502.
+  logprobs when vision fails or already has a stored failure) on single-slot local
+  servers. Returns HTTP 200 with per-check outcomes (`inconclusive` for checks that could
+  not finish); returns 404/409/422 only for request-level refusals.
+- `run_manual_probe(...)`: powers `POST /providers/{id}/probe-{tools,vision,logprobs}`,
+  coalescing with concurrent auto-probes while preserving HTTP 409 on manual double-clicks.
 - `ensure_for_job(...)` and `ensure_for_chat(...)`: check-on-first-use helpers. Auto-run
-  only **unchecked** probes (plus stale-resolution vision re-measurement) while keeping
-  stored failures (`ok: false`), `capped_by_probe`, and `send_images=False` as hard blocks
-  that are never silently retried.
+  only **unchecked** probes (plus capped-then-lowered vision re-verification; plain
+  stale-resolution re-measurement stays on **Check all** / manual **Check vision**) while
+  keeping stored failures (`ok: false`), `capped_by_probe`, and `send_images=False` as hard
+  blocks that are never silently retried.
 
-Concurrent auto-probes for the same `(provider_id, model, kind)` coalesce onto one
-in-flight task so callers wait for the running check instead of colliding with HTTP 409.
+Concurrent callers for the same `(provider_id, model, kind)` coalesce onto one
+waiter-counted in-flight task, cancelling the underlying probe when the last waiter leaves.
 """
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 import logging
+from typing import Literal
 
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -54,7 +61,75 @@ from backend.services.threshold_service import get_thresholds
 
 logger = logging.getLogger(__name__)
 
-_in_flight: dict[tuple[str, str, ProbeKind], asyncio.Task] = {}
+@dataclass
+class _InFlightProbe:
+    task: asyncio.Task
+    waiters: int = 0
+    manual: bool = False
+    cancelling: bool = False
+
+
+@dataclass(frozen=True)
+class JobProbeIssue:
+    kind: Literal["failed", "inconclusive"]
+    message: str
+
+
+_in_flight: dict[tuple[str, str, ProbeKind], _InFlightProbe] = {}
+# In-memory hold-off for chat auto-probes that ended inconclusively (HTTP 502), so
+# subsequent chat turns take the fast direct path instead of re-probing and re-billing on
+# every message. Cleared on provider edit/delete, manual probe, Check all, or restart.
+_chat_inconclusive: set[tuple[str, str, ProbeKind]] = set()
+
+
+def is_chat_probe_held_off(provider_id: str, model: str, kind: ProbeKind) -> bool:
+    """True when chat auto-probing is held off after an inconclusive probe."""
+    return (provider_id, model, kind) in _chat_inconclusive
+
+
+def clear_chat_holdoff(
+    provider_id: str, model: str | None = None, kind: ProbeKind | None = None,
+) -> None:
+    """Clear chat auto-probe hold-off for one `(provider, model, kind)` or a broader match."""
+    if model is not None and kind is not None:
+        _chat_inconclusive.discard((provider_id, model, kind))
+        return
+    _chat_inconclusive.difference_update([
+        k for k in _chat_inconclusive
+        if k[0] == provider_id and (model is None or k[1] == model) and (kind is None or k[2] == kind)
+    ])
+
+
+def chat_probes_needed(
+    row: OpenAIProvider,
+    model: str,
+    *,
+    want_vision: bool,
+) -> tuple[bool, bool]:
+    """Single source of truth for whether a chat turn should auto-probe `(tools, vision)`,
+    skipping probes currently held off after an inconclusive attempt."""
+    pid = getattr(row, "id", "") or ""
+    need_t = needs_tools(row, model) and not is_chat_probe_held_off(pid, model, "tools")
+    need_v = (
+        want_vision
+        and provider_sends_images(row)
+        and needs_vision(row, model, include_stale_px=False)
+        and vision_probe_capped_px(row, model) is None
+        and not is_chat_probe_held_off(pid, model, "vision")
+    )
+    return need_t, need_v
+
+
+def reset_for_tests() -> None:
+    """Clear in-memory probe coordination state between tests."""
+    _chat_inconclusive.clear()
+    for entry in list(_in_flight.values()):
+        if not entry.task.done():
+            try:
+                entry.task.cancel()
+            except RuntimeError:
+                pass
+    _in_flight.clear()
 
 
 def needs_tools(row: object, model: str | None) -> bool:
@@ -75,7 +150,8 @@ def needs_vision(row: object, model: str | None, *, include_stale_px: bool = Tru
     if include_stale_px:
         return vision_is_stale_px(row, model)
     # Capped-then-lowered entries only ever passed at 256 px, so re-verify at the new px.
-    entry = (getattr(row, "vision_probe", None) or {}).get(model) if isinstance(getattr(row, "vision_probe", None), dict) else None
+    vp = getattr(row, "vision_probe", None)
+    entry = vp.get(model) if isinstance(vp, dict) else None
     return bool(isinstance(entry, dict) and entry.get("capped_by_probe") is True and vision_is_stale_px(row, model))
 
 
@@ -104,18 +180,14 @@ def _estimate_probe_tokens(cfg, kind: ProbeKind) -> int:
 
 def _cached_outcome(row: OpenAIProvider, model: str, kind: ProbeKind) -> ProbeOutcomeOut | None:
     if kind == "tools":
-        entry = _probe_entries(row).get(model)
-        if entry is not None:
-            return ProbeOutcomeOut(status="cached", verdict=ToolProbeOut(model=model, **entry.model_dump()))
+        entry, out_cls = _probe_entries(row).get(model), ToolProbeOut
     elif kind == "vision":
-        entry = vision_entries(row).get(model)
-        if entry is not None:
-            return ProbeOutcomeOut(status="cached", verdict=VisionProbeOut(model=model, **entry.model_dump()))
+        entry, out_cls = vision_entries(row).get(model), VisionProbeOut
     else:
-        entry = logprobs_entries(row).get(model)
-        if entry is not None:
-            return ProbeOutcomeOut(status="cached", verdict=LogprobsProbeOut(model=model, **entry.model_dump()))
-    return None
+        entry, out_cls = logprobs_entries(row).get(model), LogprobsProbeOut
+    if entry is None:
+        return None
+    return ProbeOutcomeOut(status="cached", verdict=out_cls(model=model, **entry.model_dump()))
 
 
 async def _run_probe_isolated(
@@ -132,24 +204,94 @@ async def _run_probe_isolated(
 
 
 async def _run_single_probe(
-    provider_id: str, model: str, kind: ProbeKind,
+    provider_id: str,
+    model: str,
+    kind: ProbeKind,
+    *,
+    manual: bool = False,
+    before_wait: Callable[[], Awaitable[None]] | None = None,
 ) -> ToolProbeOut | VisionProbeOut | LogprobsProbeOut:
-    """Run one probe, coalescing concurrent callers for the same `(provider_id, model, kind)`."""
+    """Run one probe, coalescing concurrent callers for the same `(provider_id, model, kind)`
+    and cancelling the underlying task when the last waiter leaves."""
     key = (provider_id, model, kind)
-    task = _in_flight.get(key)
-    if task is None or task.done():
-        task = asyncio.create_task(_run_probe_isolated(provider_id, model, kind))
-        _in_flight[key] = task
+    while True:
+        entry = _in_flight.get(key)
+        if entry is not None and entry.cancelling and not entry.task.done():
+            await asyncio.wait({entry.task})
+            continue
+        break
 
-        def _cleanup(done_task: asyncio.Task, k: tuple[str, str, ProbeKind] = key) -> None:
-            if _in_flight.get(k) is done_task:
+    if entry is None or entry.task.done():
+        task = asyncio.create_task(_run_probe_isolated(provider_id, model, kind))
+        entry = _InFlightProbe(task=task, waiters=0, manual=manual)
+        _in_flight[key] = entry
+
+        def _cleanup(
+            done_task: asyncio.Task,
+            k: tuple[str, str, ProbeKind] = key,
+            e: _InFlightProbe = entry,
+        ) -> None:
+            if _in_flight.get(k) is e:
                 _in_flight.pop(k, None)
             # Consume unretrieved exceptions when all waiters cancelled.
             if not done_task.cancelled():
                 done_task.exception()
 
         task.add_done_callback(_cleanup)
-    return await asyncio.shield(task)
+    else:
+        if manual and entry.manual:
+            raise HTTPException(status_code=409, detail="A check of this model is already running.")
+        if manual:
+            entry.manual = True
+
+    entry.waiters += 1
+    try:
+        if before_wait is not None:
+            await before_wait()
+        result = await asyncio.shield(entry.task)
+        _chat_inconclusive.discard(key)
+        return result
+    finally:
+        entry.waiters -= 1
+        if manual:
+            entry.manual = False
+        if entry.waiters == 0 and not entry.task.done():
+            entry.cancelling = True
+            entry.task.cancel()
+            try:
+                await asyncio.wait({entry.task}, timeout=1.0)
+            except BaseException:
+                pass
+
+
+async def _resolve_provider_model(
+    db: AsyncSession, provider_id: str, model: str | None,
+) -> tuple[OpenAIProvider, str]:
+    row = await db.get(OpenAIProvider, provider_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Provider not found")
+    clean_model = (model or row.default_model or "").strip()
+    if not clean_model:
+        raise HTTPException(
+            status_code=422,
+            detail="Choose a model to check: this provider has no default model.",
+        )
+    return row, clean_model
+
+
+async def run_manual_probe(
+    db: AsyncSession,
+    provider_id: str,
+    model: str | None,
+    kind: ProbeKind,
+) -> ToolProbeOut | VisionProbeOut | LogprobsProbeOut:
+    """Run one manual capability probe (`POST /providers/{id}/probe-*`), coalescing with
+    any in-flight auto-probe while preserving HTTP 409 on manual double-clicks."""
+    _row, clean_model = await _resolve_provider_model(db, provider_id, model)
+    clear_chat_holdoff(provider_id, clean_model, kind)
+    return await _run_single_probe(
+        provider_id, clean_model, kind, manual=True, before_wait=db.commit,
+    )
 
 
 def _outcome_from_result(
@@ -171,15 +313,7 @@ async def probe_all(
     kinds: list[ProbeKind] | None = None,
 ) -> ProbeAllOut:
     """Run all applicable (or requested) capability checks for one `(provider, model)`."""
-    row = await db.get(OpenAIProvider, provider_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail="Provider not found")
-    clean_model = (model or row.default_model or "").strip()
-    if not clean_model:
-        raise HTTPException(
-            status_code=422,
-            detail="Choose a model to check: this provider has no default model.",
-        )
+    row, clean_model = await _resolve_provider_model(db, provider_id, model)
 
     sends_images = provider_sends_images(row)
     if kinds is not None:
@@ -196,18 +330,18 @@ async def probe_all(
     to_run: list[ProbeKind] = []
     for k in requested:
         should_run = force or (
-            needs_tools(row, clean_model)
-            if k == "tools"
-            else needs_vision(row, clean_model)
-            if k == "vision"
+            needs_tools(row, clean_model) if k == "tools"
+            else needs_vision(row, clean_model) if k == "vision"
             else needs_logprobs(row, clean_model)
         )
-        if not should_run:
-            cached = _cached_outcome(row, clean_model, k)
-            if cached is not None:
-                outcomes[k] = cached
-                continue
+        if not should_run and (cached := _cached_outcome(row, clean_model, k)) is not None:
+            outcomes[k] = cached
+            continue
         to_run.append(k)
+
+    if kinds is None and "vision" not in to_run and "logprobs" in to_run and vision_verdict(row, clean_model) is False:
+        outcomes["logprobs"] = ProbeOutcomeOut(status="skipped", error="Skipped because the vision check failed.")
+        to_run.remove("logprobs")
 
     if to_run:
         gpu_busy = await llm_server.active_exclusive_gpu_reason_if_enabled(row.base_url, db)
@@ -234,6 +368,8 @@ async def probe_all(
                     ),
                 )
         max_concurrent = int(row.max_concurrent or 1)
+        for k in to_run:
+            clear_chat_holdoff(provider_id, clean_model, k)
         # Release the request's read transaction before long-running probe calls.
         await db.commit()
 
@@ -279,6 +415,14 @@ async def probe_all(
     )
 
 
+def _job_probe_http_kind(exc: HTTPException) -> Literal["failed", "inconclusive"]:
+    if exc.status_code >= 500:
+        return "inconclusive"
+    if exc.status_code == 409 and "not set to receive images" not in str(exc.detail).lower():
+        return "inconclusive"
+    return "failed"
+
+
 async def ensure_for_job(
     provider_id: str,
     model: str,
@@ -290,37 +434,34 @@ async def ensure_for_job(
     dataset_id: str,
     total: int,
     broadcaster,
-) -> str | None:
+) -> JobProbeIssue | None:
     """Step-0 auto-probe for background vision jobs (`caption_check`, `look_for`,
     `attribute_tag`, `visual_audit`). Returns `None` when all required checks pass,
-    or a human-readable error message when a check fails or cannot complete.
-    Raises `asyncio.CancelledError` if the job was cancelled before a probe starts."""
+    or a `JobProbeIssue` distinguishing hard failures (`failed`) from transient /
+    inconclusive errors (`inconclusive`).
+    Raises `asyncio.CancelledError` if the job was cancelled before or during a probe."""
     from backend.database import AsyncSessionLocal
     from backend.workers.job_queue import job_queue
 
     async with AsyncSessionLocal() as s:
         row = await s.get(OpenAIProvider, provider_id)
         if row is None:
-            return "The provider was deleted before the job started."
-        if (need_vision or need_logprobs) and not provider_sends_images(row):
-            return (
-                "This provider is not set to receive images. "
-                "Turn on Send images for it in Settings → LLM Providers."
-            )
+            return JobProbeIssue("failed", "The provider was deleted before the job started.")
         if need_vision:
-            v = vision_verdict(row, model)
-            if v is False:
-                return (
-                    f"{model} failed Crucible's vision check on this provider. "
-                    "Choose a model that passed Check vision."
-                )
-            capped = vision_probe_capped_px(row, model)
-            if capped is not None:
-                return vision_capped_error(model, capped[0], capped[1])
+            hard = vision_hard_eligibility_error(row, model)
+            if hard:
+                return JobProbeIssue("failed", hard)
+        elif need_logprobs and not provider_sends_images(row):
+            return JobProbeIssue(
+                "failed",
+                "This provider is not set to receive images. "
+                "Turn on Send images for it in Settings → LLM Providers.",
+            )
         if need_logprobs and logprobs_verdict(row, model) is False:
-            return (
+            return JobProbeIssue(
+                "failed",
                 f"{model} failed the logprobs check on this provider. "
-                "Choose a model that returns logprobs, or re-check it in Settings → LLM Providers."
+                "Choose a model that returns logprobs, or re-check it in Settings → LLM Providers.",
             )
         run_vision = need_vision and needs_vision(row, model, include_stale_px=False)
         run_logprobs = need_logprobs and needs_logprobs(row, model)
@@ -359,6 +500,12 @@ async def ensure_for_job(
             return waiter.result()
         except asyncio.CancelledError:
             waiter.cancel()
+            try:
+                await asyncio.wait({waiter}, timeout=1.0)
+            except BaseException:
+                pass
+            if waiter.done() and not waiter.cancelled():
+                waiter.exception()
             raise
 
     probed_any = False
@@ -370,13 +517,13 @@ async def ensure_for_job(
             v_out = await _await_cancellable("vision")
             probed_any = True
         except HTTPException as exc:
-            return f"Vision check could not finish: {exc.detail}"
+            return JobProbeIssue(_job_probe_http_kind(exc), f"Vision check could not finish: {exc.detail}")
         if not v_out.ok:
             await _emit(f"Vision check failed for {model}", bump_seq=True)
-            return f"{model} failed Crucible's vision check: {v_out.detail}"
+            return JobProbeIssue("failed", f"{model} failed Crucible's vision check: {v_out.detail}")
         if isinstance(v_out, VisionProbeOut) and v_out.capped_by_probe and v_out.failed_px:
             await _emit(f"Vision check capped for {model}", bump_seq=True)
-            return vision_capped_error(model, v_out.failed_px, v_out.probe_px or 256)
+            return JobProbeIssue("failed", vision_capped_error(model, v_out.failed_px, v_out.probe_px or 256))
 
     if run_logprobs:
         if job_queue.cancel_requested(job_id):
@@ -386,10 +533,10 @@ async def ensure_for_job(
             lp_out = await _await_cancellable("logprobs")
             probed_any = True
         except HTTPException as exc:
-            return f"Logprobs check could not finish: {exc.detail}"
+            return JobProbeIssue(_job_probe_http_kind(exc), f"Logprobs check could not finish: {exc.detail}")
         if not lp_out.ok:
             await _emit(f"Logprobs check failed for {model}", bump_seq=True)
-            return f"{model} failed the logprobs check: {lp_out.detail}"
+            return JobProbeIssue("failed", f"{model} failed the logprobs check: {lp_out.detail}")
 
     if job_queue.cancel_requested(job_id):
         raise asyncio.CancelledError()
@@ -408,20 +555,17 @@ async def ensure_for_chat(
 ) -> bool:
     """Auto-probe missing tool and/or vision capabilities at the start of an Analyst Chat
     turn. Never raises on probe failure or inconclusive (502/409): definitive verdicts are
-    saved and the chat degrades gracefully. Returns True if any probe ran."""
+    saved, inconclusive probes hold off future chat turns, and chat degrades gracefully.
+    Returns True if any probe ran."""
     from backend.database import AsyncSessionLocal
 
     async with AsyncSessionLocal() as s:
         row = await s.get(OpenAIProvider, provider_id)
         if row is None:
             return False
-        run_tools = need_tools and needs_tools(row, model)
-        run_vision = (
-            need_vision
-            and provider_sends_images(row)
-            and needs_vision(row, model, include_stale_px=False)
-            and vision_probe_capped_px(row, model) is None
-        )
+        want_tools, want_vision = chat_probes_needed(row, model, want_vision=need_vision)
+        run_tools = need_tools and want_tools
+        run_vision = need_vision and want_vision
         max_concurrent = int(row.max_concurrent or 1)
 
     if not run_tools and not run_vision:
@@ -435,10 +579,14 @@ async def ensure_for_chat(
         try:
             await _run_single_probe(provider_id, model, kind)
         except HTTPException as exc:
+            if exc.status_code == 502:
+                _chat_inconclusive.add((provider_id, model, kind))
             logger.info(
                 "Chat auto-probe (%s) inconclusive for provider %s, model %s: %s",
                 kind, provider_id, model, exc.detail,
             )
+        else:
+            _chat_inconclusive.discard((provider_id, model, kind))
 
     if run_tools and run_vision and max_concurrent > 1:
         _status("Checking tool and vision support…")
@@ -558,22 +706,29 @@ async def ensure_vision_run_step0(
     dataset_id: str,
     total: int,
     broadcaster,
-    on_fail: Callable[[str], object],
-    on_cancel: Callable[[], object],
+    on_settle: Callable[[str, str], object],
     prefix: str,
 ) -> None:
     """Run Step-0 vision auto-probe for a persisted run job (`attribute_tag` / `visual_audit`),
-    transitioning the run cleanly on both probe failure and cooperative/shutdown cancel."""
+    transitioning the run cleanly on hard failure (`failed`), transient/inconclusive probe
+    (`paused_error`), and cooperative/shutdown cancel."""
+    from backend.workers.job_queue import job_queue
+
     try:
-        probe_err = await ensure_for_job(
+        issue = await ensure_for_job(
             provider_id, model, need_vision=True, job_id=job_id,
             job_type=job_type, dataset_id=dataset_id, total=total, broadcaster=broadcaster,
         )
     except asyncio.CancelledError:
-        await on_cancel()
+        interrupted = job_queue.interrupted_by_stop(job_id)
+        await on_settle(
+            "paused_error" if interrupted else "cancelled",
+            "Interrupted while checking model capabilities." if interrupted else "",
+        )
         raise
-    if probe_err:
-        await on_fail(probe_err)
-        raise RuntimeError(f"{prefix}: {probe_err}")
+    if issue is not None:
+        status = "paused_error" if issue.kind == "inconclusive" else "failed"
+        await on_settle(status, issue.message)
+        raise RuntimeError(f"{prefix}: {issue.message}")
 
 

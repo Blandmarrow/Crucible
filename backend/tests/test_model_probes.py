@@ -4,10 +4,11 @@ in-flight coalescing, and check-on-first-use across jobs, analyst plans, and Ana
 from __future__ import annotations
 
 import asyncio
+import json
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from backend.models import Image, OpenAIProvider
+from backend.models import ChatMessage, Image, LlmUsage, OpenAIProvider, VisualAuditRun
 from backend.schemas.chat import PRIVACY_CATEGORIES
 from backend.services import model_probes, visual_audit_service
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image, wait_for_job
@@ -360,10 +361,332 @@ def test_job_step0_cancel_transitions_attribute_tag_run_cleanly(fake_llm, tmp_pa
             c = await env.client.delete(f"{API}/jobs/{job_id}")
             assert c.status_code == 204
             job = await wait_for_job(env, job_id)
+            assert fake_llm.endings == ["client_gone"]
             release.set()
             assert job["status"] == "cancelled"
             async with env.Session() as db:
                 tag_run = await db.get(AttributeTagRun, run_id)
                 assert tag_run is not None and tag_run.status == "cancelled"
+
+    run(scenario())
+
+
+def test_chat_inconclusive_holdoff_stops_repeat_probes_and_clears_on_edit_or_manual(fake_llm, tmp_path):
+    """Finding 3: inconclusive (502) chat auto-probes hold off on subsequent turns until
+    the provider is edited or a manual check / Check all runs."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("holdoff-chat")
+            p = await _create_provider(env, name="think", billed=True, send_images=True)
+            cid = (await env.client.post(
+                f"{API}/datasets/{ds['id']}/chats", json={"provider_id": p["id"]},
+            )).json()["id"]
+            await env.client.patch(f"{API}/chats/{cid}", json={"privacy": ALL_ON})
+
+            # Turn 1: both tools and vision probes cut off at Max tokens (502 -> inconclusive).
+            fake_llm.replies.extend([
+                Reply(text="", finish_reason="length", completion_tokens=4096, prompt_tokens=100),
+                Reply(text="", finish_reason="length", completion_tokens=4096, prompt_tokens=100),
+            ])
+            r0 = await env.client.post(f"{API}/chats/{cid}/messages", json={"content": "hi 0"})
+            assert r0.status_code == 200, r0.text
+            ev0 = _events(r0.text)
+            assert ev0[-1][1]["status"] == "complete"
+            waits0 = [d["reason"] for e, d in ev0 if e == "waiting_for_slot" and d.get("reason")]
+            assert any("Checking tool support" in w for w in waits0)
+            assert any("Checking vision support" in w for w in waits0)
+            async with env.Session() as db:
+                probe_tokens_after_t0 = await db.scalar(
+                    select(func.sum(LlmUsage.tokens_in + LlmUsage.tokens_out)).where(LlmUsage.chat_id.is_(None))
+                )
+            assert probe_tokens_after_t0 and probe_tokens_after_t0 > 0
+
+            # Turns 2 and 3: held off — fast direct path, zero probe requests, zero extra probe billing.
+            for turn in (1, 2):
+                before = len(fake_llm.requests)
+                r = await env.client.post(f"{API}/chats/{cid}/messages", json={"content": f"hi {turn}"})
+                assert r.status_code == 200, r.text
+                ev = _events(r.text)
+                assert ev[-1][1]["status"] == "complete"
+                waits = [d["reason"] for e, d in ev if e == "waiting_for_slot" and d.get("reason")]
+                assert not any("Checking" in w for w in waits)
+                # Only the single chat completion ran (no tool or vision probe).
+                assert len(fake_llm.requests) - before == 1
+                async with env.Session() as db:
+                    probe_tokens_now = await db.scalar(
+                        select(func.sum(LlmUsage.tokens_in + LlmUsage.tokens_out)).where(LlmUsage.chat_id.is_(None))
+                    )
+                assert probe_tokens_now == probe_tokens_after_t0
+
+            # Editing the provider clears hold-off so the next chat turn probes and succeeds.
+            patch = await env.client.patch(f"{API}/providers/{p['id']}", json={"max_tokens": 4096})
+            assert patch.status_code == 200, patch.text
+            r3 = await env.client.post(f"{API}/chats/{cid}/messages", json={"content": "hi after edit"})
+            assert r3.status_code == 200, r3.text
+            ev3 = _events(r3.text)
+            assert ev3[-1][1]["status"] == "complete"
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, p["id"])
+                assert row.tools_probe["fake-vision"]["ok"] is True
+                assert row.vision_probe["fake-vision"]["ok"] is True
+
+            # Manual /probe-tools and /probe-all always ignore hold-off.
+            p2 = await _create_provider(env, name="manual-bypass", send_images=False)
+            c2 = (await env.client.post(
+                f"{API}/datasets/{ds['id']}/chats", json={"provider_id": p2["id"]},
+            )).json()["id"]
+            fake_llm.replies.append(Reply(text="", finish_reason="length"))
+            await env.client.post(f"{API}/chats/{c2}/messages", json={"content": "hold me off"})
+            assert model_probes.is_chat_probe_held_off(p2["id"], "fake-vision", "tools")
+            rm = await env.client.post(f"{API}/providers/{p2['id']}/probe-tools", json={})
+            assert rm.status_code == 200 and rm.json()["ok"] is True
+            assert not model_probes.is_chat_probe_held_off(p2["id"], "fake-vision", "tools")
+
+            p3 = await _create_provider(env, name="checkall-bypass", send_images=False)
+            c3 = (await env.client.post(
+                f"{API}/datasets/{ds['id']}/chats", json={"provider_id": p3["id"]},
+            )).json()["id"]
+            fake_llm.replies.append(Reply(text="", finish_reason="length"))
+            await env.client.post(f"{API}/chats/{c3}/messages", json={"content": "hold me off too"})
+            assert model_probes.is_chat_probe_held_off(p3["id"], "fake-vision", "tools")
+            ra = await env.client.post(f"{API}/providers/{p3['id']}/probe-all", json={})
+            assert ra.status_code == 200 and ra.json()["tools"]["status"] == "passed"
+            assert not model_probes.is_chat_probe_held_off(p3["id"], "fake-vision", "tools")
+
+    run(scenario())
+
+
+def test_stop_cancels_inflight_probe_and_partial_waiter_cancel_keeps_other_alive(fake_llm, tmp_path):
+    """Finding 4: Stop cancels the underlying LLM call when the last waiter leaves,
+    while cancelling 1 of 2 coalesced waiters keeps the probe alive for the other."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("stop-probe")
+            p = await _create_provider(env, name="slow-chat", send_images=False)
+            cid = (await env.client.post(
+                f"{API}/datasets/{ds['id']}/chats", json={"provider_id": p["id"]},
+            )).json()["id"]
+            entered, gate = asyncio.Event(), asyncio.Event()
+            fake_llm.replies.append(Reply(text="thinking for ages", on_enter=entered, gate=gate))
+            send_task = asyncio.create_task(
+                env.client.post(f"{API}/chats/{cid}/messages", json={"content": "hi"})
+            )
+            await asyncio.wait_for(entered.wait(), timeout=5.0)
+            async with env.Session() as db:
+                mid = await db.scalar(select(ChatMessage.id).where(ChatMessage.role == "assistant"))
+            stop_resp = await env.client.post(f"{API}/chats/{cid}/messages/{mid}/cancel")
+            assert stop_resp.status_code == 200, stop_resp.text
+            await send_task
+            assert fake_llm.endings == ["client_gone"]
+
+            # Next message starts fresh and completes without waiting on the stopped probe's gate.
+            send2 = asyncio.create_task(
+                env.client.post(f"{API}/chats/{cid}/messages", json={"content": "again"})
+            )
+            done, _ = await asyncio.wait({send2}, timeout=5.0)
+            assert done, "Second message hung on the stopped probe"
+            assert _events(send2.result().text)[-1][1]["status"] == "complete"
+            gate.set()
+
+            # 2 concurrent waiters: cancelling waiter 1 does NOT cancel the probe for waiter 2.
+            p2 = await _create_provider(env, name="two-waiters", send_images=False)
+            ent2, gate2 = asyncio.Event(), asyncio.Event()
+            fake_llm.replies.append(Reply(text="red", on_enter=ent2, gate=gate2))
+            w1 = asyncio.create_task(model_probes._run_single_probe(p2["id"], "fake-vision", "tools"))
+            await asyncio.wait_for(ent2.wait(), timeout=5.0)
+            w2 = asyncio.create_task(model_probes._run_single_probe(p2["id"], "fake-vision", "tools"))
+            await asyncio.sleep(0.02)
+            w1.cancel()
+            try:
+                await w1
+            except asyncio.CancelledError:
+                pass
+            gate2.set()
+            res2 = await asyncio.wait_for(w2, timeout=5.0)
+            assert res2.ok is False  # Reply(text="red") answered in text instead of calling tool
+
+    run(scenario())
+
+
+def test_step0_inconclusive_settles_paused_error_and_resumes_same_plan_audit(fake_llm, tmp_path):
+    """Finding 5: Step-0 inconclusive (502) settles as paused_error (not failed) so a
+    paused plan's visual audit resumes the existing run without re-auditing earlier images,
+    and AttributeTagRun distinguishes inconclusive (paused_error) from real failure (failed)."""
+    from backend.models.attributes import AttributeTagRun
+    from backend.tests.test_analyst_plans import _run_plan_scenario, _wait_for_plan_status
+
+    def _keep_reply():
+        return Reply(
+            text=json.dumps({"verdict": "keep", "reason": "ok"}),
+            prompt_tokens=150, completion_tokens=50,
+        )
+
+    async def body(w):
+        fake_llm.replies.extend([_keep_reply(), _keep_reply()])
+        pid = await w.plan(
+            ("make_set", {"take": 4}),
+            ("visual_audit", {"audit_goal": "Keep clean images", "batch_mode": "1x1", "from_step": 0}),
+        )
+        r = await w.post(pid, "approve", max_tokens_budget=350)
+        assert r.status_code == 200, r.text
+        p = await _wait_for_plan_status(w.env, w.chat, pid, {"paused_budget", "paused_error", "completed"})
+        assert p["status"] == "paused_budget"
+
+        async def _runs():
+            async with w.env.Session() as db:
+                return list(
+                    (await db.execute(select(VisualAuditRun).order_by(VisualAuditRun.created_at))).scalars().all()
+                )
+
+        runs_paused = await _runs()
+        assert len(runs_paused) == 1
+        first_run_id = runs_paused[0].id
+        assert runs_paused[0].status == "paused_budget" and runs_paused[0].audited_images == 2
+
+        # Toggle billed -> clears stored verdicts; first resume hits 500 during Step-0 vision probe.
+        await w.env.client.patch(f"{API}/providers/{w.prov}", json={"billed": True})
+        await w.env.client.patch(f"{API}/chats/{w.chat}", json={"privacy": ALL_ON})
+        fake_llm.replies.append(Reply(status=500, error={"error": {"message": "blip"}}))
+        r1 = await w.post(pid, "resume", max_tokens_budget=100_000)
+        assert r1.status_code == 200, r1.text
+        p1 = await _wait_for_plan_status(w.env, w.chat, pid, {"paused_error", "completed"})
+        assert p1["status"] == "paused_error"
+        runs_after_blip = await _runs()
+        assert len(runs_after_blip) == 1
+        assert runs_after_blip[0].id == first_run_id
+        assert runs_after_blip[0].status == "paused_error"
+        assert runs_after_blip[0].audited_images == 2
+
+        # Second resume succeeds and resumes the SAME VisualAuditRun (only 2 remaining images audited).
+        fake_llm.replies.clear()
+        r2 = await w.post(pid, "resume")
+        assert r2.status_code == 200, r2.text
+        p2 = await _wait_for_plan_status(w.env, w.chat, pid, {"paused_error", "completed"})
+        assert p2["status"] == "completed"
+        runs_final = await _runs()
+        assert len(runs_final) == 1
+        assert runs_final[0].id == first_run_id
+        assert runs_final[0].status == "completed" and runs_final[0].audited_images == 4
+
+    _run_plan_scenario(tmp_path, body)
+
+    # AttributeTagRun: Step-0 500 -> paused_error; real vision failure -> failed.
+    async def tag_scenario():
+        async with api_env(tmp_path / "attr") as env:
+            ds = await env.create_dataset("attr-step0-status")
+            await upload_image(env, ds["id"], name="a.png", data=png_bytes((220, 20, 20)))
+            ax = await env.client.post(f"{API}/datasets/{ds['id']}/attributes/axes", json={
+                "key": "mood", "display_name": "Mood", "kind": "single",
+                "allowed_values": [{"key": "bright", "label": "Bright", "desc": "Bright"}],
+            })
+            assert ax.status_code == 201, ax.text
+
+            p_blip = await _create_provider(env, name="attr-500")
+            fake_llm.replies.append(Reply(status=500, error={"error": {"message": "temporary"}}))
+            r_blip = await env.client.post(f"{API}/datasets/{ds['id']}/attributes/tag-runs", json={
+                "provider_id": p_blip["id"], "model": "fake-vision", "mode": "full",
+            })
+            assert r_blip.status_code == 200, r_blip.text
+            j_blip = await wait_for_job(env, r_blip.json()["job_id"])
+            assert j_blip["status"] == "failed"
+            async with env.Session() as db:
+                tr_blip = await db.get(AttributeTagRun, r_blip.json()["run_id"])
+                assert tr_blip is not None and tr_blip.status == "paused_error"
+
+            p_fail = await _create_provider(env, name="attr-fail")
+            fake_llm.replies.append(Reply(text="purple banana"))
+            r_fail = await env.client.post(f"{API}/datasets/{ds['id']}/attributes/tag-runs", json={
+                "provider_id": p_fail["id"], "model": "fake-vision", "mode": "full",
+            })
+            assert r_fail.status_code == 200, r_fail.text
+            j_fail = await wait_for_job(env, r_fail.json()["job_id"])
+            assert j_fail["status"] == "failed"
+            async with env.Session() as db:
+                tr_fail = await db.get(AttributeTagRun, r_fail.json()["run_id"])
+                assert tr_fail is not None and tr_fail.status == "failed"
+
+    run(tag_scenario())
+
+
+def test_manual_probe_coalesces_with_job_step0_without_409(fake_llm, tmp_path):
+    """Finding 7: a background job starting while a manual POST /probe-vision is in flight
+    coalesces onto the running check instead of failing with HTTP 409."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("manual-coalesce")
+            img = await upload_image(env, ds["id"], name="a.png", data=png_bytes((220, 20, 20)))
+            await env.client.put(f"{API}/captions/image/{img['id']}", json={"caption_text": "a red square"})
+            p = await _create_provider(env, name="coalesce-manual")
+
+            entered, gate = asyncio.Event(), asyncio.Event()
+            # Manual vision probe blocks on `gate`; fake_llm's auto-reply handles the rest after.
+            from backend.services import vision_probe
+            orig_pick = vision_probe._pick
+            vision_probe._pick = lambda: ("red", "circle")
+            try:
+                fake_llm.replies.append(Reply(text="red circle", on_enter=entered, gate=gate))
+                manual = asyncio.create_task(
+                    env.client.post(f"{API}/providers/{p['id']}/probe-vision", json={})
+                )
+                await asyncio.wait_for(entered.wait(), timeout=5.0)
+
+                r = await env.client.post(f"{API}/captioning/check", json={
+                    "dataset_id": ds["id"], "provider_id": p["id"], "model": "fake-vision",
+                })
+                assert r.status_code == 200, r.text
+                await asyncio.sleep(0.05)
+                gate.set()
+                manual_resp = await manual
+                assert manual_resp.status_code == 200 and manual_resp.json()["ok"] is True
+                job = await wait_for_job(env, r.json()["job_id"])
+                assert job["status"] == "completed", job
+                # Exactly 1 vision probe call ran (shared between manual route and job Step 0).
+                vision_reqs = [
+                    q for q in fake_llm.requests
+                    if q["path"].endswith("/chat/completions")
+                    and "What colour is the shape" in str(q["json"].get("messages"))
+                ]
+                assert len(vision_reqs) == 1
+            finally:
+                vision_probe._pick = orig_pick
+
+    run(scenario())
+
+
+def test_probe_all_skips_logprobs_on_repeat_clicks_after_stored_vision_fail(fake_llm, tmp_path):
+    """Finding 8: Check all skips logprobs on repeat clicks after a stored vision failure,
+    regardless of max_concurrent, making zero LLM calls on the second click."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            for mc in (1, 2):
+                p = await _create_provider(env, name=f"vis-fail-mc{mc}", max_concurrent=mc)
+                if mc == 1:
+                    fake_llm.replies.append(Reply(text="purple banana"))  # fails vision
+                    r1 = await env.client.post(f"{API}/providers/{p['id']}/probe-all", json={})
+                    assert r1.status_code == 200, r1.text
+                    out1 = r1.json()
+                    assert out1["vision"]["status"] == "failed"
+                    assert out1["logprobs"]["status"] == "skipped"
+                    assert out1["tools"]["status"] == "passed"
+                else:
+                    # Seed stored vision failure + passing tools for max_concurrent=2.
+                    async with env.Session() as db:
+                        row = await db.get(OpenAIProvider, p["id"])
+                        row.vision_probe = {
+                            "fake-vision": {"ok": False, "checked_at": "2026-01-01T00:00:00+00:00", "detail": "wrong"}
+                        }
+                        row.tools_probe = {
+                            "fake-vision": {"ok": True, "checked_at": "2026-01-01T00:00:00+00:00", "detail": "ok"}
+                        }
+                        await db.commit()
+
+                before = len(fake_llm.requests)
+                r2 = await env.client.post(f"{API}/providers/{p['id']}/probe-all", json={})
+                assert r2.status_code == 200, r2.text
+                out2 = r2.json()
+                assert out2["vision"]["status"] == "cached" and out2["vision"]["verdict"]["ok"] is False
+                assert out2["logprobs"]["status"] == "skipped"
+                assert out2["tools"]["status"] == "cached"
+                assert len(fake_llm.requests) == before
 
     run(scenario())

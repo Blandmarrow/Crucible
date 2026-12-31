@@ -786,7 +786,7 @@ function ProviderPrivacy() {
         <HelpTip label="How tool checks work" title="Tool support checks">
           Each row tests the provider's default model. If a chat uses a different model, test it
           under “What gets sent”. The check makes two short calls (counted toward today's budget on
-          billed providers). Unchecked models chat without tools.
+          billed providers). Unchecked models check automatically on your first message (and chat without tools if the check fails or cannot finish).
         </HelpTip>
       </p>
       {isLoading && <div style={{ fontSize: 12.5, color: "var(--fg-dim)" }}>Loading…</div>}

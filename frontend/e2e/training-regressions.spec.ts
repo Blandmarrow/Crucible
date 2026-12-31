@@ -332,6 +332,9 @@ test('unmount note save, pinned zoom step across Sync, and immediate list cache 
       await route.continue()
     })
 
+    const listRefetch = page.waitForResponse(
+      (r) => r.request().method() === 'GET' && r.url().includes(`/api/v1/datasets/${ds.id}/training-runs`),
+    )
     const renamedParent = `parent-renamed-${stamp}`
     await parentCard.getByRole('button', { name: 'Edit' }).click()
     const editDialog = page.getByRole('dialog', { name: `Edit run — ${parentName}` })
@@ -345,6 +348,7 @@ test('unmount note save, pinned zoom step across Sync, and immediate list cache 
     await expect(renamedCard).toBeVisible()
     await expect(childCard).toContainText(`← ${renamedParent}`)
     releaseList()
+    expect((await listRefetch).status()).toBe(200)
     await page.unroute(`**/api/v1/datasets/${ds.id}/training-runs`)
 
     // Finding 15 (pinned Compare A vs B zoom step across Sync): Sync brings in step 1000
@@ -359,6 +363,9 @@ test('unmount note save, pinned zoom step across Sync, and immediate list cache 
       await route.continue()
     })
 
+    const syncResp = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && r.url().includes(`/api/v1/training-runs/${parent.id}/sync`),
+    )
     await renamedCard.getByRole('button', { name: 'Sync' }).click()
     const cmp = page.getByTestId('training-sample-comparison')
     await cmp.locator('button[title="Click to zoom"]').first().click()
@@ -372,6 +379,7 @@ test('unmount note save, pinned zoom step across Sync, and immediate list cache 
 
     // Let Sync finish with the new step 1000 while zoom is open.
     releaseSync()
+    expect((await syncResp).status()).toBe(200)
     await expect(page.getByTestId('training-sync-banner')).toBeVisible({ timeout: 15_000 })
     await page.unroute(`**/api/v1/training-runs/${parent.id}/sync`)
 

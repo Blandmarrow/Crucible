@@ -146,6 +146,7 @@ export interface TrainingImportPreview {
   loss_summary: TrainingLossSummary | null;
   sidecar_link: SidecarLink | null;
   warnings: string[];
+  unmatched_sample_filenames?: string[];
 }
 
 export interface TrainingImportRequest {

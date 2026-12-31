@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 
 export interface InlineNoteEditorHandle {
   /** Save any unsaved draft and resolve true if clean or saved, false if save failed. */
@@ -42,13 +42,14 @@ const InlineNoteEditor = forwardRef<InlineNoteEditorHandle, InlineNoteEditorProp
     const draftRef = useRef<string | null>(null);
     const skipBlurRef = useRef(false);
     const inFlightRef = useRef<Promise<boolean> | null>(null);
+    const mountedRef = useRef(true);
 
     const displayed = draft ?? notes;
     const lineCount = Math.min(6, Math.max(rows, displayed.split("\n").length));
 
     const updateDraft = (value: string | null) => {
       draftRef.current = value;
-      setDraft(value);
+      if (mountedRef.current) setDraft(value);
     };
 
     function commitDraft(): Promise<boolean> {
@@ -60,13 +61,15 @@ const InlineNoteEditor = forwardRef<InlineNoteEditorHandle, InlineNoteEditorProp
       const candidate = draftRef.current;
       if (candidate === null) return Promise.resolve(true);
       if (candidate === baselineRef.current) {
-        setSaveFailed(false);
+        if (mountedRef.current) setSaveFailed(false);
         updateDraft(null);
         return Promise.resolve(true);
       }
       const work = (async () => {
-        setSaving(true);
-        setSaveFailed(false);
+        if (mountedRef.current) {
+          setSaving(true);
+          setSaveFailed(false);
+        }
         try {
           const ok = await onSave(candidate);
           if (ok) {
@@ -74,18 +77,33 @@ const InlineNoteEditor = forwardRef<InlineNoteEditorHandle, InlineNoteEditorProp
             if (draftRef.current === candidate) {
               updateDraft(null);
             }
-          } else {
+          } else if (mountedRef.current) {
             setSaveFailed(true);
           }
           return ok;
         } finally {
-          setSaving(false);
+          if (mountedRef.current) setSaving(false);
           inFlightRef.current = null;
         }
       })();
       inFlightRef.current = work;
       return work;
     }
+
+    // Flush unsaved or failed-save drafts on unmount (browser Back, Cards -> Table,
+    // panel collapse). Matches NumberField's latest-ref pattern so `react-hooks/refs`
+    // stays satisfied and StrictMode double-mount never triggers spurious saves.
+    const commitRef = useRef(commitDraft);
+    useEffect(() => {
+      commitRef.current = commitDraft;
+    });
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+        void commitRef.current();
+      };
+    }, []);
 
     useImperativeHandle(ref, () => ({ flush: () => commitDraft() }));
 

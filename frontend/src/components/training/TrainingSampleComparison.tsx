@@ -90,9 +90,25 @@ function RunStepPicker(p: {
 
 export default function TrainingSampleComparison(p: Props) {
   const [zoomKey, setZoomKey] = useState<string | null>(null);
+  const [pinnedSteps, setPinnedSteps] = useState<{ stepA: number | null; stepB: number | null } | null>(null);
 
-  const ckA = useMemo(() => p.detailA?.checkpoints.find((c) => c.step === p.stepA) ?? null, [p.detailA, p.stepA]);
-  const ckB = useMemo(() => p.detailB?.checkpoints.find((c) => c.step === p.stepB) ?? null, [p.detailB, p.stepB]);
+  const effectiveStepA =
+    pinnedSteps?.stepA != null && p.detailA?.checkpoints.some((c) => c.step === pinnedSteps.stepA)
+      ? pinnedSteps.stepA
+      : p.stepA;
+  const effectiveStepB =
+    pinnedSteps?.stepB != null && p.detailB?.checkpoints.some((c) => c.step === pinnedSteps.stepB)
+      ? pinnedSteps.stepB
+      : p.stepB;
+
+  const ckA = useMemo(
+    () => p.detailA?.checkpoints.find((c) => c.step === effectiveStepA) ?? null,
+    [p.detailA, effectiveStepA],
+  );
+  const ckB = useMemo(
+    () => p.detailB?.checkpoints.find((c) => c.step === effectiveStepB) ?? null,
+    [p.detailB, effectiveStepB],
+  );
   const searchLower = p.promptSearch.trim().toLowerCase();
 
   const comparisonRows = useMemo(
@@ -178,8 +194,20 @@ export default function TrainingSampleComparison(p: Props) {
   const zoomIndex = zoomKey ? zoomItems.findIndex((item) => item.key === zoomKey) : -1;
   const activeZoom = zoomIndex >= 0 ? zoomItems[zoomIndex] : null;
 
+  const openCompareZoom = (key: string) => {
+    setPinnedSteps({ stepA: p.stepA, stepB: p.stepB });
+    setZoomKey(key);
+  };
+  const closeZoom = () => {
+    setZoomKey(null);
+    setPinnedSteps(null);
+  };
+
   useEffect(() => {
-    if (zoomKey !== null && zoomIndex === -1) setZoomKey(null);
+    if (zoomKey !== null && zoomIndex === -1) {
+      setZoomKey(null);
+      setPinnedSteps(null);
+    }
   }, [zoomKey, zoomIndex]);
 
   const compareNotesOnly = (!p.runA || p.runA.status === "notes_only") && (!p.runB || p.runB.status === "notes_only");
@@ -221,9 +249,9 @@ export default function TrainingSampleComparison(p: Props) {
         ) : p.compareMode === "compare" ? (
           <>
             <div className="flex flex-wrap items-center gap-2">
-              <RunStepPicker side="A" runs={p.runs} run={p.runA} detail={p.detailA} step={p.stepA} onSelectRun={p.onSelectRunA} onSelectStep={p.onSelectStepA} />
+              <RunStepPicker side="A" runs={p.runs} run={p.runA} detail={p.detailA} step={effectiveStepA} onSelectRun={p.onSelectRunA} onSelectStep={p.onSelectStepA} />
               <button type="button" className="btn sm" onClick={p.onSwapRuns} title="Swap A and B" aria-label="Swap A and B"><ArrowLeftRight size={13} /></button>
-              <RunStepPicker side="B" runs={p.runs} run={p.runB} detail={p.detailB} step={p.stepB} onSelectRun={p.onSelectRunB} onSelectStep={p.onSelectStepB} />
+              <RunStepPicker side="B" runs={p.runs} run={p.runB} detail={p.detailB} step={effectiveStepB} onSelectRun={p.onSelectRunB} onSelectStep={p.onSelectStepB} />
             </div>
 
             {compareNotesOnly ? (
@@ -246,16 +274,16 @@ export default function TrainingSampleComparison(p: Props) {
                   >
                     <div className="training-sample-grid">
                       <SampleCard
-                        sample={row.sampleA} badgeText={`A${p.stepA != null ? ` @${p.stepA}` : ""}`}
+                        sample={row.sampleA} badgeText={`A${effectiveStepA != null ? ` @${effectiveStepA}` : ""}`}
                         promptCaption={row.promptsDiffer ? row.promptTextA : undefined}
                         deleting={isDeleting(row.sampleA)} onInspectCulprit={p.onInspectCulprit}
-                        onZoom={(s) => setZoomKey(`A:${s.id}`)}
+                        onZoom={(s) => openCompareZoom(`A:${s.id}`)}
                       />
                       <SampleCard
-                        sample={row.sampleB} badgeText={`B${p.stepB != null ? ` @${p.stepB}` : ""}`}
+                        sample={row.sampleB} badgeText={`B${effectiveStepB != null ? ` @${effectiveStepB}` : ""}`}
                         promptCaption={row.promptsDiffer ? row.promptTextB : undefined}
                         deleting={isDeleting(row.sampleB)} onInspectCulprit={p.onInspectCulprit}
-                        onZoom={(s) => setZoomKey(`B:${s.id}`)}
+                        onZoom={(s) => openCompareZoom(`B:${s.id}`)}
                       />
                     </div>
                   </PromptGroupCard>
@@ -298,7 +326,7 @@ export default function TrainingSampleComparison(p: Props) {
                             <SampleCard
                               key={sample.id} sample={sample} badgeText={`@${step}`} compact
                               deleting={isDeleting(sample)} onInspectCulprit={p.onInspectCulprit}
-                              onZoom={(s) => setZoomKey(`step:${s.id}`)}
+                              onZoom={(s) => { setPinnedSteps(null); setZoomKey(`step:${s.id}`); }}
                             />
                           ))}
                         </div>
@@ -322,7 +350,7 @@ export default function TrainingSampleComparison(p: Props) {
           total={zoomItems.length}
           onNavigate={(nextIdx) => setZoomKey(zoomItems[nextIdx]?.key ?? null)}
           onSaveCheckpointNotes={p.onSaveCheckpointNotes}
-          onClose={() => setZoomKey(null)}
+          onClose={closeZoom}
           onInspectCulprit={p.onInspectCulprit}
         />
       )}

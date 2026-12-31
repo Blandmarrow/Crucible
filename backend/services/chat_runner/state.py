@@ -11,7 +11,7 @@ from typing import Any
 
 from backend.models import OpenAIProvider
 from backend.schemas.openai_provider import provider_is_billed
-from backend.services import analyst_images
+from backend.services import analyst_images, vision_batching
 from backend.services.analyst_context import CHARS_PER_TOKEN
 
 # How long the first text may take when a provider has no positive `timeout_s`, and how
@@ -88,6 +88,8 @@ class _Provider:
     # when `max_image_px` matches, else fallback).
     image_tokens: int = analyst_images.IMAGE_TOKENS
     name: str = ""
+    # Recommended vision batching mode from two-point `vision_probe` ("1x1" | "multi_part" | "sheet_2x2").
+    recommended_batch_mode: str = "1x1"
 
 
 def provider_snapshot(provider: OpenAIProvider, model: str | None = None) -> _Provider:
@@ -101,6 +103,7 @@ def provider_snapshot(provider: OpenAIProvider, model: str | None = None) -> _Pr
         max_image_px=int(provider.max_image_px or 0),
         image_tokens=analyst_images.image_tokens_for(provider, resolved_model),
         name=getattr(provider, "name", "") or "",
+        recommended_batch_mode=vision_batching.resolve_batch_mode("auto", provider, resolved_model),
     )
 
 

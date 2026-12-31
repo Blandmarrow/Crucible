@@ -65,7 +65,7 @@ You can attach up to **8 images** to a message:
 
 Attached thumbnails wait above the message box; click **×** to remove one. When you send your question, the analyst refers to attached images as clickable links ("image 3"). Images are transmitted once—later messages remind the analyst they were attached earlier without re-uploading them.
 
-Images are transmitted (whether attached, fetched with `view_images`, or inspected by [Plan-and-Run](analyst-plan-and-run.md) vision steps) only when all three conditions are met ([details](analyst-context.md)):
+Images are transmitted (whether attached, fetched with `view_images` or `view_training_samples`, or inspected by [Plan-and-Run](analyst-plan-and-run.md) vision steps) only when all three conditions are met ([details](analyst-context.md)):
 
 1. The chat's **Images** toggle is enabled in **What gets sent**.
 2. The provider's **Allow sending images to this provider** option is enabled.

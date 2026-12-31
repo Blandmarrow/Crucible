@@ -261,6 +261,8 @@ class ContextBuild:
     images_ok: bool = False
     # Whether the dataset has at least one attribute axis (`solve_quota` gate).
     has_attributes: bool = False
+    # Whether the dataset has at least one training run (M14 Phase 5b gate).
+    has_training_runs: bool = False
     # Disabled privacy categories whose words appear in an attached gallery filter.
     filter_privacy_warnings: list[str] = field(default_factory=list)
 
@@ -421,12 +423,23 @@ class ImageItem:
     image_id: str
 
 
+@dataclass(frozen=True)
+class SampleImageItem:
+    """A training sample image a tool shows the model (M14 Phase 5b, `view_training_samples`):
+    its pixels, never a line of text. `render_tool_result` gates it identically to `ImageItem`:
+    only while the chat shares Images and every image gate is open. `sheet_group` groups items
+    rendered together into one `2x2` contact sheet; `None` sends a standalone image."""
+    label: str
+    sample_id: str
+    sheet_group: str | None = None
+
+
 @dataclass
 class ToolRender:
     """A tool's result as the model will see it, and what it shared."""
     text: str
     # The categories the text carries, for the reply's manifest (phase 3d); `images`
-    # when `images` is not empty.
+    # when `images` or `sample_images` is not empty.
     categories: list[str]
     chars: int
     # Items left out because their category is off, by category.
@@ -436,6 +449,8 @@ class ToolRender:
     error: bool = False
     # The images whose pixels may go with this result, as (number, image id) (batch F3).
     images: list[tuple[int, str]] = field(default_factory=list)
+    # Training sample images whose pixels may go with this result (M14 Phase 5b).
+    sample_images: list[SampleImageItem] = field(default_factory=list)
     # Validated plan draft staged by `propose_plan` (M13 Phase 4); persisted on commit.
     staged_plan: dict | None = None
 

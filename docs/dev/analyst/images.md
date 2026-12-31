@@ -40,7 +40,7 @@ when an image may go, or the first gate that is shut, in the order the user woul
 
 The caps of ruling 8 (updated in Decision 25 Step 4) are the last gate: 8 images per
 message (`MAX_ATTACHED_IMAGES`, [images-chat.md](images-chat.md) § Attachments), and
-`Sizing.max_images_per_reply` through `view_images` in one reply (configurable in
+`Sizing.max_images_per_reply` shared across `view_images` and `view_training_samples` in one reply (configurable in
 Settings → Analyst, `1`–`10,000`, defaulting to `16` for local/free providers and `8` for
 billed providers; one call may use all images left, while omitting `limit` defaults to
 `min(VIEW_PER_CALL, max_images_per_reply)` = 4 when at least 4 are allowed). The preview
@@ -172,7 +172,8 @@ through `build_context` and `render_tool_result`, the analyst's first invariant
 (`docs/dev/analyst.md` § Invariants); a text tool item may not carry the Images category.
 During `chat_runner.run_plan_wakeup`, the tool list is kept identical to interactive turns
 to preserve the server's KV-cache prefix, while the wakeup prompt forbids `view_images` and
-`analyst_tools._view_images` refuses any call with `ctx.in_wakeup=True`.
+both `analyst_tools._view_images` and `analyst_tools._view_training_samples` refuse any call
+with `ctx.in_wakeup=True`.
 
 **Visual Audit encoding & `1×1` sizing.** Unlike chat and batch tagging (JPEG `q=90`),
 `visual_audit_service.py` defaults to lossless PNG (`lossless_images=True`,

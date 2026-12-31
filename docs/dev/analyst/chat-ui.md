@@ -219,9 +219,12 @@ repeats across rounds. Its summary says in words what was looked up ("Read capti
 images" for `search_visual`, "Searched for near-duplicates (CLIP ≥ N)" for
 `find_near_duplicates`, "Built an image set (…)" / "Combined filters into an image set"
 for `make_set`, "Solved a balanced quota set (target N)" / "Solved a balanced quota set"
-for `solve_quota`, "Drafting a curation plan" for `propose_plan`, "Read the dataset
-attributes & quotas guide" / "Read the plan-and-run guide" for `get_guide(topic="attributes" | "plan")`,
-"Searched the docs for “…”" / "Searched the docs" for `search_docs`, and "Read the `<doc>` docs (`<section>`)" /
+for `solve_quota`, "Drafting a curation plan" for `propose_plan`, "Read the dataset attributes & quotas guide" / "Read the plan-and-run guide" / "Read the
+training run analysis guide" for `get_guide(topic="attributes" | "plan" | "training")`,
+"Listed training runs" for `list_training_runs`, "Inspected a training run" / "Compared two
+training runs" for `compare_training_runs`, "Looked at training run samples" / "Compared
+training samples across two runs" / "Looked at memorization-flagged training samples..." for
+`view_training_samples`, "Searched the docs for “…”" / "Searched the docs" for `search_docs`, and "Read the `<doc>` docs (`<section>`)" /
 "Read the `<doc>` docs" for `read_doc`, from the tool's name and arguments; an unknown tool shows its name). A
 failed call says so.
 
@@ -232,6 +235,10 @@ A `view_images` call (batch F3) also shows the images whose pixels went, from it
 `images`, as the image chips a reply's `[[image:N]]` becomes (`ImageRefChip`, through the
 chat's numbers; a plain "image N" badge until those numbers refetch after the call): the
 model's view, one click from each image ([images-chat.md](images-chat.md) § view_images).
+For `view_training_samples`, `images` carries only dataset nearest-neighbor culprit numbers,
+so the `"Sent to the model:"` summary reads `"plus training sample images"` (or `"plus
+training sample images and N dataset image(s)"` when culprits went too) rather than stating
+`images.length` as the total image count.
 
 While a reply runs, the stream holds the calls stored so far (`toolCalls`, from `start`
 and each `tool_result`) and the calls whose results have not arrived (`running`, from each

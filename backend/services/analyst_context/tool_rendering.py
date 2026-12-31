@@ -12,6 +12,7 @@ from backend.services.analyst_context.contracts import (
     TOOL_RESULT_MAX_CHARS,
     ContextItem,
     ImageItem,
+    SampleImageItem,
     ToolRender,
     _CATEGORY_NOUNS,
     _clean,
@@ -60,8 +61,9 @@ def format_tool_item(item: "ContextItem", privacy: dict[str, bool]) -> tuple[str
 
 
 def render_tool_result(
-    title: str, items: list["ContextItem | ImageItem"], privacy: dict[str, bool], *, error: str | None = None,
-    max_chars: int | None = None, images_ok: bool = False, staged_plan: dict | None = None,
+    title: str, items: list["ContextItem | ImageItem | SampleImageItem"], privacy: dict[str, bool], *,
+    error: str | None = None, max_chars: int | None = None, images_ok: bool = False,
+    staged_plan: dict | None = None,
 ) -> ToolRender:
     """A tool's items as the text the model gets: **the tools' privacy filter**, as
     `build_context` is the context's. An item whose category is off is left out and
@@ -70,9 +72,10 @@ def render_tool_result(
     block. The result stops at `max_chars` (the send's `Sizing.tool_result_chars`, or
     `TOOL_RESULT_MAX_CHARS`), saying how much was cut.
 
-    **An `ImageItem` goes only while Images is on and `images_ok`** (every image gate open,
-    `analyst_images.image_gate`); otherwise it is left out and counted as an image. The
-    ones that go are returned in `images`, never in the text.
+    **An `ImageItem` or `SampleImageItem` goes only while Images is on and `images_ok`**
+    (every image gate open, `analyst_images.image_gate`); otherwise it is left out and
+    counted as an image. The ones that go are returned in `images` / `sample_images`,
+    never in the text.
 
     `title` and `error` are Crucible's words about the call; `error` is cleaned anyway,
     since it may quote an argument the model sent."""
@@ -88,10 +91,17 @@ def render_tool_result(
     budget = tool_result_budget(title, max_chars)
     cut = 0
     images: list[tuple[int, str]] = []
+    sample_images: list[SampleImageItem] = []
     for item in items:
         if isinstance(item, ImageItem):
             if privacy.get("images") and images_ok:
                 images.append((item.number, item.image_id))
+            else:
+                withheld["images"] = withheld.get("images", 0) + 1
+            continue
+        if isinstance(item, SampleImageItem):
+            if privacy.get("images") and images_ok:
+                sample_images.append(item)
             else:
                 withheld["images"] = withheld.get("images", 0) + 1
             continue
@@ -117,11 +127,11 @@ def render_tool_result(
     if cut:
         lines.append(f"({cut} more items not shown: a tool result is capped at {cap:,} characters.)")
     text = "\n".join(lines)
-    if images:
+    if images or sample_images:
         sent.add("images")
     return ToolRender(
-        text=text, categories=sorted(sent), chars=len(text), withheld=withheld, cut=cut, images=images,
-        staged_plan=staged_plan,
+        text=text, categories=sorted(sent), chars=len(text), withheld=withheld, cut=cut,
+        images=images, sample_images=sample_images, staged_plan=staged_plan,
     )
 
 
@@ -172,6 +182,29 @@ _DIGEST_QUOTA_RE = re.compile(
 )
 _DIGEST_PLAN_RE = re.compile(r"^- Plan staged:\s*(\d+)\s+steps?\b", re.MULTILINE)
 _DIGEST_PLAN_TITLE_RE = re.compile(r"^- Plan:\s*(.+)$", re.MULTILINE)
+_DIGEST_TR_LIST_SHOW_RE = re.compile(
+    r"^- Showing\s+(\d+)\s+of\s+(\d+)\s+training\s+runs?\b", re.MULTILINE | re.IGNORECASE
+)
+_DIGEST_TR_LIST_RE = re.compile(r"^- (\d+)\s+training\s+runs?\b", re.MULTILINE | re.IGNORECASE)
+_DIGEST_TR_COMPARE_TWO_RE = re.compile(
+    r"^- (?:Comparing\b|Run comparison\b|Comparison\b)", re.MULTILINE | re.IGNORECASE
+)
+_DIGEST_TR_COMPARE_ONE_RE = re.compile(
+    r"^- (?:Training run|Run)\b", re.MULTILINE | re.IGNORECASE
+)
+_DIGEST_TR_CKPTS_RE = re.compile(
+    r"^- Checkpoints\b[^:\n]*:\s*(\d+)\b", re.MULTILINE | re.IGNORECASE
+)
+_DIGEST_TR_MEM_RE = re.compile(
+    r"^- Memorization\b[^\n]*:\s*(?:(\d+)\s+flagged\b|(not checked)\b)",
+    re.MULTILINE | re.IGNORECASE,
+)
+_DIGEST_TR_SAMPLES_SHOW_RE = re.compile(
+    r"^- Showing\s+(\d+)(?:\s+of\s+(\d+))?\s+(?:training\s+)?samples?\b", re.MULTILINE | re.IGNORECASE
+)
+_DIGEST_TR_SAMPLES_SHEET_RE = re.compile(
+    r"\b(\d+)\s+contact\s+sheets?\b", re.IGNORECASE
+)
 _DIGEST_BREAKDOWN_RES: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"(\d+)\s+duplicate\s+groups?"), "{0} duplicate groups"),
     (re.compile(r"(\d+)\s+subfolders?"), "{0} subfolders"),
@@ -338,6 +371,59 @@ def _digest_one_call(c: ChatToolCall) -> str:
         if "Solved 0 images" in facts:
             return "solve_quota (0 images)"
         return name
+    if name == "list_training_runs":
+        if m := _DIGEST_TR_LIST_SHOW_RE.search(facts):
+            return f"list_training_runs ({m.group(1)} of {m.group(2)} runs)"
+        if m := _DIGEST_TR_LIST_RE.search(facts):
+            n = int(m.group(1))
+            return f"list_training_runs ({n} {'run' if n == 1 else 'runs'})"
+        if re.search(r"^- No training runs\b", facts, re.MULTILINE | re.IGNORECASE):
+            return "list_training_runs (0 runs)"
+        return name
+    if name == "compare_training_runs":
+        details: list[str] = []
+        if _DIGEST_TR_COMPARE_TWO_RE.search(facts):
+            details.append("2 runs")
+        elif _DIGEST_TR_COMPARE_ONE_RE.search(facts):
+            details.append("1 run")
+        ckpts = _DIGEST_TR_CKPTS_RE.findall(facts)
+        if len(ckpts) >= 2:
+            details.append(f"checkpoints {ckpts[0]} -> {ckpts[1]}")
+        elif len(ckpts) == 1:
+            n = int(ckpts[0])
+            details.append(f"{n} {'checkpoint' if n == 1 else 'checkpoints'}")
+        mems = [
+            m.group(1) if m.group(1) is not None else "unchecked"
+            for m in _DIGEST_TR_MEM_RE.finditer(facts)
+        ]
+        if len(mems) >= 2:
+            if mems[0] == "unchecked" and mems[1] == "unchecked":
+                details.append("memorization unchecked")
+            else:
+                details.append(f"flagged {mems[0]} -> {mems[1]}")
+        elif len(mems) == 1:
+            details.append("memorization unchecked" if mems[0] == "unchecked" else f"{mems[0]} flagged")
+        return f"compare_training_runs ({', '.join(details)})" if details else name
+    if name == "view_training_samples":
+        details = []
+        if m := _DIGEST_TR_SAMPLES_SHOW_RE.search(facts):
+            if m.group(2):
+                details.append(f"{m.group(1)} of {m.group(2)} samples")
+            else:
+                n = int(m.group(1))
+                details.append(f"{n} {'sample' if n == 1 else 'samples'}")
+        elif re.search(r"^- No (?:matching )?(?:training )?samples\b", facts, re.MULTILINE | re.IGNORECASE):
+            details.append("0 samples")
+        if m := _DIGEST_TR_SAMPLES_SHEET_RE.search(facts):
+            n = int(m.group(1))
+            details.append(f"{n} {'sheet' if n == 1 else 'sheets'}")
+        imgs = [int(n) for n in (c.images or []) if isinstance(n, int)]
+        if imgs:
+            shown = ", ".join(f"[[image:{n}]]" for n in imgs[:3])
+            if len(imgs) > 3:
+                shown += f" +{len(imgs) - 3} more"
+            details.append(shown)
+        return f"view_training_samples ({', '.join(details)})" if details else name
     if name == "propose_plan":
         if m := _DIGEST_PLAN_RE.search(facts):
             steps_n = m.group(1)

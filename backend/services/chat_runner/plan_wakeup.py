@@ -498,6 +498,7 @@ async def run_plan_wakeup(
                         images_left=0,
                         sizing=sizing,
                         has_attributes=built.has_attributes,
+                        has_training_runs=built.has_training_runs,
                         in_wakeup=True,
                     )
                     messages.append({

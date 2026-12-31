@@ -129,8 +129,11 @@ are in [tool-catalog.md](tool-catalog.md).
   image) record only images that encoded; one that cannot be read is a line saying so and
   costs nothing.
 - **Sent in a user message after the results** (ruling 7): after the round's `tool`
-  messages, one user message holds "The images from view_images, as its result said:"
-  and each image after its `[[image:N]]`. It stays in the request for the reply's later
+  messages, one user message holds an intro line chosen by which vision tool(s) ran in the
+  round (`execution.py`: `"The images from view_images, as its result said:"`, `"The
+  training sample images from view_training_samples, as its result said:"`, or `"The images
+  from the tool results above, as their results said:"` when both ran) followed by each
+  image after its `[[image:N]]` or sample/sheet caption. It stays in the request for the reply's later
   rounds (the user's choice: the model keeps sight of them while it works), and
   `_request_chars` counts each at `cfg.image_tokens * 4`, so the budget check between rounds
   sees them. **Room is kept for them**: with the tool offered, sizing reserves
@@ -142,8 +145,11 @@ are in [tool-catalog.md](tool-catalog.md).
   Step 4). History never carries tool results, so they leave with the reply (ruling 10).
 - **The caps.** One call may ask for up to `max_images_per_reply` (sized per send in
   `analyst_tools.tool_specs(..., max_images=...)` without mutating `TOOLS`, and validated by
-  `ViewImagesArgs` via Pydantic validation context; omitting `limit` defaults to
-  `min(VIEW_PER_CALL, max_images_per_reply)`). `_execute` counts the images a reply was sent
+  `ViewImagesArgs` / `ViewTrainingSamplesArgs` via Pydantic validation context; omitting
+  `limit` defaults to `min(VIEW_PER_CALL, max_images_per_reply)`). `view_training_samples`
+  shares the reply's `sizing.max_images_per_reply` allowance (and window-fitting checks)
+  with `view_images`, counting each encoded standalone image or `2×2` contact sheet as one
+  slot. `_execute` counts the images a reply was sent
   and passes the rest of `sizing.max_images_per_reply` into `_run_tools`, where each call
   checks `images_fitting_window` (using `cfg.image_tokens`) against the prompt grown by
   earlier calls in the same round (`ToolCtx.images_left`, [tool-loop.md](tool-loop.md)

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 
-from backend.models import Chat, ChatMessage, Image, LookForRun, OpenAIProvider, StyleSimilarityRun, Video
+from backend.models import Chat, ChatMessage, Image, LookForRun, OpenAIProvider, StyleSimilarityRun, TrainingRun, Video
 from backend.schemas.chat import PRIVACY_CATEGORIES, ContextMessage
 from backend.schemas.health import Finding, FindingFix
 from backend.services import analyst_context, health_service
@@ -37,7 +37,8 @@ TOGGLES = ("numbers", "identity", "notes", "tags", "captions", "file_names", "so
 # test_images_changes_no_context_text), and in a set saved without it it follows Captions.
 ALL_ON = {c: True for c in PRIVACY_CATEGORIES}
 # Sentinels in columns build_context never reads (or never exposes by name): they must never appear.
-NEVER = ("PROVSENT", "SUBSENT", "LICSENT", "VIDSENT", "LFSENT")
+NEVER = ("PROVSENT", "SUBSENT", "LICSENT", "VIDSENT", "LFSENT",
+         "TRNAMESENT", "TRNOTESENT", "TRSRCSENT", "TRRAWSENT", "TRIMPSENT")
 
 
 async def _seed(env) -> tuple[dict, str]:
@@ -74,6 +75,11 @@ async def _seed(env) -> tuple[dict, str]:
         db.add(LookForRun(
             dataset_id=ds["id"], phrase="LFSENT_phrase", exclude="LFSENT_excl",
             model="m", config="cfg", scope={}, trial_size=0, ordered=False, chat_action_id=None,
+        ))
+        db.add(TrainingRun(
+            dataset_id=ds["id"], name="TRNAMESENT_run", trainer="aitoolkit", status="completed",
+            source_dir="C:/secret/TRSRCSENT", import_config_json={"k": "TRIMPSENT"},
+            raw_config_text="TRRAWSENT_raw", notes="TRNOTESENT_note",
         ))
         await db.commit()
 
@@ -158,6 +164,8 @@ def test_privacy_every_toggle_combination(tmp_path):
                 assert ("TAGSENT_once" in text) == (on["tags"] or on["captions"]), label
                 assert ("## Findings" in text) == on["numbers"], label
                 assert ("Images:" in text) == on["numbers"], label
+                assert ("1 training run" in text) == on["numbers"], label
+                assert built.has_training_runs is True, label
                 # The earlier reply quoted everything: withheld unless everything is on.
                 assert (WITHHELD_REPLY in text) == (not all(on.values())), label
                 assert built.manifest.history_withheld == (0 if all(on.values()) else 1), label

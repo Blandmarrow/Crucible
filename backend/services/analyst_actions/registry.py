@@ -355,6 +355,7 @@ def prompt_section(
     tools: bool = True,
     *,
     privacy: dict[str, bool] | None = None,
+    has_training_runs: bool = False,
 ) -> str:
     """The system prompt's action section, from the registry and only for the actions
     offered: added only when the `numbers` category is on, since without it the model
@@ -372,7 +373,9 @@ def prompt_section(
         if tools:
             from backend.services import analyst_guides
 
-            return analyst_guides.guide_index_prompt(action_names=all_names, privacy=privacy)
+            return analyst_guides.guide_index_prompt(
+                action_names=all_names, privacy=privacy, has_training_runs=has_training_runs,
+            )
         extra = []
         if has_recaption:
             extra.append(recaption_actions.prompt_section(tools=tools))
@@ -459,7 +462,9 @@ def prompt_section(
     if tools:
         from backend.services import analyst_guides
 
-        if guide_idx := analyst_guides.guide_index_prompt(action_names=all_names, privacy=privacy):
+        if guide_idx := analyst_guides.guide_index_prompt(
+            action_names=all_names, privacy=privacy, has_training_runs=has_training_runs,
+        ):
             out += "\n\n" + guide_idx
     else:
         if has_recaption:

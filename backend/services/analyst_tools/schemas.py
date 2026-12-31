@@ -26,6 +26,7 @@ from backend.services.analyst_tools.stats import (
     SourceStatsArgs, TagStatsArgs, _breakdown, _compare_snapshot, _get_finding,
     _list_snapshots, _source_stats, _tag_stats,
 )
+from backend.services.analyst_tools.training import TRAINING_TOOLS
 from backend.services.analyst_tools.visual_search import (
     SEARCH_VISUAL_EXAMPLES_MAX, SEARCH_VISUAL_LIMIT_MAX, SEARCH_VISUAL_PHRASE_CHARS,
     SEARCH_VISUAL_PHRASES_MAX, SearchVisualArgs, _search_visual,
@@ -446,6 +447,7 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
         }, ("title", "goal", "steps")),
         args=ProposePlanArgs, needs=frozenset({"numbers"}), handler=_propose_plan,
     ),
+    *TRAINING_TOOLS,
     # Kept after dataset tools so `list_snapshots` stays tool #0 for e2e `[[fake:tool]]`.
     Tool(
         name="get_guide",

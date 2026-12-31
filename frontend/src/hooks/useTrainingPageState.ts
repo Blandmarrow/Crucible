@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { datasetsApi } from "../api/datasets";
 import { trainingApi, trainingRunDetailKey, trainingRunsKey } from "../api/training";
@@ -8,15 +8,14 @@ import { useJobStore } from "../store/jobStore";
 import type {
   JobProgress,
   TrainingRunDetail,
-  TrainingRunSummary,
 } from "../types";
-import { apiErrorDetail } from "../utils/apiError";
 import {
-  computeMemorizationAlert, formatSyncToast, INITIAL_TRAINING_FILTERS, INITIAL_TRAINING_SELECTION,
-  patchCheckpointNotesInDetail, patchRunSummaryInList, resolveRunStep,
+  computeMemorizationAlert, INITIAL_TRAINING_FILTERS, INITIAL_TRAINING_SELECTION,
+  resolveRunStep,
   type ImportRunInitialTab, type ImportWarningsNotice, type RunDetailFetchState,
   type SyncNotice, type TrainingCompareMode, type TrainingRunsViewMode, type TrainingStatusFilter,
 } from "../utils/trainingSummary";
+import { useTrainingMutations } from "./useTrainingMutations";
 
 export type {
   ImportRunInitialTab, ImportWarningsNotice, MemorizationAlertSummary, RunDetailFetchState,
@@ -28,11 +27,7 @@ type ActiveModal =
   | { kind: "rawConfig" | "edit" | "clipCheck" | "delete"; runId: string }
   | null;
 
-const waitTwoFrames = () =>
-  new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
-
 export function useTrainingPageState(datasetId: string | undefined) {
-  const qc = useQueryClient();
   const activeJobs = useJobStore((s) => s.activeJobs);
 
   const [runsOpen, setRunsOpen] = useState(true);
@@ -41,28 +36,12 @@ export function useTrainingPageState(datasetId: string | undefined) {
   const [compareMode, setCompareMode] = useState<TrainingCompareMode>("compare");
   const [filters, setFilters] = useState(INITIAL_TRAINING_FILTERS);
   const [selection, setSelection] = useState(INITIAL_TRAINING_SELECTION);
-  const [syncingRunId, setSyncingRunId] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<SyncNotice | null>(null);
   const [importWarnings, setImportWarnings] = useState<ImportWarningsNotice | null>(null);
-  const [deletingRunId, setDeletingRunId] = useState<string | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
 
-  // TrainingPage is unkeyed across dataset switches (pane header & sidebar switcher);
-  // reset dataset-scoped filters, selections, banners, and open modals in place.
+  const closeModal = useCallback(() => setActiveModal(null), []);
   const prevDatasetId = useRef(datasetId);
-  useEffect(() => {
-    if (datasetId === prevDatasetId.current) return;
-    prevDatasetId.current = datasetId;
-    setFilters(INITIAL_TRAINING_FILTERS);
-    setSelection(INITIAL_TRAINING_SELECTION);
-    setSyncingRunId(null);
-    setSyncNotice(null);
-    setImportWarnings(null);
-    setDeletingRunId(null);
-    setDeleteBusy(false);
-    setActiveModal(null);
-  }, [datasetId]);
 
   const datasetQuery = useQuery({
     queryKey: ["dataset", datasetId], queryFn: () => datasetsApi.get(datasetId!),
@@ -91,6 +70,45 @@ export function useTrainingPageState(datasetId: string | undefined) {
   const runA = compareAId ? (runById.get(compareAId) ?? null) : null;
   const runB = compareBId ? (runById.get(compareBId) ?? null) : null;
   const stepRun = stepRunId ? (runById.get(stepRunId) ?? null) : null;
+  const deleteRun = activeModal?.kind === "delete" ? (runById.get(activeModal.runId) ?? null) : null;
+
+  const {
+    syncingRunId,
+    deletingRunId,
+    deleteBusy,
+    resetMutationState,
+    invalidateForDataset,
+    handleSaveNotes,
+    handleSaveCheckpointNotes,
+    handleSyncRun,
+    handleConfirmDelete,
+    handleImported,
+    handleRunEdited,
+    handleClipCheckStarted,
+  } = useTrainingMutations({
+    datasetId,
+    activeDatasetIdRef: prevDatasetId,
+    deleteRun,
+    runsCount: runs.length,
+    compareAId,
+    setSelection,
+    setSyncNotice,
+    setImportWarnings,
+    closeModal,
+  });
+
+  // TrainingPage is unkeyed across dataset switches (pane header & sidebar switcher);
+  // reset dataset-scoped filters, selections, banners, and open modals in place.
+  useEffect(() => {
+    if (datasetId === prevDatasetId.current) return;
+    prevDatasetId.current = datasetId;
+    setFilters(INITIAL_TRAINING_FILTERS);
+    setSelection(INITIAL_TRAINING_SELECTION);
+    resetMutationState();
+    setSyncNotice(null);
+    setImportWarnings(null);
+    setActiveModal(null);
+  }, [datasetId, resetMutationState]);
 
   // Deduplicated detail fetches for active compare/step runs + every flagged run.
   const flaggedRunIds = useMemo(
@@ -136,16 +154,6 @@ export function useTrainingPageState(datasetId: string | undefined) {
   const stepA = resolveRunStep(detailA, selection.stepA);
   const stepB = resolveRunStep(detailB, selection.stepB);
 
-  const invalidateForDataset = useCallback(
-    (targetDatasetId: string | undefined, runId?: string, includeAllDetails = false) => {
-      if (targetDatasetId) qc.invalidateQueries({ queryKey: trainingRunsKey(targetDatasetId) });
-      if (includeAllDetails) qc.invalidateQueries({ queryKey: ["training-run"] });
-      else if (runId) qc.invalidateQueries({ queryKey: trainingRunDetailKey(runId) });
-      qc.invalidateQueries({ queryKey: ["chat-preview"] });
-    },
-    [qc],
-  );
-
   // Track live `training_memorization` job for this dataset & refresh on completion.
   const activeClipJob = useMemo<JobProgress | null>(() => {
     if (!datasetId) return null;
@@ -185,154 +193,6 @@ export function useTrainingPageState(datasetId: string | undefined) {
     setSelection((s) => ({ ...s, compareAId: compareBId, compareBId: compareAId, stepA: stepB, stepB: stepA }));
   }, [compareAId, compareBId, stepA, stepB]);
 
-  const syncRunCaches = useCallback(
-    (targetDatasetId: string | undefined, updated: TrainingRunDetail) => {
-      qc.setQueryData(trainingRunDetailKey(updated.id), updated);
-      if (targetDatasetId) {
-        qc.setQueryData<TrainingRunSummary[]>(trainingRunsKey(targetDatasetId), (prev) =>
-          patchRunSummaryInList(prev, updated),
-        );
-      }
-      invalidateForDataset(targetDatasetId, updated.id);
-    },
-    [invalidateForDataset, qc],
-  );
-
-  const handleSaveNotes = useCallback(async (runId: string, notes: string): Promise<boolean> => {
-    const startDatasetId = datasetId;
-    try {
-      const updated = await trainingApi.updateRun(runId, { notes });
-      syncRunCaches(updated.dataset_id || startDatasetId, updated);
-      toast.success("Run notes saved");
-      return true;
-    } catch (err) {
-      toast.error(apiErrorDetail(err, "Failed to save run notes"));
-      return false;
-    }
-  }, [datasetId, syncRunCaches]);
-
-  const handleSaveCheckpointNotes = useCallback(
-    async (runId: string, checkpointId: string, notes: string): Promise<boolean> => {
-      try {
-        const updated = await trainingApi.updateCheckpoint(runId, checkpointId, { notes });
-        qc.setQueryData<TrainingRunDetail>(trainingRunDetailKey(runId), (prev) =>
-          patchCheckpointNotesInDetail(prev, checkpointId, updated.notes),
-        );
-        qc.invalidateQueries({ queryKey: trainingRunDetailKey(runId) });
-        qc.invalidateQueries({ queryKey: ["chat-preview"] });
-        toast.success("Checkpoint notes saved");
-        return true;
-      } catch (err) {
-        toast.error(apiErrorDetail(err, "Failed to save checkpoint notes"));
-        return false;
-      }
-    },
-    [qc],
-  );
-
-  const handleSyncRun = useCallback(async (runId: string) => {
-    if (syncingRunId) return;
-    const startDatasetId = datasetId;
-    setSyncingRunId(runId);
-    try {
-      const res = await trainingApi.syncRun(runId);
-      syncRunCaches(res.run.dataset_id || startDatasetId, res.run);
-      const toastMsg = formatSyncToast(res.run.name, res.diff);
-      if (res.diff.warnings.length > 0) toast(toastMsg, { icon: "⚠️" });
-      else toast.success(toastMsg);
-      if (prevDatasetId.current === startDatasetId) {
-        setSyncNotice({ runId, runName: res.run.name, diff: res.diff });
-      }
-    } catch (err) {
-      toast.error(apiErrorDetail(err, "Failed to sync training run"));
-    } finally {
-      if (prevDatasetId.current === startDatasetId) {
-        setSyncingRunId(null);
-      }
-    }
-  }, [datasetId, syncRunCaches, syncingRunId]);
-
-  const deleteRun = activeModal?.kind === "delete" ? (runById.get(activeModal.runId) ?? null) : null;
-
-  // PM-021-safe delete: unmount all <img> tags for the deleted run across two RAF
-  // ticks so Windows releases file handles before DELETE unlinks sample images.
-  const handleConfirmDelete = useCallback(async () => {
-    if (!deleteRun || !datasetId || deleteBusy) return;
-    const startDatasetId = datasetId;
-    const target = deleteRun;
-    setDeleteBusy(true);
-    setDeletingRunId(target.id);
-    try {
-      await waitTwoFrames();
-      await trainingApi.deleteRun(target.id);
-      qc.setQueryData<TrainingRunSummary[]>(trainingRunsKey(startDatasetId), (prev) => prev?.filter((r) => r.id !== target.id));
-      qc.removeQueries({ queryKey: ["training-run", target.id] });
-      invalidateForDataset(startDatasetId, undefined, true);
-      if (prevDatasetId.current === startDatasetId) {
-        setSelection((s) => ({
-          compareAId: s.compareAId === target.id ? null : s.compareAId,
-          compareBId: s.compareBId === target.id ? null : s.compareBId,
-          stepRunId: s.stepRunId === target.id ? null : s.stepRunId,
-          stepA: s.compareAId === target.id ? null : s.stepA,
-          stepB: s.compareBId === target.id ? null : s.stepB,
-        }));
-        setActiveModal(null);
-        setSyncNotice((prev) => (prev?.runId === target.id ? null : prev));
-        setImportWarnings((prev) => (prev?.runId === target.id ? null : prev));
-      }
-      toast.success(`Deleted "${target.name}"`);
-    } catch (err) {
-      toast.error(apiErrorDetail(err, "Failed to delete training run"));
-    } finally {
-      if (prevDatasetId.current === startDatasetId) {
-        setDeletingRunId(null);
-        setDeleteBusy(false);
-      }
-    }
-  }, [datasetId, deleteBusy, deleteRun, invalidateForDataset, qc]);
-
-  const handleImported = useCallback((run: TrainingRunDetail) => {
-    const startDatasetId = run.dataset_id || datasetId;
-    qc.setQueryData(trainingRunDetailKey(run.id), run);
-    invalidateForDataset(startDatasetId);
-    if (prevDatasetId.current === startDatasetId) {
-      setSelection((s) =>
-        runs.length === 0
-          ? { ...s, compareAId: run.id, stepA: null, stepRunId: run.id }
-          : { ...s, compareAId: s.compareAId ?? compareAId, compareBId: run.id, stepB: null, stepRunId: run.id },
-      );
-      setActiveModal(null);
-      setImportWarnings(
-        run.warnings.length > 0 ? { runId: run.id, runName: run.name, warnings: run.warnings } : null,
-      );
-    }
-    if (run.warnings.length > 0) {
-      toast(`Imported "${run.name}" (${run.warnings.length} ${run.warnings.length === 1 ? "warning" : "warnings"})`, { icon: "⚠️" });
-    } else {
-      toast.success(`Imported "${run.name}"`);
-    }
-  }, [compareAId, datasetId, invalidateForDataset, qc, runs.length]);
-
-  const handleRunEdited = useCallback((updated: TrainingRunDetail) => {
-    const startDatasetId = updated.dataset_id || datasetId;
-    syncRunCaches(startDatasetId, updated);
-    if (prevDatasetId.current === startDatasetId) setActiveModal(null);
-    toast.success(`Updated "${updated.name}"`);
-  }, [datasetId, syncRunCaches]);
-
-  const handleClipCheckStarted = useCallback((jobId: string, runName: string) => {
-    const startDatasetId = datasetId;
-    if (prevDatasetId.current === startDatasetId) setActiveModal(null);
-    if (startDatasetId) {
-      useJobStore.getState().updateJob(jobId, {
-        type: "progress", job_id: jobId, job_type: "training_memorization",
-        dataset_id: startDatasetId, label: runName, status: "pending",
-        done: 0, total: 0, percent: 0, message: `Starting CLIP memorization check for ${runName}…`,
-      });
-    }
-    toast.success(`Started CLIP check for "${runName}"`);
-  }, [datasetId]);
-
   const openModal = (kind: "rawConfig" | "edit" | "clipCheck" | "delete") => (runId: string) =>
     setActiveModal({ kind, runId });
   const modalRun = (kind: "rawConfig" | "edit" | "clipCheck") =>
@@ -350,7 +210,7 @@ export function useTrainingPageState(datasetId: string | undefined) {
     dismissImportWarnings: () => setImportWarnings(null),
     memorizationAlert, onSelectCompare, setFlaggedOnly, openClipCheck,
     openImportModal: (tab: ImportRunInitialTab = "aitoolkit") => setActiveModal({ kind: "import", tab }),
-    closeModal: () => setActiveModal(null),
+    closeModal,
     importModalTab: activeModal?.kind === "import" ? activeModal.tab : null,
     rawConfigRun: modalRun("rawConfig"), editRun: modalRun("edit"),
     clipCheckRun: modalRun("clipCheck"), deleteRun, deleteBusy,

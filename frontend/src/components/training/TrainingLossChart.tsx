@@ -13,7 +13,7 @@ import {
   formatLr,
   nearestPoint,
   validLossPoints,
-} from "./TrainingLossSparkline";
+} from "../../utils/trainingChartMath";
 
 interface LossSeries {
   slot: "A" | "B";

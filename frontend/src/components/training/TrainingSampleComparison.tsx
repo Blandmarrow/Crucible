@@ -9,7 +9,8 @@ import type {
 import { apiErrorDetail } from "../../utils/apiError";
 import { buildPromptComparisonRows } from "../../utils/trainingFormat";
 import CheckpointNotesPanel from "./CheckpointNotesPanel";
-import { PromptGroupCard, SampleCard, SampleZoomModal, type ZoomSampleItem } from "./TrainingSampleCard";
+import { SampleZoomModal, type ZoomSampleItem } from "./SampleZoomModal";
+import { PromptGroupCard, SampleCard } from "./TrainingSampleCard";
 
 export type TrainingCompareMode = "compare" | "steps";
 

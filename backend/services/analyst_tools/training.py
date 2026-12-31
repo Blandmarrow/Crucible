@@ -10,7 +10,6 @@ loads and validates `rel_path` via `resolve_sample_path` without sending it to t
 """
 from __future__ import annotations
 
-from itertools import zip_longest
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, ValidationInfo, model_validator
@@ -19,12 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models import Dataset, DatasetVersion, Image, TrainingCheckpoint, TrainingRun, TrainingSample
 from backend.services import analyst_refs
-from backend.services.analyst_context import TOOL_LOOP_LIMIT_MAX, ContextItem, base_name
+from backend.services.analyst_context import TOOL_LOOP_LIMIT_MAX, ContextItem
 from backend.services.analyst_images import VIEW_PER_CALL, VIEW_PER_REPLY
 from backend.services.analyst_tools.contracts import LIST_OFFSET_MAX, Outcome, Tool, ToolCtx, _Args, _fail, _object
 from backend.services.analyst_tools.training_format import (
-    TRAINING_SHEET_SAMPLES_MAX,
-    build_sample_view_items,
     emit_checkpoint_rows_interleaved,
     emit_checkpoint_summary,
     emit_diff_dataset_summary,
@@ -33,8 +30,15 @@ from backend.services.analyst_tools.training_format import (
     emit_single_dataset_summary,
     emit_single_hyperparams,
     format_loss_summary_brief,
-    order_training_samples,
     pack_training_run_list,
+)
+from backend.services.analyst_tools.training_samples import (
+    TRAINING_SHEET_SAMPLES_MAX,
+    _emit_flagged_by_step,
+    _emit_memorization_samples,
+    _emit_memorization_summary,
+    build_sample_view_items,
+    order_training_samples,
     pack_training_samples,
 )
 
@@ -221,125 +225,6 @@ async def _list_training_runs(
     if err is not None:
         return _fail(err)
     return Outcome(items)
-
-
-def _emit_memorization_summary(
-    items: list[ContextItem], run_label: str, run_row: Any, samples: list[Any],
-) -> None:
-    if run_row.memorization_checked_at is None:
-        items.append(ContextItem("numbers", f"Memorization ({run_label}): not checked yet.", own=True))
-        return
-    scored = [s for s in samples if s.nn_cosine is not None]
-    unchecked = len(samples) - len(scored)
-    max_cos = max((float(s.nn_cosine) for s in scored), default=None)
-    thr = run_row.memorization_threshold if run_row.memorization_threshold is not None else 0.92
-    max_str = f", max cos {max_cos:.4f}" if max_cos is not None else ""
-    unchk_str = (
-        f"; {unchecked} sample{'s' if unchecked != 1 else ''} not checked since the last Sync"
-        if unchecked > 0 else ""
-    )
-    items.append(ContextItem(
-        "numbers",
-        f"Memorization ({run_label}): {run_row.memorization_flagged_count} flagged "
-        f"(threshold {thr:.2f}{max_str}, corpus {run_row.memorization_corpus_source or 'live'}: "
-        f"{run_row.memorization_corpus_embedded or 0}/{run_row.memorization_corpus_count or 0} embedded"
-        f"{unchk_str}).",
-        own=True,
-    ))
-
-
-def _emit_flagged_by_step(
-    items: list[ContextItem], run_label: str, run_row: Any, samples: list[Any],
-) -> None:
-    if run_row.memorization_checked_at is None:
-        return
-    per_step: dict[int, int] = {}
-    for s in samples:
-        if s.nn_cosine is not None and s.nn_flagged:
-            per_step[s.step] = per_step.get(s.step, 0) + 1
-    if per_step:
-        items.append(ContextItem(
-            "numbers",
-            f"Flagged by step ({run_label}): " + ", ".join(f"step {st}: {cnt}" for st, cnt in sorted(per_step.items())) + ".",
-            own=True,
-        ))
-
-
-async def _emit_memorization_samples(
-    db: AsyncSession,
-    ds: Dataset,
-    ctx: ToolCtx,
-    items: list[ContextItem],
-    run_entries: list[tuple[str, Any, list[Any]]],
-    *,
-    multi_run: bool,
-) -> None:
-    """Emit interleaved top memorization samples, deduplicated culprit filenames, and
-    prompts given once per `prompt_index`."""
-    per_run_top: list[tuple[str, list[Any]]] = []
-    for run_label, run_row, samples in run_entries:
-        if run_row.memorization_checked_at is None:
-            per_run_top.append((run_label, []))
-            continue
-        scored = [s for s in samples if s.nn_cosine is not None]
-        flagged = [s for s in scored if s.nn_flagged]
-        top_samples = (
-            sorted(flagged, key=lambda s: (-float(s.nn_cosine), s.step, s.prompt_index))[:10]
-            if flagged else sorted(scored, key=lambda s: (-float(s.nn_cosine), s.step, s.prompt_index))[:3]
-        )
-        per_run_top.append((run_label, top_samples))
-
-    all_top = [s for _, tops in per_run_top for s in tops]
-    if not all_top:
-        return
-
-    nn_ids = list(dict.fromkeys(s.nn_image_id for s in all_top if s.nn_image_id))
-    live_map = (
-        {iid: fname or "" for iid, fname in (await db.execute(
-            select(Image.id, Image.filename).where(Image.dataset_id == ds.id, Image.id.in_(nn_ids))
-        )).all()}
-        if nn_ids else {}
-    )
-    live_ordered = [iid for iid in nn_ids if iid in live_map]
-    nn_nums = await analyst_refs.number_images(db, ctx.chat_id, live_ordered) if live_ordered else {}
-    shown_nn_files: set[int] = set()
-    prompts_by_idx: dict[int, list[tuple[str, str]]] = {}
-
-    for row_tuple in zip_longest(*(tops for _, tops in per_run_top)):
-        for (run_label, _), s in zip(per_run_top, row_tuple):
-            if s is None:
-                continue
-            flag_tag = " [FLAGGED]" if s.nn_flagged else ""
-            nn_num = nn_nums.get(s.nn_image_id) if s.nn_image_id else None
-            nn_ref = (
-                f" -> [[image:{nn_num}]]"
-                if nn_num is not None
-                else (" -> nearest neighbor deleted from dataset" if s.nn_image_id else "")
-            )
-            sample_head = f"{run_label} step {s.step} p{s.prompt_index}" if multi_run else f"step {s.step} p{s.prompt_index}"
-            items.append(ContextItem(
-                "numbers", f"{sample_head}: cos {float(s.nn_cosine):.4f}{flag_tag}{nn_ref}",
-                own=True, label=base_name(s.source_filename or ""), label_category="file_names",
-            ))
-            if nn_num is not None and nn_num not in shown_nn_files and live_map.get(s.nn_image_id or ""):
-                shown_nn_files.add(nn_num)
-                items.append(ContextItem("file_names", base_name(live_map[s.nn_image_id]), prefix=f"Culprit [[image:{nn_num}]]: "))
-            pt = (s.prompt_text or "").strip()
-            if pt:
-                prompts_by_idx.setdefault(s.prompt_index, []).append((run_label, pt))
-
-    for pidx in sorted(prompts_by_idx):
-        unique_texts = list(dict.fromkeys(pt for _, pt in prompts_by_idx[pidx]))
-        if len(unique_texts) == 1:
-            items.append(ContextItem("prompts", unique_texts[0], prefix=f"Prompt p{pidx}: "))
-        else:
-            seen_pair: set[tuple[str, str]] = set()
-            for run_label, pt in prompts_by_idx[pidx]:
-                if (run_label, pt) in seen_pair:
-                    continue
-                seen_pair.add((run_label, pt))
-                prefix = f"{run_label} p{pidx} prompt: " if multi_run else f"Prompt p{pidx}: "
-                items.append(ContextItem("prompts", pt, prefix=prefix))
 
 
 def _model_text(r: Any) -> str:

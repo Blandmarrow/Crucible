@@ -340,3 +340,139 @@ def test_tool_results_are_shown_but_do_not_make_a_send_tight():
     assert (plain.reply_reserve, plain.tool_reserve, plain.state) == (1000, 0, "ok")
     assert (tools.reply_reserve, tools.tool_reserve, tools.state) == (1000, tool_room, "ok")
     assert 3000 + 1000 + tool_room > 8192  # counting them would have made it tight
+
+
+# --- Finding 1 (Decision B): small context omits tools & unknown window retries once ---
+
+
+def _install_ctx_limit(fake, n_ctx: int) -> None:
+    import json
+    from backend.tests.fake_llm import Reply
+
+    real = fake._pick
+
+    def pick(body):
+        msgs_json = json.dumps(body.get("messages") or [])
+        tools_json = json.dumps(body.get("tools") or [])
+        tot = (len(msgs_json) + len(tools_json)) // 4
+        if "data:image" not in msgs_json and tot > n_ctx:
+            return Reply(
+                status=400,
+                error={
+                    "error": {
+                        "type": "exceed_context_size_error",
+                        "code": 400,
+                        "message": f"request ({tot} tokens) exceeds the available context size ({n_ctx} tokens)",
+                    }
+                },
+            )
+        return real(body)
+
+    fake._pick = pick
+
+
+def test_overflow_detail_advice_mentions_context_size_when_unknown():
+    known = chat_runner.overflow_detail(8680, 4096, "exceeds")
+    assert "4,096 tokens" in known
+    assert "larger context" in known and "What gets sent" in known
+    assert "Context size" not in known
+
+    unknown = chat_runner.overflow_detail(8680, None, "exceeds")
+    assert "larger context" in unknown
+    assert "Context size" in unknown and "Settings → LLM Providers" in unknown
+    assert "exceeds" in unknown
+
+
+@pytest.mark.parametrize("n_ctx", [4096, 8192])
+def test_known_small_context_omits_tools_and_skips_tool_probe(fake_llm, tmp_path, n_ctx):
+    """Decision B (known window): a 4k/8k window omits tools before sending, records
+    `tools_omitted_reason='context_window'`, and skips the wasted tool probe."""
+    _install_ctx_limit(fake_llm, n_ctx)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("small-ctx")
+            for i in range(3):
+                await upload_image(env, ds["id"], name=f"r{i}.png", data=png_bytes((220, 20 + i, 20)))
+            r = await env.client.post(f"{API}/providers/", json={
+                "name": "small",
+                "base_url": "http://localhost:9/v1",
+                "default_model": "fake-vision",
+                "max_tokens": 512,
+                "context_tokens": n_ctx,
+                "send_images": False,
+            })
+            assert r.status_code == 201, r.text
+            prov = r.json()
+            chat_id = (await env.client.post(
+                f"{API}/datasets/{ds['id']}/chats", json={"provider_id": prov["id"]},
+            )).json()["id"]
+
+            # Preview reports tools omitted for context window right away.
+            prev = (await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"draft": "hi"})).json()
+            assert prev["manifest"]["tools_offered"] == []
+            assert prev["manifest"]["tools_omitted_reason"] == "context_window"
+
+            # First and second sends complete with 0 tools and never run a tool probe.
+            for prompt in ("hi", "what is wrong with my dataset?"):
+                final = await _final(env, chat_id, prompt)
+                assert final["status"] == "complete", final
+                assert final["context_manifest"]["tools_offered"] == []
+                assert final["context_manifest"]["tools_omitted_reason"] == "context_window"
+            tool_probe_calls = [
+                q for q in fake_llm.requests
+                if "crucible_echo" in str(q["json"].get("tools") or "")
+            ]
+            assert tool_probe_calls == []
+
+            # Turning every category off leaves only tiny doc tools, which DO fit 4k/8k.
+            all_off = {c: False for c in (
+                "numbers", "identity", "notes", "tags", "captions", "file_names", "sources", "prompts", "images",
+            )}
+            await env.client.patch(f"{API}/chats/{chat_id}", json={"privacy": all_off})
+            prev_off = (await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"draft": "hi"})).json()
+            assert prev_off["manifest"]["tools_omitted_reason"] is None
+            final_off = await _final(env, chat_id, "hi")
+            assert final_off["status"] == "complete", final_off
+            assert set(final_off["context_manifest"]["tools_offered"]) == {"search_docs", "read_doc"}
+            assert final_off["context_manifest"]["tools_omitted_reason"] is None
+
+    run(scenario())
+
+
+def test_unknown_small_context_retries_once_without_tools_on_round0_overflow(fake_llm, tmp_path):
+    """Decision B (unknown window): when the server rejects round 0 with tools for
+    exceeding context, chat retries once without tools and records `tools_omitted_reason`."""
+    _install_ctx_limit(fake_llm, 4096)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("unknown-small")
+            for i in range(3):
+                await upload_image(env, ds["id"], name=f"r{i}.png", data=png_bytes((220, 20 + i, 20)))
+            r = await env.client.post(f"{API}/providers/", json={
+                "name": "unknown-4k",
+                "base_url": "http://localhost:9/v1",
+                "default_model": "fake-vision",
+                "max_tokens": 512,
+                "send_images": False,
+            })
+            assert r.status_code == 201, r.text
+            prov = r.json()
+            chat_id = (await env.client.post(
+                f"{API}/datasets/{ds['id']}/chats", json={"provider_id": prov["id"]},
+            )).json()["id"]
+
+            # First send probes tools (small -> passes), overflows with tools, retries once without tools.
+            final = await _final(env, chat_id, "hi")
+            assert final["status"] == "complete", final
+            assert final["context_manifest"]["tools_offered"] == []
+            assert final["context_manifest"]["tools_omitted_reason"] == "context_window"
+
+            # When even the tool-free prompt overflows, retry stops cleanly and reports context error.
+            _install_ctx_limit(fake_llm, 100)
+            failed = await _final(env, chat_id, "still too big")
+            assert (failed["status"], failed["error_kind"]) == ("error", "context")
+            assert "Context size" in failed["error_detail"]
+
+    run(scenario())

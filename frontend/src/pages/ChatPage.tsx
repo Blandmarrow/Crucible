@@ -489,7 +489,7 @@ function ChatView({ chat, datasetId, providers, threadsOpen, onToggleThreads, on
         }}
         attached={attachedIds}
         onDetach={(id) => detach(datasetId, id)}
-        imagesNote={preview && !preview.images.sendable ? imagesReasonWords(preview.images) : null}
+        imagesNote={preview && !preview.images.sendable ? imagesReasonWords(preview.images, preview.vision_probe_held_off) : null}
         attachedFilter={attachedFilter}
         onDetachFilter={() => clearAttachedFilter(datasetId)}
         filterPrivacyWarnings={preview?.filter_privacy_warnings ?? []}

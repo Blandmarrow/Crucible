@@ -292,6 +292,11 @@ class ToolProbeRequest(BaseModel):
     # None probes the provider's default model.
     model: str | None = Field(default=None, max_length=255)
 
+    @field_validator("model")
+    @classmethod
+    def _strip_model(cls, v: str | None) -> str | None:
+        return v.strip() if v is not None else None
+
 
 class ToolProbeOut(ToolProbeEntry):
     model: str
@@ -344,6 +349,11 @@ class OpenAIProviderCreate(BaseModel):
     def _strip_trailing_slash(cls, v: str) -> str:
         return v.rstrip("/")
 
+    @field_validator("default_model")
+    @classmethod
+    def _strip_default_model(cls, v: str) -> str:
+        return v.strip()
+
     @field_validator("context_tokens")
     @classmethod
     def _context_tokens(cls, v: int | None) -> int | None:
@@ -384,6 +394,11 @@ class OpenAIProviderUpdate(BaseModel):
     @classmethod
     def _strip_trailing_slash(cls, v: str | None) -> str | None:
         return v.rstrip("/") if v else v
+
+    @field_validator("default_model")
+    @classmethod
+    def _strip_default_model(cls, v: str | None) -> str | None:
+        return v.strip() if v is not None else None
 
     @field_validator("context_tokens")
     @classmethod
@@ -466,6 +481,11 @@ class ProbeAllRequest(BaseModel):
     model: str | None = Field(default=None, max_length=255)
     force: bool = False
     kinds: list[ProbeKind] | None = None
+
+    @field_validator("model")
+    @classmethod
+    def _strip_model(cls, v: str | None) -> str | None:
+        return v.strip() if v is not None else None
 
 
 class ProbeOutcomeOut(BaseModel):

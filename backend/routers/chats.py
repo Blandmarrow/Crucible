@@ -51,6 +51,7 @@ from backend.services import (
     context_window,
     image_set_service,
     label_service,
+    model_probes,
     note_proposals,
 )
 from backend.services.analyst_context import build_context
@@ -213,8 +214,9 @@ async def preview_context(chat_id: str, body: PreviewRequest, db: AsyncSession =
     budgets stand for it, and how it sits in the model's context window."""
     chat = await _get_chat(db, chat_id)
     provider = await db.get(OpenAIProvider, chat.provider_id) if chat.provider_id else None
+    clean_model = (chat.model or (provider.default_model if provider else "") or "").strip()
     # Before the build, as the send asks it: the window sizes the history the build keeps.
-    window = await context_window.detect(provider, chat.model or provider.default_model or None) if provider else None
+    window = await context_window.detect(provider, clean_model or None) if provider else None
     draft_images, gone = await analyst_images.check_attachable(db, chat.dataset_id, body.image_ids, strict=False)
     draft_filter, dropped_filter = await analyst_refs.check_attachable_filter(
         db, chat.dataset_id, body.filter_spec, strict=False,
@@ -230,13 +232,20 @@ async def preview_context(chat_id: str, body: PreviewRequest, db: AsyncSession =
         context = chat_runner.context_status(
             built.manifest.estimated_tokens, provider, window, tools_offered=bool(built.tools),
             tool_turn_chars=built.manifest.tool_turn_chars)
-    reason = analyst_images.image_gate(provider, chat.model or (provider.default_model if provider else None),
-                                       built.privacy)
+    reason = analyst_images.image_gate(provider, clean_model or None, built.privacy)
     max_images = built.sizing.max_images_per_reply if built.sizing is not None else analyst_images.VIEW_PER_REPLY
+    tools_held_off = bool(
+        provider and clean_model and model_probes.is_chat_probe_held_off(provider.id, clean_model, "tools")
+    )
+    vision_held_off = bool(
+        provider and clean_model and model_probes.is_chat_probe_held_off(provider.id, clean_model, "vision")
+    )
     return PreviewOut(messages=built.messages, manifest=built.manifest, privacy=built.privacy, budget=budget,
                       context=context, images=ImagesOut(sendable=reason is None, reason=reason,
                                        view_per_call=max_images,
                                        view_per_reply=max_images),
+                      tools_probe_held_off=tools_held_off,
+                      vision_probe_held_off=vision_held_off,
                       dropped_images=gone, dropped_filter=dropped_filter,
                       filter_privacy_warnings=built.filter_privacy_warnings)
 

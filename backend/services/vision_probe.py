@@ -52,7 +52,13 @@ from backend.ml.chat_stream import ChatStreamError
 from backend.models import OpenAIProvider
 from backend.schemas.openai_provider import VisionProbeOut, provider_is_billed, provider_sends_images
 from backend.services import analyst_images, chat_runner, vision_batching
-from backend.services.probe_round import ProbeInconclusive, round_trip
+from backend.services.probe_round import (
+    ProbeInconclusive,
+    ProbeInconclusiveHTTP,
+    hold_probe_slot,
+    plain_control_succeeds,
+    round_trip,
+)
 from backend.services.threshold_service import get_thresholds
 
 logger = logging.getLogger(__name__)
@@ -180,7 +186,9 @@ async def _probe_512_tokens(cfg, model: str, *, timeout_s: float | None = None) 
         return None
 
 
-async def _verdict(cfg, model: str, *, deadline: float | None = None) -> tuple[bool, str, dict]:
+async def _verdict(
+    cfg, model: str, *, deadline: float | None = None, automatic: bool = False,
+) -> tuple[bool, str, dict]:
     """Check at `max_image_px` (clamped 128..4096), retrying once at `SIZE` (256 px)
     when a larger image is rejected or overflows context. On a pass with valid token
     usage, runs a second `512 px` point (when `drawn_px > 512`) to classify the vision
@@ -204,22 +212,38 @@ async def _verdict(cfg, model: str, *, deadline: float | None = None) -> tuple[b
                 text, result = await round_trip(cfg, model, messages(url), label="Vision check")
             except ChatStreamError as exc2:
                 if exc2.kind == "rejected":
+                    if automatic and not await plain_control_succeeds(cfg, model, label="Vision check control"):
+                        raise ProbeInconclusive(
+                            "The server refused the request, and a plain request also failed: "
+                            + chat_runner.scrub(str(exc2), cfg.api_key),
+                            hold_off=False,
+                        ) from exc2
                     return (
                         False,
                         "The server refused a request with an image: " + chat_runner.scrub(str(exc2), cfg.api_key),
                         {},
                     )
                 raise ProbeInconclusive(
-                    f"The call failed ({exc2.kind}): {chat_runner.scrub(str(exc2), cfg.api_key)}"
+                    f"The call failed ({exc2.kind}): {chat_runner.scrub(str(exc2), cfg.api_key)}",
+                    hold_off=(exc2.kind == "timeout"),
                 ) from exc2
         elif exc.kind == "rejected":
+            if automatic and not await plain_control_succeeds(cfg, model, label="Vision check control"):
+                raise ProbeInconclusive(
+                    "The server refused the request, and a plain request also failed: "
+                    + chat_runner.scrub(str(exc), cfg.api_key),
+                    hold_off=False,
+                ) from exc
             return (
                 False,
                 "The server refused a request with an image: " + chat_runner.scrub(str(exc), cfg.api_key),
                 {},
             )
         else:
-            raise ProbeInconclusive(f"The call failed ({exc.kind}): {chat_runner.scrub(str(exc), cfg.api_key)}") from exc
+            raise ProbeInconclusive(
+                f"The call failed ({exc.kind}): {chat_runner.scrub(str(exc), cfg.api_key)}",
+                hold_off=(exc.kind == "timeout"),
+            ) from exc
     # A server may write a reasoning model's thinking into the reply ("red... not a square,
     # a circle"): only the answer after it is read, or a model that sees would name two
     # shapes and fail.
@@ -228,7 +252,9 @@ async def _verdict(cfg, model: str, *, deadline: float | None = None) -> tuple[b
     if not answer and result.finish_reason == "length":
         raise ProbeInconclusive(
             "The reply was cut off by the provider's Max tokens before it answered. "
-            "Raise Max tokens and check again.")
+            "Raise Max tokens and check again.",
+            hold_off=True,
+        )
     if not answer:
         return False, f"The model gave no answer for a {colour} {shape}.", {}
     if read_answer(answer, colour, shape):
@@ -290,7 +316,9 @@ async def _verdict(cfg, model: str, *, deadline: float | None = None) -> tuple[b
     return False, f'The model answered "{shown}" for a {colour} {shape}.', {}
 
 
-async def probe(db: AsyncSession, provider_id: str, model: str | None) -> VisionProbeOut:
+async def probe(
+    db: AsyncSession, provider_id: str, model: str | None, *, automatic: bool = False,
+) -> VisionProbeOut:
     """Check one model on one provider and store the verdict. Raises HTTPException:
     404 no provider, 422 no model, 409 images switched off, a check of it already running
     or a billed daily budget that could not cover it, 502 no verdict."""
@@ -338,18 +366,20 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Vision
         await db.commit()
         await llm_server.prepare_gpu_for_local_llm(cfg.base_url)
         total_s = _probe_total_s(cfg)
-        try:
-            deadline = _monotonic() + total_s
-            ok, detail, extra = await asyncio.wait_for(
-                _verdict(cfg, model, deadline=deadline), total_s
-            )
-        except asyncio.TimeoutError:
-            raise ProbeInconclusive(
-                f"The model took longer than {total_s:g} s. Check again when the server is less busy."
-            ) from None
+        async with hold_probe_slot(cfg):
+            try:
+                deadline = _monotonic() + total_s
+                ok, detail, extra = await asyncio.wait_for(
+                    _verdict(cfg, model, deadline=deadline, automatic=automatic), total_s
+                )
+            except asyncio.TimeoutError:
+                raise ProbeInconclusive(
+                    f"The model took longer than {total_s:g} s. Check again when the server is less busy.",
+                    hold_off=True,
+                ) from None
     except ProbeInconclusive as exc:
         logger.info("Vision check: provider %s, model %s: no verdict", cfg.id, model)
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise ProbeInconclusiveHTTP(str(exc), hold_off=exc.hold_off) from exc
     finally:
         _probing.discard(key)
 
@@ -362,9 +392,9 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Vision
     logger.info("Vision check: provider %s, model %s: %s", cfg.id, model, "passed" if ok else "failed")
     row = await db.get(OpenAIProvider, provider_id, populate_existing=True)
     # Store only against the server that was checked: an edit to the address, to whether
-    # it bills, or to the images switch while the call ran leaves this verdict stale.
-    if row is not None and (row.base_url, provider_is_billed(row), provider_sends_images(row)) == (
-            cfg.base_url, cfg.billed, sends_images):
+    # it bills, to the images switch, or to the API key while the call ran leaves this verdict stale.
+    if row is not None and (row.base_url, provider_is_billed(row), provider_sends_images(row), row.api_key or "") == (
+            cfg.base_url, cfg.billed, sends_images, cfg.api_key):
         probes = dict(row.vision_probe or {})  # a copy: an in-place edit is not seen as a change
         probes[model] = entry
         row.vision_probe = probes

@@ -47,7 +47,7 @@ hand-rolling tag checks:
   `onMouseDownCapture` alongside `onClick` so tabbing into a split pane updates `activePaneId`
   immediately (`paneStore.setActivePaneId` is a no-op when unchanged to avoid unnecessary renders
   and layout-save timers). Every pane-scoped key listener (`ImageDetailPage`, `VideoDetailPage`,
-  `ComparePage`, `SelectionToolbar`, `VideoStrip`, `ABView`, `GalleryPage`'s body fallback) checks
+  `ComparePage`, `SelectionToolbar`, `VideoStrip`, `ABView`, `frontend/src/hooks/useGalleryGridNav.ts`'s body fallback for `GalleryPage`) checks
   `if (paneCtx && paneCtx.paneId !== activePaneId) return;`. `ImageDetailPage`, `VideoDetailPage`,
   and `ComparePage` also bind `Backspace` (outside text fields/overlays) to their Back handler so
   users can step back from detail/compare views in any pane.

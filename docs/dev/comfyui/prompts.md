@@ -179,7 +179,7 @@ queue prompts + textarea lines as diverge-from context); *Generate until N* = th
 
 `ComfyPage` owns the start mutation, passing `planId` through the **variables** (as
 `runMutation` does) and no invalidation of its own. **Cache invalidation and the outcome
-toast live in `TopBar`**, in a dedicated branch — not `LIVE_IMAGE_JOB_TYPES` /
+toast live in `frontend/src/hooks/topBarComfyJobEvents.ts`** (called from `TopBar`'s event hook), in a dedicated branch — not `LIVE_IMAGE_JOB_TYPES` /
 `IMAGE_MODIFYING_JOB_TYPES`, since this job creates no images and those invalidations would
 all be pointless. A page-level watcher dies on unmount, which is exactly what this feature
 exists to survive. It invalidates `["comfy","rows",plan_id]`, `["comfy","prompts",plan_id]` and

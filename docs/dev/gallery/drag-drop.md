@@ -61,4 +61,4 @@ A single `DndContext` in `GalleryPage` wraps **both** the subfolder sidebar and 
 
 ## Dropping files onto the grid to upload
 
-`GalleryPage` also accepts files dropped onto the grid: `onDragEnter`/`onDragLeave`/`onDrop` sit on the scroll container, and the drop runs `handleUpload`, which reports through `utils/uploadToast.ts` (`docs/dev/image-files.md` § Upload reporting). This is file-upload drag, distinct from the dnd-kit gestures above (file drags expose `"Files"` in `dataTransfer.types`). The dataset-card equivalent, `handleCardDrop` on `DatasetsPage`, is in `docs/dev/datasets-page.md`.
+`frontend/src/components/gallery/GalleryGrid.tsx` accepts files dropped onto the grid (`onDragEnter`/`onDragLeave`/`onDrop` sit on its scroll container), forwarding to `handleUpload` in `frontend/src/hooks/useGalleryIngest.ts`, which reports through `utils/uploadToast.ts` (`docs/dev/image-files.md` § Upload reporting). This is file-upload drag, distinct from the dnd-kit gestures above (file drags expose `"Files"` in `dataTransfer.types`). The dataset-card equivalent, `handleCardDrop` on `DatasetsPage`, is in `docs/dev/datasets-page.md`.

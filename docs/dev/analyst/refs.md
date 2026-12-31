@@ -28,8 +28,9 @@ finding ids already follow. The tools that hand numbers out are
 - `ChatDetail.refs` on `GET /chats/{id}`, `GET /datasets/{dataset_id}/image-sets/{set_id}`,
   and `POST /datasets/{dataset_id}/image-sets/{set_id}/save-as-label`
   (`backend/routers/chats.py`), read by `frontend/src/components/chat/chatRefIndex.ts` (the
-  index), `chatRefs.tsx` (the chat chips), `frontend/src/components/gallery/GalleryActiveChips.tsx`
-  (the gallery set chip and **Export this Set**), and `frontend/src/hooks/useGalleryQueries.ts`
+  index), `chatRefs.tsx` (the chat chips), `frontend/src/components/gallery/SetScopePill.tsx`
+  (the gallery set pill and **Export this Set**), `frontend/src/components/gallery/GalleryActiveChips.tsx`
+  (non-set filter chips), and `frontend/src/hooks/useGalleryQueries.ts`
   (the set query and **Save as Label**).
 
 ## Per chat, not per reply

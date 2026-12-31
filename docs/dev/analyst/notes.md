@@ -59,7 +59,7 @@ shows, per provider, what share of its default model's window full notes would t
 and the scope check already stops any note at its scope's cap. `NOTES_CAP_MAX` is the only
 ceiling a schema holds (the note bodies' `max_length`, and the proposal parser's
 `MAX_TEXT_CHARS`), and `NotesEditor`'s inputs take `cap_chars` as their `maxLength`.
-`analyst_context._notes_section` sends every note whole, cut only at `NOTES_CAP_MAX`: a note
+`backend/services/analyst_context/dataset_sections.py::_notes_section` sends every note whole, cut only at `NOTES_CAP_MAX`: a note
 cut there would let an `edit` proposal, written against the visible part, drop the rest.
 
 **A write is refused only if it grows notes past the cap**: `_ensure_fits` 422s when the scope

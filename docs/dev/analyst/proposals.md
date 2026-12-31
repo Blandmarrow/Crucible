@@ -157,7 +157,7 @@ is dropped, and so is a second line for the same field or finding (the first sta
 `count_at_proposal`, the images with no licence of their own, which take the default
 (`inheriting_count`), as an action stores its count.
 
-**The default licence is in the numbers section** (`analyst_context._default_license`), so
+**The default licence is in the numbers section** (`backend/services/analyst_context/dataset_sections.py::_default_license`), so
 `set license` has something to replace: a vocabulary id with its label, or "not set". A
 custom `other:` default is text the user typed, so the line says only that the dataset has
 a custom licence, whatever the privacy, and the text is never sent.

@@ -225,8 +225,9 @@ Key rules:
 
 - **Eligibility:** gated on `provider_sends_images` and vision checks, never `logprobs_ok` /
   `caption_check.check_eligible`. Start and resume accept unchecked models via
-  `model_probes.check_vision_start_eligible` / `hard_eligibility_error` (refusing only
-  `send_images=False`, stored vision failures, or `capped_by_probe` with 409). At job Step 0,
+  `model_probes.check_vision_start_eligible` / `model_probes.vision_hard_eligibility_error`
+  (wrapped by `attribute_tagger.hard_eligibility_error`, refusing only `send_images=False`,
+  stored vision failures, or `capped_by_probe` with 409). At job Step 0,
   `model_probes.ensure_vision_run_step0` auto-probes unchecked models (settling inconclusive
   probes as `paused_error` so resume continues the same run, and definitive failures or caps
   as `failed`); the strict `vision_verdict is True` check runs after Step 0 and before each

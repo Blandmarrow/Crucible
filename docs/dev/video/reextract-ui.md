@@ -101,7 +101,7 @@ the pane for the whole run and buy nothing.
 
 `ExtractFramesModal` and `useVideoExtractJobs` (`docs/dev/video/extract-ui.md`) are **not**
 involved: that hook filters `job_type === "video_extract"` and carries the persisted-id
-machinery pass 2 does without, per the asymmetry above. `TopBar` carries `video_reextract` in
+machinery pass 2 does without, per the asymmetry above. `frontend/src/hooks/useTopBarJobEvents.ts` (for `TopBar`) carries `video_reextract` in
 both `LIVE_IMAGE_JOB_TYPES` and `IMAGE_MODIFYING_JOB_TYPES`, and on a terminal event
 invalidates the singular `["image"]` key — otherwise an open detail pane keeps showing the
 triage dimensions and thumbnail — plus `["video-frames", video_id]`, because the dialog can be

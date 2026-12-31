@@ -12,7 +12,7 @@ the tool loop lives in [tool-loop.md](tool-loop.md); the family hub is
 
 - Attachments: `ChatMessage.attachments` (migration `c2e8a4f6d1b3`), `image_ids` on
   `SendRequest` and `PreviewRequest`, `TextPart`/`ImagePart` in `backend/schemas/chat.py`,
-  `analyst_context._attachments`, `analyst_images.check_attachable`, `materialize`,
+  `backend/services/analyst_context/history.py::_attachments`, `analyst_images.check_attachable`, `materialize`,
   `image_tokens_for`, `image_tokens_for_size`, and `request_chars`, `analyst_refs.peek_numbers`; on the page,
   `chatStore.attached`, the composer's chips, `MessageList`'s thumbnails and the
   **Ask the analyst** entry points.
@@ -37,7 +37,7 @@ of the chat's dataset to a message; the model sees their pixels with that messag
   `analyst_refs.number_images` and stores the numbers on the user row in the same commit,
   so the reply's build finds them. Numbers, not ids, with no foreign key, as `chat_refs`
   (ruling 4): a model cites `[[image:N]]` and the label actions can name them.
-- **Pending, and sent once.** `analyst_context._attachments` calls the images on user
+- **Pending, and sent once.** `backend/services/analyst_context/history.py::_attachments` calls the images on user
   messages after the newest reply the model wrote **pending**: a failed reply leaves them
   pending, so the next send shows them again. Only pending images go, at most 8 in one
   send, and only past `image_gate`. Every message with attachments carries a line of

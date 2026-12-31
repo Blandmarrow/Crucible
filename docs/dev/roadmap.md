@@ -20,8 +20,8 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
 
 1. **Cut `v1.11.0` (optional before starting M14.1 Batch 1):** PR #339 (`fix/pre-v1.11.0-review`)
    is merged on `main`; cut `v1.11.0` via the `release` skill whenever ready.
-2. **Merge M14.1 Batch 0 & start Batch 1 (UI quick wins, frontend only):** Merge
-   `feat/m14-1-batch0-training-splits` into `main`, then execute
+2. **Start M14.1 Batch 1 (UI quick wins, frontend only):** Batch 0 is merged (PR #340).
+   Execute
    [training-m14-1-plan/README.md](training-m14-1-plan/README.md#batch-1--surface-existing-data--inspection-ux-frontend-only-zero-migration)
    starting with the `TrainingSampleComparison.tsx` seam before T1-1..T1-5 and the stale
    `modelFilter` fix.
@@ -40,7 +40,7 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-31.md](roadmap-archive/handof
 **M14.1 — Training Telemetry, Analytics & UI Pass**
 ([design & batch plan](training-m14-1-plan/README.md); skips T3-4 and T4-1):
 
-- [x] **Batch 0 — Behavior-preserving SLOC pre-splits (`feat/m14-1-batch0-training-splits`):**
+- [x] **Batch 0 — Behavior-preserving SLOC pre-splits (PR #340):**
   Extract backend (`loss_stats`, `trajectories`, `training_samples`) and frontend
   (`trainingChartMath`, `useTrainingMutations`, `TrainingRunCard`, `TrainingRunsTable`,
   `TrainingRunBadges`, `SampleZoomModal`) helpers with zero behavior change

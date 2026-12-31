@@ -57,6 +57,7 @@ def _make_fake_repo(tmp_path: Path, version: str = "1.6.1") -> tuple[Path, Path]
     (repo / "docs" / "images" / "Crucible Logo Animated.html").write_text("<svg/>\n", encoding="utf-8")
     for sz in (16, 32, 256):
         (repo / "docs" / "images" / "icons" / f"crucible-icon-{sz}.png").write_bytes(b"PNG")
+    (repo / "docs" / "images" / "icons" / "crucible.ico").write_bytes(b"ICO")
     (repo / "extras" / "ComfyUI-CrucibleBridge" / "__init__.py").write_text("", encoding="utf-8")
 
     # Forbidden files that MUST NOT leak into the portable zip
@@ -106,6 +107,7 @@ def test_build_and_verify_portable_zip(tmp_path: Path) -> None:
         assert meta["python_version"] == build_portable.PYTHON_VERSION
         assert meta["python_tag"] == build_portable.PYTHON_TAG
         assert "Crucible/docs/server.md" in names
+        assert "Crucible/docs/images/icons/crucible.ico" in names
         assert "Crucible/extras/ComfyUI-CrucibleBridge/__init__.py" in names
         assert "Crucible/backend/alembic.ini" in names
         assert b"\r\n" in zf.read("Crucible/Crucible.bat")

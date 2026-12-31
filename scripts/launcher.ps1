@@ -27,21 +27,26 @@ Add-Type -AssemblyName System.Xml
 
 $ROOT = Split-Path -Parent $PSScriptRoot
 
+# Deterministic per-install hash shared by the single-instance mutex and the
+# Windows taskbar AppUserModelID so separate installs in different folders stay
+# independent and can be pinned on their own.
+$normRoot = [System.IO.Path]::GetFullPath($ROOT).TrimEnd("\", "/").ToLowerInvariant()
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($normRoot))
+} finally {
+    $sha.Dispose()
+}
+$script:InstallHash = ([System.BitConverter]::ToString($hashBytes) -replace "-", "").Substring(0, 16)
+$script:AppUserModelId = "Blandmarrow.Crucible.Launcher.$($script:InstallHash)"
+
 # Per-install single-instance guard (separate installs in different folders can
 # still run side by side). Skipped under -SelfTest so headless checks never
 # collide with an open launcher window.
 $script:InstanceMutex = $null
 $script:OwnsInstanceMutex = $false
 if (-not $SelfTest) {
-    $normRoot = [System.IO.Path]::GetFullPath($ROOT).TrimEnd("\", "/").ToLowerInvariant()
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($normRoot))
-    } finally {
-        $sha.Dispose()
-    }
-    $hashHex = ([System.BitConverter]::ToString($hashBytes) -replace "-", "").Substring(0, 16)
-    $mutexName = "Local\CrucibleLauncher_$hashHex"
+    $mutexName = "Local\CrucibleLauncher_$($script:InstallHash)"
     $createdNew = $false
     $script:InstanceMutex = New-Object System.Threading.Mutex($true, $mutexName, [ref]$createdNew)
     if (-not $createdNew) {
@@ -71,6 +76,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -529,8 +535,258 @@ namespace CrucibleLauncher {
             }
         }
     }
+
+    public static class WindowShellHelper {
+        private static readonly Guid IID_IPropertyStore = new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
+        private static readonly Guid AppUserModelFmtId = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
+
+        public const uint PID_RELAUNCH_COMMAND = 2;
+        public const uint PID_RELAUNCH_ICON = 3;
+        public const uint PID_RELAUNCH_DISPLAY_NAME = 4;
+        public const uint PID_APP_ID = 5;
+
+        private const ushort VT_EMPTY = 0;
+        private const ushort VT_LPWSTR = 31;
+
+        private const uint IMAGE_ICON = 1;
+        private const uint LR_LOADFROMFILE = 0x00000010;
+        private const uint WM_SETICON = 0x0080;
+        private const int ICON_SMALL = 0;
+        private const int ICON_BIG = 1;
+        private const int SM_CXICON = 11;
+        private const int SM_CYICON = 12;
+        private const int SM_CXSMICON = 49;
+        private const int SM_CYSMICON = 50;
+
+        private const int DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19;
+        private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+        private const int DWMWA_CAPTION_COLOR = 35;
+
+        [StructLayout(LayoutKind.Sequential, Pack = 4)]
+        private struct PropertyKey {
+            public Guid fmtid;
+            public uint pid;
+            public PropertyKey(Guid fmtid, uint pid) {
+                this.fmtid = fmtid;
+                this.pid = pid;
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PropVariant {
+            public ushort vt;
+            public ushort wReserved1;
+            public ushort wReserved2;
+            public ushort wReserved3;
+            public IntPtr val1;
+            public IntPtr val2;
+        }
+
+        [ComImport]
+        [Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IPropertyStore {
+            [PreserveSig] int GetCount(out uint cProps);
+            [PreserveSig] int GetAt(uint iProp, out PropertyKey pkey);
+            [PreserveSig] int GetValue(ref PropertyKey key, out PropVariant pv);
+            [PreserveSig] int SetValue(ref PropertyKey key, ref PropVariant pv);
+            [PreserveSig] int Commit();
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
+        private static extern int SetCurrentProcessExplicitAppUserModelID(string appID);
+
+        [DllImport("shell32.dll", PreserveSig = true)]
+        private static extern int SHGetPropertyStoreForWindow(
+            IntPtr hwnd,
+            ref Guid iid,
+            [MarshalAs(UnmanagedType.Interface)] out IPropertyStore propertyStore);
+
+        [DllImport("ole32.dll", PreserveSig = true)]
+        private static extern int PropVariantClear(ref PropVariant pvar);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr LoadImageW(IntPtr hInst, string name, uint type, int cx, int cy, uint fuLoad);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DestroyIcon(IntPtr hIcon);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int nIndex);
+
+        [DllImport("dwmapi.dll", PreserveSig = true)]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
+
+        public static bool SetProcessAppId(string appId) {
+            if (string.IsNullOrEmpty(appId)) return false;
+            try {
+                return SetCurrentProcessExplicitAppUserModelID(appId) == 0;
+            } catch {
+                return false;
+            }
+        }
+
+        private static void SetStringProp(IPropertyStore store, uint pid, string value) {
+            if (string.IsNullOrEmpty(value)) return;
+            var key = new PropertyKey(AppUserModelFmtId, pid);
+            var pv = new PropVariant();
+            pv.vt = VT_LPWSTR;
+            pv.val1 = Marshal.StringToCoTaskMemUni(value);
+            try {
+                store.SetValue(ref key, ref pv);
+            } finally {
+                PropVariantClear(ref pv);
+            }
+        }
+
+        private static void ClearProp(IPropertyStore store, uint pid) {
+            var key = new PropertyKey(AppUserModelFmtId, pid);
+            var pv = new PropVariant();
+            pv.vt = VT_EMPTY;
+            store.SetValue(ref key, ref pv);
+        }
+
+        public static void EnableDarkTitleBar(IntPtr hwnd, int captionColorBgr) {
+            if (hwnd == IntPtr.Zero) return;
+            try {
+                int dark = 1;
+                if (DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int)) != 0) {
+                    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, ref dark, sizeof(int));
+                }
+                if (captionColorBgr >= 0) {
+                    int color = captionColorBgr;
+                    DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref color, sizeof(int));
+                }
+            } catch { }
+        }
+
+        public static IntPtr[] ApplyWindowIdentity(
+            IntPtr hwnd,
+            string appId,
+            string displayName,
+            string relaunchCommand,
+            string icoPath,
+            int captionColorBgr) {
+            var icons = new IntPtr[] { IntPtr.Zero, IntPtr.Zero };
+            if (hwnd == IntPtr.Zero) return icons;
+
+            bool hasIco = !string.IsNullOrEmpty(icoPath) && File.Exists(icoPath);
+
+            try {
+                Guid iid = IID_IPropertyStore;
+                IPropertyStore store;
+                if (SHGetPropertyStoreForWindow(hwnd, ref iid, out store) == 0 && store != null) {
+                    try {
+                        SetStringProp(store, PID_APP_ID, appId);
+                        if (!string.IsNullOrEmpty(relaunchCommand) && !string.IsNullOrEmpty(displayName)) {
+                            SetStringProp(store, PID_RELAUNCH_COMMAND, relaunchCommand);
+                            SetStringProp(store, PID_RELAUNCH_DISPLAY_NAME, displayName);
+                        }
+                        if (hasIco) {
+                            SetStringProp(store, PID_RELAUNCH_ICON, icoPath + ",0");
+                        }
+                        store.Commit();
+                    } finally {
+                        Marshal.ReleaseComObject(store);
+                    }
+                }
+            } catch { }
+
+            if (hasIco) {
+                try {
+                    int smW = GetSystemMetrics(SM_CXSMICON);
+                    int smH = GetSystemMetrics(SM_CYSMICON);
+                    int lgW = GetSystemMetrics(SM_CXICON);
+                    int lgH = GetSystemMetrics(SM_CYICON);
+                    IntPtr hSmall = LoadImageW(IntPtr.Zero, icoPath, IMAGE_ICON, smW, smH, LR_LOADFROMFILE);
+                    IntPtr hBig = LoadImageW(IntPtr.Zero, icoPath, IMAGE_ICON, lgW, lgH, LR_LOADFROMFILE);
+                    if (hSmall != IntPtr.Zero) {
+                        SendMessageW(hwnd, WM_SETICON, (IntPtr)ICON_SMALL, hSmall);
+                        icons[0] = hSmall;
+                    }
+                    if (hBig != IntPtr.Zero) {
+                        SendMessageW(hwnd, WM_SETICON, (IntPtr)ICON_BIG, hBig);
+                        icons[1] = hBig;
+                    }
+                } catch { }
+            }
+
+            EnableDarkTitleBar(hwnd, captionColorBgr);
+            return icons;
+        }
+
+        public static string GetWindowPropertyString(IntPtr hwnd, uint pid) {
+            if (hwnd == IntPtr.Zero) return null;
+            try {
+                Guid iid = IID_IPropertyStore;
+                IPropertyStore store;
+                if (SHGetPropertyStoreForWindow(hwnd, ref iid, out store) != 0 || store == null) return null;
+                try {
+                    var key = new PropertyKey(AppUserModelFmtId, pid);
+                    PropVariant pv;
+                    if (store.GetValue(ref key, out pv) != 0) return null;
+                    try {
+                        if (pv.vt == VT_LPWSTR && pv.val1 != IntPtr.Zero) {
+                            return Marshal.PtrToStringUni(pv.val1);
+                        }
+                        return null;
+                    } finally {
+                        PropVariantClear(ref pv);
+                    }
+                } finally {
+                    Marshal.ReleaseComObject(store);
+                }
+            } catch {
+                return null;
+            }
+        }
+
+        public static void ClearWindowIdentity(IntPtr hwnd, IntPtr[] iconHandles) {
+            if (hwnd != IntPtr.Zero) {
+                try {
+                    Guid iid = IID_IPropertyStore;
+                    IPropertyStore store;
+                    if (SHGetPropertyStoreForWindow(hwnd, ref iid, out store) == 0 && store != null) {
+                        try {
+                            ClearProp(store, PID_APP_ID);
+                            ClearProp(store, PID_RELAUNCH_DISPLAY_NAME);
+                            ClearProp(store, PID_RELAUNCH_ICON);
+                            ClearProp(store, PID_RELAUNCH_COMMAND);
+                            store.Commit();
+                        } finally {
+                            Marshal.ReleaseComObject(store);
+                        }
+                    }
+                } catch { }
+            }
+            if (iconHandles != null) {
+                if (hwnd != IntPtr.Zero) {
+                    if (iconHandles.Length > 0 && iconHandles[0] != IntPtr.Zero) {
+                        try { SendMessageW(hwnd, WM_SETICON, (IntPtr)ICON_SMALL, IntPtr.Zero); } catch { }
+                    }
+                    if (iconHandles.Length > 1 && iconHandles[1] != IntPtr.Zero) {
+                        try { SendMessageW(hwnd, WM_SETICON, (IntPtr)ICON_BIG, IntPtr.Zero); } catch { }
+                    }
+                }
+                for (int i = 0; i < iconHandles.Length; i++) {
+                    if (iconHandles[i] != IntPtr.Zero) {
+                        try { DestroyIcon(iconHandles[i]); } catch { }
+                        iconHandles[i] = IntPtr.Zero;
+                    }
+                }
+            }
+        }
+    }
 }
 "@
+}
+
+if (-not $SelfTest) {
+    [void][CrucibleLauncher.WindowShellHelper]::SetProcessAppId($script:AppUserModelId)
 }
 
 # ---------------------------------------------------------------------------
@@ -1645,20 +1901,91 @@ $UpdSam3Status    = Get-Ctrl "UpdSam3Status"
 $BtnUpdateCancel  = Get-Ctrl "BtnUpdateCancel"
 $BtnDoUpdate      = Get-Ctrl "BtnDoUpdate"
 
-# Load real Crucible icon (docs\images\icons\crucible-icon-256.png)
-$iconPath = "$ROOT\docs\images\icons\crucible-icon-256.png"
-if (Test-Path $iconPath) {
+# Load real Crucible icons without holding open file handles on disk (safe for portable updates).
+$iconPngPath = Join-Path $ROOT "docs\images\icons\crucible-icon-256.png"
+$iconIcoPath = Join-Path $ROOT "docs\images\icons\crucible.ico"
+$fallbackBmp = $null
+if (Test-Path -LiteralPath $iconPngPath) {
     try {
-        $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
-        $bmp.BeginInit()
-        $bmp.UriSource = New-Object System.Uri($iconPath, [System.UriKind]::Absolute)
-        $bmp.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
-        $bmp.EndInit()
-        $bmp.Freeze()
-        $HeaderIcon.Source = $bmp
-        $window.Icon = $bmp
+        $pngBytes = [System.IO.File]::ReadAllBytes($iconPngPath)
+        $pngStream = New-Object System.IO.MemoryStream(, $pngBytes)
+        try {
+            $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
+            $bmp.BeginInit()
+            $bmp.StreamSource = $pngStream
+            $bmp.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+            $bmp.EndInit()
+            $bmp.Freeze()
+            $HeaderIcon.Source = $bmp
+            $fallbackBmp = $bmp
+        } finally {
+            $pngStream.Dispose()
+        }
     } catch { }
 }
+if (Test-Path -LiteralPath $iconIcoPath) {
+    try {
+        $icoBytes = [System.IO.File]::ReadAllBytes($iconIcoPath)
+        $icoStream = New-Object System.IO.MemoryStream(, $icoBytes)
+        try {
+            $icoFrame = [System.Windows.Media.Imaging.BitmapFrame]::Create(
+                $icoStream,
+                [System.Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat,
+                [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+            )
+            $icoFrame.Freeze()
+            $window.Icon = $icoFrame
+        } finally {
+            $icoStream.Dispose()
+        }
+    } catch {
+        if ($fallbackBmp) { $window.Icon = $fallbackBmp }
+    }
+} elseif ($fallbackBmp) {
+    $window.Icon = $fallbackBmp
+}
+
+# Apply Windows taskbar identity, multi-size Win32 icons, and dark title bar once HWND exists.
+$script:WindowHwnd = [IntPtr]::Zero
+$script:WindowIconHandles = $null
+$window.Add_SourceInitialized({
+    try {
+        $helper = New-Object System.Windows.Interop.WindowInteropHelper($window)
+        $script:WindowHwnd = $helper.Handle
+        $psHost = (Get-Process -Id $PID).Path
+        if (-not $psHost) { $psHost = "powershell.exe" }
+        $launcherScriptPath = Join-Path $ROOT "scripts\launcher.ps1"
+        $relaunchCmd = "`"$psHost`" -STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$launcherScriptPath`""
+        # 0x000b0907 is #07090b in Windows COLORREF (BGR) byte order.
+        $script:WindowIconHandles = [CrucibleLauncher.WindowShellHelper]::ApplyWindowIdentity(
+            $script:WindowHwnd,
+            $script:AppUserModelId,
+            "Crucible",
+            $relaunchCmd,
+            $iconIcoPath,
+            0x000b0907
+        )
+        $hwndSource = [System.Windows.Interop.HwndSource]::FromHwnd($script:WindowHwnd)
+        if ($hwndSource) {
+            $hwndSource.AddHook({
+                param([IntPtr]$h, [int]$msg, [IntPtr]$wParam, [IntPtr]$lParam, [ref]$handled)
+                if ($msg -eq 0x0002) {
+                    try {
+                        [CrucibleLauncher.WindowShellHelper]::ClearWindowIdentity($h, $script:WindowIconHandles)
+                        $script:WindowIconHandles = $null
+                    } catch { }
+                }
+                return [IntPtr]::Zero
+            })
+        }
+    } catch { }
+})
+$window.Add_Closed({
+    try {
+        [CrucibleLauncher.WindowShellHelper]::ClearWindowIdentity($script:WindowHwnd, $script:WindowIconHandles)
+        $script:WindowIconHandles = $null
+    } catch { }
+})
 
 # ---------------------------------------------------------------------------
 # App State

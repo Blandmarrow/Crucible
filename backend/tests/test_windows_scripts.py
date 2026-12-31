@@ -900,3 +900,74 @@ def test_launcher_git_probe_detects_behind_commits(tmp_path: Path) -> None:
     )
     assert res.returncode == 0, f"Git probe test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "ALL_GIT_PROBE_CASES_OK" in res.stdout
+
+
+def test_launcher_ico_asset_exists() -> None:
+    ico = ROOT / "docs" / "images" / "icons" / "crucible.ico"
+    assert ico.is_file() and ico.stat().st_size > 100
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows WPF taskbar shell identity test")
+def test_launcher_window_shell_identity(tmp_path: Path) -> None:
+    cs_file = tmp_path / "shell_helper.cs"
+    cs_file.write_text(_extract_launcher_csharp(), encoding="ascii")
+
+    ico_path = ROOT / "docs" / "images" / "icons" / "crucible.ico"
+    expected_app_id = "Blandmarrow.Crucible.Launcher.0123456789abcdef"
+    relaunch_cmd = '"powershell.exe" -STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\\Crucible\\scripts\\launcher.ps1"'
+
+    def _psq(s: str) -> str:
+        return s.replace("'", "''")
+
+    driver = tmp_path / "shell_driver.ps1"
+    driver.write_text(
+        "Add-Type -AssemblyName PresentationFramework\n"
+        "Add-Type -AssemblyName PresentationCore\n"
+        "Add-Type -AssemblyName WindowsBase\n"
+        f"$cs = Get-Content -LiteralPath '{_psq(str(cs_file))}' -Raw\n"
+        "Add-Type -TypeDefinition $cs\n"
+        f"$okApp = [CrucibleLauncher.WindowShellHelper]::SetProcessAppId('{expected_app_id}')\n"
+        "if (-not $okApp) { throw 'SetProcessAppId returned false' }\n"
+        "$w = New-Object System.Windows.Window\n"
+        "$w.Width = 100; $w.Height = 100; $w.ShowInTaskbar = $false\n"
+        "$w.WindowStyle = 'None'; $w.AllowsTransparency = $true; $w.Opacity = 0\n"
+        "$w.Left = -32000; $w.Top = -32000\n"
+        "$helper = New-Object System.Windows.Interop.WindowInteropHelper($w)\n"
+        "$hwnd = $helper.EnsureHandle()\n"
+        "if ($hwnd -eq [IntPtr]::Zero) { throw 'EnsureHandle returned zero' }\n"
+        "$icons = [CrucibleLauncher.WindowShellHelper]::ApplyWindowIdentity(\n"
+        f"    $hwnd, '{expected_app_id}', 'Crucible', '{_psq(relaunch_cmd)}', '{_psq(str(ico_path))}', 0x000b0907\n"
+        ")\n"
+        "try {\n"
+        "    if ($icons.Length -ne 2 -or $icons[0] -eq [IntPtr]::Zero -or $icons[1] -eq [IntPtr]::Zero) {\n"
+        "        throw \"Expected non-zero small/big HICON handles, got $($icons[0]), $($icons[1])\"\n"
+        "    }\n"
+        "    $gotId = [CrucibleLauncher.WindowShellHelper]::GetWindowPropertyString($hwnd, [CrucibleLauncher.WindowShellHelper]::PID_APP_ID)\n"
+        "    $gotName = [CrucibleLauncher.WindowShellHelper]::GetWindowPropertyString($hwnd, [CrucibleLauncher.WindowShellHelper]::PID_RELAUNCH_DISPLAY_NAME)\n"
+        "    $gotIcon = [CrucibleLauncher.WindowShellHelper]::GetWindowPropertyString($hwnd, [CrucibleLauncher.WindowShellHelper]::PID_RELAUNCH_ICON)\n"
+        "    $gotCmd = [CrucibleLauncher.WindowShellHelper]::GetWindowPropertyString($hwnd, [CrucibleLauncher.WindowShellHelper]::PID_RELAUNCH_COMMAND)\n"
+        f"    if ($gotId -ne '{expected_app_id}') {{ throw \"AppId mismatch: $gotId\" }}\n"
+        "    if ($gotName -ne 'Crucible') { throw \"DisplayName mismatch: $gotName\" }\n"
+        f"    if ($gotIcon -ne '{_psq(str(ico_path))},0') {{ throw \"IconResource mismatch: $gotIcon\" }}\n"
+        f"    if ($gotCmd -ne '{_psq(relaunch_cmd)}') {{ throw \"RelaunchCommand mismatch: $gotCmd\" }}\n"
+        "    [CrucibleLauncher.WindowShellHelper]::ClearWindowIdentity($hwnd, $icons)\n"
+        "    $afterId = [CrucibleLauncher.WindowShellHelper]::GetWindowPropertyString($hwnd, [CrucibleLauncher.WindowShellHelper]::PID_APP_ID)\n"
+        "    if ($null -ne $afterId) { throw \"Expected AppId cleared to null, got $afterId\" }\n"
+        "    if ($icons[0] -ne [IntPtr]::Zero -or $icons[1] -ne [IntPtr]::Zero) { throw 'Expected icon handles zeroed after clear' }\n"
+        "    # Second clear must be idempotent\n"
+        "    [CrucibleLauncher.WindowShellHelper]::ClearWindowIdentity($hwnd, $icons)\n"
+        "} finally {\n"
+        "    [CrucibleLauncher.WindowShellHelper]::ClearWindowIdentity($hwnd, $icons)\n"
+        "    $w.Close()\n"
+        "}\n"
+        "Write-Output 'SHELL_IDENTITY_OK'\n",
+        encoding="ascii",
+    )
+    res = subprocess.run(
+        ["powershell.exe", "-STA", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(driver)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res.returncode == 0, f"Window shell identity test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "SHELL_IDENTITY_OK" in res.stdout

@@ -67,6 +67,7 @@ SPLASH_AND_ICON_FILES = (
     "docs/images/icons/crucible-icon-16.png",
     "docs/images/icons/crucible-icon-32.png",
     "docs/images/icons/crucible-icon-256.png",
+    "docs/images/icons/crucible.ico",
 )
 
 BACKEND_EXCLUDED_DIRS = {"__pycache__", "tests", "scripts", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
@@ -93,6 +94,7 @@ REQUIRED_ARCHIVE_MEMBERS = (
     f"{ARCHIVE_TOP}/scripts/splash.html",
     f"{ARCHIVE_TOP}/docs/images/Crucible Logo Animated.html",
     f"{ARCHIVE_TOP}/docs/images/icons/crucible-icon-256.png",
+    f"{ARCHIVE_TOP}/docs/images/icons/crucible.ico",
 )
 
 FORBIDDEN_PREFIXES = (

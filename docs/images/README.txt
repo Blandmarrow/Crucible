@@ -11,6 +11,8 @@ icons/crucible-icon-*.png  App icon raster: 256/32/16 (the sizes the app ships;
                            see frontend/public/). The original export also had
                            1024/512/128/64/48 and a crucible-mark raster set —
                            dropped as unused; regenerate from the SVGs if needed.
+icons/crucible.ico         Windows multi-size app icon (16/32/48 BMP + 256 PNG)
+                           used by scripts/launcher.ps1 for the taskbar & window.
 Crucible Logo Animated.html Standalone looping animation (drop into a splash/loader)
 
 Palette

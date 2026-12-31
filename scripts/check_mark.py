@@ -7,6 +7,8 @@ a change to one silently diverges from the rest. This diffs them:
   - docs/images/crucible-icon.svg          app-icon variant (inverted palette)
   - docs/images/Crucible Logo Animated.html animated reference
   - frontend/src/components/common/CrucibleMark.tsx   what the app renders
+  - docs/images/icons/crucible.ico         Windows multi-size icon (verified
+                                           against crucible-icon-256.png)
   - frontend/public/favicon.svg + PNGs     copies of the docs/images/ exports
   - scripts/splash.html                    startup splash — embeds the animated
                                            reference rather than transcribing it
@@ -24,10 +26,12 @@ Checks (any failure sets a non-zero exit code):
   5. the app-icon variant (crucible-icon.svg) draws the same C
   6. the frontend/public/ favicons are byte-identical to their docs/images/
      sources (a re-export that wasn't re-copied would silently ship the old C)
-  7. if frontend/dist has been built, its CSS still contains the mark's
+  7. docs/images/icons/crucible.ico carries valid 16/32/48/256 frames and its
+     256x256 PNG payload is byte-identical to crucible-icon-256.png
+  8. if frontend/dist has been built, its CSS still contains the mark's
      animation rules (Tailwind purges @layer components rules whose selector
      it cannot find verbatim in the source — see docs/dev/styling.md)
-  8. the startup splash still comes out with the mark in it: splash_server
+  9. the startup splash still comes out with the mark in it: splash_server
      builds its page by substituting the animated reference into splash.html,
      which fails silently (an empty page slot) if either file is renamed or
      restructured
@@ -35,6 +39,7 @@ Checks (any failure sets a non-zero exit code):
 from __future__ import annotations
 
 import re
+import struct
 import sys
 from pathlib import Path
 
@@ -61,6 +66,9 @@ COPY_PAIRS = [
     ("frontend/public/favicon-32.png", "docs/images/icons/crucible-icon-32.png"),
     ("frontend/public/apple-touch-icon.png", "docs/images/icons/crucible-icon-256.png"),
 ]
+ICO_PATH = ROOT / "docs/images/icons/crucible.ico"
+ICON_256_PNG = ROOT / "docs/images/icons/crucible-icon-256.png"
+EXPECTED_ICO_SIZES = {16, 32, 48, 256}
 
 
 def fail(msg: str) -> None:
@@ -194,6 +202,72 @@ def check_copies() -> bool:
     return ok
 
 
+def check_ico() -> bool:
+    """Verify docs/images/icons/crucible.ico frames and 256px PNG parity."""
+    if not ICO_PATH.exists():
+        fail(f"missing {ICO_PATH.relative_to(ROOT)}")
+        return False
+    if not ICON_256_PNG.exists():
+        fail(f"missing {ICON_256_PNG.relative_to(ROOT)}")
+        return False
+
+    data = ICO_PATH.read_bytes()
+    if len(data) < 6:
+        fail("crucible.ico is truncated (header < 6 bytes)")
+        return False
+
+    reserved, ico_type, count = struct.unpack_from("<HHH", data, 0)
+    if reserved != 0 or ico_type != 1 or count < 1:
+        fail(f"crucible.ico has invalid ICONDIR header ({reserved}, {ico_type}, {count})")
+        return False
+    if len(data) < 6 + count * 16:
+        fail("crucible.ico is truncated in ICONDIRENTRY table")
+        return False
+
+    found_sizes: dict[int, bytes] = {}
+    for i in range(count):
+        w_byte, h_byte, _colors, _res, _planes, _bpp, size, offset = struct.unpack_from(
+            "<BBBBHHII", data, 6 + i * 16
+        )
+        w = 256 if w_byte == 0 else w_byte
+        h = 256 if h_byte == 0 else h_byte
+        if w != h:
+            fail(f"crucible.ico entry {i} is non-square ({w}x{h})")
+            return False
+        if w in found_sizes:
+            fail(f"crucible.ico has duplicate {w}x{h} entry")
+            return False
+        if offset + size > len(data):
+            fail(f"crucible.ico entry {i} ({w}x{h}) extends past EOF")
+            return False
+        found_sizes[w] = data[offset : offset + size]
+
+    if set(found_sizes) != EXPECTED_ICO_SIZES:
+        fail(
+            f"crucible.ico sizes {sorted(found_sizes)} differ from expected "
+            f"{sorted(EXPECTED_ICO_SIZES)}"
+        )
+        return False
+
+    for sz in (16, 32, 48):
+        payload = found_sizes[sz]
+        expected_len = 40 + sz * sz * 4 + ((sz + 31) // 32) * 4 * sz
+        if len(payload) != expected_len:
+            fail(f"crucible.ico {sz}x{sz} DIB payload length {len(payload)} != {expected_len}")
+            return False
+        bi_size, bi_w, bi_h, bi_planes, bi_bpp, bi_comp = struct.unpack_from("<IiiHHI", payload, 0)
+        if (bi_size, bi_w, bi_h, bi_planes, bi_bpp, bi_comp) != (40, sz, sz * 2, 1, 32, 0):
+            fail(f"crucible.ico {sz}x{sz} has unexpected BITMAPINFOHEADER")
+            return False
+
+    if found_sizes[256] != ICON_256_PNG.read_bytes():
+        fail("crucible.ico 256x256 frame differs from docs/images/icons/crucible-icon-256.png")
+        print("      Regenerate docs/images/icons/crucible.ico from docs/images/icons/*.png.")
+        return False
+
+    return True
+
+
 def check_splash(ref_all: set, ref_kept: set, ref_bright: set, ref_anim: dict) -> bool:
     """The rendered startup splash must carry the reference mark verbatim.
 
@@ -258,6 +332,7 @@ def main() -> int:
                 print(f"      {k}: export={r[0]}-{r[1]} component={g[0]}-{g[1]}")
 
     ok &= check_copies()
+    ok &= check_ico()
     ok &= check_splash(ref_all, ref_kept, ref_bright, ref_anim)
 
     built = check_built_css()

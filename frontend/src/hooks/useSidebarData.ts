@@ -4,6 +4,7 @@ import { datasetsApi } from "../api/datasets";
 import { versioningApi } from "../api/versioning";
 import { runsApi, isLiveRun, PAUSED_RUNS_KEY } from "../api/runs";
 import { ACTIVE_PLANS_KEY, ACTIVE_PLAN_STATUS_QUERY, plansApi } from "../api/plans";
+import { trainingApi, trainingRunsKey } from "../api/training";
 import { useChatStore } from "../store/chatStore";
 import { useJobStore } from "../store/jobStore";
 import {
@@ -31,6 +32,7 @@ export interface SidebarData {
   runsHasPaused: boolean;
   runsHasRunning: boolean;
   analystActive: boolean;
+  trainingRunCount: number;
 }
 
 export function useSidebarData(datasetId: string | undefined): SidebarData {
@@ -94,6 +96,12 @@ export function useSidebarData(datasetId: string | undefined): SidebarData {
     enabled: !!datasetId,
     staleTime: 30_000,
     refetchInterval: (q) => ((q.state.data ?? []).some((r) => r.status === "running") ? 2_000 : false),
+  });
+  const { data: trainingRuns = [] } = useQuery({
+    queryKey: trainingRunsKey(datasetId ?? ""),
+    queryFn: () => trainingApi.listRuns(datasetId!),
+    enabled: !!datasetId,
+    staleTime: 30_000,
   });
 
   // Mirror RunsPage: refetch this dataset's runs whenever one of its jobs starts, ends,
@@ -200,5 +208,6 @@ export function useSidebarData(datasetId: string | undefined): SidebarData {
     runsHasPaused,
     runsHasRunning,
     analystActive,
+    trainingRunCount: trainingRuns.length,
   };
 }

@@ -11,6 +11,8 @@ export function routeToView(pathname: string): PaneView {
   if (dsImageMatch) return { page: "image-detail", datasetId: dsImageMatch[1], imageId: dsImageMatch[2] };
   const dsVideoMatch = pathname.match(/^\/datasets\/([^/]+)\/video\/([^/]+)/);
   if (dsVideoMatch) return { page: "video-detail", datasetId: dsVideoMatch[1], videoId: dsVideoMatch[2] };
+  const dsTrainingMatch = pathname.match(/^\/datasets\/([^/]+)\/training(\/|$)/);
+  if (dsTrainingMatch) return { page: "training", datasetId: dsTrainingMatch[1] };
   const dsPageMatch = pathname.match(/^\/datasets\/([^/]+)\/([^/]+)/);
   if (dsPageMatch) {
     const seg = dsPageMatch[2] as PageType;

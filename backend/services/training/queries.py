@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
@@ -51,6 +51,7 @@ def serialize_run_summary(
     *,
     checkpoint_count: int,
     sample_count: int,
+    unchecked_sample_count: int = 0,
     version_name: str | None,
     parent_run_name: str | None,
 ) -> dict[str, Any]:
@@ -62,6 +63,7 @@ def serialize_run_summary(
         "parent_run_name": parent_run_name,
         "checkpoint_count": checkpoint_count,
         "sample_count": sample_count,
+        "unchecked_sample_count": unchecked_sample_count,
     }
 
 
@@ -95,10 +97,16 @@ async def list_runs(db: AsyncSession, dataset_id: str) -> list[dict[str, Any]]:
         select(TrainingCheckpoint.run_id, func.count(TrainingCheckpoint.id))
         .where(TrainingCheckpoint.run_id.in_(run_ids)).group_by(TrainingCheckpoint.run_id)
     )).all())
-    sample_counts = dict((await db.execute(
-        select(TrainingSample.run_id, func.count(TrainingSample.id))
+    sample_rows = (await db.execute(
+        select(
+            TrainingSample.run_id,
+            func.count(TrainingSample.id),
+            func.sum(case((TrainingSample.nn_cosine.is_(None), 1), else_=0)),
+        )
         .where(TrainingSample.run_id.in_(run_ids)).group_by(TrainingSample.run_id)
-    )).all())
+    )).all()
+    sample_counts = {rid: int(cnt) for rid, cnt, _ in sample_rows}
+    unchecked_counts = {rid: int(unc or 0) for rid, _, unc in sample_rows}
     version_names, parent_names = await load_link_names(
         db,
         list({r.version_id for r in runs if r.version_id is not None}),
@@ -108,7 +116,8 @@ async def list_runs(db: AsyncSession, dataset_id: str) -> list[dict[str, Any]]:
         serialize_run_summary(
             r,
             checkpoint_count=int(ckpt_counts.get(r.id, 0)),
-            sample_count=int(sample_counts.get(r.id, 0)),
+            sample_count=sample_counts.get(r.id, 0),
+            unchecked_sample_count=unchecked_counts.get(r.id, 0),
             version_name=version_names.get(r.version_id) if r.version_id else None,
             parent_run_name=parent_names.get(r.parent_run_id) if r.parent_run_id else None,
         )
@@ -148,6 +157,7 @@ async def get_run_detail(
 
     summary = serialize_run_summary(
         run_row, checkpoint_count=len(ckpts), sample_count=len(samples),
+        unchecked_sample_count=sum(1 for s in samples if s.nn_cosine is None),
         version_name=version_names.get(run_row.version_id) if run_row.version_id else None,
         parent_run_name=parent_names.get(run_row.parent_run_id) if run_row.parent_run_id else None,
     )

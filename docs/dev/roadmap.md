@@ -18,10 +18,11 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
 
 ## Next session (updated 2026-12-31)
 
-1. **M14 — Phase 5c (`Training` page UI):** add `+1` page under `SHIP & ITERATE` (7-site
-   routing), preview-first import modal, Sync / Refresh, loss curve chart, CLIP
-   memorization badges, checkpoint sample comparison, and `OTHER_PAGES` `"Training"` entry —
-   [ui-placement-plan.md § 4](analyst-next-plan/ui-placement-plan.md#4-m14-training-ui-blueprint-ships-in-m14-not-m13-pass).
+1. **Cut the next release (`v1.11.0`)** via the `release` skill once M14 Phase 5c
+   (`feat/m14-phase-5c-training-ui`) is merged and `qa-smoke` passes on `main`.
+2. **Pick the next milestone or maintenance batch:** choose the next priority from
+   **Later** below, or execute queued splits from `docs/dev/pending-splits.md` /
+   `docs/dev/pending-code-splits.md`.
 
 Earlier handoffs: [roadmap-archive/handoff-2026-12-31.md](roadmap-archive/handoff-2026-12-31.md),
 [roadmap-archive/handoff-2026-12-30.md](roadmap-archive/handoff-2026-12-30.md),
@@ -32,23 +33,12 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-31.md](roadmap-archive/handof
 
 ### Active milestones
 
-| Milestone | Goal | Design / Plan | Status |
-|---|---|---|---|
-| **M14 — LoRA Training Iteration Loop** | Track external LoRA runs (AI-Toolkit and other trainers — configs, linked Snapshots/Exports, checkpoint samples, notes) so the Analyst can guide `v1 → v2` dataset iteration | [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14), [ui-placement-plan.md § 4](analyst-next-plan/ui-placement-plan.md#4-m14-training-ui-blueprint-ships-in-m14-not-m13-pass) | In progress (Phases 5a–5b complete; Phase 5c next) |
-
-### M14 — LoRA Training Iteration Loop (Phase 5)
-
-M13 (Phases 1–4 + UI Placement Passes A & B) is archived in
-[m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md), and Pre-M14
-Settings & Pipeline Hardening is archived in
+None right now. **M14 — LoRA Training Iteration Loop** (Pre-M14 code splits + Phases
+5a–5c) landed on 2026-12-31 and is archived in
+[m14-lora-training-loop.md](roadmap-archive/m14-lora-training-loop.md). Older milestones
+M13 and Pre-M14 Settings & Pipeline Hardening are archived in
+[m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md) and
 [pre-m14-settings-pipeline-hardening.md](roadmap-archive/pre-m14-settings-pipeline-hardening.md).
-Expand M14 into PR-level tasks as Phase 5 starts:
-
-- [x] **Pre-M14 code splits (Batch 1, PR #333)** — `frontend/src/types/index.ts`, `backend/services/analyst_tools/`, and `frontend/src/pages/GalleryPage.tsx` (graduated 3,062 → 531 SLOC) merged to `main` ([code-architecture.md](code-architecture.md), [decision 29](decisions/29-code-architecture.md))
-- [x] **Pre-M14 code splits (Batch 2, PR #334)** — merged `refactor/pre-m14-code-splits-2` to `main`: split `frontend/src/components/layout/Sidebar.tsx` (854 → 254 SLOC), `frontend/src/components/layout/TopBar.tsx` (1,178 → 319 SLOC), `backend/services/analyst_context/` (1,809 SLOC → 7 files, max 385), `backend/services/chat_runner/` (1,755 SLOC → 8 files, max 553), and `backend/services/analyst_actions/` (3,762 SLOC → 15 files, max 455), verified with full `qa-smoke` ([pending-code-splits.md](pending-code-splits.md))
-- [x] **Phase 5a — Schema, `TrainerImporter` (`AI-Toolkit` + `GenericFolder`), Sync / Refresh, native `loss_log.db`, & CLIP memorization check** (`docs/dev/training.md`)
-- [x] **Phase 5b — Analyst training tools (`list_training_runs`, `compare_training_runs`, `view_training_samples`, `get_guide("training")`)** (`docs/dev/training.md`, `docs/dev/analyst/tool-registry.md`)
-- [ ] **Phase 5c — `Training` page UI (`+1` under `SHIP & ITERATE`, 7-site routing, sample comparison, preview-first import modal)**
 
 ## Waiting
 
@@ -118,6 +108,7 @@ items here are unlikely to be built soon and may be cut. Long entries live in
 
 | Date | Shipped | Key links |
 |---|---|---|
+| 2026-12-31 | **M14 — LoRA Training Iteration Loop (Pre-M14 code splits + Phases 5a–5c)**: SQLite training run/checkpoint/sample schema, read-only AI-Toolkit & GenericFolder importers, native `loss_log.db` & CSV loss parsing, `.crucible-export.json` auto-linking, idempotent Sync/Refresh, CLIP nearest-neighbor memorization check, Analyst training tools (`list_training_runs`, `compare_training_runs`, `view_training_samples`, `get_guide("training")`), and `Training` page UI (`+1` under Ship & Iterate, 7-site routing, preview-first import, SVG loss curves, sample comparison, user guide & E2E) | [m14-lora-training-loop.md](roadmap-archive/m14-lora-training-loop.md), [training.md](training.md), [panes-routing.md](panes-routing.md) |
 | 2026-12-30 | **Code architecture guardrails (v1.1)** ([decision 29](decisions/29-code-architecture.md)): SLOC role caps & `+25` hotfix buffer, 83-file monotonic baseline (`scripts/code-health-baseline.json`), CI `--fail-on-shrink` + `--check-baseline-diff`, 3 `IMPORT_RULES` (+ `test_router_import_guard.py`), 9 subpackage-safe backend guard tests, and seeded pre-M14 split queue | [code-architecture.md](code-architecture.md), [decision 29](decisions/29-code-architecture.md) |
 | 2026-12-30 | **v1.10.0** (PRs #330–#331): in-app Documentation browser (`DocViewerModal`, TopBar book button, `? Guide` → **Read full documentation**) & Analyst `search_docs`/`read_doc` tools with clickable guide chips, plus v1.9.0 review fixes (Quota Solver `NumberField` + next unused pair + duplicate guard, faster solver/axis updates, export version dirty-check parity, sidebar/TopBar polish) | [tool-catalog.md](analyst/tool-catalog.md), [chat-ui.md](analyst/chat-ui.md), [export.md](export.md) |
 | 2026-12-30 | **v1.9.0 review fixes** (PR #331): quota solver form (`NumberField` inputs, next unused axis/value pair, duplicate guard), sidebar arrow keys reach the dataset, version and Automate buttons, inert TopBar bell removed, export dirty check covers labels, attributes, detections and scores, unknown-dataset 404s on tag runs, less allocation in `quota_solver.py`; structural refactors F-09/F-10 deferred | [export.md](export.md), [keyboard.md](keyboard.md), [attributes.md](attributes.md) |
@@ -138,7 +129,7 @@ items here are unlikely to be built soon and may be cut. Long entries live in
 
 - **Consolidated pre-v1.7.0 summary:**
   [landed-2026-10-to-12.md](roadmap-archive/landed-2026-10-to-12.md).
-- **Milestones (M1–M13):**
+- **Milestones (M1–M14):**
   [m1-drift-check-upgrade.md](roadmap-archive/m1-drift-check-upgrade.md),
   [m2-claude-md.md](roadmap-archive/m2-claude-md.md),
   [m3-split-queue.md](roadmap-archive/m3-split-queue.md),
@@ -151,7 +142,8 @@ items here are unlikely to be built soon and may be cut. Long entries live in
   [m12-dataset-analyst.md](roadmap-archive/m12-dataset-analyst.md),
   [m12-dataset-analyst-followups.md](roadmap-archive/m12-dataset-analyst-followups.md),
   [m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md),
-  [pre-m14-settings-pipeline-hardening.md](roadmap-archive/pre-m14-settings-pipeline-hardening.md).
+  [pre-m14-settings-pipeline-hardening.md](roadmap-archive/pre-m14-settings-pipeline-hardening.md),
+  [m14-lora-training-loop.md](roadmap-archive/m14-lora-training-loop.md).
 - **Executed doc splits:**
   [splits-executed.md](roadmap-archive/splits-executed.md),
   [splits-executed-2026-11.md](roadmap-archive/splits-executed-2026-11.md).

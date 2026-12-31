@@ -113,6 +113,7 @@ class TrainingImportRequest(BaseModel):
     export_id: str | None = Field(default=None, max_length=36)
     notes: str = ""
     selected_steps: list[int] | None = None
+    excluded_steps: list[int] | None = None
 
 
 class TrainingSyncRequest(BaseModel):
@@ -233,6 +234,7 @@ class TrainingRunSummaryOut(BaseModel):
     updated_at: UtcDatetime
     checkpoint_count: int = 0
     sample_count: int = 0
+    unchecked_sample_count: int = 0
 
 
 class TrainingRunDetailOut(TrainingRunSummaryOut):
@@ -251,6 +253,7 @@ class TrainingSyncDiffOut(BaseModel):
     samples_added: int
     samples_updated: int
     loss_steps_total: int | None = None
+    loss_updated: bool = False
     new_samples_need_clip_check: bool
     warnings: list[str] = Field(default_factory=list)
 

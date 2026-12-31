@@ -9,7 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from backend.models import DatasetExport, DatasetVersion
+from sqlalchemy import select
+
+from backend.database import utcnow
+from backend.models import DatasetExport, DatasetVersion, TrainingRun, TrainingSample
 from backend.services.training import storage as training_storage
 from backend.tests.conftest import API, api_env, run
 from backend.tests.test_training_http import _build_aitk_run_dir, _write_image
@@ -484,5 +487,220 @@ def test_sync_concurrency_generic_delete_missing_copy_and_nonblocking_io(tmp_pat
                 await ticker_task
                 monkeypatch.setattr(training_storage.shutil, "copy2", real_copy2)
             assert ticks >= 5
+
+    run(scenario())
+
+
+def test_review_findings_unchecked_counts_explicit_links_excluded_steps_and_dirty_reset(tmp_path):
+    """Phase 5c review Findings 1, 2, 3, 4, 7:
+    - #1: `unchecked_sample_count` tracks `nn_cosine IS NULL` across checks, empty corpus, and Sync.
+    - #2: `excluded_steps` only excludes steps explicitly unticked, never new steps written during import.
+    - #3: explicit `export_id: null`/`version_id: null` skips sidecar auto-link; mismatched explicit
+          export+version emits a warning and clears `version_dirty`.
+    - #4: loss-only growth sets `diff.loss_updated = True` and missing loss/config emits warnings.
+    - #7: PATCHing `version_id`/`export_id` resets or recomputes `version_dirty`.
+    """
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id = (await env.create_dataset("rev5c_ds"))["id"]
+            async with env.Session() as db:
+                v1 = DatasetVersion(dataset_id=ds_id, name="snap-v1")
+                v2 = DatasetVersion(dataset_id=ds_id, name="snap-v2")
+                db.add_all([v1, v2])
+                await db.flush()
+                exp1 = DatasetExport(
+                    dataset_id=ds_id,
+                    version_id=v1.id,
+                    version_dirty=True,
+                    export_kind="plain",
+                    output_dir=str(tmp_path / "exp1"),
+                    image_count=3,
+                    image_ids=[],
+                )
+                exp2 = DatasetExport(
+                    dataset_id=ds_id,
+                    version_id=v2.id,
+                    version_dirty=False,
+                    export_kind="plain",
+                    output_dir=str(tmp_path / "exp2"),
+                    image_count=3,
+                    image_ids=[],
+                )
+                db.add_all([exp1, exp2])
+                await db.commit()
+                v1_id, v2_id, exp1_id, exp2_id = v1.id, v2.id, exp1.id, exp2.id
+
+            exp1_dir = tmp_path / "exp1"
+            exp1_dir.mkdir()
+            (exp1_dir / ".crucible-export.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "export_id": exp1_id,
+                        "dataset_id": ds_id,
+                        "version_id": v1_id,
+                        "version_dirty": True,
+                        "export_kind": "plain",
+                        "image_count": 3,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            aitk_dir = _build_aitk_run_dir(tmp_path / "aitk_rev", dataset_folder=exp1_dir)
+
+            # Finding 3a: explicit null/null suppresses sidecar auto-link.
+            r_none = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={
+                    "trainer": "aitoolkit",
+                    "source_dir": str(aitk_dir),
+                    "name": "explicit-none",
+                    "export_id": None,
+                    "version_id": None,
+                },
+            )
+            assert r_none.status_code == 201, r_none.text
+            d_none = r_none.json()
+            assert d_none["export_id"] is None
+            assert d_none["version_id"] is None
+            assert d_none["version_dirty"] is None
+            assert d_none["warnings"] == []
+
+            # Finding 3b: omitted export_id/version_id still auto-links from sidecar.
+            r_auto = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"trainer": "aitoolkit", "source_dir": str(aitk_dir), "name": "auto-link"},
+            )
+            assert r_auto.status_code == 201, r_auto.text
+            d_auto = r_auto.json()
+            assert d_auto["export_id"] == exp1_id
+            assert d_auto["version_id"] == v1_id
+            assert d_auto["version_dirty"] is True
+
+            # Finding 3c: explicit mismatched export + snapshot warns and clears version_dirty.
+            r_mis = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={
+                    "trainer": "aitoolkit",
+                    "source_dir": str(aitk_dir),
+                    "name": "mismatched",
+                    "export_id": exp1_id,
+                    "version_id": v2_id,
+                },
+            )
+            assert r_mis.status_code == 201, r_mis.text
+            d_mis = r_mis.json()
+            assert d_mis["export_id"] == exp1_id
+            assert d_mis["version_id"] == v2_id
+            assert d_mis["version_dirty"] is None
+            assert any("different snapshot" in w.lower() for w in d_mis["warnings"])
+
+            # Finding 7: PATCHing snapshot/export links resets or recomputes version_dirty.
+            r_relink_v2 = await env.client.patch(
+                f"{API}/training-runs/{d_auto['id']}",
+                json={"export_id": None, "version_id": v2_id},
+            )
+            assert r_relink_v2.status_code == 200
+            assert r_relink_v2.json()["version_id"] == v2_id
+            assert r_relink_v2.json()["version_dirty"] is None
+
+            r_relink_exp2 = await env.client.patch(
+                f"{API}/training-runs/{d_auto['id']}",
+                json={"export_id": exp2_id, "version_id": v2_id},
+            )
+            assert r_relink_exp2.status_code == 200
+            assert r_relink_exp2.json()["version_dirty"] is False
+
+            r_unlink_all = await env.client.patch(
+                f"{API}/training-runs/{d_auto['id']}",
+                json={"export_id": None, "version_id": None},
+            )
+            assert r_unlink_all.status_code == 200
+            assert r_unlink_all.json()["version_dirty"] is None
+
+            # Finding 2: partial import with explicit excluded_steps never hides a new step
+            # that landed on disk between preview and import.
+            g_dir = tmp_path / "gen_race"
+            _write_image(g_dir / "s_step500.png")
+            _write_image(g_dir / "s_step1000.png")
+            # Step 1500 arrives on disk after user previewed [500, 1000] and unticked 500.
+            _write_image(g_dir / "s_step1500.png")
+            csv_path = tmp_path / "race_loss.csv"
+            csv_path.write_text("step,loss,lr\n500,0.40,1e-4\n1000,0.32,1e-4\n", encoding="utf-8")
+
+            r_part = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={
+                    "trainer": "generic",
+                    "source_dir": str(g_dir),
+                    "name": "race-run",
+                    "step_regex": r"step(\d+)",
+                    "selected_steps": [1000],
+                    "excluded_steps": [500],
+                    "loss_csv_path": str(csv_path),
+                },
+            )
+            assert r_part.status_code == 201, r_part.text
+            part_id = r_part.json()["id"]
+            assert [c["step"] for c in r_part.json()["checkpoints"]] == [1000]
+            assert r_part.json()["unchecked_sample_count"] == 1
+
+            # Sync pulls in 1500 while keeping unticked 500 excluded.
+            r_sync1 = await env.client.post(f"{API}/training-runs/{part_id}/sync", json={})
+            assert r_sync1.status_code == 200, r_sync1.text
+            assert [c["step"] for c in r_sync1.json()["run"]["checkpoints"]] == [1000, 1500]
+            assert r_sync1.json()["diff"]["checkpoints_added"] == 1
+            assert r_sync1.json()["diff"]["loss_updated"] is False
+
+            # Finding 4: loss-only growth sets diff.loss_updated = True.
+            csv_path.write_text(
+                "step,loss,lr\n500,0.40,1e-4\n1000,0.32,1e-4\n1500,0.25,1e-4\n",
+                encoding="utf-8",
+            )
+            r_sync_loss = await env.client.post(f"{API}/training-runs/{part_id}/sync", json={})
+            assert r_sync_loss.status_code == 200, r_sync_loss.text
+            assert r_sync_loss.json()["diff"]["checkpoints_added"] == 0
+            assert r_sync_loss.json()["diff"]["samples_added"] == 0
+            assert r_sync_loss.json()["diff"]["loss_updated"] is True
+            assert r_sync_loss.json()["diff"]["loss_steps_total"] == 3
+
+            # Finding 1: mark all samples checked, verify unchecked_sample_count == 0,
+            # then replace one sample on disk and Sync -> unchecked_sample_count == 1.
+            async with env.Session() as db:
+                samples = list(
+                    (await db.execute(select(TrainingSample).where(TrainingSample.run_id == part_id))).scalars()
+                )
+                for s in samples:
+                    s.nn_image_id = "img-1"
+                    s.nn_cosine = 0.97 if s.step == 1000 else 0.72
+                    s.nn_flagged = s.step == 1000
+                run_row = await db.get(TrainingRun, part_id)
+                assert run_row is not None
+                run_row.memorization_checked_at = utcnow()
+                run_row.memorization_corpus_source = "live"
+                run_row.memorization_corpus_count = 5
+                run_row.memorization_corpus_embedded = 5
+                run_row.memorization_threshold = 0.92
+                run_row.memorization_flagged_count = 1
+                await db.commit()
+
+            r_list_checked = await env.client.get(f"{API}/datasets/{ds_id}/training-runs")
+            assert r_list_checked.status_code == 200
+            checked_summary = next(r for r in r_list_checked.json() if r["id"] == part_id)
+            assert checked_summary["unchecked_sample_count"] == 0
+            assert checked_summary["memorization_flagged_count"] == 1
+
+            # Overwrite step 1000 sample with new mtime so Sync clears its score.
+            time.sleep(0.05)
+            _write_image(g_dir / "s_step1000.png", color=(25, 210, 90))
+            r_sync_rep = await env.client.post(f"{API}/training-runs/{part_id}/sync", json={})
+            assert r_sync_rep.status_code == 200, r_sync_rep.text
+            assert r_sync_rep.json()["diff"]["samples_updated"] == 1
+            assert r_sync_rep.json()["run"]["memorization_flagged_count"] == 0
+            assert r_sync_rep.json()["run"]["unchecked_sample_count"] == 1
+
+            r_list_after = await env.client.get(f"{API}/datasets/{ds_id}/training-runs")
+            after_summary = next(r for r in r_list_after.json() if r["id"] == part_id)
+            assert after_summary["unchecked_sample_count"] == 1
 
     run(scenario())

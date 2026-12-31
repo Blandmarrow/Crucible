@@ -13,7 +13,7 @@ The sidebar adapts between **Global** pages (`/datasets`, `/booru`, `/file-brows
   - **Curate**: Gallery (image count), Score images, Stats, Health (open error + warning count), and Analyst (with an open-beside button and an active dot while streaming or running a plan).
   - **Refine**: Captioning, Bulk Edit, Consolidate Tags.
   - **Automate** *(collapsible; shows an active or paused dot when collapsed with live work)*: ComfyUI, Runs (badge when runs or Analyst plans are active/paused).
-  - **Ship & Iterate**: Versions, Export.
+  - **Ship & Iterate**: Versions, Export, Training (run count).
 - **Pinned Utility Dock** — Sits directly above the hardware meters on every screen with four slots (**Booru**, **Files**, **Logs** with a red error dot when JS errors are logged, and **Settings**). Turn off **Show Booru Browser in sidebar** in **Settings → UI Behavior** to collapse it to three slots.
 
 ## In-app help and guides

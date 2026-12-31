@@ -11,6 +11,7 @@ import {
   HealthPage,
   ChatPage,
   ExportPage,
+  TrainingPage,
   BulkEditPage,
   TagConsolidatePage,
   FileBrowserPage,
@@ -58,6 +59,9 @@ function renderPage(view: PaneView) {
     // chatStore, so neither a remount nor a dataset switch stops it.
     case "chat":         return <ChatPage />;
     case "export":       return <ExportPage />;
+    // Unkeyed: TrainingPage resets transient import/comparison state via a
+    // `prevDatasetId` effect (and reads live CLIP jobs from `jobStore`).
+    case "training":     return <TrainingPage />;
     case "bulk-edit":    return <BulkEditPage />;
     case "consolidate":  return <TagConsolidatePage key={view.datasetId} />;
     case "versions":     return <VersionsPage key={view.datasetId} />;

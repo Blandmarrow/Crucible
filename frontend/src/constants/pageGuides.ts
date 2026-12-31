@@ -9,6 +9,7 @@ export type PageGuideKey =
   | "health"
   | "chat"
   | "export"
+  | "training"
   | "bulk-edit"
   | "consolidate"
   | "versions"
@@ -151,6 +152,17 @@ export const PAGE_GUIDES: Record<PageGuideKey, PageGuideContent> = {
       "Choose kohya, ai-toolkit, or plain folder format, pick caption format (.txt, .caption, or JSONL), and optionally resize, convert image formats, strip generation metadata, or export Captions only.",
       "Filter by flags, scores, captions, Labels, Licenses, Style similarity, Subfolders, Dataset attributes, or an Image Set — check Export summary for counts and stale-score or mixed-model warnings.",
       "Every export automatically writes CREDITS.md, licenses.csv, and a .crucible-export.json sidecar, and logs provenance in Recent exports.",
+    ],
+  },
+  training: {
+    pageName: "Training",
+    title: "Tracking LoRA training runs",
+    summary: "Import external LoRA training runs, inspect loss curves and checkpoint samples, and check outputs for CLIP memorization against your dataset.",
+    points: [
+      "Click + Import Run to preview and import an AI-Toolkit folder (auto-linking .crucible-export.json receipts and loss_log.db) or any Generic Folder with a step regex and optional CSV loss log.",
+      "Compare checkpoint samples side by side across two runs (Run A ⇄ Run B) or across steps within one run (Step progression), and sync active runs to pull in new checkpoints.",
+      "Run a CLIP memorization check to compare generated samples against the linked training set and jump straight to any flagged source image (cos > 0.92).",
+      "Record run notes and lineage (parent run, linked snapshot or export) — raw trainer configs stay local in the UI and are never sent to the Analyst.",
     ],
   },
   "bulk-edit": {

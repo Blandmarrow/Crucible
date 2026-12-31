@@ -1157,12 +1157,11 @@ async def validate_and_dry_run_plan(
         )
 
     if has_vision:
-        if provider is None or not model:
-            warnings.append("Select a vision-capable provider and model before approving this plan.")
-        else:
-            elig_err = attribute_tagger.eligibility_error(provider, model)
-            if elig_err:
-                warnings.append(f"Vision check required before approval: {elig_err}")
+        from backend.services import model_probes
+
+        vision_warn = model_probes.plan_vision_warning(provider, model)
+        if vision_warn:
+            warnings.append(vision_warn)
 
     if provider is not None and provider_is_billed(provider) and total_est_tokens > 0:
         daily_used = await chat_runner.billed_used(db)
@@ -1650,7 +1649,7 @@ async def compute_plan_drift(
             if prov is None:
                 warnings.append("The plan's provider was deleted.")
             else:
-                elig = attribute_tagger.eligibility_error(prov, plan.model)
+                elig = attribute_tagger.hard_eligibility_error(prov, plan.model)
                 if elig:
                     warnings.append(f"Vision provider/model drift: {elig}")
 
@@ -1897,7 +1896,7 @@ async def approve_and_start_plan(
                     raise HTTPException(
                         409, "Choose a vision-capable provider and model before approving this plan."
                     )
-                await attribute_tagger.check_eligible(db, prov.id, eff_model)
+                await attribute_tagger.check_start_eligible(db, prov.id, eff_model)
 
             billed = prov is not None and provider_is_billed(prov)
             if billed and has_vision:

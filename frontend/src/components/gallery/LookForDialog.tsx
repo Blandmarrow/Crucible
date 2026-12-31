@@ -8,7 +8,7 @@ import {
   LOOK_FOR_PHRASE_MAX, LOOK_FOR_TRIAL, lookForApi, lookForKeys, type LookForRun, type LookForScope,
 } from "../../api/lookFor";
 import { invalidateLabelScope } from "../../constants/queryKeys";
-import { missingChecksMessage, useCheckChoice } from "../../hooks/useCheckChoice";
+import { autoCheckNotice, missingChecksMessage, useCheckChoice } from "../../hooks/useCheckChoice";
 import { useLabels } from "../../hooks/useLabels";
 import { usePaneNavigate } from "../../hooks/usePaneNavigate";
 import { useJobSSE } from "../../hooks/useSSE";
@@ -82,7 +82,7 @@ export default function LookForDialog({ datasetId, selectedIds, filterParams, in
   }, [kind, datasetId, selectedIds, filtered.data]);
 
   const choice = useCheckChoice();
-  const { options, providers, provider, model, ready } = choice;
+  const { options, providers, provider, model, canRun } = choice;
   const [changing, setChanging] = useState(false);
 
   const preview = useQuery({
@@ -115,7 +115,7 @@ export default function LookForDialog({ datasetId, selectedIds, filterParams, in
   const phraseText = clean(phrase);
   const badPhrase = phraseText.includes('"') || clean(exclude).includes('"')
     ? "Leave out double quotes." : undefined;
-  const canStart = ready && !!scope && images > 0 && phraseText.length > 0 && !badPhrase && !start.isPending;
+  const canStart = canRun && !!scope && images > 0 && phraseText.length > 0 && !badPhrase && !start.isPending;
   const trial = Math.min(LOOK_FOR_TRIAL, images);
 
   const label = runId ? "Look for: results" : "Look for";
@@ -171,11 +171,11 @@ export default function LookForDialog({ datasetId, selectedIds, filterParams, in
                   Sending images at {provider.side} px
                 </p>
               )}
-              {provider && !ready && model && !changing && (
-                <p style={{ margin: 0, color: "var(--warn)" }}>
-                  {missingChecksMessage(choice, "banner")}
-                </p>
-              )}
+              {provider && model && !changing && (!canRun ? (
+                <p style={{ margin: 0, color: "var(--warn)" }}>{missingChecksMessage(choice, "banner")}</p>
+              ) : autoCheckNotice(choice) && (
+                <p className="text-xs text-fg-dim" style={{ margin: 0 }}>{autoCheckNotice(choice)}</p>
+              ))}
               {changing && (
                 <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 12.5 }}>
                   <CheckModelPicker choice={choice} />
@@ -222,7 +222,7 @@ export default function LookForDialog({ datasetId, selectedIds, filterParams, in
               </button>
             )}
             <button className="btn-primary" disabled={!canStart} onClick={() => start.mutate(images > LOOK_FOR_TRIAL ? LOOK_FOR_TRIAL : 0)}
-              data-testid="look-for-start" title={!ready && model ? missingChecksMessage(choice, "run") : undefined}>
+              data-testid="look-for-start" title={!canRun && model ? missingChecksMessage(choice, "run") : undefined}>
               {start.isPending ? "Starting…" : images > LOOK_FOR_TRIAL ? `Try on ${LOOK_FOR_TRIAL}` : `Look at ${plural(images, "image")}`}
             </button>
           </div>

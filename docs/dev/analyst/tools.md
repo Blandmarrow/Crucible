@@ -61,9 +61,12 @@ calls would otherwise run on `first_token_limit(cfg)` throughout instead of swit
 Tool support belongs to a model, not a server: one LM Studio can host a model that calls
 tools well and one that writes the call as prose. So the verdict is stored per model, in
 `openai_providers.tools_probe` (migration `bcbc83198eb1`), shaped
-`{model: {ok, checked_at, detail}}`. `schemas.openai_provider.tools_ok(row, model)` is the
-one reader: true only for a stored pass. Never probed, or failed, means the chat runs that
-model without tools, as in phase 2.
+`{model: {ok, checked_at, detail}}`. `schemas.openai_provider.tools_verdict(row, model)`
+returns `True`, `False`, or `None` (unchecked), and `tools_ok(row, model)` is true only for
+a stored pass. On the first chat send for an **unchecked** model, `chat_runner` automatically
+runs `services/model_probes.py::ensure_for_chat` inside the cancellable turn task (emitting
+`waiting_for_slot` status text) before building context so tools activate on turn 1; a stored
+failure is never auto-retried, and an inconclusive probe degrades cleanly to a tool-free turn.
 
 `POST /providers/{id}/probe-tools` with an optional `model` (default: the provider's)
 runs `services/tool_probe.py::probe`. Its streamed round is `services/probe_round.py`,

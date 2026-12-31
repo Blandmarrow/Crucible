@@ -143,8 +143,17 @@ model it was meant to fail sees colours fine wherever an image has contrast
 - **Stored only against the server checked**: the base URL, whether it bills and the
   switch are compared before the write, and PATCH clears `vision_probe` with the other
   verdicts on a new address or a change in billing.
-- **Shown per model**: Settings → LLM Providers runs `VisionCheck` for the default model
-  only, and `OtherModelsChecked` (`frontend/src/components/providers/`) lists every other
+- **Check on first use & `probe-all`.** `services/model_probes.py` automates missing checks:
+  vision jobs (`caption_check`, `look_for`, `attribute_tag`, `visual_audit`) and plan approval
+  accept unchecked models (still refusing `send_images=False`, stored failures, and
+  `capped_by_probe` with 409) and run `vision_probe` at job Step 0 (`ensure_for_job`) before
+  resolving batch sizing. Analyst Chat runs `vision_probe` at turn start (`ensure_for_chat`)
+  only when `send_images` and the chat's `Images` privacy category are both ON (off by default
+  for billed providers). `POST /providers/{id}/probe-all` also re-measures passing vision
+  entries whose stored `max_image_px` is stale (`vision_is_stale_px`).
+- **Shown per model**: Settings → LLM Providers renders `ProviderCapabilities` (a one-click
+  **Check all** button above `ToolCheck`, `LogprobsCheck`, and `VisionCheck` for the default
+  model), and `OtherModelsChecked` (`frontend/src/components/providers/`) lists every other
   model in `vision_probe` under it. Without that line, a chat's check on its own model was
   saved but looked lost from Settings. The badge words live in `probeVerdicts.ts`, shared
   by the check and the line; the logprobs and tools checks use the same pair.

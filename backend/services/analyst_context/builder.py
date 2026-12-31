@@ -82,6 +82,7 @@ async def build_context(
     provider_override: OpenAIProvider | None = None,
     model_override: str | None = None,
     privacy_override: dict[str, bool] | None = None,
+    exclude_message_id: int | None = None,
 ) -> ContextBuild:
     """The messages the next send for `chat` would use, and the manifest of what they
     carry. `draft` is a message not yet stored (the preview's), with `draft_images` the
@@ -109,6 +110,8 @@ async def build_context(
     history_rows = list((await db.execute(
         select(ChatMessage).where(ChatMessage.chat_id == chat.id).order_by(ChatMessage.seq)
     )).scalars().all())
+    if exclude_message_id is not None:
+        history_rows = [m for m in history_rows if m.id != exclude_message_id]
     # The newest reply the model actually wrote. Its summary is None when its context
     # carried no numbers, and then there is no delta: never one against an older reply.
     prev_reply = next(

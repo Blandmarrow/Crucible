@@ -8,7 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.database import utcnow
 from backend.models import Chat, ChatMessage, OpenAIProvider
 from backend.schemas.chat import CategoryManifest
-from backend.schemas.openai_provider import provider_is_billed
+from backend.schemas.openai_provider import (
+    provider_is_billed,
+    provider_sends_images,
+    vision_probe_capped_px,
+)
 from backend.services import (
     analyst_images,
     analyst_refs,
@@ -102,7 +106,7 @@ async def _start(
                 f"{budget.day_used:,} of {budget.day_budget:,}{_held_words(budget.day_held)}. Raise the "
                 f"budgets in Settings → Analyst, or use a provider that is not billed."
             ))
-        return await _begin(db, chat, content, provider, model, image_ids, canon_filter, window, hold)
+        return await _begin(db, chat, content, provider, model, image_ids, canon_filter, window, hold, preview)
     except BaseException:
         # Nothing was sent: the run that would have released the hold never started.
         _release(hold)
@@ -111,9 +115,11 @@ async def _start(
 
 async def _begin(
     db: AsyncSession, chat: Chat, content: str, provider: OpenAIProvider, model: str, image_ids: list[str],
-    canon_filter: dict | None, window: int | None, hold: int | None,
+    canon_filter: dict | None, window: int | None, hold: int | None, preview=None,
 ) -> _Run:
     """Store both rows and start the call, once `_start` has let the send through."""
+    from backend.services import model_probes
+
     next_seq = int(await db.scalar(
         select(func.coalesce(func.max(ChatMessage.seq), -1)).where(ChatMessage.chat_id == chat.id)
     )) + 1
@@ -131,16 +137,34 @@ async def _begin(
     chat.updated_at = utcnow()
     await db.commit()
 
-    built = await build_context(db, chat, window=window)
-    # An image part becomes its pixels only now (`analyst_images.materialize`), so the
-    # preview never carries them; before the reply row, so no await sits between
-    # registering the run and starting its task, and so the manifest records only the
-    # images that really went: a later turn tells the model it saw those.
-    messages, unread = await analyst_images.materialize(db, [m.model_dump() for m in built.messages], provider)
-    if unread:
-        sent = [n for n in built.manifest.images_sent if n not in unread]
-        built.manifest.images_sent = sent
-        built.manifest.categories["images"] = CategoryManifest(sent=bool(sent), items=len(sent))
+    privacy_now = preview.privacy if preview is not None else {}
+    need_tools = model_probes.needs_tools(provider, model)
+    need_vision = (
+        provider_sends_images(provider)
+        and bool(privacy_now.get("images"))
+        and model_probes.needs_vision(provider, model, include_stale_px=False)
+        and vision_probe_capped_px(provider, model) is None
+    )
+    auto_probe = (need_tools, need_vision) if (need_tools or need_vision) else None
+
+    if auto_probe is not None and preview is not None:
+        # Defer final `build_context` and `materialize` into `_execute` so missing probes
+        # run inside the cancellable SSE task with live status updates before building the
+        # turn's prompt and image parts. Seed `reply` with `preview`'s manifest so a cancel
+        # during probing never leaves a NULL manifest.
+        messages: list[dict] = []
+        built = preview
+    else:
+        built = await build_context(db, chat, window=window)
+        # An image part becomes its pixels only now (`analyst_images.materialize`), so the
+        # preview never carries them; before the reply row, so no await sits between
+        # registering the run and starting its task, and so the manifest records only the
+        # images that really went: a later turn tells the model it saw those.
+        messages, unread = await analyst_images.materialize(db, [m.model_dump() for m in built.messages], provider)
+        if unread:
+            sent = [n for n in built.manifest.images_sent if n not in unread]
+            built.manifest.images_sent = sent
+            built.manifest.categories["images"] = CategoryManifest(sent=bool(sent), items=len(sent))
     reply = ChatMessage(
         chat_id=chat.id, seq=next_seq + 1, role="assistant", content="", status="partial", model=model,
         context_manifest=built.manifest.model_dump(),
@@ -153,11 +177,12 @@ async def _begin(
     run = _Run(chat_id=chat.id, dataset_id=chat.dataset_id, message_id=reply.id, user_message_id=user_msg.id,
                hold=hold)
     _runs[reply.id] = run
+    extra_kw = {"auto_probe": auto_probe} if auto_probe is not None else {}
     run.task = asyncio.create_task(
         _facade_attr("_execute", _execute)(
             run, cfg, model, messages, built.tools, built.privacy, window, built.sizing,
             images_ok=built.images_ok, has_attributes=built.has_attributes,
-            has_training_runs=built.has_training_runs))
+            has_training_runs=built.has_training_runs, **extra_kw))
     # However the task ends, and after its usage is recorded: the rows speak for it then.
     run.task.add_done_callback(lambda _task: _release(hold))
     return run

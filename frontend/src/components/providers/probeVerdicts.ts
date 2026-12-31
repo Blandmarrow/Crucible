@@ -1,4 +1,5 @@
 import type { VisionProbe } from "../../api/providers";
+import type { TagOptionModel, TagOptionProvider } from "../../types/attributes";
 
 /** The badge words for each check's pass and fail, shared by the check itself (`ProbeCheck`)
  *  and the "Other models checked" line under it (`OtherModelsChecked`), so the two read alike. */
@@ -50,11 +51,36 @@ export function isVisionResolutionStale(
   verdict: VisionProbe | undefined,
   maxImagePx: number | undefined,
 ): boolean {
+  if (!verdict?.ok || maxImagePx == null) return false;
+  const currentPx = clampProbePx(maxImagePx);
+  if (verdict.capped_by_probe === true && verdict.failed_px != null) {
+    return verdict.failed_px !== currentPx;
+  }
   return Boolean(
-    verdict?.ok
-    && verdict.image_tokens != null
+    verdict.image_tokens != null
     && verdict.max_image_px != null
-    && maxImagePx != null
-    && verdict.max_image_px !== clampProbePx(maxImagePx),
+    && verdict.max_image_px !== currentPx,
   );
+}
+
+/** Whether a model from `tag-options` can be picked for attribute tagging (passed or
+ *  unchecked — failed and capped models stay excluded). */
+export function isTagModelSelectable(m: Pick<TagOptionModel, "ok" | "vision_status">): boolean {
+  return m.ok || m.vision_status === "unchecked";
+}
+
+/** Preferred default provider and model for the attribute tagger: verified first, then
+ *  unchecked models (which auto-probe at job Step 0). */
+export function pickInitialTagChoice(providers: TagOptionProvider[]): { providerId: string; model: string } | null {
+  if (providers.length === 0) return null;
+  const prov = providers.find((p) => p.models.some((m) => m.ok))
+    ?? providers.find((p) => p.models.some(isTagModelSelectable))
+    ?? providers[0];
+  return { providerId: prov.id, model: pickTagModelForProvider(prov) };
+}
+
+export function pickTagModelForProvider(prov: TagOptionProvider | undefined): string {
+  return prov?.models.find((m) => m.ok)?.model
+    ?? prov?.models.find(isTagModelSelectable)?.model
+    ?? "";
 }

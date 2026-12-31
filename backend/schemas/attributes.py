@@ -168,6 +168,7 @@ class AttributeTagEstimateOut(BaseModel):
     sheet_px: int = 1024
     vision_regime: str | None = None
     recommended_batch_mode: str | None = None
+    needs_vision_probe: bool = False
     total_in_scope: int
     images_to_tag: int
     images_already_fresh: int

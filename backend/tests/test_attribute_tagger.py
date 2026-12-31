@@ -186,14 +186,14 @@ def test_eligibility_uses_vision_probe_not_logprobs(fake_llm, tmp_path):
             assert est.json()["resolved_batch_mode"] == "1x1"
             assert est.json()["images_to_tag"] == 1
 
-            # Provider with unchecked vision -> 409.
+            # Provider with unchecked vision -> allowed with conservative 1x1 fallback estimate.
             _, prov_unchecked, _, _ = await _setup_dataset_and_provider(
                 env, n_images=1, vision_ok=None, tag="unchecked"
             )
             r_un = await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs/estimate", json={
                 "provider_id": prov_unchecked, "model": "fake-vision",
             })
-            assert r_un.status_code == 409 and "vision check" in r_un.json()["detail"]
+            assert r_un.status_code == 200 and r_un.json()["needs_vision_probe"] is True
 
             # Provider with failed vision -> 409.
             _, prov_fail, _, _ = await _setup_dataset_and_provider(

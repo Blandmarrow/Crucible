@@ -66,14 +66,16 @@ possible.
 `answered_no`). `start_caption_check` is the one start path, for the route, the retry handler
 and the 5b-4 action.
 
-- **Who may run it.** `eligibility_error`: the provider's send-images switch is on, the
-  model passed the logprobs probe, **and** `vision_verdict(row, model) is True` (so blind
-  models that pass logprobs cannot run). The start refuses otherwise (409), and the job
-  checks **again when it starts running**: the queue is one at a time, and a URL change made
-  while it waited resets the switch and clears the probes. A job that fails this sends
-  nothing. Each image's question reads the provider again too, so a switch turned off or a
-  probe cleared **during** the check stops it: no new question goes out, the job fails
-  saying why, and the images it reached keep their verdicts.
+- **Who may run it.** Start-time validation uses `check_start_eligible` /
+  `hard_eligibility_error`: it refuses (409) when `send_images` is off, when `logprobs_probe`
+  or `vision_probe` has a stored **failure**, or when `vision_probe` is `capped_by_probe` at
+  the current `max_image_px`. **Unchecked** models are accepted at start and auto-probed at
+  Step 0 of the queued job via `services/model_probes.py::ensure_for_job` (emitting live
+  progress status and respecting Stop cancellation) before any image is sent; if either probe
+  fails or is inconclusive, the job fails cleanly without touching any image. Strict
+  `eligibility_error` still runs after Step 0 and before **every** image mid-run, so a switch
+  turned off or a probe cleared while the check runs halts it immediately, keeping verdicts
+  already written.
 - **Scope.** Captioned images (`caption_text != ""`) narrowed as captioning narrows a caption
   job (review-pass ruling 5, 2026-12-09): `subfolder` an exact match and ignored when
   `image_ids` is given, `min_aesthetic_score` (an unscored image drops out) and

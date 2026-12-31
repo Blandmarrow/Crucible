@@ -14,6 +14,9 @@ import {
 import ModalShell from "../common/ModalShell";
 import {
   BATCH_MODE_LABELS,
+  isTagModelSelectable,
+  pickInitialTagChoice,
+  pickTagModelForProvider,
   VISION_REGIME_LABELS,
   VISION_REGIME_TOOLTIPS,
 } from "../providers/probeVerdicts";
@@ -81,18 +84,19 @@ export default function BatchTaggerModal({
       : [];
   const estSeqRef = useRef(0);
 
-  // Auto-select first eligible provider & vision-checked model when loaded.
+  // Auto-select first eligible provider & vision-checked (or unchecked) model when loaded.
   useEffect(() => {
-    if (!providerId && providers.length > 0) {
-      const firstProv = providers.find((p) => p.models.some((m) => m.ok)) ?? providers[0];
-      setProviderId(firstProv.id);
-      const firstModel = firstProv.models.find((m) => m.ok)?.model ?? firstProv.default_model;
-      setModel(firstModel);
+    if (!providerId) {
+      const picked = pickInitialTagChoice(providers);
+      if (picked) {
+        setProviderId(picked.providerId);
+        setModel(picked.model);
+      }
     }
   }, [providerId, providers]);
 
   const activeProvider = providers.find((p) => p.id === providerId);
-  const eligibleModels = (activeProvider?.models ?? []).filter((m) => m.ok);
+  const eligibleModels = (activeProvider?.models ?? []).filter(isTagModelSelectable);
   const activeModelObj = eligibleModels.find((m) => m.model === model);
   const provMaxPx = Math.max(128, activeProvider?.max_image_px ?? 1024);
 
@@ -255,7 +259,7 @@ export default function BatchTaggerModal({
         <div style={{ fontSize: 13, color: "var(--fg-mute)" }}>Loading vision providers…</div>
       ) : providers.length === 0 ? (
         <div className="card" style={{ padding: 12, fontSize: 12.5, color: "var(--fg-dim)" }}>
-          No vision-checked LLM providers available. Enable <strong>Send images</strong> and run <strong>Check vision</strong> under Settings → LLM Providers first.
+          No vision-capable LLM providers available. Enable <strong>Send images</strong> (and set a default model) under Settings → LLM Providers first.
           {options && options.images_off > 0 && (
             <div style={{ marginTop: 4, color: "var(--fg-mute)" }}>
               ({options.images_off} provider{options.images_off !== 1 ? "s have" : " has"} Send images turned off.)
@@ -273,9 +277,7 @@ export default function BatchTaggerModal({
                 onChange={(e) => {
                   const nextId = e.target.value;
                   setProviderId(nextId);
-                  const prov = providers.find((p) => p.id === nextId);
-                  const firstOk = prov?.models.find((m) => m.ok)?.model ?? prov?.default_model ?? "";
-                  setModel(firstOk);
+                  setModel(pickTagModelForProvider(providers.find((p) => p.id === nextId)));
                 }}
                 style={{ marginTop: 4 }}
                 data-testid="tagger-provider-select"
@@ -289,7 +291,7 @@ export default function BatchTaggerModal({
             </label>
 
             <label className="label" style={{ marginBottom: 0 }}>
-              Vision-checked model
+              Vision model
               <select
                 className="input"
                 value={model}
@@ -298,11 +300,11 @@ export default function BatchTaggerModal({
                 data-testid="tagger-model-select"
               >
                 {eligibleModels.length === 0 && (
-                  <option value="">No vision-checked models</option>
+                  <option value="">No eligible vision models</option>
                 )}
                 {eligibleModels.map((m) => (
                   <option key={m.model} value={m.model}>
-                    {m.model}
+                    {m.ok ? m.model : `${m.model} (will check vision on start)`}
                   </option>
                 ))}
               </select>
@@ -524,6 +526,11 @@ export default function BatchTaggerModal({
                   (<strong>{freshEmptyMultiAxes.map((a) => a.display_name).join(", ")}</strong>) count images
                   evaluated as &ldquo;none apply&rdquo; as untagged, so they are skipped as already fresh. Tick{" "}
                   <strong>Re-tag fresh model tags</strong> or edit the rubric to re-run them.
+                </div>
+              )}
+              {estimate.needs_vision_probe && (
+                <div style={{ color: "var(--fg-mute)", fontSize: 11.5 }} data-testid="tagger-auto-probe-hint">
+                  Vision check will run automatically when tagging starts; token estimate uses conservative 1×1 sizing until measured.
                 </div>
               )}
               {(estimate.exceeds_daily_budget || estimate.exceeds_run_budget) && (

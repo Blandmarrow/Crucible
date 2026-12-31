@@ -67,9 +67,9 @@ export default function CaptionCheckButton({ datasetId, imageId, hasCaption, dir
   };
 
   const run = async () => {
-    const { provider, model, ready, remembered, options } = choice;
+    const { provider, model, canRun, remembered, options } = choice;
     if (!options) return;
-    if (!remembered || !ready || !provider) {
+    if (!remembered || !canRun || !provider) {
       toCaptioning(
         remembered && provider
           ? missingChecksMessage(choice, "run")
@@ -117,7 +117,7 @@ export default function CaptionCheckButton({ datasetId, imageId, hasCaption, dir
       data-testid="caption-check-button"
       disabled={dirty || starting || !choice.options}
       title={dirty ? "Save the caption first"
-        : choice.remembered && choice.ready && choice.provider
+        : choice.remembered && choice.canRun && choice.provider
           ? `Ask ${choice.provider.name} · ${choice.model} (${choice.provider.side} px) whether this caption describes the image`
           : choice.remembered && choice.provider
             ? missingChecksMessage(choice, "run")

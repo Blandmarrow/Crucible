@@ -48,7 +48,7 @@ from backend.schemas.look_for import (
     LookForRunOut,
     LookForScope,
 )
-from backend.services import caption_check, chat_runner, llm_limiter, llm_server, yes_no_call, yes_no_image
+from backend.services import caption_check, chat_runner, llm_limiter, llm_server, model_probes, yes_no_call, yes_no_image
 from backend.utils import OUT_OF_TREE_SEND_MSG, InOrderCalls, chunked, contained_path
 from backend.workers.job_queue import job_queue
 
@@ -165,7 +165,7 @@ async def start_run(db: AsyncSession, body: LookForRequest, *, chat_action_id: i
     (provider not eligible)."""
     await _require_dataset(db, body.dataset_id)
     model = body.model.strip()
-    provider = await caption_check.check_eligible(db, body.provider_id, model)
+    provider = await caption_check.check_start_eligible(db, body.provider_id, model)
 
     rows: list[tuple[str, bytes | None]] = []
     from backend.database import indexed_by
@@ -235,7 +235,7 @@ async def queue_answers(db: AsyncSession, run: LookForRun, *, limit: int | None,
         extra_config = {**(extra_config or {}), "analyst_action_id": run.chat_action_id}
     if run.provider_id is None:
         raise HTTPException(status_code=409, detail="This run's provider was deleted. Start a new run.")
-    await caption_check.check_eligible(db, run.provider_id, run.model)
+    await caption_check.check_start_eligible(db, run.provider_id, run.model)
     items = (await db.execute(
         select(LookForResult.image_id, Image.filename)
         .join(Image, Image.id == LookForResult.image_id)
@@ -281,7 +281,22 @@ async def _run_job(job_id: str, run_id: str, items: list[tuple[str, str]]) -> No
         provider_id, model, dataset_id = run.provider_id, run.model, run.dataset_id
         question = yes_no_logprobs.look_for_question(run.phrase, run.exclude)
         phrase = run.phrase
-        row = await s.get(OpenAIProvider, provider_id) if provider_id else None
+
+    if not provider_id:
+        raise RuntimeError("The provider was deleted before the run started.")
+    probe_err = await model_probes.ensure_for_job(
+        provider_id, model, need_vision=True, need_logprobs=True,
+        job_id=job_id, job_type=JOB_TYPE, dataset_id=dataset_id,
+        total=len(items), broadcaster=broadcaster,
+    )
+    if probe_err:
+        raise RuntimeError(f"The run did not start: {probe_err}")
+
+    async with AsyncSessionLocal() as s:
+        run = await s.get(LookForRun, run_id)
+        if run is None:
+            raise RuntimeError("The run was deleted before it started.")
+        row = await s.get(OpenAIProvider, provider_id)
         if row is None:
             raise RuntimeError("The provider was deleted before the run started.")
         error = caption_check.eligibility_error(row, model)

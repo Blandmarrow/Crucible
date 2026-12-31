@@ -12,7 +12,7 @@ from pathlib import Path
 from PIL import Image as PilImage
 from sqlalchemy import select
 
-from backend.models import Chat, ChatMessage, ChatToolCall, Image
+from backend.models import Chat, ChatMessage, ChatToolCall, Image, OpenAIProvider
 from backend.services.analyst_context import WITHHELD_REPLY
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 from backend.tests.fake_llm import Reply, ToolCall
@@ -47,6 +47,16 @@ async def _setup(env, *, name: str = "view", images: int = 5, tools: bool = True
     if vision:
         r = await env.client.post(f"{API}/providers/{prov['id']}/probe-vision", json={})
         assert r.status_code == 200 and r.json()["ok"], r.text
+    if not tools or not vision:
+        async with env.Session() as db:
+            row = await db.get(OpenAIProvider, prov["id"])
+            assert row is not None
+            fail = {"fake-chat": {"ok": False, "checked_at": "2026-01-01T00:00:00+00:00", "detail": "test setup"}}
+            if not tools:
+                row.tools_probe = dict(fail)
+            if not vision:
+                row.vision_probe = dict(fail)
+            await db.commit()
     if send_images is not None:
         await env.client.patch(f"{API}/providers/{prov['id']}", json={"send_images": send_images})
     chat_id = (await env.client.post(f"{API}/datasets/{ds['id']}/chats",

@@ -190,7 +190,10 @@ def test_attached_gallery_filter_preview_and_send(tmp_path, fake_llm):
         async with api_env(tmp_path) as env:
             ds_id, chat_id, _ids = await _setup(env)
             async with env.Session() as db:
-                p = OpenAIProvider(name="local", base_url="http://localhost:9/v1", default_model="fake-1")
+                p = OpenAIProvider(
+                    name="local", base_url="http://localhost:9/v1", default_model="fake-1",
+                    tools_probe={"fake-1": {"ok": False, "checked_at": "2026-01-01T00:00:00+00:00", "detail": "test setup"}},
+                )
                 db.add(p)
                 await db.flush()
                 chat = await db.get(Chat, chat_id)
@@ -504,7 +507,10 @@ def test_attached_filter_failed_turn_privacy_withholding_and_peek_order(tmp_path
         async with api_env(tmp_path) as env:
             ds_id, chat_id, ids = await _setup(env)
             async with env.Session() as db:
-                p = OpenAIProvider(name="local", base_url="http://localhost:9/v1", default_model="fake-1")
+                p = OpenAIProvider(
+                    name="local", base_url="http://localhost:9/v1", default_model="fake-1",
+                    tools_probe={"fake-1": {"ok": False, "checked_at": "2026-01-01T00:00:00+00:00", "detail": "test setup"}},
+                )
                 db.add(p)
                 await db.flush()
                 chat = await db.get(Chat, chat_id)
@@ -619,7 +625,10 @@ def test_step5_score_filters_dedup_and_look_for_no_preview_peek_parity(tmp_path,
         async with api_env(tmp_path) as env:
             ds_id, chat_id, ids = await _setup(env)
             async with env.Session() as db:
-                p = OpenAIProvider(name="local", base_url="http://localhost:9/v1", default_model="fake-1")
+                p = OpenAIProvider(
+                    name="local", base_url="http://localhost:9/v1", default_model="fake-1",
+                    tools_probe={"fake-1": {"ok": False, "checked_at": "2026-01-01T00:00:00+00:00", "detail": "test setup"}},
+                )
                 db.add(p)
                 await db.flush()
                 chat = await db.get(Chat, chat_id)

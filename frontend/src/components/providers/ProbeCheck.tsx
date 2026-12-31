@@ -34,7 +34,9 @@ export default function ProbeCheck({
   model, verdict, compact, lead, buttonLabel, okText, failText, testId, mutationKey, mutationFn, invalidates,
 }: ProbeCheckProps) {
   const qc = useQueryClient();
-  const running = useIsMutating({ mutationKey }) > 0;
+  const runningOwn = useIsMutating({ mutationKey }) > 0;
+  const runningAll = useIsMutating({ mutationKey: ["probe-all", mutationKey[1], mutationKey[2]] }) > 0;
+  const running = runningOwn || runningAll;
   // The reason a check found no verdict, and the verdict it was made against: a newer
   // verdict (from another check) makes it stale.
   const [failure, setFailure] = useState<{ message: string; against: string | undefined } | null>(null);

@@ -67,6 +67,23 @@ export type VisionProbe = ToolProbe & {
   failed_px?: number | null;
 };
 
+export type ProbeKind = "tools" | "vision" | "logprobs";
+export type ProbeOutcomeStatus = "passed" | "failed" | "cached" | "inconclusive" | "skipped";
+
+export interface ProbeOutcome {
+  status: ProbeOutcomeStatus;
+  verdict?: ToolProbe | VisionProbe | LogprobsProbe | null;
+  error?: string | null;
+}
+
+export interface ProbeAllOut {
+  model: string;
+  tools?: ProbeOutcome | null;
+  vision?: ProbeOutcome | null;
+  logprobs?: ProbeOutcome | null;
+  provider: ProviderOut;
+}
+
 export interface ProviderCreate {
   name: string;
   base_url: string;
@@ -154,6 +171,10 @@ export const providersApi = {
    *  run (images off for the provider, already running, budget). */
   probeVision: (id: string, model?: string) =>
     client.post<VisionProbe & { model: string }>(`/providers/${id}/probe-vision`, model ? { model } : {}, { timeout: 3_630_000 })
+      .then((r) => r.data),
+  /** Run all applicable missing capability checks (or force re-check all) in one call. */
+  probeAll: (id: string, body?: { model?: string; force?: boolean; kinds?: ProbeKind[] }) =>
+    client.post<ProbeAllOut>(`/providers/${id}/probe-all`, body ?? {}, { timeout: 3_630_000 })
       .then((r) => r.data),
   /** Metadata only: never loads the model. */
   contextWindow: (id: string, model?: string) =>

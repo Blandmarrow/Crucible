@@ -50,6 +50,7 @@ from backend.services import (
     chat_runner,
     llm_limiter,
     llm_server,
+    model_probes,
     vision_batching,
 )
 from backend.services.threshold_service import get_thresholds
@@ -87,9 +88,9 @@ class VisualAuditError(ValueError):
 async def _check_eligible(
     db: AsyncSession, provider_id: str, model: str
 ) -> OpenAIProvider:
-    """Wrap `attribute_tagger.check_eligible` so callers only catch `VisualAuditError`."""
+    """Wrap `attribute_tagger.check_start_eligible` so callers only catch `VisualAuditError`."""
     try:
-        return await attribute_tagger.check_eligible(db, provider_id, model)
+        return await attribute_tagger.check_start_eligible(db, provider_id, model)
     except HTTPException as exc:
         raise VisualAuditError(str(exc.detail), exc.status_code) from exc
 
@@ -679,6 +680,7 @@ async def start_run(
     prov = await _check_eligible(db, provider_id, model)
     clean_model = (model or "").strip()
     arm = resolve_audit_batch_mode(batch_mode, prov, clean_model)
+    stored_batch_mode = "auto" if (batch_mode or "auto").strip() == "auto" and model_probes.needs_vision(prov, clean_model, include_stale_px=False) else arm
     ids = await _load_target_image_ids(
         db,
         dataset_id,
@@ -698,7 +700,7 @@ async def start_run(
         provider_id=prov.id,
         model=clean_model,
         audit_goal=(audit_goal or "").strip() or vision_batching._DEFAULT_AUDIT_GOAL,
-        batch_mode=arm,
+        batch_mode=stored_batch_mode,
         status="running",
         max_tokens_budget=max_tokens_budget,
         total_images=len(ids),
@@ -749,7 +751,8 @@ async def resume_run(
         prov = await _check_eligible(db, run.provider_id, run.model)
         clean_model = (run.model or "").strip()
         if batch_mode is not None:
-            run.batch_mode = resolve_audit_batch_mode(batch_mode, prov, clean_model)
+            arm = resolve_audit_batch_mode(batch_mode, prov, clean_model)
+            run.batch_mode = "auto" if (batch_mode or "auto").strip() == "auto" and model_probes.needs_vision(prov, clean_model, include_stale_px=False) else arm
         if clear_tokens_budget:
             run.max_tokens_budget = None
         elif max_tokens_budget is not None:
@@ -977,33 +980,52 @@ async def _run_audit_job(
     from backend.database import AsyncSessionLocal
     from backend.workers.progress import broadcaster
 
-    async def _fail_early(msg: str) -> None:
+    async def _settle_early(status: str, msg: str) -> None:
         async with AsyncSessionLocal() as s:
             r = await s.get(VisualAuditRun, audit_run_id)
             if r is not None and r.status == "running":
-                r.status = "failed"
-                r.error_msg = msg[:500]
-                r.pause_reason = msg[:500]
+                r.status = status
+                if msg:
+                    r.error_msg = msg[:500]
+                    r.pause_reason = msg[:500]
                 await s.commit()
+
+    async def _fail_early(msg: str) -> None:
+        await _settle_early("failed", msg)
+
+    async def _cancel_early() -> None:
+        interrupted = job_queue.interrupted_by_stop(job_id)
+        await _settle_early("paused_error" if interrupted else "cancelled", "Interrupted while checking model capabilities." if interrupted else "")
 
     async with AsyncSessionLocal() as s:
         run = await s.get(VisualAuditRun, audit_run_id)
-        if run is None:
-            raise RuntimeError("The visual audit run was deleted before it started.")
-        if not run.provider_id:
+        if run is None or not run.provider_id:
             await _fail_early("Provider was deleted before the audit started.")
-            raise RuntimeError("Provider was deleted before the audit started.")
-        prov = await s.get(OpenAIProvider, run.provider_id)
-        if prov is None:
-            await _fail_early("Provider was deleted before the audit started.")
-            raise RuntimeError("Provider was deleted before the audit started.")
+            raise RuntimeError("The visual audit run or provider was deleted before it started.")
+        init_provider_id, init_model, init_dataset_id = run.provider_id, run.model, run.dataset_id
+
+    await model_probes.ensure_vision_run_step0(
+        init_provider_id, init_model, job_id=job_id, job_type=JOB_TYPE,
+        dataset_id=init_dataset_id, total=len(image_ids), broadcaster=broadcaster,
+        on_fail=_fail_early, on_cancel=_cancel_early, prefix="The visual audit did not start",
+    )
+
+    async with AsyncSessionLocal() as s:
+        run = await s.get(VisualAuditRun, audit_run_id)
+        prov = await s.get(OpenAIProvider, init_provider_id) if run is not None else None
+        if run is None or prov is None:
+            msg = "The visual audit run or provider was deleted before it started."
+            await _fail_early(msg)
+            raise RuntimeError(msg)
         elig_err = attribute_tagger.eligibility_error(prov, run.model)
         if elig_err:
             await _fail_early(elig_err)
             raise RuntimeError(f"The visual audit did not start: {elig_err}")
-
         cfg = chat_runner.provider_snapshot(prov, run.model)
         resolved_arm = resolve_audit_batch_mode(run.batch_mode, prov, run.model)
+        if run.batch_mode == "auto":
+            run.batch_mode = resolved_arm
+            await s.commit()
         dataset_id = run.dataset_id
         provider_id = run.provider_id
         model = run.model

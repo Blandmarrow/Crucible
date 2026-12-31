@@ -65,9 +65,6 @@ from backend.schemas.openai_provider import (
     _is_remote,
     provider_is_billed,
     provider_sends_images,
-    vision_capped_error,
-    vision_entries,
-    vision_probe_capped_px,
     vision_verdict,
 )
 from backend.services import (
@@ -77,6 +74,7 @@ from backend.services import (
     image_filters,
     llm_limiter,
     llm_server,
+    model_probes,
     vision_batching,
 )
 from backend.services.threshold_service import get_thresholds
@@ -132,30 +130,20 @@ def _public_attr_map(data: dict[str, Any] | None) -> dict[str, Any] | None:
 # ── Eligibility & provider options ─────────────────────────────────────────────
 
 
-def eligibility_error(row: OpenAIProvider, model: str) -> str | None:
-    """Why this provider/model cannot run attribute tagging, or None.
+def hard_eligibility_error(row: OpenAIProvider, model: str) -> str | None:
+    return model_probes.vision_hard_eligibility_error(row, model)
 
-    Gated strictly on `send_images` + `vision_verdict` — never `logprobs_ok`.
-    """
-    if not provider_sends_images(row):
-        return (
-            "This provider is not set to receive images. Turn on Send images for it in "
-            "Settings → LLM Providers."
-        )
-    verdict = vision_verdict(row, model)
-    if verdict is None:
+
+def eligibility_error(row: OpenAIProvider, model: str) -> str | None:
+    """Why this provider/model cannot run attribute tagging, or None (strict post-probe)."""
+    hard = hard_eligibility_error(row, model)
+    if hard:
+        return hard
+    if vision_verdict(row, model) is None:
         return (
             f"{model} has not passed Crucible's vision check on this provider. "
             "Run Check vision for it in Settings → LLM Providers."
         )
-    if verdict is False:
-        return (
-            f"{model} failed Crucible's vision check on this provider. "
-            "Choose a model that passed Check vision."
-        )
-    capped = vision_probe_capped_px(row, model)
-    if capped is not None:
-        return vision_capped_error(model, capped[0], capped[1])
     return None
 
 
@@ -173,6 +161,10 @@ async def check_eligible(db: AsyncSession, provider_id: str, model: str) -> Open
     return row
 
 
+async def check_start_eligible(db: AsyncSession, provider_id: str, model: str) -> OpenAIProvider:
+    return await model_probes.check_vision_start_eligible(db, provider_id, model)
+
+
 async def tag_options(db: AsyncSession) -> dict[str, Any]:
     """Providers and vision-checked models eligible for attribute batch tagging."""
     from backend.services.caption_setup import provider_warning
@@ -187,23 +179,7 @@ async def tag_options(db: AsyncSession) -> dict[str, Any]:
         host = urlparse(row.base_url).hostname or row.base_url
         remote = _is_remote(row.base_url)
         billed = provider_is_billed(row)
-        models: list[dict[str, Any]] = []
-        for m, entry in vision_entries(row).items():
-            capped = vision_probe_capped_px(row, m)
-            models.append({
-                "model": m,
-                "ok": entry.ok and capped is None,
-                "checked_at": entry.checked_at,
-                "detail": entry.detail,
-                "image_tokens": entry.image_tokens,
-                "image_tokens_512": entry.image_tokens_512,
-                "max_image_px": entry.max_image_px,
-                "vision_regime": entry.vision_regime,
-                "recommended_batch_mode": entry.recommended_batch_mode,
-                "capped_by_probe": capped is not None,
-                "failed_px": capped[0] if capped is not None else entry.failed_px,
-            })
-        models.sort(key=lambda item: (not item["ok"], item["model"].lower()))
+        models = model_probes.build_tag_option_models(row)
         providers.append({
             "id": row.id,
             "name": row.name,
@@ -891,7 +867,7 @@ async def estimate_tag_run(
     await _require_dataset(db, dataset_id)
     clean_image_px = _validate_image_px(image_px)
     clean_model = (model or "").strip()
-    provider = await check_eligible(db, provider_id, clean_model)
+    provider = await check_start_eligible(db, provider_id, clean_model)
     axes = await _resolve_axes(db, dataset_id, axis_ids)
     axes_snap = _snapshot_axes(axes)
 
@@ -964,6 +940,7 @@ async def estimate_tag_run(
         "sheet_px": sheet_px,
         "vision_regime": vision_regime,
         "recommended_batch_mode": recommended_batch_mode,
+        "needs_vision_probe": model_probes.needs_vision(provider, clean_model, include_stale_px=False),
         "total_in_scope": total_in_scope,
         "images_to_tag": len(effective_rows),
         "images_already_fresh": images_already_fresh,
@@ -1548,7 +1525,7 @@ async def start_run(
     await _require_dataset(db, dataset_id)
     clean_image_px = _validate_image_px(image_px)
     clean_model = (model or "").strip()
-    provider = await check_eligible(db, provider_id, clean_model)
+    provider = await check_start_eligible(db, provider_id, clean_model)
     axes = await _resolve_axes(db, dataset_id, axis_ids)
     axes_snap = _snapshot_axes(axes)
 
@@ -1661,7 +1638,7 @@ async def _validate_resume_preconditions(
         raise HTTPException(409, "This tag run already has a job queued or running.")
     if run.provider_id is None:
         raise HTTPException(409, "This run's provider was deleted. Start a new tag run.")
-    provider = await check_eligible(db, run.provider_id, run.model)
+    provider = await check_start_eligible(db, run.provider_id, run.model)
 
     if run.status == "calibration_ready" and not allow_promote:
         raise HTTPException(
@@ -1861,6 +1838,7 @@ async def estimate_resume_run(
         "sheet_px": sheet_px,
         "vision_regime": vision_regime,
         "recommended_batch_mode": recommended_batch_mode,
+        "needs_vision_probe": model_probes.needs_vision(provider, clean_model, include_stale_px=False),
         "total_in_scope": total_in_scope,
         "images_to_tag": len(effective_rows),
         "images_already_fresh": images_already_fresh,
@@ -2153,34 +2131,45 @@ async def _run_tag_job(
     from backend.database import AsyncSessionLocal
     from backend.workers.progress import broadcaster
 
-    async def _fail_early(msg: str) -> None:
+    async def _settle_early(status: str, msg: str = "") -> None:
         async with AsyncSessionLocal() as s:
             r = await s.get(AttributeTagRun, tag_run_id)
             if r is not None and r.status in ("running", "calibrating"):
-                r.status = "failed"
-                r.error = msg[:500]
+                r.status = status
+                if msg:
+                    r.error = msg[:500]
                 await s.commit()
+
+    async def _fail_early(msg: str) -> None:
+        await _settle_early("failed", msg)
+
+    async def _cancel_early() -> None:
+        interrupted = job_queue.interrupted_by_stop(job_id)
+        await _settle_early("paused_error" if interrupted else "cancelled", "Interrupted while checking model capabilities." if interrupted else "")
 
     async with AsyncSessionLocal() as s:
         run = await s.get(AttributeTagRun, tag_run_id)
-        if run is None:
-            raise RuntimeError("The attribute tag run was deleted before it started.")
-        if not run.provider_id:
-            run.status = "failed"
-            run.error = "Provider was deleted before the run started."
-            await s.commit()
-            raise RuntimeError(run.error)
-        prov = await s.get(OpenAIProvider, run.provider_id)
-        if prov is None:
-            run.status = "failed"
-            run.error = "Provider was deleted before the run started."
-            await s.commit()
-            raise RuntimeError(run.error)
+        if run is None or not run.provider_id:
+            await _fail_early("Provider was deleted before the run started.")
+            raise RuntimeError("The attribute tag run or provider was deleted before it started.")
+        init_provider_id, init_model, init_dataset_id = run.provider_id, run.model, run.dataset_id
+
+    await model_probes.ensure_vision_run_step0(
+        init_provider_id, init_model, job_id=job_id, job_type=JOB_TYPE,
+        dataset_id=init_dataset_id, total=len(items_payload), broadcaster=broadcaster,
+        on_fail=_fail_early, on_cancel=_cancel_early, prefix="The tag run did not start",
+    )
+
+    async with AsyncSessionLocal() as s:
+        run = await s.get(AttributeTagRun, tag_run_id)
+        prov = await s.get(OpenAIProvider, init_provider_id) if run is not None else None
+        if run is None or prov is None:
+            msg = "The attribute tag run or provider was deleted before it started."
+            await _fail_early(msg)
+            raise RuntimeError(msg)
         elig_err = eligibility_error(prov, run.model)
         if elig_err:
-            run.status = "failed"
-            run.error = elig_err[:500]
-            await s.commit()
+            await _fail_early(elig_err)
             raise RuntimeError(f"The tag run did not start: {elig_err}")
 
         cfg = chat_runner.provider_snapshot(prov, run.model)

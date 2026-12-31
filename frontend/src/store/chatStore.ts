@@ -216,8 +216,12 @@ async function settle(qc: QueryClient, s: ChatStream, ac: AbortController) {
     ]);
   } finally {
     // The budget figures moved with the call, whatever it cost. Every chat's: today's
-    // budget is shared by all of them.
+    // budget is shared by all of them. Refresh providers too in case first-use auto-probes
+    // stored new verdicts during this turn.
     qc.invalidateQueries({ queryKey: ["chat-preview"] });
+    qc.invalidateQueries({ queryKey: ["providers"] });
+    qc.invalidateQueries({ queryKey: ["caption-check-options"] });
+    qc.invalidateQueries({ queryKey: ["attributes"] });
     drop(s.chatId, ac);
   }
 }

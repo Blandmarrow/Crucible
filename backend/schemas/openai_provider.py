@@ -58,14 +58,23 @@ def provider_privacy(row: object) -> dict[str, bool]:
     return out
 
 
+def tools_verdict(row: object, model: str | None) -> bool | None:
+    """Whether `model` on this provider passed the tool-call probe: True, False, or None
+    when it was never checked (or its stored entry is not a verdict). See
+    services/tool_probe.py."""
+    if not model:
+        return None
+    entry = _probe_dict(row).get(model)
+    if not isinstance(entry, dict) or not isinstance(entry.get("ok"), bool):
+        return None
+    return entry["ok"]
+
+
 def tools_ok(row: object, model: str | None) -> bool:
     """Whether the analyst may offer `model` on this provider tools: only when that model
     passed the tool-call probe. Never probed, or failed, means the chat runs without
     tools, as in phase 2. See services/tool_probe.py."""
-    if not model:
-        return False
-    entry = _probe_dict(row).get(model)
-    return bool(isinstance(entry, dict) and entry.get("ok") is True)
+    return tools_verdict(row, model) is True
 
 
 def _probe_dict(row: object) -> dict:
@@ -155,6 +164,30 @@ def vision_probe_capped_px(row: object, model: str | None) -> tuple[int, int] | 
     return failed_px, probe_px
 
 
+def vision_is_stale_px(row: object, model: str | None) -> bool:
+    """Whether a passing vision verdict needs re-measuring because the provider's
+    `max_image_px` changed since it was probed (or was lowered after a 256 px cap).
+    Returns False for unchecked, failed, currently-capped, or unmeasured legacy entries."""
+    if not model:
+        return False
+    entry = _vision_dict(row).get(model)
+    if not isinstance(entry, dict) or entry.get("ok") is not True:
+        return False
+    current_px = _current_probe_px(row)
+    if entry.get("capped_by_probe") is True:
+        failed_px = entry.get("failed_px")
+        return (
+            not isinstance(failed_px, bool)
+            and isinstance(failed_px, int)
+            and failed_px > 0
+            and failed_px != current_px
+        )
+    measured_px = entry.get("max_image_px")
+    if isinstance(measured_px, bool) or not isinstance(measured_px, int) or measured_px <= 0:
+        return False
+    return measured_px != current_px
+
+
 def vision_capped_error(model: str, failed_px: int, probe_px: int = 256) -> str:
     return (
         f"{model} only passed Check vision at {probe_px} px (failed at {failed_px:,} px). "
@@ -237,13 +270,22 @@ def logprobs_entries(row: object) -> dict[str, LogprobsProbeEntry]:
     return out
 
 
+def logprobs_verdict(row: object, model: str | None) -> bool | None:
+    """Whether `model` on this provider passed the logprobs probe: True, False, or None
+    when it was never checked (or its stored entry is not a verdict). See
+    services/logprobs_probe.py."""
+    if not model:
+        return None
+    entry = _logprobs_dict(row).get(model)
+    if not isinstance(entry, dict) or not isinstance(entry.get("ok"), bool):
+        return None
+    return entry["ok"]
+
+
 def logprobs_ok(row: object, model: str | None) -> bool:
     """Whether `model` on this provider passed the logprobs probe. See
     services/logprobs_probe.py."""
-    if not model:
-        return False
-    entry = _logprobs_dict(row).get(model)
-    return bool(isinstance(entry, dict) and entry.get("ok") is True)
+    return logprobs_verdict(row, model) is True
 
 
 class ToolProbeRequest(BaseModel):
@@ -414,6 +456,30 @@ class OpenAIProviderOut(BaseModel):
             context_tokens=getattr(row, "context_tokens", None),
             created_at=row.created_at,
         )
+
+
+ProbeKind = Literal["tools", "vision", "logprobs"]
+ProbeOutcomeStatus = Literal["passed", "failed", "cached", "inconclusive", "skipped"]
+
+
+class ProbeAllRequest(BaseModel):
+    model: str | None = Field(default=None, max_length=255)
+    force: bool = False
+    kinds: list[ProbeKind] | None = None
+
+
+class ProbeOutcomeOut(BaseModel):
+    status: ProbeOutcomeStatus
+    verdict: ToolProbeOut | VisionProbeOut | LogprobsProbeOut | None = None
+    error: str | None = None
+
+
+class ProbeAllOut(BaseModel):
+    model: str
+    tools: ProbeOutcomeOut | None = None
+    vision: ProbeOutcomeOut | None = None
+    logprobs: ProbeOutcomeOut | None = None
+    provider: OpenAIProviderOut
 
 
 class LocalServerRuntimeOut(BaseModel):

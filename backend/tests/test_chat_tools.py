@@ -9,7 +9,7 @@ import logging
 
 from sqlalchemy import select
 
-from backend.models import ChatMessage, ChatProposal, ChatToolCall, Image, LlmUsage
+from backend.models import ChatMessage, ChatProposal, ChatToolCall, Image, LlmUsage, OpenAIProvider
 from backend.services import analyst_context, chat_runner
 from backend.services.analyst_context import TOOLS_PROMPT
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
@@ -43,6 +43,12 @@ async def _setup(env, *, probe: bool = True, billed: bool | None = None, max_tok
     if probe:
         r = await env.client.post(f"{API}/providers/{prov['id']}/probe-tools", json={})
         assert r.status_code == 200 and r.json()["ok"], r.text
+    async with env.Session() as db:
+        row = await db.get(OpenAIProvider, prov["id"])
+        row.vision_probe = {"fake-chat": {"ok": False, "checked_at": "2026-01-01T00:00:00+00:00", "detail": "test"}}
+        if not probe:
+            row.tools_probe = {"fake-chat": {"ok": False, "checked_at": "2026-01-01T00:00:00+00:00", "detail": "test"}}
+        await db.commit()
     r = await env.client.post(f"{API}/datasets/{ds['id']}/chats", json={"provider_id": prov["id"]})
     chat_id = r.json()["id"]
     if privacy is not None:
@@ -168,12 +174,13 @@ def test_a_rounds_numbers_are_stored_for_the_page(fake_llm, tmp_path):
 def test_only_a_probed_model_gets_tools(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
+            # A failed tool probe blocks tools; passing another model does not unlock it.
+            # (Unchecked models auto-probe on first send; see test_model_probes.py.)
             _ds, prov, chat_id = await _setup(env, probe=False)
             await _send(env, chat_id, "Hi")
             [req] = _chat_requests(fake_llm)
             assert "tools" not in req and "tool_choice" not in req
             assert TOOLS_PROMPT[:40] not in req["messages"][0]["content"]
-            # A pass for another model does not count for this one.
             await env.client.post(f"{API}/providers/{prov['id']}/probe-tools", json={"model": "other"})
             await _send(env, chat_id, "Again")
             assert "tools" not in _chat_requests(fake_llm)[-1]
@@ -744,7 +751,7 @@ def test_stripped_leak_logs_warning_without_payload(fake_llm, tmp_path, caplog):
 
 
 def test_raw_tool_leak_without_tools_offered_uses_raw_tag_error(fake_llm, tmp_path):
-    """Finding 5: an unprobed model (no tools offered) that emits only a raw tag gets the
+    """Finding 5: a model without tools offered that emits only a raw tag gets the
     raw-tool-call message rather than 'after its limit'."""
     async def scenario():
         async with api_env(tmp_path) as env:

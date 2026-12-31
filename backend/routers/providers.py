@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.database import get_db
 from backend.models.chat import Chat
 from backend.models.openai_provider import OpenAIProvider
-from backend.services import context_window, llm_limiter, llm_server, logprobs_probe, tool_probe, vision_probe
+from backend.services import context_window, llm_limiter, llm_server, logprobs_probe, model_probes, tool_probe, vision_probe
 from backend.services.threshold_service import get_thresholds
 from backend.schemas.openai_provider import (
     ContextWindowOut,
@@ -15,6 +15,8 @@ from backend.schemas.openai_provider import (
     OpenAIProviderCreate,
     OpenAIProviderOut,
     OpenAIProviderUpdate,
+    ProbeAllOut,
+    ProbeAllRequest,
     ProviderRuntimeStatusOut,
     ToolProbeOut,
     ToolProbeRequest,
@@ -190,6 +192,15 @@ async def probe_vision(provider_id: str, body: ToolProbeRequest, db: AsyncSessio
     """Check whether a model sees images, and store the verdict (M12 batch F1). Sends a
     small image, so it needs the provider's send-images switch on (409 otherwise)."""
     return await vision_probe.probe(db, provider_id, body.model)
+
+
+@router.post("/{provider_id}/probe-all", response_model=ProbeAllOut)
+async def probe_all(provider_id: str, body: ProbeAllRequest, db: AsyncSession = Depends(get_db)):
+    """Run all applicable missing capability checks (tools, plus vision and logprobs when
+    Send images is on) for one model in one request. Returns partial verdicts on 502."""
+    return await model_probes.probe_all(
+        db, provider_id, body.model, force=body.force, kinds=body.kinds,
+    )
 
 
 @router.get("/{provider_id}/context-window", response_model=ContextWindowOut)

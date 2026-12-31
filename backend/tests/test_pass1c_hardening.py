@@ -246,18 +246,19 @@ def test_check_and_look_for_refuse_model_without_vision_probe_and_options_expose
                 ("alpha", True, None),
             ]
 
-            # Both /captioning/check and /look-for/runs reject alpha (missing vision) with 409.
+            # Both /captioning/check and /look-for/runs accept alpha (unchecked vision ->
+            # auto-probed at Step 0) while rejecting failed vision with 409.
             r_check = await env.client.post(
                 f"{API}/captioning/check",
                 json={"dataset_id": ds["id"], "provider_id": pid, "model": "alpha"},
             )
-            assert r_check.status_code == 409 and "vision check" in r_check.text
+            assert r_check.status_code == 200, r_check.text
 
             r_lf = await env.client.post(
                 f"{API}/look-for/runs",
                 json={"dataset_id": ds["id"], "provider_id": pid, "model": "alpha", "phrase": "red"},
             )
-            assert r_lf.status_code == 409 and "vision check" in r_lf.text
+            assert r_lf.status_code == 200, r_lf.text
 
             # Failed vision probe returns the failed message.
             async with env.Session() as db:
@@ -283,15 +284,18 @@ def test_analyst_check_action_requires_vision_probe_and_pins_vision_ok(fake_llm,
             await _upload(env, ds["id"], ["b.png"])
             await _patch(env, ds["id"], {"a.png": {"caption_text": "c1"}, "b.png": {"caption_text": "c2"}})
 
-            # Logprobs passed, vision NOT checked -> refusal names Check vision.
+            # Logprobs passed, vision NOT checked -> offered as auto-probe candidate.
             await _probe(env, prov["id"], {"fake-chat": (True, "off")}, vision=False)
             (a,) = await _propose(env, fake_llm, chat_id, 'look_for "red" all')
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, prov["id"])
+                row.vision_probe = {}
+                await db.commit()
             p = await _preview(env, chat_id, a["id"])
-            assert p["choices"] == []
-            (refusal,) = p["refusals"]
-            assert "Check vision" in refusal and prov["name"] in refusal
+            assert p["refusals"] == [] and len(p["choices"]) == 1
+            assert "Checks vision and logprobs automatically on start" in p["choices"][0]["options"][0]["note"]
 
-            # Vision failed -> refusal notes 1 model tried Check vision and failed.
+            # Vision failed -> refusal names the provider and blocks confirmation.
             async with env.Session() as db:
                 row = await db.get(OpenAIProvider, prov["id"])
                 row.vision_probe = {
@@ -299,7 +303,8 @@ def test_analyst_check_action_requires_vision_probe_and_pins_vision_ok(fake_llm,
                 }
                 await db.commit()
             p_fail = await _preview(env, chat_id, a["id"])
-            assert "tried Check vision and failed" in p_fail["refusals"][0]
+            assert p_fail["choices"] == []
+            assert prov["name"] in p_fail["refusals"][0]
 
             # Vision passes -> model is offered; if vision is later revoked before confirm,
             # options_key drift blocks execution cleanly.

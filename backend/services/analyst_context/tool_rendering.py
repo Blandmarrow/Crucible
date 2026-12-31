@@ -182,6 +182,9 @@ _DIGEST_QUOTA_RE = re.compile(
 )
 _DIGEST_PLAN_RE = re.compile(r"^- Plan staged:\s*(\d+)\s+steps?\b", re.MULTILINE)
 _DIGEST_PLAN_TITLE_RE = re.compile(r"^- Plan:\s*(.+)$", re.MULTILINE)
+_DIGEST_TR_LIST_RANGE_RE = re.compile(
+    r"^- Showing\s+(\d+)[–-](\d+)\s+of\s+(\d+)\s+training\s+runs?\b", re.MULTILINE | re.IGNORECASE
+)
 _DIGEST_TR_LIST_SHOW_RE = re.compile(
     r"^- Showing\s+(\d+)\s+of\s+(\d+)\s+training\s+runs?\b", re.MULTILINE | re.IGNORECASE
 )
@@ -372,6 +375,9 @@ def _digest_one_call(c: ChatToolCall) -> str:
             return "solve_quota (0 images)"
         return name
     if name == "list_training_runs":
+        if m := _DIGEST_TR_LIST_RANGE_RE.search(facts):
+            shown = int(m.group(2)) - int(m.group(1)) + 1
+            return f"list_training_runs ({shown} of {m.group(3)} runs)"
         if m := _DIGEST_TR_LIST_SHOW_RE.search(facts):
             return f"list_training_runs ({m.group(1)} of {m.group(2)} runs)"
         if m := _DIGEST_TR_LIST_RE.search(facts):

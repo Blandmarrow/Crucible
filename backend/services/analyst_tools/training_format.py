@@ -13,7 +13,15 @@ import math
 from collections.abc import Sequence
 from typing import Any
 
-from backend.services.analyst_context import ContextItem, ImageItem, SampleImageItem, base_name
+from backend.services.analyst_context import (
+    TOOL_RESULT_MAX_CHARS,
+    ContextItem,
+    ImageItem,
+    SampleImageItem,
+    base_name,
+    format_tool_item,
+    tool_result_budget,
+)
 from backend.services.analyst_tools.training_hyperparams import (
     _SAFE_KEY_RE,
     emit_diff_hyperparams,
@@ -51,6 +59,7 @@ __all__ = [
     "format_loss_summary_brief",
     "is_safe_scalar",
     "order_training_samples",
+    "pack_training_run_list",
     "pack_training_samples",
     "partition_hyperparams",
     "snippet",
@@ -64,6 +73,140 @@ def fmt_lr(val: float) -> str:
 def snippet(text: str, limit: int = 160) -> str:
     cleaned = " ".join((text or "").split())
     return cleaned if len(cleaned) <= limit else cleaned[: limit - 1].rstrip() + "…"
+
+
+def _build_training_run_items(
+    r: Any,
+    *,
+    ckpt_stats: dict[str, tuple[int, int | None, int | None]],
+    sample_stats: dict[str, tuple[int, int]],
+    parent_names: dict[str, str],
+    version_names: dict[str, str],
+) -> list[ContextItem]:
+    ckpt_cnt, min_step, max_step = ckpt_stats.get(r.id, (0, None, None))
+    samp_cnt, unchecked_cnt = sample_stats.get(r.id, (0, 0))
+    facts: list[str] = [f"id {r.id}", r.trainer, r.status, f"{r.created_at:%Y-%m-%d %H:%M}"]
+    step_range = (
+        f" (steps {min_step}–{max_step})"
+        if ckpt_cnt and min_step is not None and max_step is not None else ""
+    )
+    facts.append(f"{ckpt_cnt} ckpts{step_range}")
+    facts.append(f"{samp_cnt} samples")
+    if r.parent_run_id:
+        facts.append(f"parent {r.parent_run_id}")
+    if r.version_id:
+        facts.append(f"version {r.version_id}" + (" (dirty)" if r.version_dirty else ""))
+    if r.export_id:
+        facts.append(f"export {r.export_id}")
+    if loss_brief := format_loss_summary_brief(r.loss_summary_json):
+        facts.append(f"loss {loss_brief}")
+    if r.memorization_checked_at is not None:
+        thr = f"{r.memorization_threshold:.2f}" if r.memorization_threshold is not None else "0.92"
+        unchk = (
+            f"; {unchecked_cnt} sample{'s' if unchecked_cnt != 1 else ''} not checked since the last Sync"
+            if unchecked_cnt > 0 else ""
+        )
+        facts.append(
+            f"memorization {r.memorization_flagged_count} flagged "
+            f"(thr {thr}, {r.memorization_corpus_source or 'live'}{unchk})"
+        )
+    else:
+        facts.append("memorization not checked")
+
+    block: list[ContextItem] = [
+        ContextItem("numbers", " · ".join(facts), own=True, label=r.name, label_category="identity"),
+    ]
+    model_bits = [b for b in (r.base_model, f"({r.base_model_arch})" if r.base_model_arch else None) if b]
+    if model_bits:
+        block.append(ContextItem("numbers", " ".join(model_bits), prefix=f"Run {r.id} base model: "))
+    if r.parent_run_id and r.parent_run_id in parent_names:
+        block.append(ContextItem("identity", parent_names[r.parent_run_id], prefix=f"Run {r.id} parent: "))
+    if r.version_id and r.version_id in version_names:
+        block.append(ContextItem("identity", version_names[r.version_id], prefix=f"Run {r.id} snapshot: "))
+    if (r.notes or "").strip():
+        block.append(ContextItem("notes", snippet(r.notes, 160), prefix=f"Run {r.id} notes: "))
+    return block
+
+
+def _training_run_list_header(
+    *, offset: int, count: int, total: int, cap: int, capped: bool,
+) -> ContextItem:
+    start = offset + 1
+    end = offset + count
+    noun = "run" if total == 1 else "runs"
+    cap_note = f" (capped to fit the {cap:,}-char tool result limit)" if capped else ""
+    tail = f" Next: offset={offset + count}." if offset + count < total else " End of list."
+    return ContextItem(
+        "numbers",
+        f"Showing {start}–{end} of {total} training {noun}, newest first{cap_note}.{tail}",
+        own=True,
+    )
+
+
+def pack_training_run_list(
+    rows: Sequence[Any],
+    *,
+    total: int,
+    offset: int,
+    privacy: dict[str, bool],
+    max_chars: int | None,
+    ckpt_stats: dict[str, tuple[int, int | None, int | None]],
+    sample_stats: dict[str, tuple[int, int]],
+    parent_names: dict[str, str],
+    version_names: dict[str, str],
+) -> tuple[list[ContextItem], str | None]:
+    """Pack whole training-run item blocks to `tool_result_budget` so `render_tool_result`
+    never cuts a run mid-entry, returning `(items, error)`."""
+    cap = max_chars or TOOL_RESULT_MAX_CHARS
+    total_budget = tool_result_budget("Result of list_training_runs", max_chars)
+
+    candidates: list[tuple[list[ContextItem], int]] = []
+    for r in rows:
+        block = _build_training_run_items(
+            r,
+            ckpt_stats=ckpt_stats,
+            sample_stats=sample_stats,
+            parent_names=parent_names,
+            version_names=version_names,
+        )
+        block_chars = 0
+        for item in block:
+            rendered, _, _ = format_tool_item(item, privacy)
+            if rendered is not None:
+                block_chars += len(rendered) + 1
+        candidates.append((block, block_chars))
+
+    kept_blocks: list[list[ContextItem]] = []
+    used_chars = 0
+    total_candidates = len(candidates)
+    for idx, (block, block_chars) in enumerate(candidates, 1):
+        hdr = _training_run_list_header(
+            offset=offset, count=idx, total=total, cap=cap, capped=(idx < total_candidates),
+        )
+        hdr_line, _, _ = format_tool_item(hdr, privacy)
+        assert hdr_line is not None
+        if len(hdr_line) + 1 + used_chars + block_chars > total_budget:
+            break
+        kept_blocks.append(block)
+        used_chars += block_chars
+
+    if not kept_blocks:
+        return [], (
+            f"The remaining tool-result budget ({cap:,} chars) is too small to list a training run; "
+            "retry with fewer parallel tool calls."
+        )
+
+    header_item = _training_run_list_header(
+        offset=offset,
+        count=len(kept_blocks),
+        total=total,
+        cap=cap,
+        capped=len(kept_blocks) < total_candidates,
+    )
+    packed: list[ContextItem] = [header_item]
+    for block in kept_blocks:
+        packed.extend(block)
+    return packed, None
 
 
 def _safe_summary_parts(

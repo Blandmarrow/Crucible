@@ -44,6 +44,7 @@ def _install(monkeypatch, *, chunk=2, aesthetic_scores=None, on_technical_call=N
     n-th call (from 1) and may return a shorter result list, request a cancel,
     or raise — the three ways a job stops partway.
     """
+    import backend.main  # noqa: F401 - ensure real technical_scorer is imported before stubbing
     import backend.routers.quality as quality
     from backend.ml.model_manager import ModelEntry, model_manager
 
@@ -461,6 +462,7 @@ def test_technical_only_run_does_not_import_aesthetic_scorer_or_torch(tmp_path, 
     on any import attempt, catching regressions even on developer machines that have
     PyTorch installed.
     """
+    import backend.main  # noqa: F401 - ensure real technical_scorer is imported before stubbing
     monkeypatch.setitem(sys.modules, "backend.ml.aesthetic_scorer", None)
     monkeypatch.setitem(sys.modules, "torch", None)
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -28,8 +29,9 @@ from backend.schemas.chat import PRIVACY_CATEGORIES
 from backend.services import analyst_context, analyst_images
 from backend.services.analyst_context import TOOL_RESULT_MIN_CHARS, SampleImageItem
 from backend.services.analyst_tools import run_tool
+from backend.services.analyst_tools.training_hyperparams import _parse_numeric_string
 from backend.services.training.storage import ensure_run_samples_dir
-from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
+from backend.tests.conftest import API, api_env, png_bytes, run, upload_image, wait_for_job
 
 ALL_ON = {c: True for c in PRIVACY_CATEGORIES}
 
@@ -573,5 +575,436 @@ def test_view_training_samples_multi_sheet_leftover_and_held_back(tmp_path):
             assert [s.sheet_group for s in out10.sample_images] == ["sheet_1"] * 4 + ["sheet_2"] * 4
             assert "2 more on this page omitted" in out10.text
             assert "Sheet 1 (2×2):" in out10.text and "Sheet 2 (2×2):" in out10.text
+
+    run(scenario())
+
+
+# --- Pre-v1.11.0 review: Findings 6, 7, 8, 9A, 9B, and 32 (analyst) -------------
+
+
+def test_finding6_numeric_strings_and_omitted_diff_count(tmp_path):
+    """Numeric strings ('1e-4', '768,768', '1024x1024') parse into `numbers` before text
+    classification, and omitted unrecognized text diffs report how many differ without
+    leaking keys or values."""
+    assert _parse_numeric_string("1e-4") == 1e-4
+    assert _parse_numeric_string("5e-5") == 5e-5
+    assert _parse_numeric_string("42") == 42
+    assert _parse_numeric_string("-3.5") == -3.5
+    assert _parse_numeric_string("768,768") == [768, 768]
+    assert _parse_numeric_string("1024x1024") == [1024, 1024]
+    assert _parse_numeric_string("1024X1024") == [1024, 1024]
+    assert _parse_numeric_string("1024×1024") == [1024, 1024]
+    assert _parse_numeric_string("512, 768, 1024") == [512, 768, 1024]
+    for bad in ("", "inf", "-inf", "nan", "1e400", "512,768x1024", "768,", "1024x", "2026-12-30", "10_char", "AdamW8bit"):
+        assert _parse_numeric_string(bad) is None, bad
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("f6-numstr")
+            async with env.Session() as db:
+                r1 = TrainingRun(
+                    dataset_id=ds["id"], name="v1", trainer="generic", status="completed",
+                    parsed_hyperparams_json={
+                        "learning_rate": "1e-4",
+                        "resolution": "768,768",
+                        "buckets": ["512x512", "768x768"],
+                        "custom_setting_a": "VAL_A_ONE",
+                        "custom_config_file": "C:/host1/same.toml",
+                    },
+                )
+                r2 = TrainingRun(
+                    dataset_id=ds["id"], name="v2", trainer="generic", status="completed",
+                    parsed_hyperparams_json={
+                        "learning_rate": "5e-5",
+                        "resolution": "1024x1024",
+                        "buckets": ["512x512", "1024x1024"],
+                        "custom_setting_a": "VAL_A_TWO",
+                        "custom_config_file": "D:/host2/same.toml",
+                    },
+                )
+                r3 = TrainingRun(
+                    dataset_id=ds["id"], name="v3", trainer="generic", status="completed",
+                    parsed_hyperparams_json={
+                        "learning_rate": 5e-5,
+                        "resolution": [1024, 1024],
+                        "buckets": [[512, 512], [1024, 1024]],
+                        "custom_setting_a": "VAL_A_TWO",
+                        "custom_config_file": "E:/host3/same.toml",
+                    },
+                )
+                chat = Chat(dataset_id=ds["id"])
+                db.add_all([r1, r2, r3, chat])
+                await db.commit()
+                chat_id, id1, id2, id3 = chat.id, r1.id, r2.id, r3.id
+
+            only_num = _privacy({"numbers"})
+            # Single-run shows numeric strings under Numbers-only.
+            single = await _run_capped(env, ds["id"], chat_id, "compare_training_runs", {"run_id": id1}, only_num)
+            assert not single.error
+            assert "learning_rate=0.0001" in single.text
+            assert "resolution=[768, 768]" in single.text
+            assert "buckets=[[512, 512], [768, 768]]" in single.text
+            assert "2 unrecognized text settings omitted for privacy." in single.text
+
+            # Diff v1 -> v2: all 3 numeric-string params diff, and 1 of 2 omitted differs.
+            diff12 = await _run_capped(
+                env, ds["id"], chat_id, "compare_training_runs", {"run_id": id2, "other_run_id": id1}, ALL_ON,
+            )
+            assert not diff12.error
+            assert "Hyperparams diff (v1 -> v2): 3 changed, 0 unchanged." in diff12.text
+            assert "learning_rate: 0.0001 -> 5e-05" in diff12.text
+            assert "resolution: [768, 768] -> [1024, 1024]" in diff12.text
+            assert "2 unrecognized text settings omitted for privacy (1 differ between runs)." in diff12.text
+            for leaked in ("custom_setting_a", "custom_config_file", "VAL_A_ONE", "VAL_A_TWO", "same.toml"):
+                assert leaked not in diff12.text
+
+            # Diff v2 -> v3: string vs native numeric values match; omitted settings identical.
+            diff23 = await _run_capped(
+                env, ds["id"], chat_id, "compare_training_runs", {"run_id": id3, "other_run_id": id2}, ALL_ON,
+            )
+            assert not diff23.error
+            assert "Hyperparams diff (v1 -> v2): 0 changed, 3 unchanged." in diff23.text
+            assert "2 unrecognized text settings omitted for privacy (none differ between runs)." in diff23.text
+
+    run(scenario())
+
+
+def test_finding7_compare_snapshot_hint_order_matches_diff_direction(tmp_path):
+    """Following the `compare_snapshot(...)` hint emitted by `compare_training_runs`
+    must report additions in the same v1 -> v2 direction as the run diff."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            await env.client.patch(f"{API}/settings/thresholds", json={"versioning_mode": "manual"})
+            ds = await env.create_dataset("f7-snap")
+            for i in range(2):
+                await upload_image(env, ds["id"], name=f"a{i}.png", data=png_bytes((20 * i, 10, 10)))
+
+            async def _snap(name: str) -> str:
+                r = await env.client.post(f"{API}/datasets/{ds['id']}/versions", json={"name": name, "description": ""})
+                assert r.status_code in (200, 201, 202), r.text
+                if "job_id" in r.json():
+                    assert (await wait_for_job(env, r.json()["job_id"], timeout=60))["status"] == "completed"
+                vers = (await env.client.get(f"{API}/datasets/{ds['id']}/versions")).json()
+                vers = vers["items"] if isinstance(vers, dict) else vers
+                return next(v["id"] for v in vers if v["name"] == name)
+
+            s1 = await _snap("S1")
+            for i in range(3):
+                await upload_image(env, ds["id"], name=f"b{i}.png", data=png_bytes((10, 40 * i, 10)))
+            s2 = await _snap("S2")
+
+            async with env.Session() as db:
+                r1 = TrainingRun(
+                    dataset_id=ds["id"], name="v1", trainer="generic", status="completed",
+                    version_id=s1, dataset_summary_json={"numbers": {"source": "version", "image_count": 2}},
+                )
+                r2 = TrainingRun(
+                    dataset_id=ds["id"], name="v2", trainer="generic", status="completed",
+                    version_id=s2, dataset_summary_json={"numbers": {"source": "version", "image_count": 5}},
+                )
+                chat = Chat(dataset_id=ds["id"])
+                db.add_all([r1, r2, chat])
+                await db.commit()
+                chat_id, id1, id2 = chat.id, r1.id, r2.id
+
+            cmp_out = await _run_capped(
+                env, ds["id"], chat_id, "compare_training_runs", {"run_id": id2, "other_run_id": id1}, ALL_ON,
+            )
+            assert not cmp_out.error
+            assert "images 2 -> 5 (+3)" in cmp_out.text
+            m = re.search(r"compare_snapshot\(version_id='([^']+)', other_version_id='([^']+)'\)", cmp_out.text)
+            assert m is not None, cmp_out.text
+            assert m.group(1) == s1 and m.group(2) == s2
+
+            snap_out = await _run_capped(
+                env, ds["id"], chat_id, "compare_snapshot",
+                {"version_id": m.group(1), "other_version_id": m.group(2)}, ALL_ON,
+            )
+            assert not snap_out.error
+            assert "3 images added, 0 removed" in snap_out.text
+
+    run(scenario())
+
+
+def test_finding8_unchecked_samples_after_sync_reported_in_both_tools(tmp_path):
+    """Checked runs with newly synced unchecked samples (`nn_cosine IS NULL`) must report
+    the unchecked count in both `list_training_runs` and `compare_training_runs` while
+    preserving `_DIGEST_TR_MEM_RE` matching."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("f8-unchecked")
+            t0 = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc).replace(tzinfo=None)
+            async with env.Session() as db:
+                r_many = TrainingRun(
+                    dataset_id=ds["id"], name="synced_3", trainer="generic", status="running",
+                    memorization_checked_at=t0, memorization_threshold=0.92,
+                    memorization_flagged_count=0, memorization_corpus_source="live",
+                    memorization_corpus_count=5, memorization_corpus_embedded=5,
+                    created_at=t0, updated_at=t0,
+                )
+                r_one = TrainingRun(
+                    dataset_id=ds["id"], name="synced_1", trainer="generic", status="running",
+                    memorization_checked_at=t0, memorization_threshold=0.92,
+                    memorization_flagged_count=0, memorization_corpus_source="live",
+                    memorization_corpus_count=5, memorization_corpus_embedded=5,
+                    created_at=t0 + timedelta(minutes=1), updated_at=t0 + timedelta(minutes=1),
+                )
+                db.add_all([r_many, r_one])
+                await db.flush()
+                ck1 = TrainingCheckpoint(run_id=r_many.id, step=500)
+                ck2 = TrainingCheckpoint(run_id=r_one.id, step=500)
+                db.add_all([ck1, ck2])
+                await db.flush()
+                # 2 checked + 3 unchecked on r_many
+                for idx in range(2):
+                    db.add(TrainingSample(
+                        run_id=r_many.id, checkpoint_id=ck1.id, step=500, prompt_index=idx,
+                        rel_path=f".training_runs/{r_many.id}/samples/c{idx}.png",
+                        source_filename=f"c{idx}.png", nn_cosine=0.72, nn_flagged=False,
+                    ))
+                for idx in range(3):
+                    db.add(TrainingSample(
+                        run_id=r_many.id, checkpoint_id=ck1.id, step=500, prompt_index=idx + 2,
+                        rel_path=f".training_runs/{r_many.id}/samples/u{idx}.png",
+                        source_filename=f"u{idx}.png", nn_cosine=None, nn_flagged=False,
+                    ))
+                # 1 unchecked on r_one
+                db.add(TrainingSample(
+                    run_id=r_one.id, checkpoint_id=ck2.id, step=500, prompt_index=0,
+                    rel_path=f".training_runs/{r_one.id}/samples/u0.png",
+                    source_filename="u0.png", nn_cosine=None, nn_flagged=False,
+                ))
+                chat = Chat(dataset_id=ds["id"])
+                db.add(chat)
+                await db.commit()
+                chat_id, id_many, id_one = chat.id, r_many.id, r_one.id
+
+            listed = await _run_capped(env, ds["id"], chat_id, "list_training_runs", {}, ALL_ON)
+            assert not listed.error
+            assert "memorization 0 flagged (thr 0.92, live; 3 samples not checked since the last Sync)" in listed.text
+            assert "memorization 0 flagged (thr 0.92, live; 1 sample not checked since the last Sync)" in listed.text
+
+            cmp_out = await _run_capped(env, ds["id"], chat_id, "compare_training_runs", {"run_id": id_many}, ALL_ON)
+            assert not cmp_out.error
+            assert "; 3 samples not checked since the last Sync)." in cmp_out.text
+            cmp_one = await _run_capped(env, ds["id"], chat_id, "compare_training_runs", {"run_id": id_one}, ALL_ON)
+            assert not cmp_one.error
+            assert "; 1 sample not checked since the last Sync)." in cmp_one.text
+            digest = analyst_context.format_tool_digest([
+                ChatToolCall(name="compare_training_runs", arguments="{}", status="ok", result_text=cmp_out.text),
+            ])
+            assert digest == "[Tools used: compare_training_runs (1 run, 1 checkpoint, 0 flagged)]", digest
+
+    run(scenario())
+
+
+def test_finding9a_flat_kohya_config_packs_priority_and_preserves_notes_checkpoints_curve(tmp_path):
+    """A 190-key flat Kohya config must keep notes, loss curve, checkpoints, top samples,
+    and priority training params inside the default 6,000-char cap."""
+    flat_cfg: dict = {f"z_extra_flag_{i:03d}": i for i in range(180)}
+    flat_cfg.update({
+        "learning_rate": "1e-4",
+        "unet_lr": "5e-5",
+        "text_encoder_lr": "1e-5",
+        "network_dim": 32,
+        "network_alpha": 16,
+        "max_train_steps": 3000,
+        "train_batch_size": 2,
+        "gradient_accumulation_steps": 4,
+        "max_resolution": "1024,1024",
+        "optimizer_type": "AdamW8bit",
+    })
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("f9a-kohya")
+            t0 = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc).replace(tzinfo=None)
+            async with env.Session() as db:
+                r = TrainingRun(
+                    dataset_id=ds["id"], name="kohya_190", trainer="generic", status="completed",
+                    notes="Keep eye on step 1500 skin texture",
+                    parsed_hyperparams_json=flat_cfg,
+                    loss_summary_json={"min_loss": 0.11, "min_loss_step": 2500, "final_loss": 0.12, "total_steps": 12},
+                    loss_curve_json=[{"step": s * 250, "loss": round(0.4 - 0.02 * s, 3)} for s in range(1, 13)],
+                    memorization_checked_at=t0, memorization_threshold=0.92, memorization_flagged_count=1,
+                    memorization_corpus_source="live", memorization_corpus_count=4, memorization_corpus_embedded=4,
+                )
+                db.add(r)
+                await db.flush()
+                for s in (500, 1000, 1500, 2000, 2500, 3000):
+                    ck = TrainingCheckpoint(run_id=r.id, step=s, loss_mean=0.2, lr=5e-5)
+                    db.add(ck)
+                    await db.flush()
+                    if s == 3000:
+                        db.add(TrainingSample(
+                            run_id=r.id, checkpoint_id=ck.id, step=s, prompt_index=0,
+                            rel_path=f".training_runs/{r.id}/samples/s3000.png",
+                            source_filename="s3000.png", nn_cosine=0.95, nn_flagged=True,
+                        ))
+                chat = Chat(dataset_id=ds["id"])
+                db.add(chat)
+                await db.commit()
+                chat_id, run_id = chat.id, r.id
+
+            out_6k = await _run_capped(
+                env, ds["id"], chat_id, "compare_training_runs",
+                {"run_id": run_id, "include_checkpoints": True, "include_loss_curve": True},
+                ALL_ON, max_chars=6000,
+            )
+            assert not out_6k.error
+            for must_have in (
+                "Keep eye on step 1500 skin texture",
+                "Loss curve (",
+                "Flagged by step (",
+                "step 500, loss 0.2",
+                "step 3000, loss 0.2",
+                "step 3000 p0: cos 0.9500 [FLAGGED]",
+                "learning_rate=0.0001",
+                "unet_lr=5e-05",
+                "text_encoder_lr=1e-05",
+                "network_dim=32",
+                "max_resolution=[1024, 1024]",
+            ):
+                assert must_have in out_6k.text, (must_have, out_6k.text)
+
+            # Notes, loss curve, and checkpoints appear BEFORE hyperparams; priority keys precede tail.
+            hp_idx = out_6k.text.index("Hyperparams: learning_rate=0.0001")
+            assert out_6k.text.index("Keep eye on step 1500") < hp_idx
+            assert out_6k.text.index("Loss curve (") < hp_idx
+            assert out_6k.text.index("step 3000, loss 0.2") < hp_idx
+            assert hp_idx < out_6k.text.index("z_extra_flag_000=0")
+            # Flat keys are packed onto wrapped lines, not 190 separate `Hyperparams (key):` items.
+            assert "Hyperparams (z_extra_flag_000):" not in out_6k.text
+
+    run(scenario())
+
+
+def test_finding9b_list_training_runs_offset_and_whole_run_budget_packing(tmp_path):
+    """20 training runs page cleanly via `offset` with zero mid-run cuts, accurate range
+    headers, valid range digest, and clean out-of-range offset error."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("f9b-paging")
+            t0 = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc).replace(tzinfo=None)
+            expected_ids_newest_first: list[str] = []
+            async with env.Session() as db:
+                for i in range(20):
+                    r = TrainingRun(
+                        dataset_id=ds["id"],
+                        name=f"LoRA Experiment Run {i + 1:02d}",
+                        trainer="aitoolkit",
+                        status="completed",
+                        base_model="black-forest-labs/FLUX.1-dev",
+                        base_model_arch="flux",
+                        notes=f"Detailed experiment notes for run {i + 1:02d} checking convergence and lighting quality.",
+                        loss_summary_json={"min_loss": 0.15, "min_loss_step": 800, "final_loss": 0.18, "total_steps": 50},
+                        created_at=t0 + timedelta(hours=i),
+                        updated_at=t0 + timedelta(hours=i),
+                    )
+                    db.add(r)
+                    await db.flush()
+                    expected_ids_newest_first.append(r.id)
+                expected_ids_newest_first.reverse()
+                chat = Chat(dataset_id=ds["id"])
+                db.add(chat)
+                await db.commit()
+                chat_id = chat.id
+
+            seen_ids: list[str] = []
+            offset = 0
+            pages = 0
+            while True:
+                pages += 1
+                out = await _run_capped(
+                    env, ds["id"], chat_id, "list_training_runs",
+                    {"limit": 50, "offset": offset}, ALL_ON, max_chars=3000,
+                )
+                assert not out.error, (offset, out.text)
+                assert out.cut == 0, (offset, out.cut, out.text)
+                assert "more items not shown" not in out.text
+
+                m_hdr = re.search(r"Showing (\d+)–(\d+) of 20 training runs, newest first", out.text)
+                assert m_hdr is not None, out.text
+                start, end = int(m_hdr.group(1)), int(m_hdr.group(2))
+                assert start == offset + 1
+                page_count = end - start + 1
+
+                digest = analyst_context.format_tool_digest([
+                    ChatToolCall(name="list_training_runs", arguments="{}", status="ok", result_text=out.text),
+                ])
+                assert digest == f"[Tools used: list_training_runs ({page_count} of 20 runs)]", digest
+
+                page_ids = re.findall(r"id ([0-9a-f-]{36})", out.text)
+                assert len(page_ids) == page_count
+                seen_ids.extend(page_ids)
+
+                m_next = re.search(r"Next: offset=(\d+)\.", out.text)
+                if m_next:
+                    assert "(capped to fit the 3,000-char tool result limit)" in out.text
+                    offset = int(m_next.group(1))
+                    assert offset == end
+                else:
+                    assert "End of list." in out.text
+                    assert end == 20
+                    break
+
+            assert pages >= 2
+            assert seen_ids == expected_ids_newest_first
+
+            # Offset past end returns clean error.
+            past = await _run_capped(
+                env, ds["id"], chat_id, "list_training_runs", {"offset": 20}, ALL_ON,
+            )
+            assert past.error and "valid offsets: 0–19" in past.text
+
+    run(scenario())
+
+
+def test_finding32_analyst_diff_train_scheduler_grad_accum_and_lrs(tmp_path):
+    """Two runs differing in `train.lr_scheduler`, `train.gradient_accumulation_steps`,
+    `train.unet_lr` (string '1e-4'), and `train.text_encoder_lr` diff cleanly under Numbers-only."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("f32-train-keys")
+            async with env.Session() as db:
+                r1 = TrainingRun(
+                    dataset_id=ds["id"], name="run1", trainer="aitoolkit", status="completed",
+                    parsed_hyperparams_json={
+                        "train": {
+                            "lr_scheduler": "constant",
+                            "gradient_accumulation_steps": 1,
+                            "unet_lr": "1e-4",
+                            "text_encoder_lr": 5e-5,
+                        },
+                    },
+                )
+                r2 = TrainingRun(
+                    dataset_id=ds["id"], name="run2", trainer="aitoolkit", status="completed",
+                    parsed_hyperparams_json={
+                        "train": {
+                            "lr_scheduler": "cosine",
+                            "gradient_accumulation_steps": 4,
+                            "unet_lr": 5e-5,
+                            "text_encoder_lr": "1e-5",
+                        },
+                    },
+                )
+                chat = Chat(dataset_id=ds["id"])
+                db.add_all([r1, r2, chat])
+                await db.commit()
+                chat_id, id1, id2 = chat.id, r1.id, r2.id
+
+            out = await _run_capped(
+                env, ds["id"], chat_id, "compare_training_runs",
+                {"run_id": id2, "other_run_id": id1}, _privacy({"numbers"}),
+            )
+            assert not out.error
+            assert out.categories == ["numbers"]
+            assert "Hyperparams diff (v1 -> v2): 4 changed, 0 unchanged." in out.text
+            assert "train.lr_scheduler: constant -› cosine" in out.text
+            assert "train.gradient_accumulation_steps: 1 -> 4" in out.text
+            assert "train.unet_lr: 0.0001 -> 5e-05" in out.text
+            assert "train.text_encoder_lr: 5e-05 -> 1e-05" in out.text
+            assert "omitted for privacy" not in out.text
 
     run(scenario())

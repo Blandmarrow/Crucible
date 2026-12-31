@@ -14,14 +14,14 @@ from itertools import zip_longest
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, ValidationInfo, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models import Dataset, DatasetVersion, Image, TrainingCheckpoint, TrainingRun, TrainingSample
 from backend.services import analyst_refs
 from backend.services.analyst_context import TOOL_LOOP_LIMIT_MAX, ContextItem, base_name
 from backend.services.analyst_images import VIEW_PER_CALL, VIEW_PER_REPLY
-from backend.services.analyst_tools.contracts import Outcome, Tool, ToolCtx, _Args, _fail, _object
+from backend.services.analyst_tools.contracts import LIST_OFFSET_MAX, Outcome, Tool, ToolCtx, _Args, _fail, _object
 from backend.services.analyst_tools.training_format import (
     TRAINING_SHEET_SAMPLES_MAX,
     build_sample_view_items,
@@ -34,8 +34,8 @@ from backend.services.analyst_tools.training_format import (
     emit_single_hyperparams,
     format_loss_summary_brief,
     order_training_samples,
+    pack_training_run_list,
     pack_training_samples,
-    snippet,
 )
 
 TRAINING_RUNS_MAX = 50
@@ -69,6 +69,7 @@ _SAMPLE_SAFE_COLS = (
 
 class ListTrainingRunsArgs(_Args):
     limit: int = Field(default=20, ge=1, le=TRAINING_RUNS_MAX)
+    offset: int = Field(default=0, ge=0, le=LIST_OFFSET_MAX)
     status: Literal["running", "completed", "stopped", "failed", "notes_only"] | None = None
     trainer: Literal["aitoolkit", "generic"] | None = None
 
@@ -167,12 +168,22 @@ async def _list_training_runs(
     if not total:
         msg = "No training runs match those filters." if (args.status or args.trainer) else "No training runs yet."
         return Outcome([ContextItem("numbers", msg, own=True)])
+    if args.offset >= total:
+        return _fail(
+            f"{total} training run{'s' if total != 1 else ''} match; offset {args.offset} is past "
+            f"the end (valid offsets: 0–{total - 1})."
+        )
 
     rows = list((await db.execute(
         select(*_RUN_LIST_COLS).where(*conds)
         .order_by(TrainingRun.created_at.desc(), TrainingRun.id.desc())
+        .offset(args.offset)
         .limit(args.limit)
     )).all())
+    if not rows:
+        return _fail(
+            f"{total} training run{'s' if total != 1 else ''} match; offset {args.offset} returned no rows."
+        )
     run_ids = [r.id for r in rows]
 
     ckpt_stats = {
@@ -184,51 +195,31 @@ async def _list_training_runs(
             ).where(TrainingCheckpoint.run_id.in_(run_ids)).group_by(TrainingCheckpoint.run_id)
         )).all()
     }
-    sample_counts = {
-        rid: int(cnt)
-        for rid, cnt in (await db.execute(
-            select(TrainingSample.run_id, func.count(TrainingSample.id))
+    sample_stats = {
+        rid: (int(cnt), int(unchecked or 0))
+        for rid, cnt, unchecked in (await db.execute(
+            select(
+                TrainingSample.run_id,
+                func.count(TrainingSample.id),
+                func.sum(case((TrainingSample.nn_cosine.is_(None), 1), else_=0)),
+            )
             .where(TrainingSample.run_id.in_(run_ids)).group_by(TrainingSample.run_id)
         )).all()
     }
     parent_names, version_names = await _load_link_names(db, ds.id, rows)
-
-    items: list[ContextItem] = [ContextItem(
-        "numbers",
-        f"Showing {len(rows)} of {total} training run{'s' if total != 1 else ''}, newest first.",
-        own=True,
-    )]
-    for r in rows:
-        ckpt_cnt, min_step, max_step = ckpt_stats.get(r.id, (0, None, None))
-        samp_cnt = sample_counts.get(r.id, 0)
-        facts: list[str] = [f"id {r.id}", r.trainer, r.status, f"{r.created_at:%Y-%m-%d %H:%M}"]
-        step_range = f" (steps {min_step}–{max_step})" if ckpt_cnt and min_step is not None and max_step is not None else ""
-        facts.append(f"{ckpt_cnt} ckpts{step_range}")
-        facts.append(f"{samp_cnt} samples")
-        if r.parent_run_id:
-            facts.append(f"parent {r.parent_run_id}")
-        if r.version_id:
-            facts.append(f"version {r.version_id}" + (" (dirty)" if r.version_dirty else ""))
-        if r.export_id:
-            facts.append(f"export {r.export_id}")
-        if loss_brief := format_loss_summary_brief(r.loss_summary_json):
-            facts.append(f"loss {loss_brief}")
-        if r.memorization_checked_at is not None:
-            thr = f"{r.memorization_threshold:.2f}" if r.memorization_threshold is not None else "0.92"
-            facts.append(f"memorization {r.memorization_flagged_count} flagged (thr {thr}, {r.memorization_corpus_source or 'live'})")
-        else:
-            facts.append("memorization not checked")
-
-        items.append(ContextItem("numbers", " · ".join(facts), own=True, label=r.name, label_category="identity"))
-        model_bits = [b for b in (r.base_model, f"({r.base_model_arch})" if r.base_model_arch else None) if b]
-        if model_bits:
-            items.append(ContextItem("numbers", " ".join(model_bits), prefix=f"Run {r.id} base model: "))
-        if r.parent_run_id and r.parent_run_id in parent_names:
-            items.append(ContextItem("identity", parent_names[r.parent_run_id], prefix=f"Run {r.id} parent: "))
-        if r.version_id and r.version_id in version_names:
-            items.append(ContextItem("identity", version_names[r.version_id], prefix=f"Run {r.id} snapshot: "))
-        if (r.notes or "").strip():
-            items.append(ContextItem("notes", snippet(r.notes, 160), prefix=f"Run {r.id} notes: "))
+    items, err = pack_training_run_list(
+        rows,
+        total=total,
+        offset=args.offset,
+        privacy=ctx.privacy,
+        max_chars=ctx.max_chars,
+        ckpt_stats=ckpt_stats,
+        sample_stats=sample_stats,
+        parent_names=parent_names,
+        version_names=version_names,
+    )
+    if err is not None:
+        return _fail(err)
     return Outcome(items)
 
 
@@ -239,14 +230,20 @@ def _emit_memorization_summary(
         items.append(ContextItem("numbers", f"Memorization ({run_label}): not checked yet.", own=True))
         return
     scored = [s for s in samples if s.nn_cosine is not None]
+    unchecked = len(samples) - len(scored)
     max_cos = max((float(s.nn_cosine) for s in scored), default=None)
     thr = run_row.memorization_threshold if run_row.memorization_threshold is not None else 0.92
     max_str = f", max cos {max_cos:.4f}" if max_cos is not None else ""
+    unchk_str = (
+        f"; {unchecked} sample{'s' if unchecked != 1 else ''} not checked since the last Sync"
+        if unchecked > 0 else ""
+    )
     items.append(ContextItem(
         "numbers",
         f"Memorization ({run_label}): {run_row.memorization_flagged_count} flagged "
         f"(threshold {thr:.2f}{max_str}, corpus {run_row.memorization_corpus_source or 'live'}: "
-        f"{run_row.memorization_corpus_embedded or 0}/{run_row.memorization_corpus_count or 0} embedded).",
+        f"{run_row.memorization_corpus_embedded or 0}/{run_row.memorization_corpus_count or 0} embedded"
+        f"{unchk_str}).",
         own=True,
     ))
 
@@ -439,7 +436,7 @@ async def _compare_training_runs(
     if multi_run and other is not None and other.version_id and run.version_id and other.version_id != run.version_id:
         items.append(ContextItem(
             "numbers",
-            f"Snapshots differ: call compare_snapshot(version_id={run.version_id!r}, other_version_id={other.version_id!r}) for image-level changes.",
+            f"Snapshots differ: call compare_snapshot(version_id={other.version_id!r}, other_version_id={run.version_id!r}) for image-level changes.",
             own=True,
         ))
     elif not multi_run and run.version_id:
@@ -451,11 +448,9 @@ async def _compare_training_runs(
 
     if not multi_run:
         emit_single_dataset_summary(items, run.dataset_summary_json)
-        emit_single_hyperparams(items, run.parsed_hyperparams_json)
     else:
         assert other is not None
         emit_diff_dataset_summary(items, other.dataset_summary_json, run.dataset_summary_json)
-        emit_diff_hyperparams(items, other.parsed_hyperparams_json, run.parsed_hyperparams_json)
 
     # 4. Run notes.
     for lbl, r in labeled_runs:
@@ -472,7 +467,13 @@ async def _compare_training_runs(
     for lbl, r in labeled_runs:
         _emit_flagged_by_step(items, lbl, r, samples_by_run[r.id])
 
-    # 7. Interleaved checkpoint rows.
+    # 7. Compact hyperparam diff (multi-run) before checkpoints; single-run hyperparams
+    #    come after checkpoints & top memorization samples so flat configs never crowd them out.
+    if multi_run:
+        assert other is not None
+        emit_diff_hyperparams(items, other.parsed_hyperparams_json, run.parsed_hyperparams_json)
+
+    # 8. Interleaved checkpoint rows.
     if args.include_checkpoints:
         emit_checkpoint_rows_interleaved(
             items,
@@ -480,12 +481,15 @@ async def _compare_training_runs(
             multi_run=multi_run,
         )
 
-    # 8. Interleaved top memorization samples, deduplicated culprits, and deduplicated prompts.
+    # 9. Interleaved top memorization samples, deduplicated culprits, and deduplicated prompts.
     await _emit_memorization_samples(
         db, ds, ctx, items,
         [(lbl, r, samples_by_run[r.id]) for lbl, r in labeled_runs],
         multi_run=multi_run,
     )
+
+    if not multi_run:
+        emit_single_hyperparams(items, run.parsed_hyperparams_json)
     return Outcome(items)
 
 
@@ -620,6 +624,10 @@ TRAINING_TOOLS: tuple[Tool, ...] = (
                     "lineage/snapshot/export links, checkpoint/sample counts, loss summary, and memorization status.",
         parameters=_object({
             "limit": {"type": "integer", "minimum": 1, "maximum": TRAINING_RUNS_MAX, "description": "Max runs (default 20, max 50)."},
+            "offset": {
+                "type": "integer", "minimum": 0, "maximum": LIST_OFFSET_MAX,
+                "description": "Skip this many newest runs (default 0; pass the Next: offset=... value to page).",
+            },
             "status": {"type": "string", "enum": ["running", "completed", "stopped", "failed", "notes_only"], "description": "Optional status filter."},
             "trainer": {"type": "string", "enum": ["aitoolkit", "generic"], "description": "Optional trainer filter."},
         }),

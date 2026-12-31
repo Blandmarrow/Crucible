@@ -45,9 +45,14 @@ export default function GalleryPage() {
   // ── Unified PM-012 persisted state, debounce & deep-link lifecycle ────────
   const saved = useMemo(() => (datasetId ? loadSavedState(datasetId) : null), [datasetId]);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const lastScrollTopRef = useRef(saved?.scrollTop ?? 0);
   const hasRestoredScroll = useRef(false);
   const pendingScrollTop = useRef(false);
-  const dropScrollRestore = () => { hasRestoredScroll.current = true; pendingScrollTop.current = true; };
+  const dropScrollRestore = () => {
+    hasRestoredScroll.current = true;
+    pendingScrollTop.current = true;
+    lastScrollTopRef.current = 0;
+  };
   const [page, setPage] = useState(saved?.page ?? 1);
   const resetPage = () => { setPage(1); dropScrollRestore(); };
   const withReset = <T,>(fn: (v: T) => void) => (v: T) => { fn(v); resetPage(); };
@@ -225,6 +230,40 @@ export default function GalleryPage() {
     return () => clearTimeout(t);
   }, [detectionLabelInput, detectionLabel]);
 
+  // Selecting a folder opens it, and opens everything above it: the path itself is what makes
+  // picking a folder show what is filed under it, the way every other tree behaves, and the
+  // ancestors are what make the row visible at all.
+  //
+  // The path *itself* goes in only when the selection actually changed since the last run,
+  // which a dep array alone does not give you: an effect fires on **mount** whether or not
+  // its dep moved, and GalleryPage unmounts on every trip to the image detail view. Without
+  // `seenSubfolder` the return trip re-added `activeSubfolder`, re-opening a folder the user
+  // deliberately collapsed while standing in it — the persisted blob had it right and this
+  // effect overrode it. Four traps, each load-bearing:
+  //
+  //  - It remembers the *value*, not a `useRef(true)` first-run flag. StrictMode
+  //    double-invokes mount effects in dev, so a flag flipped by run #1 makes run #2 look
+  //    like a real change and the bug comes back — only under `npm run dev`, since the e2e
+  //    suite serves the production bundle where StrictMode is inert. A value makes both runs
+  //    decide the same thing.
+  //  - The seed is `undefined` when a link named a subfolder, so the effect sees a change and
+  //    opens it: a deep link is an arrival, not a restore. `usePaneGallerySubfolder` returns
+  //    `undefined` for "no link asked for anything" and `""` for a real link to the dataset
+  //    root, so the test is `!== undefined` and never truthiness.
+  //  - Ordering holds: the render-phase apply block above runs before the commit, so on a
+  //    deep-linked mount the effect already sees the linked value.
+  //  - The ref is written *before* the `!activeSubfolder` bail. Arriving with
+  //    `?source_video_id=` clears the selection; a stale value left behind would make the
+  //    user's next click on that same folder look like a no-op and not open it.
+  //
+  // Ancestors go in on every run, by design: they are what make the row *reachable*, and
+  // `activeSubfolder` arrives from three places that know nothing about the tree's shape (the
+  // restored blob, the deep link applied during render, and a sidebar click), the first two of
+  // which can name a folder nested inside closed branches. So collapsing `alpha` while standing
+  // in `alpha/inner` does re-open `alpha` on the way back — otherwise the active row is off
+  // screen — while `alpha/inner` itself stays shut. Returning `prev` unchanged when everything
+  // is already open is what stops this re-running itself. A childless path is harmless in the
+  // set — both the toggle and the render bail on `hasChildren`.
   const seenSubfolder = useRef<string | undefined>(
     linkedSubfolder !== undefined ? undefined : (saved?.activeSubfolder ?? undefined),
   );
@@ -245,7 +284,7 @@ export default function GalleryPage() {
   useEffect(() => {
     if (!datasetId) return;
     const t = setTimeout(() => {
-      writeSavedState(datasetId, liveState, scrollRef.current?.scrollTop ?? 0);
+      writeSavedState(datasetId, liveState, scrollRef.current?.scrollTop ?? lastScrollTopRef.current);
     }, PERSIST_DEBOUNCE_MS);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -254,7 +293,9 @@ export default function GalleryPage() {
   useEffect(() => {
     return () => {
       if (!datasetId) return;
-      writeSavedState(datasetId, liveStateRef.current, scrollRef.current?.scrollTop ?? 0);
+      // React 19 detaches refs before `useEffect` cleanups run, so `scrollRef.current`
+      // is already null here — use the last scroll offset tracked from `onScroll`.
+      writeSavedState(datasetId, liveStateRef.current, lastScrollTopRef.current);
     };
   }, [datasetId]);
 
@@ -299,10 +340,16 @@ export default function GalleryPage() {
   useEffect(() => {
     const el = scrollRef.current;
     if (isLoading || !el) return;
-    if (pendingScrollTop.current) { pendingScrollTop.current = false; el.scrollTop = 0; return; }
+    if (pendingScrollTop.current) {
+      pendingScrollTop.current = false;
+      el.scrollTop = 0;
+      lastScrollTopRef.current = 0;
+      return;
+    }
     if (images.length > 0 && !hasRestoredScroll.current && saved?.scrollTop) {
       hasRestoredScroll.current = true;
       el.scrollTop = saved.scrollTop;
+      lastScrollTopRef.current = el.scrollTop;
     }
   }, [images, isLoading, saved]);
 
@@ -322,6 +369,14 @@ export default function GalleryPage() {
   });
 
   // ── Reset / Restore / Filter handlers ─────────────────────────────────────
+  // Shared by Reset and "Back to my filters" (Decision 25 Step 9):
+  // - Writes the blob at once (never `removeItem`) so a reload inside the 350 ms
+  //   debounce window keeps `expandedPaths` and `pins`, and seeds both halves of each
+  //   debounced text filter synchronously via `applyControls` so PM-012 cannot regress.
+  // - Syncs `prevSortIdxRef` before `setSortIdx` so resetting/restoring a Custom-order
+  //   view never fires the custom-order initializer against outgoing images still in
+  //   `imagesRef.current`.
+  // - Resets `scrollTop = 0` immediately for direct-gesture feedback.
   const applyViewState = (s: GalleryViewState) => {
     if (datasetId) writeSavedState(datasetId, s, 0);
     prevSortIdxRef.current = s.sortIdx;
@@ -336,7 +391,7 @@ export default function GalleryPage() {
   const handleDismissPreviousFilters = () => {
     if (!previousFilters) return;
     setPreviousFilters(null);
-    if (datasetId) writeSavedState(datasetId, { ...liveStateRef.current, previousFilters: null }, scrollRef.current?.scrollTop ?? 0);
+    if (datasetId) writeSavedState(datasetId, { ...liveStateRef.current, previousFilters: null }, scrollRef.current?.scrollTop ?? lastScrollTopRef.current);
   };
   const handleSwitchSetPart = (nextPart: SetPart) => {
     if (!linkFilter) return;
@@ -548,6 +603,7 @@ export default function GalleryPage() {
             isCustomOrder={isCustomOrder} onShowGenMeta={setGenMetaImage}
             page={page} pageSize={pageSize}
             onPrevPage={() => setPage((p) => p - 1)} onNextPage={() => setPage((p) => p + 1)}
+            onScroll={(top) => { lastScrollTopRef.current = top; }}
           />
         </div>
         <SelectionToolbar datasetId={datasetId!} subfolders={subfolders} onContentGrouped={handleContentGrouped} />

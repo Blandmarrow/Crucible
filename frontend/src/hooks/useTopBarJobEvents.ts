@@ -147,6 +147,15 @@ export function useTopBarJobEvents(jobs: Map<string, JobProgress>) {
           }
           qc.invalidateQueries({ queryKey: ["training-run"] });
         }
+        if (progress.job_type === "prune_versions") {
+          if (progress.dataset_id) {
+            qc.invalidateQueries({ queryKey: ["versions", progress.dataset_id] });
+            qc.invalidateQueries({ queryKey: trainingRunsKey(progress.dataset_id) });
+            qc.invalidateQueries({ queryKey: datasetExportsKey(progress.dataset_id) });
+          }
+          qc.invalidateQueries({ queryKey: ["training-run"] });
+          qc.invalidateQueries({ queryKey: ["chat-preview"] });
+        }
         if (progress.dataset_id && IMAGE_MODIFYING_JOB_TYPES.has(progress.job_type)) {
           // A live job's throttled refetch may still be waiting. The two keys
           // below cover its `images` and `dataset`; anything else it held (a

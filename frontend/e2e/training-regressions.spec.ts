@@ -1,0 +1,498 @@
+import { test, expect, type APIRequestContext } from '@playwright/test'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+import { createDatasetViaApi, solidPng, uploadViaApi } from './helpers'
+
+async function waitForJob(request: APIRequestContext, jobId: string): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const res = await request.get(`/api/v1/jobs/${jobId}`)
+        expect(res.status()).toBe(200)
+        return ((await res.json()) as { status: string }).status
+      },
+      { timeout: 30_000 },
+    )
+    .toBe('completed')
+}
+
+async function createSnapshotViaApi(
+  request: APIRequestContext,
+  datasetId: string,
+  name: string,
+): Promise<{ id: string; name: string }> {
+  const on = await request.patch('/api/v1/settings/thresholds', { data: { versioning_mode: 'manual' } })
+  expect(on.status()).toBe(200)
+
+  const snap = await request.post(`/api/v1/datasets/${datasetId}/versions`, { data: { name } })
+  expect(snap.status(), await snap.text()).toBe(200)
+  const body = (await snap.json()) as { id?: string; job_id?: string }
+  if (body.job_id) {
+    await waitForJob(request, body.job_id)
+  }
+  const versions = (await (await request.get(`/api/v1/datasets/${datasetId}/versions`)).json()) as Array<{
+    id: string
+    name: string | null
+  }>
+  const match = versions.find((v) => v.name === name)
+  expect(match, `snapshot ${name} should exist`).toBeTruthy()
+  return { id: match!.id, name }
+}
+
+async function runPlainExportViaApi(
+  request: APIRequestContext,
+  datasetId: string,
+  outDir: string,
+): Promise<{ id: string; version_id: string | null }> {
+  const res = await request.post('/api/v1/export/plain', {
+    data: { dataset_id: datasetId, output_dir: outDir },
+  })
+  expect(res.status(), await res.text()).toBe(200)
+  const { job_id } = (await res.json()) as { job_id: string }
+  await waitForJob(request, job_id)
+  const exports = (await (await request.get(`/api/v1/datasets/${datasetId}/exports`)).json()) as Array<{
+    id: string
+    version_id: string | null
+  }>
+  expect(exports.length).toBeGreaterThan(0)
+  return exports[0]
+}
+
+function writeMinimalAiToolkitRun(runDir: string, exportDir: string, runName: string): void {
+  const samplesDir = path.join(runDir, 'samples')
+  fs.mkdirSync(samplesDir, { recursive: true })
+  const yaml = [
+    'job: extension',
+    'config:',
+    `  name: ${JSON.stringify(runName)}`,
+    '  process:',
+    '    - type: sd_trainer',
+    '      datasets:',
+    `        - folder_path: ${JSON.stringify(exportDir)}`,
+    '      train:',
+    '        steps: 1000',
+    '        lr: 0.0001',
+    '      model:',
+    '        name_or_path: "black-forest-labs/FLUX.1-dev"',
+    '        arch: flux',
+    '      sample:',
+    '        prompts:',
+    '          - "studio portrait"',
+    '',
+  ].join('\n')
+  fs.writeFileSync(path.join(runDir, 'config.yaml'), yaml, 'utf-8')
+  fs.writeFileSync(path.join(samplesDir, '1700000000000__000000500_0.png'), solidPng(60, 145, 210))
+}
+
+// Findings 14 & 29: picking an export auto-selects its snapshot in both Import and Edit
+// modals (clearing export leaves snapshot intact), and tab switch / sourceDir change
+// resets previewed lineage so it never leaks into a Notes-Only run or a different folder.
+test('export selection auto-links snapshot in Import & Edit, and tab/folder changes reset preview lineage', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000)
+  const stamp = Date.now()
+  const ds = await createDatasetViaApi(request, `e2e-train-f14-f29-${stamp}`)
+  await uploadViaApi(request, ds.id, 'seed.png')
+
+  const snap = await createSnapshotViaApi(request, ds.id, `snap-f14-${stamp}`)
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crucible-e2e-f14-'))
+  try {
+    const exportDir = path.join(tmpRoot, 'export-dir')
+    const runDir = path.join(tmpRoot, 'aitk-run')
+    const exp = await runPlainExportViaApi(request, ds.id, exportDir)
+    expect(exp.version_id).toBe(snap.id)
+    writeMinimalAiToolkitRun(runDir, exportDir, `preview-src-${stamp}`)
+
+    await page.goto(`/datasets/${ds.id}/training`)
+    await page.getByTestId('training-import-btn').click()
+    const modal = page.getByTestId('import-run-modal')
+    await expect(modal).toBeVisible()
+
+    // Preview AI-Toolkit folder -> sidecar populates export + snapshot.
+    await modal.getByLabel('Output folder').fill(runDir)
+    await modal.getByTestId('import-preview-btn').click()
+    await expect(modal.locator('.badge', { hasText: 'Matched export' })).toBeVisible({ timeout: 15_000 })
+    await expect(modal.getByLabel('Export link')).toHaveValue(exp.id)
+    await expect(modal.getByLabel('Snapshot link')).toHaveValue(snap.id)
+
+    // Finding 29: switching to Notes-Only resets previewed export/snapshot links.
+    await modal.getByRole('tab', { name: 'Notes-Only Run' }).click()
+    await expect(modal.getByLabel('Export link')).toHaveValue('')
+    await expect(modal.getByLabel('Snapshot link')).toHaveValue('')
+
+    // Finding 14 (Import): picking an export auto-selects its snapshot with no mismatch warning.
+    await modal.getByLabel('Export link').selectOption(exp.id)
+    await expect(modal.getByLabel('Snapshot link')).toHaveValue(snap.id)
+    await expect(modal.getByText(/different snapshot/)).toHaveCount(0)
+
+    // Clearing Export link to None leaves Snapshot link intact.
+    await modal.getByLabel('Export link').selectOption('')
+    await expect(modal.getByLabel('Snapshot link')).toHaveValue(snap.id)
+
+    // Create an unlinked notes-only run to test Finding 14 in EditRunModal.
+    await modal.getByLabel('Snapshot link').selectOption('')
+    const notesRunName = `notes-edit-link-${stamp}`
+    await modal.getByTestId('notes-run-name').fill(notesRunName)
+    await modal.getByRole('button', { name: 'Create notes-only run' }).click()
+    await expect(modal).toHaveCount(0)
+
+    const card = page.locator('article.training-run-card').filter({ hasText: notesRunName })
+    await expect(card.locator('.badge', { hasText: 'Unlinked' })).toBeVisible()
+
+    // Finding 14 (Edit): picking export auto-selects its snapshot; saving shows both badges.
+    await card.getByRole('button', { name: 'Edit' }).click()
+    const editDialog = page.getByRole('dialog', { name: `Edit run — ${notesRunName}` })
+    await expect(editDialog).toBeVisible()
+    await editDialog.getByLabel('Export link').selectOption(exp.id)
+    await expect(editDialog.getByLabel('Snapshot link')).toHaveValue(snap.id)
+    await editDialog.getByRole('button', { name: 'Save changes' }).click()
+    await expect(editDialog).toHaveCount(0)
+
+    await expect(card.locator('.badge', { hasText: snap.name })).toBeVisible()
+    await expect(card.locator('.badge', { hasText: 'Export' })).toBeVisible()
+
+    // Finding 29 (sourceDir change): preview folder with sidecar, then change Output folder
+    // on the same tab to an unlinked folder -> resets lineage & run name cleanly.
+    const plainDir = path.join(tmpRoot, 'plain-run')
+    fs.mkdirSync(path.join(plainDir, 'samples'), { recursive: true })
+    fs.writeFileSync(path.join(plainDir, 'samples', '1700000000000__000000500_0.png'), solidPng(120, 120, 120))
+
+    await page.getByTestId('training-import-btn').click()
+    await expect(modal).toBeVisible()
+    await modal.getByLabel('Output folder').fill(runDir)
+    await modal.getByTestId('import-preview-btn').click()
+    await expect(modal.getByLabel('Export link')).toHaveValue(exp.id, { timeout: 15_000 })
+    await expect(modal.getByLabel('Run name')).toHaveValue(`preview-src-${stamp}`)
+
+    await modal.getByLabel('Output folder').fill(plainDir)
+    await modal.getByTestId('import-preview-btn').click()
+    await expect(modal.getByText('Checkpoints (1 / 1 selected)')).toBeVisible({ timeout: 15_000 })
+    await expect(modal.getByLabel('Export link')).toHaveValue('')
+    await expect(modal.getByLabel('Snapshot link')).toHaveValue('')
+    await expect(modal.getByLabel('Run name')).toHaveValue('plain-run')
+    await modal.getByRole('button', { name: 'Cancel' }).click()
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
+  }
+})
+
+// Findings 26 & 27-client: unmatched filenames populate the regex tester after a 0-match
+// preview, and a second Preview preserves user-edited run name & unticked steps while
+// selecting newly discovered steps.
+test('unmatched filenames feed the regex tester and re-Preview preserves user edits & unticked steps', async ({
+  page,
+  request,
+}) => {
+  const stamp = Date.now()
+  const ds = await createDatasetViaApi(request, `e2e-train-f26-f27-${stamp}`)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crucible-e2e-f26-'))
+  try {
+    // Names with 3-digit `iterNNN` do not match any default pattern -> 0 checkpoints,
+    // returning unmatched_sample_filenames from the server (Finding 27).
+    fs.writeFileSync(path.join(tmpDir, 'frame_iter500.png'), solidPng(50, 120, 200))
+    fs.writeFileSync(path.join(tmpDir, 'frame_iter750.png'), solidPng(120, 200, 90))
+
+    await page.goto(`/datasets/${ds.id}/training`)
+    await page.getByTestId('training-import-btn').click()
+    const modal = page.getByTestId('import-run-modal')
+    await expect(modal).toBeVisible()
+
+    await modal.getByRole('tab', { name: 'Generic Folder' }).click()
+    await modal.getByLabel('Output folder').fill(tmpDir)
+    await modal.getByTestId('import-preview-btn').click()
+    await expect(modal.getByText('0 ckpts · 0 samples')).toBeVisible({ timeout: 15_000 })
+
+    // Finding 27-client: typing a custom regex tests against the real unmatched filenames.
+    await modal.getByLabel('Step regex (optional)').fill('iter(\\d+)')
+    await expect(modal.getByText('Testing against discovered files:')).toBeVisible()
+    await expect(modal.getByText('frame_iter500.png → @500')).toBeVisible()
+    await expect(modal.getByText('frame_iter750.png → @750')).toBeVisible()
+
+    // Re-Preview with regex -> 2 checkpoints discovered.
+    await modal.getByTestId('import-preview-btn').click()
+    await expect(modal.getByText('Checkpoints (2 / 2 selected)')).toBeVisible({ timeout: 15_000 })
+
+    // Edit run name and untick step 500, then add a new step 900 on disk and re-Preview.
+    const customName = `kept-custom-name-${stamp}`
+    await modal.getByLabel('Run name').fill(customName)
+    await modal.locator('label', { hasText: 'step 500' }).locator('input[type="checkbox"]').uncheck()
+    await expect(modal.getByText('Checkpoints (1 / 2 selected)')).toBeVisible()
+
+    fs.writeFileSync(path.join(tmpDir, 'frame_iter900.png'), solidPng(200, 140, 60))
+    await modal.getByLabel('Or paste loss CSV text (optional)').fill('step,loss\n500,0.4\n750,0.3\n900,0.2\n')
+    await modal.getByTestId('import-preview-btn').click()
+
+    // Finding 26: custom run name kept, step 500 still unticked, new step 900 selected.
+    await expect(modal.getByText('Checkpoints (2 / 3 selected)')).toBeVisible({ timeout: 15_000 })
+    await expect(modal.getByLabel('Run name')).toHaveValue(customName)
+    await expect(modal.locator('label', { hasText: 'step 500' }).locator('input[type="checkbox"]')).not.toBeChecked()
+    await expect(modal.locator('label', { hasText: 'step 750' }).locator('input[type="checkbox"]')).toBeChecked()
+    await expect(modal.locator('label', { hasText: 'step 900' }).locator('input[type="checkbox"]')).toBeChecked()
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+// Findings 15 & 24: InlineNoteEditor saves on unmount (Cards -> Table and failed-save retry),
+// Compare A vs B zoom pins its step across Sync so checkpoint note drafts survive, and
+// saving notes / renaming a parent patches the runs list cache immediately.
+test('unmount note save, pinned zoom step across Sync, and immediate list cache patching', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000)
+  const stamp = Date.now()
+  const ds = await createDatasetViaApi(request, `e2e-train-f15-f24-${stamp}`)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crucible-e2e-f15-'))
+  const parentName = `parent-run-${stamp}`
+  const childName = `child-run-${stamp}`
+
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'sample_step0500.png'), solidPng(80, 150, 220))
+    const createParent = await request.post(`/api/v1/datasets/${ds.id}/training-runs`, {
+      data: { trainer: 'generic', source_dir: tmpDir, step_regex: 'step(\\d+)', name: parentName },
+    })
+    expect(createParent.status(), await createParent.text()).toBe(201)
+    const parent = (await createParent.json()) as { id: string }
+
+    const createChild = await request.post(`/api/v1/datasets/${ds.id}/training-runs`, {
+      data: { trainer: 'generic', status: 'notes_only', name: childName, parent_run_id: parent.id },
+    })
+    expect(createChild.status(), await createChild.text()).toBe(201)
+
+    await page.goto(`/datasets/${ds.id}/stats`)
+    await page.getByTestId('sidebar-training-link').click()
+    await expect(page).toHaveURL(new RegExp(`/datasets/${ds.id}/training$`))
+    const parentCard = page.locator('article.training-run-card').filter({ hasText: parentName })
+    const childCard = page.locator('article.training-run-card').filter({ hasText: childName })
+    await expect(parentCard).toBeVisible()
+    await expect(childCard).toContainText(`← ${parentName}`)
+
+    // Finding 15 (browser Back while typing): unmount flushes unsaved note with no blur.
+    const backNote = 'Flushed on browser Back unmount'
+    const backPatch = page.waitForResponse(
+      (r) => r.request().method() === 'PATCH' && r.url().includes(`/api/v1/training-runs/${parent.id}`),
+    )
+    const noteBox = parentCard.getByLabel('Run notes')
+    await noteBox.click()
+    await noteBox.fill(backNote)
+    await page.goBack()
+    const backResp = await backPatch
+    expect(backResp.status()).toBe(200)
+    expect((backResp.request().postDataJSON() as { notes: string }).notes).toBe(backNote)
+
+    await page.getByTestId('sidebar-training-link').click()
+    await expect(parentCard.getByLabel('Run notes')).toHaveValue(backNote)
+
+    // Finding 15 (failed-save retry on unmount): fail initial Enter save, then switch to Table.
+    let failOnce = true
+    await page.route(`**/api/v1/training-runs/${parent.id}`, async (route) => {
+      if (route.request().method() === 'PATCH' && failOnce) {
+        failOnce = false
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Transient error' }),
+        })
+        return
+      }
+      await route.continue()
+    })
+    const retryNote = 'Retried draft on unmount'
+    await parentCard.getByLabel('Run notes').fill(retryNote)
+    await parentCard.getByLabel('Run notes').press('Enter')
+    await expect(parentCard.getByLabel('Run notes')).toHaveAttribute('aria-invalid', 'true')
+
+    const retryPatch = page.waitForResponse(
+      (r) => r.request().method() === 'PATCH' && r.url().includes(`/api/v1/training-runs/${parent.id}`) && r.status() === 200,
+    )
+    await page.getByRole('tab', { name: 'Compact table' }).click()
+    expect((await retryPatch).status()).toBe(200)
+    await page.unroute(`**/api/v1/training-runs/${parent.id}`)
+    await page.getByRole('tab', { name: 'Cards' }).click()
+    await expect(parentCard.getByLabel('Run notes')).toHaveValue(retryNote)
+
+    // Finding 24: hold the list refetch after parent rename; both parent card and child
+    // `parent_run_name` badge update immediately from synchronous list cache patching.
+    let releaseList: () => void = () => {}
+    const listHeld = new Promise<void>((resolve) => {
+      releaseList = resolve
+    })
+    await page.route(`**/api/v1/datasets/${ds.id}/training-runs`, async (route) => {
+      if (route.request().method() === 'GET') {
+        await listHeld
+      }
+      await route.continue()
+    })
+
+    const renamedParent = `parent-renamed-${stamp}`
+    await parentCard.getByRole('button', { name: 'Edit' }).click()
+    const editDialog = page.getByRole('dialog', { name: `Edit run — ${parentName}` })
+    await editDialog.getByLabel('Run name *').fill(renamedParent)
+    await editDialog.getByRole('button', { name: 'Save changes' }).click()
+    await expect(editDialog).toHaveCount(0)
+
+    const renamedCard = page.locator('article.training-run-card').filter({ hasText: renamedParent })
+    await expect(renamedCard).toBeVisible()
+    await expect(childCard).toContainText(`← ${renamedParent}`)
+    releaseList()
+    await page.unroute(`**/api/v1/datasets/${ds.id}/training-runs`)
+
+    // Finding 15 (pinned Compare A vs B zoom step across Sync): Sync brings in step 1000
+    // while user is typing a checkpoint note on step 500 inside the zoom dialog.
+    fs.writeFileSync(path.join(tmpDir, 'sample_step1000.png'), solidPng(220, 120, 60))
+    let releaseSync: () => void = () => {}
+    const syncGate = new Promise<void>((resolve) => {
+      releaseSync = resolve
+    })
+    await page.route(`**/api/v1/training-runs/${parent.id}/sync`, async (route) => {
+      await syncGate
+      await route.continue()
+    })
+
+    await renamedCard.getByRole('button', { name: 'Sync' }).click()
+    const cmp = page.getByTestId('training-sample-comparison')
+    await cmp.locator('button[title="Click to zoom"]').first().click()
+    const zoomDialog = page.getByRole('dialog')
+    await expect(zoomDialog).toBeVisible()
+    await expect(zoomDialog.locator('h3')).toContainText('@500')
+
+    const zoomNote = zoomDialog.getByTestId('sample-zoom-checkpoint-note')
+    const draftDuringSync = 'Keep step 500 draft while sync lands'
+    await zoomNote.fill(draftDuringSync)
+
+    // Let Sync finish with the new step 1000 while zoom is open.
+    releaseSync()
+    await expect(page.getByTestId('training-sync-banner')).toBeVisible({ timeout: 15_000 })
+    await page.unroute(`**/api/v1/training-runs/${parent.id}/sync`)
+
+    // Zoom dialog stays open on step 500 and preserves the typed note draft!
+    await expect(zoomDialog).toBeVisible()
+    await expect(zoomDialog.locator('h3')).toContainText('@500')
+    await expect(zoomNote).toHaveValue(draftDuringSync)
+
+    const ckSave = page.waitForResponse(
+      (r) => r.request().method() === 'PATCH' && /\/checkpoints\//.test(r.url()),
+    )
+    await zoomNote.press('Enter')
+    expect((await ckSave).status()).toBe(200)
+    await zoomDialog.getByRole('button', { name: 'Close zoom' }).click()
+    await expect(zoomDialog).toHaveCount(0)
+
+    // Once zoom closes, the untouched Step A picker advances to the newly synced @1,000.
+    await expect(cmp.getByLabel('Step A')).toHaveValue('1000')
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+// Finding 25: EditRunModal sends only fields changed relative to its mount-time initial
+// snapshot (never clobbering concurrent Sync updates) and skips API on no-op save.
+test('EditRunModal sends minimal partial PATCH and skips API on no-op save', async ({
+  page,
+  request,
+}) => {
+  const stamp = Date.now()
+  const ds = await createDatasetViaApi(request, `e2e-train-f25-${stamp}`)
+  const initialName = `partial-patch-${stamp}`
+  const created = await request.post(`/api/v1/datasets/${ds.id}/training-runs`, {
+    data: { trainer: 'generic', status: 'running', name: initialName },
+  })
+  expect(created.status(), await created.text()).toBe(201)
+  const run = (await created.json()) as { id: string }
+
+  await page.goto(`/datasets/${ds.id}/training`)
+  const card = page.locator('article.training-run-card').filter({ hasText: initialName })
+  await expect(card).toBeVisible()
+
+  const patchBodies: Array<Record<string, unknown>> = []
+  await page.route(`**/api/v1/training-runs/${run.id}`, async (route) => {
+    if (route.request().method() === 'PATCH') {
+      patchBodies.push(route.request().postDataJSON() as Record<string, unknown>)
+    }
+    await route.continue()
+  })
+
+  // No-op save closes without sending a PATCH.
+  await card.getByRole('button', { name: 'Edit' }).click()
+  const editDialog = page.getByRole('dialog', { name: `Edit run — ${initialName}` })
+  await expect(editDialog).toBeVisible()
+  await editDialog.getByRole('button', { name: 'Save changes' }).click()
+  await expect(editDialog).toHaveCount(0)
+  expect(patchBodies).toHaveLength(0)
+
+  // Open Edit again; simulate concurrent Sync updating status + base_model on the server.
+  await card.getByRole('button', { name: 'Edit' }).click()
+  await expect(editDialog).toBeVisible()
+  const bgSync = await request.patch(`/api/v1/training-runs/${run.id}`, {
+    data: { status: 'completed', base_model: 'black-forest-labs/FLUX.1-dev' },
+  })
+  expect(bgSync.status()).toBe(200)
+
+  // Change ONLY the run name and save -> PATCH must contain only `{ name }`.
+  const renamed = `partial-renamed-${stamp}`
+  await editDialog.getByLabel('Run name *').fill(renamed)
+  await editDialog.getByRole('button', { name: 'Save changes' }).click()
+  await expect(editDialog).toHaveCount(0)
+  expect(patchBodies).toEqual([{ name: renamed }])
+
+  await page.unroute(`**/api/v1/training-runs/${run.id}`)
+  await page.reload()
+  const persisted = page.locator('article.training-run-card').filter({ hasText: renamed })
+  await expect(persisted.locator('.badge', { hasText: 'Completed' })).toBeVisible()
+  await expect(persisted).toContainText('black-forest-labs/FLUX.1-dev')
+})
+
+// Finding 28: deleting a snapshot in Split View invalidates the Training pane so the
+// stale snapshot badge disappears immediately and editing the run succeeds.
+test('deleting a snapshot in split view refreshes the Training pane immediately', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000)
+  const stamp = Date.now()
+  const ds = await createDatasetViaApi(request, `e2e-train-f28-${stamp}`)
+  await uploadViaApi(request, ds.id, 'v.png')
+
+  const snapName = `snap-del-${stamp}`
+  const snap = await createSnapshotViaApi(request, ds.id, snapName)
+  const runName = `snap-linked-${stamp}`
+  const createRun = await request.post(`/api/v1/datasets/${ds.id}/training-runs`, {
+    data: { trainer: 'generic', status: 'notes_only', name: runName, version_id: snap.id },
+  })
+  expect(createRun.status(), await createRun.text()).toBe(201)
+
+  await page.goto(`/datasets/${ds.id}/training`)
+  const card = page.locator('article.training-run-card').filter({ hasText: runName })
+  await expect(card.locator('.badge', { hasText: snapName })).toBeVisible()
+
+  await page.getByTitle('Enter split view').click()
+  await page.getByTitle('Split horizontal (side by side)').click()
+  const leftPane = page.getByTestId('pane-leaf').nth(0)
+  const rightPane = page.getByTestId('pane-leaf').nth(1)
+
+  await rightPane.locator('select').first().selectOption('versions')
+  await expect(rightPane.getByText(snapName)).toBeVisible({ timeout: 15_000 })
+
+  await rightPane.getByRole('button', { name: 'Delete', exact: true }).first().click()
+  const confirm = page.getByRole('dialog', { name: 'Delete Snapshot' })
+  await expect(confirm).toBeVisible()
+  await confirm.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(confirm).toHaveCount(0)
+
+  // Left Training pane drops the deleted snapshot badge without a reload.
+  const leftCard = leftPane.locator('article.training-run-card').filter({ hasText: runName })
+  await expect(leftCard.locator('.badge', { hasText: snapName })).toHaveCount(0, { timeout: 15_000 })
+  await expect(leftCard.locator('.badge', { hasText: 'Unlinked' })).toBeVisible()
+
+  // Editing the run afterwards succeeds cleanly (no stale version_id 400).
+  await leftCard.getByRole('button', { name: 'Edit' }).click()
+  const editDialog = page.getByRole('dialog', { name: `Edit run — ${runName}` })
+  await editDialog.getByLabel('Run name *').fill(`${runName}-ok`)
+  await editDialog.getByRole('button', { name: 'Save changes' }).click()
+  await expect(editDialog).toHaveCount(0)
+  await expect(leftPane.locator('article.training-run-card').filter({ hasText: `${runName}-ok` })).toBeVisible()
+})

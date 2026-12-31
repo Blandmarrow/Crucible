@@ -21,6 +21,7 @@ export interface GalleryGridProps {
   pageSize: number;
   onPrevPage: () => void;
   onNextPage: () => void;
+  onScroll?: (scrollTop: number) => void;
 }
 
 export default function GalleryGrid({ scrollRef, gridRef, ingest, gridNav, ...props }: GalleryGridProps) {
@@ -75,6 +76,7 @@ export default function GalleryGrid({ scrollRef, gridRef, ingest, gridNav, ...pr
       <div
         ref={scrollRef}
         style={{ height: "100%", overflowY: "auto", padding: "18px 28px" }}
+        onScroll={(e) => props.onScroll?.(e.currentTarget.scrollTop)}
         onDragEnter={ingest.handleDragEnter}
         onDragOver={(e) => e.preventDefault()}
         onDragLeave={ingest.handleDragLeave}

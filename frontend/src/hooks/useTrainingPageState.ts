@@ -189,6 +189,10 @@ export function useTrainingPageState(datasetId: string | undefined) {
     (slot: "A" | "B", runId: string) => (slot === "A" ? onSelectRunA(runId) : onSelectRunB(runId)),
     [onSelectRunA, onSelectRunB],
   );
+  const onSelectCheckpointStep = useCallback((slot: "A" | "B", step: number) => {
+    setSelection((s) => (slot === "A" ? { ...s, stepA: step } : { ...s, stepB: step }));
+    setCompareMode("compare");
+  }, []);
   const onSwapRuns = useCallback(() => {
     setSelection((s) => ({ ...s, compareAId: compareBId, compareBId: compareAId, stepA: stepB, stepB: stepA }));
   }, [compareAId, compareBId, stepA, stepB]);
@@ -225,7 +229,10 @@ export function useTrainingPageState(datasetId: string | undefined) {
       onOpenRawConfig: openModal("rawConfig"), onOpenClipCheck: openClipCheck,
       onOpenEdit: openModal("edit"), onOpenDelete: openModal("delete"),
     },
-    lossChartProps: { runA, runB, detailA, detailB, open: lossOpen, onToggleOpen: () => setLossOpen((v) => !v) },
+    lossChartProps: {
+      runA, runB, detailA, detailB, stepA, stepB, onSelectCheckpointStep,
+      open: lossOpen, onToggleOpen: () => setLossOpen((v) => !v),
+    },
     sampleCompareProps: {
       runs, compareMode, onCompareModeChange: setCompareMode,
       runA, detailA, detailAState, stepA, onSelectRunA, onSelectStepA: (step: number) => setSelection((s) => ({ ...s, stepA: step })),

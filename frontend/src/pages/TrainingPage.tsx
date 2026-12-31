@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowRight, MessageSquare, Plus } from "lucide-react";
 import JobProgressBar from "../components/common/JobProgressBar";
 import PageGuide from "../components/common/PageGuide";
 import ImportRunModal from "../components/training/ImportRunModal";
+import RunComparisonDiffStrip from "../components/training/RunComparisonDiffStrip";
 import TrainingLossChart from "../components/training/TrainingLossChart";
 import {
   ClipCheckModal,
@@ -13,6 +14,7 @@ import {
 import TrainingRunsPanel from "../components/training/TrainingRunsPanel";
 import TrainingSampleComparison from "../components/training/TrainingSampleComparison";
 import "../components/training/training.css";
+import "../components/training/training-inspect.css";
 import { useOpenBeside } from "../hooks/useOpenBeside";
 import { useOpenChatBeside } from "../hooks/useOpenChatBeside";
 import { usePaneDatasetId } from "../hooks/usePaneDatasetId";
@@ -260,6 +262,7 @@ export default function TrainingPage() {
         ) : (
           <>
             <TrainingRunsPanel {...state.runsPanelProps} />
+            <RunComparisonDiffStrip runA={state.lossChartProps.runA} runB={state.lossChartProps.runB} />
             <TrainingLossChart {...state.lossChartProps} />
             <TrainingSampleComparison {...state.sampleCompareProps} onInspectCulprit={handleInspectCulprit} />
           </>

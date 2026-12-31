@@ -1,0 +1,290 @@
+/* M14.1 Batch 1: Run diff strip, hot culprits rollup, and sample zoom peek/split styles.
+   Token-only Dark + Studio Grey Light palette (zero hardcoded UI colors; dark scrim
+   overlays are paired with `.on-media`). */
+
+/* ── What Changed (A -> B) diff strip ── */
+.training-diff-header,
+.training-diff-toolbar,
+.training-culprits-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.training-diff-toggle,
+.training-diff-more {
+  flex-shrink: 0;
+}
+.training-diff-title,
+.training-culprits-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.training-diff-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.training-diff-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-2);
+  background: var(--surface-2);
+  font-size: 11px;
+  color: var(--fg-mute);
+  max-width: 240px;
+}
+.training-diff-chip,
+.training-zoom-badge {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.training-diff-chip-label {
+  color: var(--fg-dim);
+}
+.training-diff-chip-b {
+  color: var(--fg);
+  font-weight: 600;
+}
+.training-diff-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.training-diff-unchanged-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--fg-mute);
+  cursor: pointer;
+  user-select: none;
+}
+.training-diff-grid-wrap,
+.training-zoom-stage-wrap {
+  container-type: inline-size;
+}
+.training-diff-grid,
+.training-zoom-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.training-zoom-split {
+  gap: 10px;
+}
+@container (max-width: 719px) {
+  .training-diff-grid {
+    grid-template-columns: 1fr;
+  }
+}
+@container (max-width: 639px) {
+  .training-zoom-split {
+    grid-template-columns: 1fr;
+  }
+}
+.training-diff-col {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  overflow: hidden;
+  min-width: 0;
+}
+.training-diff-col-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.training-diff-empty {
+  padding: 12px 10px;
+  font-size: 11.5px;
+  color: var(--fg-dim);
+}
+.training-diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+.training-diff-table thead th {
+  text-align: left;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--fg-dim);
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.training-diff-row td {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.training-diff-row:last-child td {
+  border-bottom: 0;
+}
+.training-diff-row.is-changed td {
+  background: color-mix(in srgb, var(--info) 8%, transparent);
+}
+.training-diff-row.is-unchanged td {
+  color: var(--fg-dim);
+}
+.training-diff-label {
+  color: var(--fg-mute);
+  white-space: nowrap;
+}
+.training-diff-val {
+  color: var(--fg);
+  word-break: break-word;
+}
+.training-diff-delta {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: var(--r-sm);
+  background: var(--info-bg);
+  color: var(--info);
+  font-size: 10.5px;
+}
+
+/* ── Hot culprits rollup strip ── */
+.training-culprits-strip {
+  background: var(--surface-2);
+  border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--line));
+  border-radius: var(--r);
+  padding: 8px 10px;
+}
+.training-culprits-list {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-top: 8px;
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.training-culprits-card {
+  flex: 0 0 124px;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  overflow: hidden;
+  text-align: left;
+  cursor: pointer;
+  color: var(--fg);
+  transition: border-color 0.12s;
+}
+.training-culprits-card:hover {
+  border-color: var(--fg-mute);
+}
+.training-culprits-card:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.training-culprits-card.is-flagged {
+  border-color: color-mix(in srgb, var(--bad) 55%, var(--line));
+}
+.training-culprits-thumb,
+.training-zoom-pane {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  overflow: hidden;
+}
+.training-culprits-thumb {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+}
+.training-culprits-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.training-culprits-deleted {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px;
+  text-align: center;
+  font-size: 10.5px;
+  color: var(--fg-dim);
+}
+.training-culprits-cos,
+.training-zoom-badge {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--r-sm);
+  background: rgba(0, 0, 0, 0.74);
+  color: var(--fg);
+  font-weight: 600;
+  pointer-events: none;
+}
+.training-culprits-cos {
+  top: 4px;
+  right: 4px;
+  gap: 3px;
+  padding: 1px 5px;
+  font-size: 10px;
+}
+.training-culprits-cos.is-flagged {
+  color: var(--warn);
+}
+.training-culprits-meta {
+  padding: 5px 7px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.training-culprits-meta-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--fg);
+}
+.training-culprits-run {
+  font-size: 10px;
+  color: var(--fg-dim);
+}
+
+/* ── Sample zoom modal peek & culprit split ── */
+.training-zoom-stage {
+  min-height: 240px;
+}
+.training-zoom-pane {
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  min-height: 220px;
+}
+.training-zoom-badge {
+  top: 8px;
+  left: 8px;
+  gap: 4px;
+  padding: 2px 7px;
+  font: 600 11px / 1.35 "Geist Mono", ui-monospace, monospace;
+  max-width: calc(100% - 16px);
+}

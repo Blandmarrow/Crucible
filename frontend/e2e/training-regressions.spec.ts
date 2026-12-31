@@ -521,3 +521,149 @@ test('deleting a snapshot in split view refreshes the Training pane immediately'
   await expect(editDialog).toHaveCount(0)
   await expect(leftPane.locator('article.training-run-card').filter({ hasText: `${runName}-ok` })).toBeVisible()
 })
+
+// Batch 0 Finding 5: filtering by base model then editing away or deleting the sole run
+// of that model clamps the dropdown back to "all" so remaining runs stay visible.
+test('stale modelFilter clamps to All models after editing or deleting the filtered run', async ({
+  page,
+  request,
+}) => {
+  const stamp = Date.now()
+  const ds = await createDatasetViaApi(request, `e2e-train-stale-model-${stamp}`)
+  const runAName = `model-alpha-${stamp}`
+  const runBName = `model-beta-${stamp}`
+
+  const resA = await request.post(`/api/v1/datasets/${ds.id}/training-runs`, {
+    data: {
+      trainer: 'generic',
+      status: 'notes_only',
+      name: runAName,
+      base_model: 'black-forest-labs/FLUX.1-dev',
+      base_model_arch: 'flux',
+    },
+  })
+  expect(resA.status(), await resA.text()).toBe(201)
+
+  const resB = await request.post(`/api/v1/datasets/${ds.id}/training-runs`, {
+    data: {
+      trainer: 'generic',
+      status: 'notes_only',
+      name: runBName,
+      base_model: 'stabilityai/sdxl-base-1.0',
+      base_model_arch: 'sdxl',
+    },
+  })
+  expect(resB.status(), await resB.text()).toBe(201)
+
+  await page.goto(`/datasets/${ds.id}/training`)
+  const modelFilter = page.getByTestId('training-model-filter')
+  const cardA = page.locator('article.training-run-card').filter({ hasText: runAName })
+  const cardB = page.locator('article.training-run-card').filter({ hasText: runBName })
+  await expect(cardA).toBeVisible()
+  await expect(cardB).toBeVisible()
+
+  // Filter to model B ("sdxl"), then edit run B's architecture to "wan21".
+  await modelFilter.selectOption('sdxl')
+  await expect(cardB).toBeVisible()
+  await expect(cardA).toHaveCount(0)
+
+  await cardB.getByRole('button', { name: 'Edit' }).click()
+  const editDialog = page.getByRole('dialog', { name: `Edit run — ${runBName}` })
+  await expect(editDialog).toBeVisible()
+  await editDialog.getByLabel('Architecture').fill('wan21')
+  await editDialog.getByRole('button', { name: 'Save changes' }).click()
+  await expect(editDialog).toHaveCount(0)
+
+  await expect(modelFilter).toHaveValue('all')
+  await expect(cardA).toBeVisible()
+  await expect(cardB).toBeVisible()
+  await expect(page.getByText('No runs match the current filters')).toHaveCount(0)
+
+  // Now filter to "wan21" and delete run B -> filter clamps to "all" and run A stays visible.
+  await modelFilter.selectOption('wan21')
+  await expect(cardB).toBeVisible()
+  await expect(cardA).toHaveCount(0)
+
+  await cardB.getByRole('button', { name: 'Delete' }).click()
+  const confirm = page.getByRole('dialog')
+  await expect(confirm).toBeVisible()
+  await confirm.getByRole('button', { name: 'Delete run' }).click()
+  await expect(confirm).toHaveCount(0)
+
+  await expect(modelFilter).toHaveValue('all')
+  await expect(cardA).toBeVisible()
+  await expect(cardB).toHaveCount(0)
+  await expect(page.getByText('No runs match the current filters')).toHaveCount(0)
+})
+
+// Batch 1 (T1-4 / T1-5): 404 on a deleted culprit training image falls back cleanly
+// in both HotCulpritsStrip and SampleZoomModal Compare culprit split without page errors.
+test('Hot Culprits strip and Zoom culprit split handle 404 deleted training image cleanly', async ({
+  page,
+  request,
+}) => {
+  const stamp = Date.now()
+  const ds = await createDatasetViaApi(request, `e2e-train-404-culprit-${stamp}`)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crucible-e2e-culprit404-'))
+  const deletedImageId = '00000000-0000-4000-8000-000000000404'
+  const pageErrors: string[] = []
+  page.on('pageerror', (err) => pageErrors.push(err.message))
+
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'sample_step0500.png'), solidPng(120, 95, 190))
+    const createRes = await request.post(`/api/v1/datasets/${ds.id}/training-runs`, {
+      data: { trainer: 'generic', source_dir: tmpDir, step_regex: 'step(\\d+)', name: `culprit404-${stamp}` },
+    })
+    expect(createRes.status(), await createRes.text()).toBe(201)
+    const run = (await createRes.json()) as { id: string }
+
+    await page.route(`**/api/v1/training-runs/${run.id}`, async (route) => {
+      if (route.request().method() === 'GET') {
+        const resp = await route.fetch()
+        const detail = (await resp.json()) as {
+          checkpoints: Array<{ samples: Array<Record<string, unknown>> }>
+        }
+        for (const ck of detail.checkpoints) {
+          for (const sample of ck.samples) {
+            sample.nn_image_id = deletedImageId
+            sample.nn_cosine = 0.94
+            sample.nn_flagged = true
+          }
+        }
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(detail) })
+        return
+      }
+      await route.continue()
+    })
+    await page.route(`**/api/v1/images/${deletedImageId}/*`, async (route) => {
+      await route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({ detail: 'Image not found' }),
+      })
+    })
+
+    await page.goto(`/datasets/${ds.id}/training`)
+
+    // HotCulpritsStrip renders deleted-image fallback when thumbnail 404s.
+    const strip = page.getByTestId('training-hot-culprits')
+    await expect(strip).toBeVisible()
+    await strip.getByTestId('training-hot-culprits-toggle').click()
+    await expect(strip.getByTestId('training-hot-culprits-list')).toBeVisible()
+    await expect(strip.getByTestId('hot-culprit-deleted')).toContainText('Deleted from dataset')
+
+    // SampleZoomModal Compare culprit renders deleted-image fallback when full file 404s.
+    await page.getByTestId('training-sample-comparison').locator('button[title="Click to zoom"]').first().click()
+    const zoomDialog = page.getByRole('dialog')
+    await expect(zoomDialog).toBeVisible()
+    await zoomDialog.getByTestId('sample-zoom-culprit-toggle').click()
+    await expect(zoomDialog.getByTestId('sample-zoom-culprit-split')).toBeVisible()
+    await expect(zoomDialog.getByTestId('sample-zoom-culprit-deleted')).toContainText('Training image deleted from dataset')
+
+    await page.unroute(`**/api/v1/training-runs/${run.id}`)
+    await page.unroute(`**/api/v1/images/${deletedImageId}/*`)
+    expect(pageErrors, `page errors: ${pageErrors.join('\n')}`).toEqual([])
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})

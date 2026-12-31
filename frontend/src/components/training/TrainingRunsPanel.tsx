@@ -48,15 +48,20 @@ export default function TrainingRunsPanel(props: TrainingRunsPanelProps) {
     [props.runs],
   );
 
+  const effectiveModelFilter =
+    props.modelFilter !== "all" && models.includes(props.modelFilter)
+      ? props.modelFilter
+      : "all";
+
   const filteredRuns = useMemo(() => {
     const q = props.search.trim().toLowerCase();
     return props.runs.filter((r) => {
-      if (props.modelFilter !== "all" && runModelLabel(r) !== props.modelFilter) return false;
+      if (effectiveModelFilter !== "all" && runModelLabel(r) !== effectiveModelFilter) return false;
       if (props.statusFilter === "memorized") return r.memorization_flagged_count > 0 && matchesTrainingRunQuery(r, q);
       if (props.statusFilter === "unchecked") return runNeedsClipCheck(r) && matchesTrainingRunQuery(r, q);
       return (props.statusFilter === "all" || r.status === props.statusFilter) && matchesTrainingRunQuery(r, q);
     });
-  }, [props.runs, props.search, props.modelFilter, props.statusFilter]);
+  }, [props.runs, props.search, effectiveModelFilter, props.statusFilter]);
 
   const resetFilters = () => {
     props.onSearchChange("");
@@ -80,7 +85,7 @@ export default function TrainingRunsPanel(props: TrainingRunsPanelProps) {
               <Search className="search-ico" aria-hidden="true" />
               <input type="search" className="input training-search-input" data-testid="training-runs-search" placeholder="Search runs, notes…" value={props.search} onChange={(e) => props.onSearchChange(e.target.value)} />
             </div>
-            <select className="select training-select-sm" data-testid="training-model-filter" aria-label="Filter by base model" value={props.modelFilter} onChange={(e) => props.onModelFilterChange(e.target.value)}>
+            <select className="select training-select-sm" data-testid="training-model-filter" aria-label="Filter by base model" value={effectiveModelFilter} onChange={(e) => props.onModelFilterChange(e.target.value)}>
               <option value="all">All models</option>
               {models.map((m) => <option key={m} value={m}>{m}</option>)}
             </select>

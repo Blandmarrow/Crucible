@@ -1,9 +1,12 @@
 import type {
-  TrainingCheckpoint,
   TrainingDatasetSummary,
   TrainingRunStatus,
-  TrainingSample,
 } from "../types/training";
+export {
+  buildPromptComparisonRows,
+  formatSampleMetaLine,
+  type PromptComparisonRow,
+} from "./trainingSampleGroups";
 export {
   formatLossSource,
   formatSyncTimestamp,
@@ -63,19 +66,6 @@ export interface StepRegexPreviewResult {
   valid: boolean;
   error?: string;
   matches: StepRegexMatch[];
-}
-
-export interface PromptComparisonRow {
-  promptIndex: number;
-  promptText: string;
-  promptTextA: string;
-  promptTextB: string;
-  seed: number | null;
-  seedA: number | null;
-  seedB: number | null;
-  promptsDiffer: boolean;
-  sampleA: TrainingSample | null;
-  sampleB: TrainingSample | null;
 }
 
 function asRecord(val: unknown): Record<string, unknown> | null {
@@ -294,58 +284,4 @@ export function testStepRegexOnFilenames(
   });
 
   return { valid: true, matches };
-}
-
-/**
- * Align samples by `prompt_index` across two checkpoints for side-by-side
- * comparison, preserving prompt text and seed from whichever side has them.
- */
-export function buildPromptComparisonRows(
-  ckA: TrainingCheckpoint | null | undefined,
-  ckB: TrainingCheckpoint | null | undefined,
-): PromptComparisonRow[] {
-  const mapA = new Map<number, TrainingSample>();
-  const mapB = new Map<number, TrainingSample>();
-  const indices = new Set<number>();
-
-  for (const s of ckA?.samples ?? []) {
-    mapA.set(s.prompt_index, s);
-    indices.add(s.prompt_index);
-  }
-  for (const s of ckB?.samples ?? []) {
-    mapB.set(s.prompt_index, s);
-    indices.add(s.prompt_index);
-  }
-
-  return [...indices]
-    .sort((a, b) => a - b)
-    .map((promptIndex) => {
-      const sampleA = mapA.get(promptIndex) ?? null;
-      const sampleB = mapB.get(promptIndex) ?? null;
-      const promptTextA = sampleA?.prompt_text ?? "";
-      const promptTextB = sampleB?.prompt_text ?? "";
-      const promptsDiffer = Boolean(sampleA && sampleB && promptTextA !== promptTextB);
-      return {
-        promptIndex,
-        promptText: promptTextA || promptTextB,
-        promptTextA,
-        promptTextB,
-        seed: sampleA?.seed ?? sampleB?.seed ?? null,
-        seedA: sampleA?.seed ?? null,
-        seedB: sampleB?.seed ?? null,
-        promptsDiffer,
-        sampleA,
-        sampleB,
-      };
-    });
-}
-
-export function formatSampleMetaLine(s: TrainingSample, includeCosine = false): string {
-  return [
-    s.seed != null ? `seed ${s.seed}` : "no seed",
-    s.width && s.height ? `${s.width}×${s.height}` : null,
-    includeCosine ? (s.nn_cosine != null ? `cos ${s.nn_cosine.toFixed(3)}` : "unchecked") : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
 }

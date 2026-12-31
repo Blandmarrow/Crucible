@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { AlertTriangle, Maximize2 } from "lucide-react";
 import { trainingSampleFileUrl } from "../../api/training";
 import type { TrainingSample } from "../../types/training";
-import { formatSampleMetaLine } from "../../utils/trainingFormat";
+import { formatSampleMetaLine } from "../../utils/trainingSampleGroups";
 
 const SCRIM_BG = { background: "rgba(0, 0, 0, 0.72)" };
 

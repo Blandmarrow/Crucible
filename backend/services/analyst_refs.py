@@ -674,7 +674,7 @@ async def describe_filter_for_model(
 
 async def _run_belongs_to_chat(db: AsyncSession, chat_id: str, dataset_id: str, run_id: str) -> bool:
     """True only when `run_id` was started by an action of `chat_id` (same ownership check
-    as `analyst_context._look_for_lines`, guarding against reused integer action ids)."""
+    as `analyst_context/activity_sections.py::_look_for_lines`, guarding against reused integer action ids)."""
     from backend.models import ChatAction, ChatMessage, LookForRun
 
     hit = await db.scalar(

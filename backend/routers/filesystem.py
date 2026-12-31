@@ -378,7 +378,7 @@ async def move_path(req: MoveRequest, db: AsyncSession = Depends(get_db)):
                     f"{canonical}/ folder.",
                 )
 
-    # Run the shared C -> D -> A -> B directory guards before `shutil.move` so
+    # Run the shared A -> B -> C -> D directory guards before `shutil.move` so
     # dataset roots, layout dirs (`.versions`, `.training_runs`, `images`,
     # `videos`, `thumbnails`), media rows, and derived caches are protected.
     if src_is_dir:

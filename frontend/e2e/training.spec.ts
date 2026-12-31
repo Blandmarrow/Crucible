@@ -57,7 +57,15 @@ async function runPlainExportViaApi(
   expect(fs.existsSync(path.join(outDir, '.crucible-export.json'))).toBe(true)
 }
 
-function writeAiToolkitFixture(runDir: string, exportDir: string, runName: string): void {
+function writeAiToolkitFixture(
+  runDir: string,
+  exportDir: string,
+  runName: string,
+  prompts: [string, string] = [
+    'e2efox studio portrait in soft cyan light',
+    'e2efox ceramic sculpture on slate bench',
+  ],
+): void {
   const samplesDir = path.join(runDir, 'samples')
   fs.mkdirSync(samplesDir, { recursive: true })
 
@@ -87,8 +95,8 @@ function writeAiToolkitFixture(runDir: string, exportDir: string, runName: strin
     '        seed: 42',
     '        walk_seed: true',
     '        prompts:',
-    '          - "e2efox studio portrait in soft cyan light"',
-    '          - "e2efox ceramic sculpture on slate bench"',
+    `          - ${JSON.stringify(prompts[0])}`,
+    `          - ${JSON.stringify(prompts[1])}`,
     '',
   ].join('\n')
   fs.writeFileSync(path.join(runDir, 'config.yaml'), yaml, 'utf-8')
@@ -347,7 +355,7 @@ test('Generic folder import with custom step regex live preview and Sync preserv
   }
 })
 
-test('Split View, dataset switch isolation, 0-axis silence, and PM-025-safe run delete', async ({
+test('Split View, dataset switch isolation, 0-axis silence, and PM-021-safe run delete', async ({
   page,
   request,
 }) => {
@@ -412,10 +420,21 @@ test('Split View, dataset switch isolation, 0-axis silence, and PM-025-safe run 
     await expect(rightPane.getByTestId('training-runs-panel')).toHaveCount(0)
     await expect(leftPane.getByTestId('training-runs-panel')).toContainText(runName)
 
-    // Exit Split View and return to dsA, ensuring sample <img> is mounted before PM-025 delete.
+    // Exit Split View and return to dsA, ensuring sample <img> is mounted before PM-021 delete.
     await page.getByTitle('Exit split view').click()
     await page.goto(`/datasets/${dsA.id}/training`)
     await expect(page.getByTestId('training-sample-comparison').locator('img').first()).toBeVisible()
+
+    // Intercept DELETE and verify all sample <img> elements for this run are already unmounted (PM-021).
+    let sampleImgsAtDelete = -1
+    await page.route('**/api/v1/training-runs/*', async (route) => {
+      if (route.request().method() === 'DELETE') {
+        sampleImgsAtDelete = await page.evaluate(
+          () => document.querySelectorAll('img[src*="/training-runs/samples/"]').length,
+        )
+      }
+      await route.continue()
+    })
 
     const deleteCard = page.locator('article.training-run-card').filter({ hasText: runName })
     await deleteCard.getByRole('button', { name: 'Delete' }).click()
@@ -425,10 +444,289 @@ test('Split View, dataset switch isolation, 0-axis silence, and PM-025-safe run 
     await confirm.getByRole('button', { name: 'Delete run' }).click()
     await expect(confirm).toHaveCount(0)
     await expect(page.getByTestId('training-empty-state')).toBeVisible({ timeout: 15_000 })
+    expect(sampleImgsAtDelete).toBe(0)
+    await page.unroute('**/api/v1/training-runs/*')
 
     expect(consoleErrors, `console errors: ${consoleErrors.join('\n')}`).toEqual([])
     expect(pageErrors, `page errors: ${pageErrors.join('\n')}`).toEqual([])
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('Two-run A/B comparison, swap, wide-viewport chart hover, differing prompts, and zoom modal', async ({
+  page,
+  request,
+}) => {
+  const stamp = Date.now()
+  const ds = await createDatasetViaApi(request, `e2e-train-ab-${stamp}`)
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crucible-e2e-ab-'))
+
+  try {
+    const dirA = path.join(tmpRoot, 'run-a')
+    const dirB = path.join(tmpRoot, 'run-b')
+    writeAiToolkitFixture(dirA, path.join(tmpRoot, 'none'), `run-alpha-${stamp}`, [
+      'crimson fox in autumn woods',
+      'obsidian teapot on oak table',
+    ])
+    writeAiToolkitFixture(dirB, path.join(tmpRoot, 'none'), `run-beta-${stamp}`, [
+      'cobalt whale in deep ocean',
+      'obsidian teapot on oak table',
+    ])
+
+    for (const [dir, name] of [
+      [dirA, `run-alpha-${stamp}`],
+      [dirB, `run-beta-${stamp}`],
+    ]) {
+      const r = await request.post(`/api/v1/datasets/${ds.id}/training-runs`, {
+        data: { trainer: 'aitoolkit', source_dir: dir, name },
+      })
+      expect(r.status(), await r.text()).toBe(201)
+    }
+
+    await page.setViewportSize({ width: 1700, height: 1000 })
+    await page.goto(`/datasets/${ds.id}/training`)
+
+    // Two loss curves rendered in A vs B chart, and wide-viewport hover crosshair matches cursor.
+    const svg = page.locator('svg.training-loss-svg')
+    await expect(svg).toBeVisible()
+    await expect(svg.locator('polyline')).toHaveCount(2)
+    await svg.scrollIntoViewIfNeeded()
+    const box = (await svg.boundingBox())!
+    expect(box.width).toBeGreaterThan(1000)
+    const targetX = box.x + box.width * 0.72
+    await page.mouse.move(targetX, box.y + box.height / 2)
+    const crosshair = (await svg.locator('g[pointer-events="none"] line').boundingBox())!
+    expect(Math.abs(crosshair.x - targetX)).toBeLessThanOrEqual(4)
+    await expect(page.locator('.training-loss-readout')).toContainText('step')
+
+    // Differing prompts both render and prompt search matches Run B's prompt text too.
+    const cmp = page.getByTestId('training-sample-comparison')
+    await expect(cmp.getByText('Prompts differ between A and B')).toBeVisible()
+    await expect(cmp.getByText('crimson fox in autumn woods')).toBeVisible()
+    await expect(cmp.getByText('cobalt whale in deep ocean')).toBeVisible()
+
+    const promptFilter = cmp.getByLabel('Filter prompts')
+    await promptFilter.fill('cobalt whale')
+    await expect(cmp.getByText('cobalt whale in deep ocean')).toBeVisible()
+    await expect(cmp.getByText('obsidian teapot on oak table')).toHaveCount(0)
+    await promptFilter.fill('')
+
+    // Swap A and B updates the selected runs in the pickers.
+    const runASelect = cmp.getByLabel('Run A')
+    const runBSelect = cmp.getByLabel('Run B')
+    const beforeA = await runASelect.inputValue()
+    const beforeB = await runBSelect.inputValue()
+    expect(beforeA).not.toBe(beforeB)
+    await cmp.getByRole('button', { name: 'Swap A and B' }).click()
+    await expect(runASelect).toHaveValue(beforeB)
+    await expect(runBSelect).toHaveValue(beforeA)
+
+    // Zoom modal opens on sample click and closes cleanly.
+    await cmp.locator('button[title="Click to zoom"]').first().click()
+    const zoomDialog = page.getByRole('dialog')
+    await expect(zoomDialog).toBeVisible()
+    await zoomDialog.getByRole('button', { name: 'Close zoom' }).click()
+    await expect(zoomDialog).toHaveCount(0)
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
+  }
+})
+
+test('Selective import race, Sync warnings, unchecked CLIP badge/filter, and CLIP Check modal', async ({
+  page,
+  request,
+}) => {
+  const stamp = Date.now()
+  const ds = await createDatasetViaApi(request, `e2e-train-sync-${stamp}`)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crucible-e2e-sync-'))
+  const csvPath = path.join(tmpDir, 'loss.csv')
+
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'sample_step0500.png'), solidPng(60, 120, 210))
+    fs.writeFileSync(csvPath, 'step,loss,lr\n500,0.45,1e-4\n', 'utf-8')
+
+    await page.goto(`/datasets/${ds.id}/training`)
+    await page.getByTestId('training-import-btn').click()
+    const modal = page.getByTestId('import-run-modal')
+    await modal.getByRole('tab', { name: 'Generic Folder' }).click()
+    await modal.getByLabel('Output folder').fill(tmpDir)
+    await modal.getByLabel('Step regex (optional)').fill('step(?P<step>\\d+)')
+    // Python named group (?P<step>...) previews cleanly without error.
+    await expect(modal.locator('.text-bad')).toHaveCount(0)
+    await modal.getByLabel('Loss CSV path (optional)').fill(csvPath)
+    await modal.getByTestId('import-preview-btn').click()
+    await expect(modal.getByText('Checkpoints (1 / 1 selected)')).toBeVisible({ timeout: 15_000 })
+    await expect(modal.getByText('sample_step0500.png → @500')).toBeVisible()
+
+    // Editing regex keeps testing against the discovered real filename.
+    await modal.getByLabel('Step regex (optional)').fill('step(\\d+)')
+    await expect(modal.getByText('sample_step0500.png → @500')).toBeVisible()
+    await modal.getByTestId('import-preview-btn').click()
+    await expect(modal.getByText('Checkpoints (1 / 1 selected)')).toBeVisible({ timeout: 15_000 })
+
+    // Trainer writes step 1000 while dialog is open with all steps selected -> must NOT be excluded.
+    fs.writeFileSync(path.join(tmpDir, 'sample_step1000.png'), solidPng(120, 200, 90))
+    await modal.getByLabel('Run name').fill(`sync-race-${stamp}`)
+    await modal.getByRole('button', { name: 'Import run' }).click()
+    await expect(modal).toHaveCount(0)
+
+    // Delete loss CSV before Sync -> Sync banner surfaces the warning instead of saying up to date.
+    fs.unlinkSync(csvPath)
+    const card = page.locator('article.training-run-card').filter({ hasText: `sync-race-${stamp}` })
+    await expect(card).toContainText('2 ckpts')
+    await card.getByRole('button', { name: 'Sync' }).click()
+    const banner = page.getByTestId('training-sync-banner')
+    await expect(banner).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByTestId('training-sync-warnings')).toContainText('no longer available')
+
+    // Open CLIP Check modal and verify request payload without needing a GPU.
+    let clipBody: Record<string, unknown> | null = null
+    await page.route('**/api/v1/training-runs/*/memorization-check', async (route) => {
+      clipBody = route.request().postDataJSON() as Record<string, unknown>
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ job_id: 'e2e-fake-clip-job' }),
+      })
+    })
+    await card.getByRole('button', { name: 'CLIP Check' }).click()
+    const clipDialog = page.getByRole('dialog', { name: `CLIP memorization check — sync-race-${stamp}` })
+    await expect(clipDialog).toBeVisible()
+    await clipDialog.getByLabel(/Force re-embed/).check()
+    await clipDialog.getByLabel('Job label (optional)').fill('E2E CLIP check')
+    await clipDialog.getByRole('button', { name: 'Run CLIP check' }).click()
+    await expect(clipDialog).toHaveCount(0)
+    expect(clipBody).toEqual({ threshold: 0.92, force_reembed: true, label: 'E2E CLIP check' })
+    await page.unroute('**/api/v1/training-runs/*/memorization-check')
+
+    // Simulate a run checked earlier whose sample was replaced (unchecked_sample_count=1, flagged=0):
+    // badge shows amber "1 unchecked" and "Needs CLIP check" filter lists it.
+    await page.route(`**/api/v1/datasets/${ds.id}/training-runs`, async (route) => {
+      const resp = await route.fetch()
+      const list = (await resp.json()) as Array<Record<string, unknown>>
+      const patched = list.map((r) => ({
+        ...r,
+        memorization_checked_at: '2026-12-31T00:00:00+00:00',
+        memorization_corpus_source: 'live',
+        memorization_corpus_count: 5,
+        memorization_corpus_embedded: 5,
+        memorization_threshold: 0.92,
+        memorization_flagged_count: 0,
+        unchecked_sample_count: 1,
+      }))
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(patched) })
+    })
+    await page.reload()
+    await expect(card.locator('.badge.warn', { hasText: '1 unchecked' })).toBeVisible()
+    await page.getByTestId('training-status-filter').selectOption('unchecked')
+    await expect(card).toBeVisible()
+    await page.unroute(`**/api/v1/datasets/${ds.id}/training-runs`)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('Import explicit None links, Edit dirty reset, multi-line notes + failed-save draft, and dataset-switch Sync isolation', async ({
+  page,
+  request,
+}) => {
+  const stamp = Date.now()
+  const dsA = await createDatasetViaApi(request, `e2e-train-links-a-${stamp}`)
+  const dsB = await createDatasetViaApi(request, `e2e-train-links-b-${stamp}`)
+  await uploadViaApi(request, dsA.id, 'img_a.png')
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crucible-e2e-links-'))
+  try {
+    const exportDir = path.join(tmpRoot, 'plain-export')
+    const runDir = path.join(tmpRoot, 'aitk-run')
+    await runPlainExportViaApi(request, dsA.id, exportDir)
+    writeAiToolkitFixture(runDir, exportDir, `links-run-${stamp}`)
+
+    // Import with Export link explicitly cleared to None -> stays unlinked (no Export badge).
+    await page.goto(`/datasets/${dsA.id}/training`)
+    await page.getByTestId('training-import-btn').click()
+    const modal = page.getByTestId('import-run-modal')
+    await modal.getByLabel('Output folder').fill(runDir)
+    await modal.getByTestId('import-preview-btn').click()
+    await expect(modal.locator('.badge', { hasText: 'Matched export' })).toBeVisible({ timeout: 15_000 })
+    await modal.getByLabel('Export link').selectOption('')
+    await modal.getByLabel('Snapshot link').selectOption('')
+    await modal.getByLabel('Initial notes (optional)').fill('line one\nline two')
+    await modal.getByRole('button', { name: 'Import run' }).click()
+    await expect(modal).toHaveCount(0)
+
+    const card = page.locator('article.training-run-card').filter({ hasText: `links-run-${stamp}` })
+    await expect(card).toBeVisible()
+    await expect(card.locator('.badge', { hasText: 'Export' })).toHaveCount(0)
+    await expect(card.locator('.badge', { hasText: 'Unlinked' })).toBeVisible()
+
+    // Multi-line run note preserves newlines on Shift+Enter and saves on Enter.
+    const noteBox = card.getByLabel('Run notes')
+    await expect(noteBox).toHaveValue('line one\nline two')
+    await noteBox.click()
+    await noteBox.press('End')
+    await noteBox.press('Shift+Enter')
+    await noteBox.pressSequentially('line three')
+    const patchOk = page.waitForResponse(
+      (r) => r.request().method() === 'PATCH' && /\/api\/v1\/training-runs\//.test(r.url()),
+    )
+    await noteBox.press('Enter')
+    expect((await patchOk).status()).toBe(200)
+    await expect(noteBox).toHaveValue('line one\nline two\nline three')
+
+    // Failed note save keeps the typed draft intact.
+    await page.route('**/api/v1/training-runs/*', async (route) => {
+      if (route.request().method() === 'PATCH') {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Simulated save error' }),
+        })
+        return
+      }
+      await route.continue()
+    })
+    await noteBox.fill('unsaved draft text')
+    await noteBox.press('Enter')
+    await page.waitForTimeout(300)
+    await expect(noteBox).toHaveValue('unsaved draft text')
+    await page.unroute('**/api/v1/training-runs/*')
+
+    // Compact table view toggle works.
+    await page.getByRole('tab', { name: 'Compact table' }).click()
+    await expect(page.locator('table.training-tbl')).toContainText(`links-run-${stamp}`)
+    await page.getByRole('tab', { name: 'Cards' }).click()
+
+    // Switching dataset mid-Sync does not leak the Sync banner onto dsB.
+    await page.route('**/api/v1/training-runs/*/sync', async (route) => {
+      await new Promise((r) => setTimeout(r, 800))
+      await route.continue()
+    })
+    await card.getByRole('button', { name: 'Sync' }).click()
+    await switchDatasetViaSidebar(page, dsB.name)
+    await expect(page).toHaveURL(new RegExp(`/datasets/${dsB.id}/training$`))
+    await expect(page.getByTestId('training-empty-state')).toBeVisible()
+    await page.waitForTimeout(1100)
+    await expect(page.getByTestId('training-sync-banner')).toHaveCount(0)
+    await page.unroute('**/api/v1/training-runs/*/sync')
+
+    // Run-detail error shows error alert + Retry instead of "No checkpoints recorded".
+    await page.route('**/api/v1/training-runs/*', async (route) => {
+      if (route.request().method() === 'GET' && !route.request().url().includes('/samples/')) {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Detail fetch boom' }),
+        })
+        return
+      }
+      await route.continue()
+    })
+    await page.goto(`/datasets/${dsA.id}/training`)
+    await expect(page.getByTestId('training-detail-error')).toContainText('Detail fetch boom')
+    await page.unroute('**/api/v1/training-runs/*')
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
   }
 })

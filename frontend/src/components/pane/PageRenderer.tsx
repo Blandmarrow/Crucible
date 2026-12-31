@@ -60,7 +60,7 @@ function renderPage(view: PaneView) {
     case "chat":         return <ChatPage />;
     case "export":       return <ExportPage />;
     // Unkeyed: TrainingPage resets transient import/comparison state via a
-    // `prevDatasetId` effect so an active CLIP memorization job is not orphaned.
+    // `prevDatasetId` effect (and reads live CLIP jobs from `jobStore`).
     case "training":     return <TrainingPage />;
     case "bulk-edit":    return <BulkEditPage />;
     case "consolidate":  return <TagConsolidatePage key={view.datasetId} />;

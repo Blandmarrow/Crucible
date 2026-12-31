@@ -175,8 +175,13 @@ async def sync_run(
         )
 
         sync_warnings: list[str] = [*pre_warnings, *parsed.warnings]
+        prev_loss_steps = (run_row.loss_summary_json or {}).get("total_steps")
+        prev_loss_curve = run_row.loss_curve_json
         has_loss = bool(parsed.loss_curve)
+        loss_updated = False
         if has_loss:
+            new_loss_steps = (parsed.loss_summary or {}).get("total_steps")
+            loss_updated = (new_loss_steps != prev_loss_steps) or (parsed.loss_curve != prev_loss_curve)
             run_row.loss_curve_json = parsed.loss_curve
             run_row.loss_summary_json = parsed.loss_summary
         elif run_row.loss_curve_json:
@@ -360,5 +365,6 @@ async def sync_run(
             loss_steps_total=(run_row.loss_summary_json or {}).get("total_steps"),
             new_samples_need_clip_check=bool(samples_added or samples_updated),
             warnings=tuple(sync_warnings),
+            loss_updated=loss_updated,
         )
         return await get_run_detail(db, canonical_run_id, include_raw_config=False), diff

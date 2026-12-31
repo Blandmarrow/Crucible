@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { ArrowRight, MessageSquare, Plus } from "lucide-react";
+import { AlertTriangle, ArrowRight, MessageSquare, Plus } from "lucide-react";
 import JobProgressBar from "../components/common/JobProgressBar";
 import PageGuide from "../components/common/PageGuide";
 import ImportRunModal from "../components/training/ImportRunModal";
@@ -73,6 +73,7 @@ export default function TrainingPage() {
     ? `${state.dataset.name} · Track LoRA runs, loss curves, checkpoint samples, and CLIP memorization checks.`
     : "Track LoRA runs, loss curves, checkpoint samples, and CLIP memorization checks.";
   const sync = state.syncNotice;
+  const importWarn = state.importWarnings;
   const mem = state.memorizationAlert;
   const clipJob = state.activeClipJob;
 
@@ -127,17 +128,28 @@ export default function TrainingPage() {
         )}
 
         {sync && (
-          <div className="training-sync-banner" data-testid="training-sync-banner">
-            <div style={{ fontSize: 12, minWidth: 0 }}>
-              <strong className="mono">{sync.runName}</strong> synced: +{sync.diff.checkpoints_added} checkpoints
-              {sync.diff.checkpoints_updated > 0 && ` (${sync.diff.checkpoints_updated} updated)`}, +
-              {sync.diff.samples_added} samples
-              {sync.diff.samples_updated > 0 && ` (${sync.diff.samples_updated} updated)`}
-              {sync.diff.loss_steps_total != null &&
-                `, loss log at ${sync.diff.loss_steps_total.toLocaleString()} steps`}
-              .
-              {sync.diff.new_samples_need_clip_check && (
-                <span className="badge warn" style={{ marginLeft: 8 }}>New samples need CLIP check</span>
+          <div
+            className={`training-sync-banner${sync.diff.warnings.length > 0 ? " has-warnings" : ""}`}
+            data-testid="training-sync-banner"
+          >
+            <div style={{ fontSize: 12, minWidth: 0, flex: 1 }}>
+              <div>
+                <strong className="mono">{sync.runName}</strong> synced: +{sync.diff.checkpoints_added} checkpoints
+                {sync.diff.checkpoints_updated > 0 && ` (${sync.diff.checkpoints_updated} updated)`}, +
+                {sync.diff.samples_added} samples
+                {sync.diff.samples_updated > 0 && ` (${sync.diff.samples_updated} updated)`}
+                {sync.diff.loss_steps_total != null &&
+                  `, loss log at ${sync.diff.loss_steps_total.toLocaleString()} steps`}
+                {sync.diff.loss_updated && " (updated)"}
+                .
+                {sync.diff.new_samples_need_clip_check && (
+                  <span className="badge warn" style={{ marginLeft: 8 }}>New samples need CLIP check</span>
+                )}
+              </div>
+              {sync.diff.warnings.length > 0 && (
+                <ul className="m-0 mt-1.5 pl-4 list-disc space-y-0.5 text-[11.5px] text-warn" data-testid="training-sync-warnings">
+                  {sync.diff.warnings.map((w, idx) => <li key={idx}>{w}</li>)}
+                </ul>
               )}
             </div>
             <div className="row-flex" style={{ gap: 6, flexShrink: 0 }}>
@@ -148,6 +160,24 @@ export default function TrainingPage() {
               )}
               <button type="button" className="btn sm ghost" onClick={state.dismissSyncNotice}>Dismiss</button>
             </div>
+          </div>
+        )}
+
+        {importWarn && (
+          <div className="training-warn-banner" data-testid="training-import-warnings-banner">
+            <div style={{ fontSize: 12, minWidth: 0, flex: 1 }}>
+              <div className="row-flex" style={{ gap: 6, fontWeight: 600 }}>
+                <AlertTriangle size={13} className="text-warn shrink-0" />
+                <span>
+                  Imported <strong className="mono">{importWarn.runName}</strong> with{" "}
+                  {importWarn.warnings.length} {importWarn.warnings.length === 1 ? "warning" : "warnings"}:
+                </span>
+              </div>
+              <ul className="m-0 mt-1 pl-4 list-disc space-y-0.5 text-[11.5px] text-fg-mute">
+                {importWarn.warnings.map((w, idx) => <li key={idx}>{w}</li>)}
+              </ul>
+            </div>
+            <button type="button" className="btn sm ghost" onClick={state.dismissImportWarnings}>Dismiss</button>
           </div>
         )}
 

@@ -1,14 +1,16 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeftRight, AlertTriangle, Maximize2, Search, X } from "lucide-react";
-import { trainingSampleFileUrl } from "../../api/training";
+import { useMemo, useState } from "react";
+import { ArrowLeftRight, AlertTriangle, Search } from "lucide-react";
+import type { RunDetailFetchState } from "../../hooks/useTrainingPageState";
 import type {
   TrainingCheckpoint,
   TrainingRunDetail,
   TrainingRunSummary,
   TrainingSample,
 } from "../../types/training";
+import { apiErrorDetail } from "../../utils/apiError";
 import { buildPromptComparisonRows } from "../../utils/trainingFormat";
-import ModalShell from "../common/ModalShell";
+import InlineNoteEditor from "./InlineNoteEditor";
+import { PromptGroupCard, SampleCard, SampleZoomModal } from "./TrainingSampleCard";
 
 export type TrainingCompareMode = "compare" | "steps";
 
@@ -18,17 +20,20 @@ interface Props {
   onCompareModeChange: (m: TrainingCompareMode) => void;
   runA: TrainingRunSummary | null;
   detailA: TrainingRunDetail | null;
+  detailAState: RunDetailFetchState | null;
   stepA: number | null;
   onSelectRunA: (id: string) => void;
   onSelectStepA: (step: number) => void;
   runB: TrainingRunSummary | null;
   detailB: TrainingRunDetail | null;
+  detailBState: RunDetailFetchState | null;
   stepB: number | null;
   onSelectRunB: (id: string) => void;
   onSelectStepB: (step: number) => void;
   onSwapRuns: () => void;
   stepRun: TrainingRunSummary | null;
   stepDetail: TrainingRunDetail | null;
+  stepDetailState: RunDetailFetchState | null;
   onSelectStepRun: (id: string) => void;
   promptSearch: string;
   onPromptSearchChange: (v: string) => void;
@@ -36,87 +41,28 @@ interface Props {
   onFlaggedOnlyChange: (v: boolean) => void;
   deletingRunId: string | null;
   onInspectCulprit: (imageId: string) => void;
-  onSaveCheckpointNotes: (runId: string, checkpointId: string, notes: string) => void;
+  onSaveCheckpointNotes: (runId: string, checkpointId: string, notes: string) => Promise<boolean>;
 }
-
-const SCRIM_BG = { background: "rgba(0, 0, 0, 0.72)" };
 
 function EmptyNote({ text }: { text: string }) {
   return <div className="py-8 text-center text-sm text-fg-mute">{text}</div>;
 }
 
-function PromptGroupCard(p: { index: number; text: string; seed: number | null; children: ReactNode }) {
-  return (
-    <div className="rounded-lg border border-line bg-surface p-3 flex flex-col gap-2.5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
-        <span className="font-medium text-fg">
-          <span className="font-mono text-fg-dim mr-2">#{p.index}</span>
-          {p.text || "(no prompt text)"}
-        </span>
-        {p.seed != null && <span className="font-mono text-fg-dim shrink-0">seed {p.seed}</span>}
-      </div>
-      {p.children}
-    </div>
-  );
-}
-
-function sampleMetaLine(s: TrainingSample, includeCosine = false): string {
-  return [
-    s.seed != null ? `seed ${s.seed}` : "no seed",
-    s.width && s.height ? `${s.width}×${s.height}` : null,
-    includeCosine ? (s.nn_cosine != null ? `cos ${s.nn_cosine.toFixed(3)}` : "unchecked") : null,
-  ].filter(Boolean).join(" · ");
-}
-
-function SampleCard(p: {
-  sample: TrainingSample | null;
-  badgeText: string;
-  deleting: boolean;
-  onZoom: (s: TrainingSample) => void;
-  onInspectCulprit: (imageId: string) => void;
-  compact?: boolean;
+function DetailErrorNote({
+  error,
+  onRetry,
+}: {
+  error: unknown;
+  onRetry: () => void;
 }) {
-  const { sample } = p;
-  if (!sample) {
-    return (
-      <div className="flex items-center justify-center rounded border border-dashed border-line bg-surface-2 text-fg-dim text-xs" style={{ minHeight: p.compact ? 160 : 220 }}>
-        No sample for {p.badgeText}
-      </div>
-    );
-  }
-
-  const cosLabel = sample.nn_cosine != null ? `cos ${sample.nn_cosine.toFixed(2)}` : "unchecked";
-  const cosColor = sample.nn_flagged ? "var(--warn)" : sample.nn_cosine != null ? "var(--fg)" : "var(--fg-mute)";
-
   return (
-    <div className="flex flex-col rounded border border-line bg-surface-2 overflow-hidden">
-      <div className="relative flex items-center justify-center bg-bg overflow-hidden" style={{ aspectRatio: p.compact ? "1 / 1" : "4 / 3", maxHeight: p.compact ? 240 : 340 }}>
-        {p.deleting ? (
-          <div className="flex items-center justify-center w-full h-full text-xs text-fg-mute">Removing…</div>
-        ) : (
-          <button type="button" onClick={() => p.onZoom(sample)} className="w-full h-full flex items-center justify-center bg-transparent border-0 p-0 cursor-zoom-in group" title="Click to zoom">
-            <img src={trainingSampleFileUrl(sample.id, sample.rel_path)} alt={sample.prompt_text || `Step ${sample.step} prompt ${sample.prompt_index}`} loading="lazy" className="max-w-full max-h-full object-contain" />
-            <span className="on-media absolute bottom-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity rounded px-1.5 py-1 text-fg" style={SCRIM_BG}>
-              <Maximize2 size={12} />
-            </span>
-          </button>
-        )}
-
-        <div className="on-media pointer-events-none absolute top-2 left-2 right-2 flex items-center justify-between gap-1.5">
-          <span className="rounded px-1.5 py-0.5 text-[11px] font-mono font-medium text-fg" style={SCRIM_BG}>{p.badgeText}</span>
-          <span className="rounded px-1.5 py-0.5 text-[11px] font-mono font-medium flex items-center gap-1" style={{ ...SCRIM_BG, color: cosColor }}>
-            {sample.nn_flagged && <AlertTriangle size={11} />}
-            {cosLabel}
-          </span>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 border-t border-line text-[11.5px] text-fg-mute">
-        <span className="font-mono truncate">{sampleMetaLine(sample)}</span>
-        {sample.nn_image_id && (
-          <button type="button" className="link-btn text-[11.5px] shrink-0" onClick={() => p.onInspectCulprit(sample.nn_image_id!)}>Inspect culprit</button>
-        )}
-      </div>
+    <div
+      role="alert"
+      data-testid="training-detail-error"
+      className="rounded border border-bad/40 bg-bad-bg px-3 py-2.5 text-xs text-bad flex items-center justify-between gap-3"
+    >
+      <span>{apiErrorDetail(error, "Failed to load run details.")}</span>
+      <button type="button" className="btn sm" onClick={onRetry}>Retry</button>
     </div>
   );
 }
@@ -146,11 +92,9 @@ function RunStepPicker(p: {
 function CheckpointNoteCard(p: {
   runId: string;
   checkpoint: TrainingCheckpoint;
-  onSave: (runId: string, checkpointId: string, notes: string) => void;
+  onSave: (runId: string, checkpointId: string, notes: string) => Promise<boolean>;
 }) {
   const { checkpoint } = p;
-  const [draft, setDraft] = useState<string | null>(null);
-  const skipBlur = useRef(false);
   const meta = [
     checkpoint.epoch != null ? `ep ${checkpoint.epoch}` : null,
     checkpoint.loss_mean != null ? `loss ${checkpoint.loss_mean.toFixed(4)}` : null,
@@ -165,24 +109,13 @@ function CheckpointNoteCard(p: {
       {checkpoint.filename && (
         <div className="font-mono text-[11px] text-fg-dim truncate" title={checkpoint.filename}>{checkpoint.filename}</div>
       )}
-      <input
-        type="text"
-        className="input text-xs"
-        data-testid={`checkpoint-note-${checkpoint.step}`}
-        aria-label={`Notes for step ${checkpoint.step}`}
+      <InlineNoteEditor
+        className="training-ck-note-input text-xs"
+        testId={`checkpoint-note-${checkpoint.step}`}
+        ariaLabel={`Notes for step ${checkpoint.step}`}
         placeholder="Checkpoint notes…"
-        value={draft ?? checkpoint.notes}
-        onFocus={() => { skipBlur.current = false; setDraft(checkpoint.notes); }}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => {
-          if (!skipBlur.current && draft !== null && draft !== checkpoint.notes) p.onSave(p.runId, checkpoint.id, draft);
-          skipBlur.current = false;
-          setDraft(null);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") skipBlur.current = true;
-          if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
-        }}
+        notes={checkpoint.notes}
+        onSave={(val) => p.onSave(p.runId, checkpoint.id, val)}
       />
     </div>
   );
@@ -202,7 +135,10 @@ export default function TrainingSampleComparison(p: Props) {
       buildPromptComparisonRows(ckA, ckB).filter(
         (row) =>
           (!p.flaggedOnly || row.sampleA?.nn_flagged || row.sampleB?.nn_flagged) &&
-          (!searchLower || `${row.promptText} prompt #${row.promptIndex}`.toLowerCase().includes(searchLower)),
+          (!searchLower ||
+            `${row.promptTextA} ${row.promptTextB} prompt #${row.promptIndex}`
+              .toLowerCase()
+              .includes(searchLower)),
       ),
     [ckA, ckB, p.flaggedOnly, searchLower],
   );
@@ -225,6 +161,13 @@ export default function TrainingSampleComparison(p: Props) {
   }, [p.stepDetail, p.flaggedOnly, searchLower]);
 
   const compareNotesOnly = (!p.runA || p.runA.status === "notes_only") && (!p.runB || p.runB.status === "notes_only");
+  const compareErrorState =
+    (p.detailAState?.isError && !p.detailA ? p.detailAState : null) ??
+    (p.detailBState?.isError && !p.detailB ? p.detailBState : null);
+  const compareLoading =
+    (Boolean(p.detailAState?.isLoading) && !p.detailA) ||
+    (Boolean(p.detailBState?.isLoading) && !p.detailB);
+
   const filterEmptyMsg = p.promptSearch.trim() || p.flaggedOnly
     ? "No samples match the current prompt or flagged filter."
     : "No checkpoint samples available for the selected steps.";
@@ -263,20 +206,32 @@ export default function TrainingSampleComparison(p: Props) {
 
             {compareNotesOnly ? (
               <EmptyNote text="Selected runs are notes-only and have no checkpoint sample images." />
+            ) : compareErrorState ? (
+              <DetailErrorNote error={compareErrorState.error} onRetry={compareErrorState.refetch} />
+            ) : compareLoading ? (
+              <EmptyNote text="Loading run details…" />
             ) : comparisonRows.length === 0 ? (
               <EmptyNote text={filterEmptyMsg} />
             ) : (
               <div className="flex flex-col gap-4">
                 {comparisonRows.map((row) => (
-                  <PromptGroupCard key={row.promptIndex} index={row.promptIndex} text={row.promptText} seed={row.seed}>
+                  <PromptGroupCard
+                    key={row.promptIndex}
+                    index={row.promptIndex}
+                    text={row.promptText}
+                    seed={row.seed}
+                    promptsDiffer={row.promptsDiffer}
+                  >
                     <div className="training-sample-grid">
                       <SampleCard
                         sample={row.sampleA} badgeText={`A${p.stepA != null ? ` @${p.stepA}` : ""}`}
+                        promptCaption={row.promptsDiffer ? row.promptTextA : undefined}
                         deleting={isDeleting(row.sampleA)} onInspectCulprit={p.onInspectCulprit}
                         onZoom={(s) => setZoom({ sample: s, label: `${p.runA?.name ?? "Run A"} @${s.step} — #${s.prompt_index}` })}
                       />
                       <SampleCard
                         sample={row.sampleB} badgeText={`B${p.stepB != null ? ` @${p.stepB}` : ""}`}
+                        promptCaption={row.promptsDiffer ? row.promptTextB : undefined}
                         deleting={isDeleting(row.sampleB)} onInspectCulprit={p.onInspectCulprit}
                         onZoom={(s) => setZoom({ sample: s, label: `${p.runB?.name ?? "Run B"} @${s.step} — #${s.prompt_index}` })}
                       />
@@ -297,6 +252,10 @@ export default function TrainingSampleComparison(p: Props) {
 
             {p.stepRun?.status === "notes_only" ? (
               <EmptyNote text="This is a notes-only run with no checkpoints or sample images." />
+            ) : p.stepDetailState?.isError && !p.stepDetail ? (
+              <DetailErrorNote error={p.stepDetailState.error} onRetry={p.stepDetailState.refetch} />
+            ) : p.stepDetailState?.isLoading && !p.stepDetail ? (
+              <EmptyNote text="Loading run details…" />
             ) : !p.stepDetail?.checkpoints.length ? (
               <EmptyNote text="No checkpoints recorded for this run yet." />
             ) : (
@@ -332,30 +291,13 @@ export default function TrainingSampleComparison(p: Props) {
       </div>
 
       {activeZoom && (
-        <ModalShell label={activeZoom.label} onClose={() => setZoom(null)} closeOnBackdrop style={{ maxWidth: 920, width: "92vw" }}>
-          <div className="flex items-center justify-between gap-3 mb-3">
-            <h3 className="m-0 truncate">{activeZoom.label}</h3>
-            <button type="button" className="icon-btn" aria-label="Close zoom" onClick={() => setZoom(null)}><X size={16} /></button>
-          </div>
-          <div className="flex items-center justify-center bg-bg rounded border border-line overflow-hidden mb-3 min-h-[240px]">
-            {isDeleting(activeZoom.sample) ? (
-              <div className="py-16 text-sm text-fg-mute">Removing…</div>
-            ) : (
-              <img src={trainingSampleFileUrl(activeZoom.sample.id, activeZoom.sample.rel_path)} alt={activeZoom.sample.prompt_text || activeZoom.label} className="max-w-full max-h-[70vh] object-contain" />
-            )}
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-fg-mute">
-            <div className="min-w-0 flex-1">
-              {activeZoom.sample.prompt_text && <div className="text-fg mb-1">{activeZoom.sample.prompt_text}</div>}
-              <div className="font-mono">{sampleMetaLine(activeZoom.sample, true)}</div>
-            </div>
-            {activeZoom.sample.nn_image_id && (
-              <button type="button" className="btn sm" onClick={() => { const id = activeZoom.sample.nn_image_id!; setZoom(null); p.onInspectCulprit(id); }}>
-                Inspect culprit
-              </button>
-            )}
-          </div>
-        </ModalShell>
+        <SampleZoomModal
+          sample={activeZoom.sample}
+          label={activeZoom.label}
+          deleting={isDeleting(activeZoom.sample)}
+          onClose={() => setZoom(null)}
+          onInspectCulprit={p.onInspectCulprit}
+        />
       )}
     </section>
   );

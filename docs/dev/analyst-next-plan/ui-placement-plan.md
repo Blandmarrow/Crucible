@@ -1,11 +1,12 @@
 # M13 UI Placement Pass & M14 Training UI Blueprint
 
-**Status: transient (Passes A & B landed 2026-12-28; Section 4 M14 blueprint active).**
-Companion design document to [README.md](README.md) and tracked in
-[roadmap.md](../roadmap.md#now). Covers the completed two-pass M13 UI placement
-refactor (**Pass A** — PR #321 — and **Pass B** — landed 2026-12-28, durable architecture
-moved into `docs/dev/` and `docs/*.md`) and the active **Section 4 M14 `Training` UI
-blueprint** queued next.
+**Status: transient (Passes A & B landed 2026-12-28; Section 4 M14 Training UI shipped 2026-12-31).**
+Companion design document to [README.md](README.md) and archived in
+[m13-autonomous-analyst.md](../roadmap-archive/m13-autonomous-analyst.md) and
+[m14-lora-training-loop.md](../roadmap-archive/m14-lora-training-loop.md). Covers the completed
+two-pass M13 UI placement refactor (**Pass A** — PR #321 — and **Pass B** — landed 2026-12-28)
+and the completed **Section 4 M14 `Training` UI** (durable architecture lives in `docs/dev/training.md`
+and `docs/training.md`).
 
 ## 1. Non-Negotiable 1:1 Visual & Architectural Invariants
 
@@ -329,7 +330,7 @@ When M14 lands `TrainingPage`, wire all 7 pane/routing sites from
     frozen **Attribute Mix** stacked bar (**cleanly hidden on 0-axis datasets**),
     optional CSV loss sparkline, inline editable Run Notes, collapsible `Raw Config`
     viewer badged `Local UI only — never sent to Analyst`, `Run CLIP Check`, and
-    PM-025-safe `Delete` (unmount sample `<img>` nodes before calling DELETE).
+    PM-021-safe `Delete` (unmount sample `<img>` nodes before calling DELETE).
 - **Dynamic `Checkpoint Sample Comparison`:**
   - `.seg` toggle between **`Run A ⇄ Run B`** and **`Step progression`**, prompt
     search, and **`Flagged only (>0.92)`** filter.

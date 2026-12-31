@@ -77,14 +77,16 @@ view and routed mode:
 | `VersionsPage` | A's branch id written under B's key, and A's snapshot left in an open confirm dialog while the mutation targets B |
 
 **The other dataset pages must not be keyed.** `CaptioningPage`, `QualityPage`, `StatsPage`,
-`ExportPage`, `TrainingPage`, `BulkEditPage`, and `ComfyPage` already re-seed through a
-`prevDatasetId` effect (e.g. `ExportPage.tsx` ~L338-367, `useTrainingPageState.ts`), and `RunsPage` keeps its per-dataset plan/folder in
+`ExportPage`, `BulkEditPage`, and `ComfyPage` already re-seed through a `prevDatasetId` effect
+(e.g. `ExportPage.tsx` ~L338-367), and `RunsPage` keeps its per-dataset plan/folder in
 `perDataset[datasetId]` while resetting transient rewrite/dry-run state on dataset switch —
 a remount would *harm* them: each holds an `activeJobId`/`detectJobId` in local state with no
 re-adoption path, so keying them drops a running job's progress bar and the
-`invalidateQueries` its completion fires. `ImageDetailPage`/`VideoDetailPage` seed nothing
-per-dataset and must not be keyed either — their arrow navigation changes `imageId` under a
-constant `datasetId`.
+`invalidateQueries` its completion fires. `TrainingPage` stays unkeyed as well, resetting its
+transient filters, selections, banners, and modals in `useTrainingPageState.ts` via a
+`prevDatasetId` effect (its live CLIP check progress comes from `jobStore`).
+`ImageDetailPage`/`VideoDetailPage` seed nothing per-dataset and must not be keyed either —
+their arrow navigation changes `imageId` under a constant `datasetId`.
 
 Accepted costs of the three keys: a rescan or import started from the gallery loses its
 completion toast if the dataset switches away mid-job (without the key those effects fire

@@ -167,6 +167,7 @@ export interface TrainingImportRequest {
   export_id?: string | null;
   notes?: string;
   selected_steps?: number[] | null;
+  excluded_steps?: number[] | null;
 }
 
 export interface TrainingSyncRequest {
@@ -265,6 +266,7 @@ export interface TrainingRunSummary {
   updated_at: string;
   checkpoint_count: number;
   sample_count: number;
+  unchecked_sample_count: number;
 }
 
 export interface TrainingRunDetail extends TrainingRunSummary {
@@ -279,6 +281,7 @@ export interface TrainingSyncDiff {
   samples_added: number;
   samples_updated: number;
   loss_steps_total: number | null;
+  loss_updated?: boolean;
   new_samples_need_clip_check: boolean;
   warnings: string[];
 }

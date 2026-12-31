@@ -23,39 +23,101 @@ export interface RunLineageBinding {
   existingRuns: TrainingRunSummary[];
   exports: DatasetExportRecord[];
   versions: Version[];
+  exportVersionMismatch?: boolean;
 }
 
 export function RunLineageFields({ uid, lineage }: { uid: string; lineage: RunLineageBinding }) {
+  const hasCurrentExport = !lineage.exportId || lineage.exports.some((e) => e.id === lineage.exportId);
+  const hasCurrentVersion = !lineage.versionId || lineage.versions.some((v) => v.id === lineage.versionId);
+
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-      <div>
-        <label className="label" htmlFor={`${uid}-parent`}>Parent run</label>
-        <select id={`${uid}-parent`} className="select w-full" value={lineage.parentRunId} onChange={(e) => lineage.onParentRunIdChange(e.target.value)}>
-          <option value="">None</option>
-          {lineage.existingRuns.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-        </select>
+    <div className="flex flex-col gap-2">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div>
+          <label className="label" htmlFor={`${uid}-parent`}>Parent run</label>
+          <select id={`${uid}-parent`} className="select w-full" value={lineage.parentRunId} onChange={(e) => lineage.onParentRunIdChange(e.target.value)}>
+            <option value="">None</option>
+            {lineage.existingRuns.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="label" htmlFor={`${uid}-export`}>Export link</label>
+          <select id={`${uid}-export`} className="select w-full" value={lineage.exportId} onChange={(e) => lineage.onExportIdChange(e.target.value)}>
+            <option value="">None</option>
+            {!hasCurrentExport && (
+              <option value={lineage.exportId}>Linked export ({lineage.exportId.slice(0, 8)})</option>
+            )}
+            {lineage.exports.map((ex) => (
+              <option key={ex.id} value={ex.id}>
+                {ex.export_kind} · {ex.image_count} imgs ({ex.created_at.slice(0, 10)})
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="label" htmlFor={`${uid}-version`}>Snapshot link</label>
+          <select id={`${uid}-version`} className="select w-full" value={lineage.versionId} onChange={(e) => lineage.onVersionIdChange(e.target.value)}>
+            <option value="">None</option>
+            {!hasCurrentVersion && (
+              <option value={lineage.versionId}>Linked snapshot ({lineage.versionId.slice(0, 8)})</option>
+            )}
+            {lineage.versions.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.name || v.id.slice(0, 8)} ({v.image_count} imgs)
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
+      {lineage.exportVersionMismatch && (
+        <div
+          className="rounded border px-2.5 py-1.5 text-[11.5px] text-warn flex items-center gap-1.5"
+          style={{
+            borderColor: "color-mix(in srgb, var(--warn) 40%, transparent)",
+            background: "color-mix(in srgb, var(--warn) 10%, transparent)",
+          }}
+        >
+          <AlertTriangle size={12} className="shrink-0" />
+          <span>The selected export was created from a different snapshot than the chosen Snapshot link.</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function NotesOnlyRunForm(p: {
+  uid: string;
+  disabled: boolean;
+  notesName: string;
+  onNotesNameChange: (v: string) => void;
+  baseModel: string;
+  onBaseModelChange: (v: string) => void;
+  baseModelArch: string;
+  onBaseModelArchChange: (v: string) => void;
+  notesText: string;
+  onNotesTextChange: (v: string) => void;
+  lineage: RunLineageBinding;
+}) {
+  return (
+    <div className="flex flex-col gap-3">
       <div>
-        <label className="label" htmlFor={`${uid}-export`}>Export link</label>
-        <select id={`${uid}-export`} className="select w-full" value={lineage.exportId} onChange={(e) => lineage.onExportIdChange(e.target.value)}>
-          <option value="">None</option>
-          {lineage.exports.map((ex) => (
-            <option key={ex.id} value={ex.id}>
-              {ex.export_kind} · {ex.image_count} imgs ({ex.created_at.slice(0, 10)})
-            </option>
-          ))}
-        </select>
+        <label className="label" htmlFor={`${p.uid}-notes-name`}>Run name *</label>
+        <input id={`${p.uid}-notes-name`} data-testid="notes-run-name" className="input" autoFocus disabled={p.disabled} placeholder="e.g. flux-lora-v3-experiment" value={p.notesName} onChange={(e) => p.onNotesNameChange(e.target.value)} />
       </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label className="label" htmlFor={`${p.uid}-bm`}>Base model (optional)</label>
+          <input id={`${p.uid}-bm`} className="input" disabled={p.disabled} placeholder="e.g. black-forest-labs/FLUX.1-dev" value={p.baseModel} onChange={(e) => p.onBaseModelChange(e.target.value)} />
+        </div>
+        <div>
+          <label className="label" htmlFor={`${p.uid}-arch`}>Architecture (optional)</label>
+          <input id={`${p.uid}-arch`} className="input" disabled={p.disabled} placeholder="e.g. flux, sdxl, wan" value={p.baseModelArch} onChange={(e) => p.onBaseModelArchChange(e.target.value)} />
+        </div>
+      </div>
+      <RunLineageFields uid={`${p.uid}-notes`} lineage={p.lineage} />
       <div>
-        <label className="label" htmlFor={`${uid}-version`}>Snapshot link</label>
-        <select id={`${uid}-version`} className="select w-full" value={lineage.versionId} onChange={(e) => lineage.onVersionIdChange(e.target.value)}>
-          <option value="">None</option>
-          {lineage.versions.map((v) => (
-            <option key={v.id} value={v.id}>
-              {v.name || v.id.slice(0, 8)} ({v.image_count} imgs)
-            </option>
-          ))}
-        </select>
+        <label className="label" htmlFor={`${p.uid}-notes-body`}>Notes</label>
+        <textarea id={`${p.uid}-notes-body`} data-testid="notes-run-notes" className="input" disabled={p.disabled} rows={4} placeholder="Record training settings, observations, or follow-up changes…" value={p.notesText} onChange={(e) => p.onNotesTextChange(e.target.value)} />
       </div>
     </div>
   );

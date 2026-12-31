@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import { ChevronDown, ChevronRight, RefreshCw, Search } from "lucide-react";
 import type { TrainingRunDetail, TrainingRunStatus, TrainingRunSummary } from "../../types/training";
 import {
@@ -9,6 +9,13 @@ import {
   getTrainingStatusMeta,
   type TrainingBadgeTone,
 } from "../../utils/trainingFormat";
+import {
+  matchesTrainingRunQuery,
+  runFinalLoss,
+  runModelLabel,
+  runNeedsClipCheck,
+} from "../../utils/trainingSummary";
+import InlineNoteEditor from "./InlineNoteEditor";
 import { TrainingLossSparkline } from "./TrainingLossChart";
 
 export type TrainingStatusFilter = "all" | TrainingRunStatus | "memorized" | "unchecked";
@@ -31,7 +38,7 @@ export interface TrainingRunsPanelProps {
   onStatusFilterChange: (v: TrainingStatusFilter) => void;
   syncingRunId: string | null;
   onSelectCompare: (slot: "A" | "B", runId: string) => void;
-  onSaveNotes: (runId: string, notes: string) => void;
+  onSaveNotes: (runId: string, notes: string) => Promise<boolean>;
   onSyncRun: (runId: string) => void;
   onOpenRawConfig: (runId: string) => void;
   onOpenClipCheck: (runId: string) => void;
@@ -48,41 +55,6 @@ const STATUS_OPTIONS: Array<[TrainingStatusFilter, string]> = [
   ["failed", "Failed"], ["notes_only", "Notes only"], ["memorized", "Memorized"], ["unchecked", "Needs CLIP check"],
 ];
 
-const runModelLabel = (run: TrainingRunSummary) => run.base_model_arch || run.base_model || "";
-
-function runFinalLoss(run: TrainingRunSummary): number | null {
-  const val = run.loss_summary_json?.final_loss ?? run.loss_curve_json?.at(-1)?.loss;
-  return val != null && Number.isFinite(val) ? val : null;
-}
-
-function RunNoteInput({ notes, onSave }: { notes: string; onSave: (value: string) => void }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const skipBlur = useRef(false);
-  return (
-    <input
-      type="text"
-      className="training-ck-note-input"
-      value={draft ?? notes}
-      placeholder="Add run notes…"
-      aria-label="Run notes"
-      onFocus={() => {
-        skipBlur.current = false;
-        setDraft(notes);
-      }}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={() => {
-        if (!skipBlur.current && draft !== null && draft !== notes) onSave(draft);
-        skipBlur.current = false;
-        setDraft(null);
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") skipBlur.current = true;
-        if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
-      }}
-    />
-  );
-}
-
 export default function TrainingRunsPanel(props: TrainingRunsPanelProps) {
   const models = useMemo(
     () => [...new Set(props.runs.map(runModelLabel).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
@@ -93,9 +65,9 @@ export default function TrainingRunsPanel(props: TrainingRunsPanelProps) {
     const q = props.search.trim().toLowerCase();
     return props.runs.filter((r) => {
       if (props.modelFilter !== "all" && runModelLabel(r) !== props.modelFilter) return false;
-      if (props.statusFilter === "memorized") return r.memorization_flagged_count > 0 && matchesQuery(r, q);
-      if (props.statusFilter === "unchecked") return r.memorization_checked_at == null && r.sample_count > 0 && matchesQuery(r, q);
-      return (props.statusFilter === "all" || r.status === props.statusFilter) && matchesQuery(r, q);
+      if (props.statusFilter === "memorized") return r.memorization_flagged_count > 0 && matchesTrainingRunQuery(r, q);
+      if (props.statusFilter === "unchecked") return runNeedsClipCheck(r) && matchesTrainingRunQuery(r, q);
+      return (props.statusFilter === "all" || r.status === props.statusFilter) && matchesTrainingRunQuery(r, q);
     });
   }, [props.runs, props.search, props.modelFilter, props.statusFilter]);
 
@@ -150,13 +122,46 @@ export default function TrainingRunsPanel(props: TrainingRunsPanelProps) {
     const total = run.memorization_corpus_count ?? 0;
     const embedded = run.memorization_corpus_embedded ?? total;
     const missing = Math.max(0, total - embedded);
-    const tip = `Corpus: ${run.memorization_corpus_source ?? "unknown"} (${embedded}/${total} embedded${missing > 0 ? `, ${missing} missing CLIP` : ""}) · Threshold ${threshold.toFixed(2)}${run.memorization_flagged_count > 0 ? ` · ${run.memorization_flagged_count} flagged` : ""}`;
-    const tone: TrainingBadgeTone =
-      run.memorization_flagged_count > 0 || (maxCos != null && maxCos > threshold) ? "bad"
-        : maxCos != null && maxCos > 0.85 ? "warn" : "good";
+    const unchecked = run.unchecked_sample_count ?? 0;
+
+    if (run.memorization_corpus_embedded === 0) {
+      return (
+        <span
+          className="badge warn mono training-tnum"
+          title="Last CLIP check found 0 embedded corpus images. Run Score images → Style embeddings · CLIP, then re-run CLIP Check."
+        >
+          No corpus embeddings
+        </span>
+      );
+    }
+
+    const tip = `Corpus: ${run.memorization_corpus_source ?? "unknown"} (${embedded}/${total} embedded${missing > 0 ? `, ${missing} missing CLIP` : ""}) · Threshold ${threshold.toFixed(2)}${run.memorization_flagged_count > 0 ? ` · ${run.memorization_flagged_count} flagged` : ""}${unchecked > 0 ? ` · ${unchecked} unchecked` : ""}`;
     const star = missing > 0 ? " *" : "";
-    const label = maxCos != null ? `cos ${maxCos.toFixed(2)}${star}`
-      : run.memorization_flagged_count > 0 ? `${run.memorization_flagged_count} flagged${star}` : `Checked${star}`;
+
+    if (run.memorization_flagged_count > 0 || (maxCos != null && maxCos > threshold)) {
+      const label = maxCos != null ? `cos ${maxCos.toFixed(2)}${star}` : `${run.memorization_flagged_count} flagged${star}`;
+      return (
+        <span className="inline-flex items-center gap-1">
+          <span className="badge bad mono training-tnum" title={tip}>{label}</span>
+          {unchecked > 0 && (
+            <span className="badge warn mono training-tnum" title={`${unchecked} sample(s) added or replaced since last CLIP check`}>
+              {unchecked} unchecked
+            </span>
+          )}
+        </span>
+      );
+    }
+
+    if (unchecked > 0) {
+      return (
+        <span className="badge warn mono training-tnum" title={tip}>
+          {unchecked} unchecked
+        </span>
+      );
+    }
+
+    const tone: TrainingBadgeTone = maxCos != null && maxCos > 0.85 ? "warn" : "good";
+    const label = maxCos != null ? `cos ${maxCos.toFixed(2)}${star}` : `Checked${star}`;
     return <span className={`${TONE_CLASS[tone]} mono training-tnum`} title={tip}>{label}</span>;
   };
 
@@ -196,11 +201,18 @@ export default function TrainingRunsPanel(props: TrainingRunsPanelProps) {
 
   const renderActionItems = (run: TrainingRunSummary, compact = false) => {
     const isSyncing = props.syncingRunId === run.id;
+    const syncDisabled = props.syncingRunId !== null;
     const cls = compact ? "btn sm ghost" : "btn sm";
     return (
       <>
         {Boolean(run.source_dir) && run.status !== "notes_only" && (
-          <button type="button" className={cls} disabled={isSyncing} title="Refresh checkpoints, samples & loss from source folder" onClick={() => props.onSyncRun(run.id)}>
+          <button
+            type="button"
+            className={cls}
+            disabled={syncDisabled}
+            title={syncDisabled && !isSyncing ? "Another run is currently syncing…" : "Refresh checkpoints, samples & loss from source folder"}
+            onClick={() => props.onSyncRun(run.id)}
+          >
             {!compact && <RefreshCw className={`w-3 h-3${isSyncing ? " animate-spin" : ""}`} />}
             {isSyncing ? "Syncing…" : "Sync"}
           </button>
@@ -294,7 +306,12 @@ export default function TrainingRunsPanel(props: TrainingRunsPanelProps) {
                       </div>
                     )}
                     {renderDatasetMix(run)}
-                    <RunNoteInput notes={run.notes} onSave={(val) => props.onSaveNotes(run.id, val)} />
+                    <InlineNoteEditor
+                      notes={run.notes}
+                      placeholder="Add run notes…"
+                      ariaLabel="Run notes"
+                      onSave={(val) => props.onSaveNotes(run.id, val)}
+                    />
                     <div className="training-run-card-f">
                       <div className="row-flex gap-1">{renderActionItems(run)}</div>
                       <button type="button" className="btn sm danger" onClick={() => props.onOpenDelete(run.id)}>Delete</button>
@@ -347,10 +364,4 @@ export default function TrainingRunsPanel(props: TrainingRunsPanelProps) {
       ))}
     </section>
   );
-}
-
-function matchesQuery(r: TrainingRunSummary, q: string): boolean {
-  if (!q) return true;
-  return [r.name, r.version_name, r.notes, r.base_model, r.base_model_arch, r.parent_run_name, r.trainer]
-    .filter(Boolean).join(" ").toLowerCase().includes(q);
 }

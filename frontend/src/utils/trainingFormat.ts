@@ -1,11 +1,14 @@
 import type {
   TrainingCheckpoint,
   TrainingDatasetSummary,
-  TrainingRunDetail,
   TrainingRunStatus,
-  TrainingRunSummary,
   TrainingSample,
 } from "../types/training";
+export {
+  formatLossSource,
+  formatSyncTimestamp,
+  getRunMaxCosine,
+} from "./trainingSummary";
 
 export type TrainingBadgeTone = "good" | "info" | "warn" | "bad" | "solid";
 
@@ -65,7 +68,12 @@ export interface StepRegexPreviewResult {
 export interface PromptComparisonRow {
   promptIndex: number;
   promptText: string;
+  promptTextA: string;
+  promptTextB: string;
   seed: number | null;
+  seedA: number | null;
+  seedB: number | null;
+  promptsDiffer: boolean;
   sampleA: TrainingSample | null;
   sampleB: TrainingSample | null;
 }
@@ -225,63 +233,14 @@ export function extractAttributeMix(
   };
 }
 
-/** Human-readable label for `loss_summary_json.source`. */
-export function formatLossSource(source: string | null | undefined): string {
-  if (!source) return "—";
-  if (source === "aitoolkit_db") return "loss_log.db";
-  if (source === "csv") return "CSV";
-  return source;
-}
-
-/** Return the highest CLIP nearest-neighbor cosine across a run's samples, or `null`. */
-export function getRunMaxCosine(
-  run: TrainingRunSummary,
-  detail?: TrainingRunDetail | null,
-): number | null {
-  const source =
-    detail && detail.id === run.id
-      ? detail
-      : "checkpoints" in run
-        ? (run as TrainingRunDetail)
-        : null;
-  if (!source?.checkpoints?.length) return null;
-
-  let maxCosine: number | null = null;
-  for (const ck of source.checkpoints) {
-    for (const sample of ck.samples) {
-      if (sample.nn_cosine != null && Number.isFinite(sample.nn_cosine)) {
-        if (maxCosine === null || sample.nn_cosine > maxCosine) {
-          maxCosine = sample.nn_cosine;
-        }
-      }
-    }
-  }
-  return maxCosine;
-}
-
-/** Format an ISO UTC timestamp as a concise local string (`—` when null/invalid). */
-export function formatSyncTimestamp(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  const now = new Date();
-  const sameYear = d.getFullYear() === now.getFullYear();
-  return d.toLocaleString(undefined, {
-    ...(sameYear ? {} : { year: "numeric" }),
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
 const MAX_CLIENT_STEP_REGEX_LEN = 500;
 const LEADING_INLINE_I_RE = /^\(\?i\)/;
+const PYTHON_NAMED_GROUP_RE = /\(\?P<([A-Za-z_][A-Za-z0-9_]*)>/g;
 
 /**
  * Safely preview a step-extraction regular expression against sample filenames.
  * Mirrors the backend's first-digit-capture rule and translates a leading Python
- * `(?i)` flag into the JS `i` flag so default patterns preview cleanly.
+ * `(?i)` flag and `(?P<name>...)` named groups into JS RegExp syntax.
  */
 export function testStepRegexOnFilenames(
   pattern: string,
@@ -305,6 +264,7 @@ export function testStepRegexOnFilenames(
     flags = "i";
     body = body.slice(4);
   }
+  body = body.replace(PYTHON_NAMED_GROUP_RE, "(?<$1>");
 
   let re: RegExp;
   try {
@@ -362,10 +322,18 @@ export function buildPromptComparisonRows(
     .map((promptIndex) => {
       const sampleA = mapA.get(promptIndex) ?? null;
       const sampleB = mapB.get(promptIndex) ?? null;
+      const promptTextA = sampleA?.prompt_text ?? "";
+      const promptTextB = sampleB?.prompt_text ?? "";
+      const promptsDiffer = Boolean(sampleA && sampleB && promptTextA !== promptTextB);
       return {
         promptIndex,
-        promptText: sampleA?.prompt_text || sampleB?.prompt_text || "",
+        promptText: promptTextA || promptTextB,
+        promptTextA,
+        promptTextB,
         seed: sampleA?.seed ?? sampleB?.seed ?? null,
+        seedA: sampleA?.seed ?? null,
+        seedB: sampleB?.seed ?? null,
+        promptsDiffer,
         sampleA,
         sampleB,
       };

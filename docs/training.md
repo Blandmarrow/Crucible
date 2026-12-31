@@ -25,45 +25,46 @@ Three import modes are available:
 
 ### AI-Toolkit
 
-Point **Source folder** at an AI-Toolkit run directory:
+Point **Output folder** at an AI-Toolkit run directory:
 
 - **Automatic config & loss parsing** — Reads `config.yaml` (falling back to `.job_config.json`) up to 512 KB, extracts normalized hyperparameters (scrubbing host paths and secret keys), and reads native `loss_log.db` automatically when present.
-- **Automatic export provenance** — Probes the dataset folder referenced in the trainer config for `.crucible-export.json` (both inside the concept folder and in its parent directory for Plain exports) and verifies it against your live database. Matching exports auto-fill the linked **Export**, **Snapshot** (with a **clean** or amber **dirty** badge if the dataset changed after the snapshot), and **Image Set**. If the sidecar is marked stale or conflicts with a snapshot you selected manually, Crucible warns you and skips auto-linking.
+- **Automatic export provenance** — Probes the dataset folder referenced in the trainer config for `.crucible-export.json` (both inside the concept folder and in its parent directory for Plain exports) and verifies it against your live database. Matching exports auto-fill the linked **Export** and **Snapshot** (with a **clean** or amber **dirty** badge if the dataset changed after the snapshot). You can clear either link to **None** before importing; if you switch to a different snapshot, the conflicting export is cleared automatically, and stale or conflicting sidecars warn you and skip auto-linking.
 - **Checkpoints & samples** — Matches sample images in `samples/` and `.safetensors` checkpoints in the run root, keeping each sample's prompt text and seed.
-- **Selective import** — Preview parsed hyperparameters, warnings, and discovered checkpoints, then uncheck any steps you want to skip before copying samples into the dataset.
+- **Selective import** — Preview parsed hyperparameters, warnings, and discovered checkpoints, then uncheck any steps you want to skip before copying samples into the dataset. Steps unchecked at import cannot be re-added later from the Training page UI.
 
 ### Generic Folder
 
 Use **Generic Folder** for Kohya (`sd-scripts`), SimpleTuner, OneTrainer, or any custom folder of preview images:
 
 - **Folder & sample subfolder** — Pick the run's root folder and optionally specify a relative **Sample subfolder** (for example, `sample` or `previews`).
-- **Live step-regex tester** — Crucible includes built-in step patterns (covering common `step_1000`, `__000001000_`, and Kohya naming styles), or you can enter a custom regular expression with a capturing group for the step number and test it live against the filenames in your folder before importing.
+- **Live step-regex tester** — Crucible includes built-in step patterns (covering common `step_1000`, `__000001000_`, and Kohya step-numbered styles; Kohya per-epoch sample files like `_e000001_` are skipped unless you supply a custom regex). You can enter a custom regular expression (including Python `(?P<step>...)` named groups) to test against example filenames before **Preview**, and against your discovered folder filenames while refining the regex after **Preview**.
 - **Optional config file** — Attach an optional YAML or JSON config file to extract normalized hyperparameters; host paths and secret keys are stripped automatically.
 - **CSV loss log** — Provide a CSV file path or paste CSV text (up to 20 MB). Headers are matched case-insensitively and require a step column (`step` or `global_step`) plus a primary loss column (`loss`, `loss/loss`, or `train_loss`), with optional `lr` / `learning_rate`, `epoch`, `val_loss`, and extra `loss_*` / `loss/*` columns.
-- **Manual links & selective checkpoints** — Choose a linked **Export**, **Snapshot**, and optional **Parent run** (`v1 → v2` lineage), review discovered steps, and pick which checkpoints to import.
+- **Manual links & selective checkpoints** — Choose a linked **Export**, **Snapshot**, and optional **Parent run** (`v1 → v2` lineage), review discovered steps, and pick which checkpoints to import. Generic Folder samples carry no prompt or seed metadata, so **Compare A vs B** pairs them by position.
 
 ### Notes-Only Run
 
-Create a **Notes-Only Run** when you want to log a training experiment without a local output folder (for example, a remote cloud run or a baseline record). Only a **Name** is required; you can still set status, base model, architecture, parent run lineage, snapshot/export links, and notes. Because there is no source folder on disk, **Sync** is unavailable on notes-only runs.
+Create a **Notes-Only Run** when you want to log a training experiment without a local output folder (for example, a remote cloud run or a baseline record). Only a **Name** is required; you can also set base model, architecture, parent run lineage, snapshot/export links, and notes. Notes-only runs start with the **Notes only** status (changeable later via **Edit**). Because there is no source folder on disk, **Sync** is unavailable on notes-only runs.
 
 ## Managing runs
 
 The collapsible **Training Runs** panel lists your runs newest-first and scales to large iteration histories:
 
 - **Cards and Compact table** — Toggle between **Cards** (rich overview with hyperparameter chips, lineage, attribute mix, and loss sparkline) and **Compact table** for denser scanning.
-- **Filters** — Narrow runs by search text, **Base model** (populated dynamically from your imported runs), and **Status** (`running`, `completed`, `stopped`, `failed`, or `notes_only`).
+- **Filters** — Narrow runs by search text, **Base model** (listing the architecture when known, or base model name), and **Status** (`Running`, `Completed`, `Stopped`, `Failed`, `Notes only`, plus **Memorized** and **Needs CLIP check**).
 - **Lineage & provenance** — Each run displays its parent run (`v1 → v2`), linked export and snapshot (with an amber **dirty** badge when the dataset had un-snapshotted edits at export time), normalized hyperparameter chips, and a frozen **Attribute Mix** bar captured at import time. On datasets without [attribute axes](attributes.md), the Attribute Mix bar stays completely hidden.
-- **Inline notes & Edit Run** — Edit **Run notes** directly inline, or open **Edit Run** to update the run's name, status, base model / architecture, parent run, or snapshot/export links. Updating links later does not rewrite the frozen dataset summary captured when the run was imported.
-- **Raw Config (local-only privacy)** — Imported runs with a parsed config file include a collapsible **Raw Config** viewer badged **Local UI only — never sent to Analyst**. Raw config files are stored solely for your own reference in the UI and never leave your machine through Analyst Chat.
+- **Inline notes & Edit** — Edit multi-line **Run notes** directly inline (`Enter` saves, `Shift+Enter` adds a new line), or click **Edit** to update the run's name, status, base model / architecture, parent run, or snapshot/export links. Updating links later does not rewrite the frozen dataset summary captured when the run was imported.
+- **Raw Config (local-only privacy)** — Imported runs with a parsed config file include a **Raw Config** dialog (**Config** in the table view) badged **Local UI only — never sent to Analyst**. Raw config files are stored solely for your own reference in the UI and never leave your machine through Analyst Chat.
 - **Delete** — Removes copied sample files from the dataset's `.training_runs/` folder first, then deletes the run record from the database. Deleting a parent run safely clears the parent link on child runs rather than deleting them.
 
 ## Refreshing live runs with Sync
 
 For any run imported from a local folder, click **Sync** to pull in new checkpoints, newly generated samples, and updated loss logs without re-importing from scratch:
 
-- **Preserves your work** — User-written checkpoint notes and manually edited base model fields are kept intact. If a sync cannot read a loss log or config (for example, a run whose loss was pasted from CSV), Crucible keeps the previously stored curve and hyperparameters and reports a warning instead of wiping them.
+- **Preserves your work** — User-written checkpoint notes and manually edited base model fields are kept intact. If a sync cannot read a loss log or config (for example, a run whose loss was pasted from CSV), Crucible keeps the previously stored curve and hyperparameters and lists the warnings in the Sync banner instead of wiping them. Sync never deletes samples that were removed from the source folder.
+- **Status promotion** — When the trainer config defines a target step count and Sync sees the run reach it, a **Running** or **Stopped** run is promoted to **Completed**.
 - **Preserves CLIP cache** — Existing samples whose source file has not changed and whose copied preview is still on disk are skipped untouched, keeping their cached CLIP embeddings and memorization scores.
-- **Flags new or changed samples** — Newly added or overwritten samples are staged and swapped in safely, have their CLIP scores cleared, and flag the run so you know a new **CLIP Memorization Check** is needed.
+- **Flags new or changed samples** — Newly added or overwritten samples are staged and swapped in safely, have their CLIP scores cleared, show an amber unchecked badge on the run, and list the run under **Needs CLIP check** so you know a new **CLIP Memorization Check** is needed.
 - **Respects selective import** — Steps you intentionally unchecked during import stay skipped on Sync, while brand-new steps are added automatically.
 
 ## Loss curve and sample comparison
@@ -74,32 +75,32 @@ Use the **`A`** and **`B`** compare pills on any run card or table row to choose
 
 Plots primary training loss for **Run A** and (optionally) **Run B** on the same chart:
 
-- Displays summary stats including loss source (**`loss_log.db`** or **`CSV`**), total logged steps, minimum loss (and the step where it occurred), and final loss.
+- Displays summary stats including loss source (**`loss_log.db`** or **`CSV`**), minimum loss (and the step where it occurred), and final loss.
 - Marks imported checkpoint steps along the curve so you can line up visual sample quality with loss plateaus or overfitting dips.
 - Curves are compacted to at most 160 bucket-averaged points while always preserving the exact first step, last step, and global minimum loss step.
-- Plots optional **`val_loss`** and auxiliary loss metrics alongside training loss when present in `loss_log.db` or CSV.
+- Offers an optional checkbox to overlay one secondary metric (**`val_loss`** or the first auxiliary `loss_*` series, dashed) when present in `loss_log.db` or CSV.
 
 ### Checkpoint Sample Comparison
 
 Switch between two views using the segmented toggle:
 
-- **Compare A vs B** — Places Run A and Run B side by side for a chosen step, aligning samples by prompt index alongside the prompt text and seed so you can judge detail, adherence, and drift across two iterations.
+- **Compare A vs B** — Places Run A and Run B side by side using separate run and step selectors for each side (plus a swap button), aligning samples by prompt index alongside the prompt text (showing both prompts when A and B differ) and seed so you can judge detail, adherence, and drift across two iterations.
 - **Step progression** — Shows a single run's samples advancing step by step across checkpoints, with inline editable **checkpoint notes** per step so you can record observations (such as *"best likeness"* or *"overcooked hands"*).
 
 Both views support **prompt search** and a **Flagged only** toggle to isolate samples that tripped the CLIP memorization threshold.
 
 ## CLIP memorization check
 
-Click **Run CLIP Check** on a run to compare every copied checkpoint sample against your training corpus using CLIP ViT-L/14 embeddings. The check runs as a background job with live progress in the [top bar](workspace.md#background-jobs--the-top-bar) and reuses cached embeddings for unchanged samples.
+Click **CLIP Check** on a run card (**CLIP** in the table view) and confirm **Run CLIP check** to compare every copied checkpoint sample against your training corpus using CLIP ViT-L/14 embeddings. The check runs as a background job with live progress in the [top bar](workspace.md#background-jobs--the-top-bar) and reuses cached embeddings for unchanged samples.
 
 - **Corpus precedence** — Crucible checks against the linked **Export** image list first. If no export is linked, it falls back to the linked **Version** snapshot; if neither is linked, it checks all **live** images in the dataset.
-- **Threshold & alert banner** — The default cosine similarity threshold is **`0.92`** (strictly above the threshold flags a sample; you can adjust the threshold per check). When any sample is flagged, a red **CLIP Memorization Alert** banner appears at the top of the page alongside clickable cosine badges on the affected samples.
-- **Missing-embeddings notice** — If some corpus images do not have stored CLIP embeddings yet (or were deleted after the export or snapshot), Crucible reports the exact count alongside coverage. Run scoring on [Score images](scoring.md) to generate missing dataset CLIP embeddings, then re-run the check.
-- **Inspecting the culprit image** — Click a flagged sample's cosine badge or **`Inspect culprit in Gallery`** to jump directly to the matched training image in [Image Detail](image-detail.md) (or open it beside the Training page in Split View) to verify whether the LoRA is memorizing that training image.
+- **Threshold & alert banner** — The default cosine similarity threshold is **`0.92`** (strictly above the threshold flags a sample; you can adjust the threshold per check). When any sample is flagged, a red **CLIP Memorization Alert** banner appears at the top of the page alongside cosine badges on the affected samples.
+- **Missing-embeddings notice** — Images without a stored CLIP embedding are not compared. If some or all corpus images lack embeddings (or were deleted after the export or snapshot), Crucible reports the exact count alongside coverage (or shows **No corpus embeddings** when none exist). Run **Style embeddings · CLIP** on [Score images](scoring.md) to generate missing dataset CLIP embeddings, then re-run the check.
+- **Inspecting the culprit image** — Click **`Inspect culprit`** beneath a sample (or in the zoom dialog) or **`Inspect culprit in Gallery`** on the alert banner to jump directly to the matched training image in [Image Detail](image-detail.md) (or open it beside the Training page in Split View) to verify whether the LoRA is memorizing that training image.
 
 ## Working with the Dataset Analyst
 
-Click **`Ask Analyst`** in the header to open [Analyst Chat](analyst-chat.md) beside the Training page. Whenever a dataset has at least one saved training run, tool-capable models automatically gain three read-only training tools (`list_training_runs`, `compare_training_runs`, and `view_training_samples`) and a built-in training workflow guide. Datasets with zero training runs carry zero extra prompt or tool overhead.
+Click **`Ask Analyst`** in the header to open [Analyst Chat](analyst-chat.md) beside the Training page. Whenever a dataset has at least one saved training run, tool-capable models automatically gain three read-only training tools (`list_training_runs`, `compare_training_runs`, and `view_training_samples`) and a built-in training workflow guide. Datasets with zero training runs get no training tools, workflow guide, or run facts in the Analyst prompt.
 
 Ask the Analyst to compare `v1` and `v2` hyperparameters, inspect loss trends alongside frozen dataset stats, visually review checkpoint samples (including 2×2 contact sheets), or examine flagged memorization hits alongside their culprit dataset images.
 

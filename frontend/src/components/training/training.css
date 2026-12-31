@@ -225,8 +225,7 @@
 }
 .training-loss-svg {
   width: 100%;
-  height: auto;
-  max-height: 196px;
+  height: 196px;
   display: block;
   touch-action: none;
   cursor: crosshair;
@@ -258,6 +257,20 @@
   font-size: 12px;
 }
 
+.training-sync-banner.has-warnings,
+.training-warn-banner {
+  padding: 8px 12px;
+  border-radius: var(--r);
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface-1));
+  border: 1px solid color-mix(in srgb, var(--warn) 42%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
 /* ── Sample & step comparison grids ── */
 .training-sample-grid {
   display: grid;
@@ -273,9 +286,12 @@
 
 .training-ck-note-input {
   width: 100%;
-  height: 26px;
-  padding: 0 8px;
+  min-height: 28px;
+  padding: 5px 8px;
+  font-family: inherit;
   font-size: 11.5px;
+  line-height: 1.35;
+  resize: vertical;
   background: var(--surface-1);
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
@@ -289,6 +305,9 @@
 .training-ck-note-input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-glow);
+}
+.training-ck-note-input.is-error {
+  border-color: var(--bad);
 }
 
 /* ── Running status pulse dot ── */

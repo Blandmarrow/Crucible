@@ -1,12 +1,9 @@
 # Analyst Next Plan — Autonomous Curation, Dataset Attributes & LoRA Iteration
 
-**Status: transient (Exploring — direction agreed 2026-12-26; refined by
-[design-review-2026-12-26.md](design-review-2026-12-26.md)).**
-Its place in the active order is **M13** and **M14** in [roadmap.md](../roadmap.md#now).
-When a phase lands, move its durable design into the relevant topic files under
-`docs/dev/analyst/` (and `docs/dev/models/` or new subsystem docs as needed) and record
-final rulings in [decisions.md](../decisions.md); delete this folder once all phases ship
-or are dropped.
+**Status: transient (All M13 and M14 phases shipped through 2026-12-31; durable specs moved
+into `docs/dev/` and archived in [roadmap-archive/m13-autonomous-analyst.md](../roadmap-archive/m13-autonomous-analyst.md)
+and [roadmap-archive/m14-lora-training-loop.md](../roadmap-archive/m14-lora-training-loop.md)).**
+Kept temporarily for historical links and the explicitly parked items below.
 
 ## North star
 
@@ -189,8 +186,8 @@ Shell/Sidebar lifecycle groups + pinned Utility Dock, TopBar breadcrumbs & statu
 Settings toggles, `Runs → Analyst Plans` tab, and `Export` Recent Exports provenance card)
 and **Pass B** (Gallery inline Toolbar Set Pill & attribute chips, `ImageDetail`
 `AttributesPanel`, `Health` 3-tab scaling for `Findings | Attributes | Content Groups`, and
-provider-agnostic `Analyst` GPU/plan status polish) have both landed. Next, M14 adds the
-single `+1` `Training` sidebar item under `SHIP & ITERATE`.
+provider-agnostic `Analyst` GPU/plan status polish) have both landed, and **M14 Phase 5c**
+(2026-12-31) added the single `+1` `Training` sidebar item under `SHIP & ITERATE`.
 
 ## Explicitly parked (out of scope for now)
 

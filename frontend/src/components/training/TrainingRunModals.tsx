@@ -23,11 +23,19 @@ const STATUS_OPTIONS: readonly { value: TrainingRunStatus; label: string }[] = [
   { value: "notes_only", label: "Notes only" },
 ];
 
-function ModalHeader({ title, onClose }: { title: string; onClose: () => void }) {
+function ModalHeader({
+  title,
+  onClose,
+  disabled = false,
+}: {
+  title: string;
+  onClose: () => void;
+  disabled?: boolean;
+}) {
   return (
     <div className="flex items-center justify-between gap-2">
       <h3 className="m-0 truncate">{title}</h3>
-      <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
+      <button type="button" className="icon-btn" aria-label="Close" disabled={disabled} onClick={onClose}>
         <X size={15} />
       </button>
     </div>
@@ -127,8 +135,8 @@ export function EditRunModal({
   const [error, setError] = useState<string | null>(null);
 
   const { data: exports = [] } = useQuery({
-    queryKey: datasetExportsKey(datasetId),
-    queryFn: () => exportApi.listExports(datasetId),
+    queryKey: [...datasetExportsKey(datasetId), 100],
+    queryFn: () => exportApi.listExports(datasetId, 100),
   });
   const { data: versions = [] } = useQuery({
     queryKey: ["versions", datasetId],
@@ -138,18 +146,38 @@ export function EditRunModal({
   const parentChoices = existingRuns.filter((r) => r.id !== run.id);
   const hasCurrentExport = !exportId || exports.some((e) => e.id === exportId);
   const hasCurrentVersion = !versionId || versions.some((v) => v.id === versionId);
+  const chosenExport = exports.find((e) => e.id === exportId) ?? null;
+
+  const handleClose = () => {
+    if (!saving) onClose();
+  };
+
+  const handleVersionChange = (nextVersionId: string) => {
+    setVersionId(nextVersionId);
+    if (exportId && nextVersionId && chosenExport?.version_id && chosenExport.version_id !== nextVersionId) {
+      setExportId("");
+    }
+  };
 
   async function handleSave() {
     if (!name.trim()) return;
     setSaving(true);
     setError(null);
     try {
+      const linkChanged =
+        exportId !== (run.export_id ?? "") || versionId !== (run.version_id ?? "");
+      const nextVersionDirty = linkChanged
+        ? (chosenExport && (versionId || null) === (chosenExport.version_id ?? null)
+            ? chosenExport.version_dirty
+            : null)
+        : undefined;
       const updated = await trainingApi.updateRun(run.id, {
         name: name.trim(),
         status,
         parent_run_id: parentRunId || null,
         export_id: exportId || null,
         version_id: versionId || null,
+        ...(linkChanged ? { version_dirty: nextVersionDirty } : {}),
         base_model: baseModel.trim() || null,
         base_model_arch: baseModelArch.trim() || null,
       });
@@ -162,9 +190,9 @@ export function EditRunModal({
   }
 
   return (
-    <ModalShell label={`Edit run — ${run.name}`} onClose={onClose} style={{ maxWidth: 520, width: "95vw" }}>
+    <ModalShell label={`Edit run — ${run.name}`} onClose={handleClose} style={{ maxWidth: 520, width: "95vw" }}>
       <div className="flex flex-col gap-3">
-        <ModalHeader title="Edit Training Run" onClose={onClose} />
+        <ModalHeader title="Edit Training Run" onClose={handleClose} disabled={saving} />
         {error && <ErrorBanner message={error} />}
 
         <div>
@@ -198,7 +226,7 @@ export function EditRunModal({
           </div>
           <div>
             <label className="label" htmlFor={`${uid}-version`}>Snapshot link</label>
-            <select id={`${uid}-version`} className="select w-full" value={versionId} onChange={(e) => setVersionId(e.target.value)}>
+            <select id={`${uid}-version`} className="select w-full" value={versionId} onChange={(e) => handleVersionChange(e.target.value)}>
               <option value="">None</option>
               {!hasCurrentVersion && <option value={versionId}>{run.version_name || `Snapshot (${versionId.slice(0, 8)})`}</option>}
               {versions.map((v) => (
@@ -217,7 +245,7 @@ export function EditRunModal({
         </div>
 
         <div className="flex justify-end gap-2 pt-2 border-t border-line">
-          <button type="button" className="btn ghost" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn ghost" disabled={saving} onClick={handleClose}>Cancel</button>
           <button type="button" className="btn primary" disabled={!name.trim() || saving} onClick={handleSave}>
             {saving ? "Saving…" : "Save changes"}
           </button>
@@ -266,10 +294,14 @@ export function ClipCheckModal({
     }
   }
 
+  const handleClose = () => {
+    if (!starting) onClose();
+  };
+
   return (
-    <ModalShell label={`CLIP memorization check — ${run.name}`} onClose={onClose} style={{ maxWidth: 480, width: "95vw" }}>
+    <ModalShell label={`CLIP memorization check — ${run.name}`} onClose={handleClose} style={{ maxWidth: 480, width: "95vw" }}>
       <div className="flex flex-col gap-3">
-        <ModalHeader title="CLIP Memorization Check" onClose={onClose} />
+        <ModalHeader title="CLIP Memorization Check" onClose={handleClose} disabled={starting} />
 
         <p className="m-0 text-xs text-fg-mute leading-relaxed">
           Compares every copied sample in <strong className="text-fg">{run.name}</strong> against
@@ -313,7 +345,7 @@ export function ClipCheckModal({
         </div>
 
         <div className="flex justify-end gap-2 pt-2 border-t border-line">
-          <button type="button" className="btn ghost" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn ghost" disabled={starting} onClick={handleClose}>Cancel</button>
           <button type="button" className="btn primary" disabled={starting} onClick={handleStart}>
             {starting ? "Starting…" : "Run CLIP check"}
           </button>

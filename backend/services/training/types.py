@@ -133,6 +133,7 @@ class SyncDiff:
     loss_steps_total: int | None
     new_samples_need_clip_check: bool
     warnings: tuple[str, ...] = ()
+    loss_updated: bool = False
 
 
 @runtime_checkable

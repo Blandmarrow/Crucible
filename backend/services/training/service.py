@@ -279,33 +279,60 @@ async def _resolve_import_links(
     db: AsyncSession, dataset_id: str, parsed: ParsedRun, *,
     export_id: str | None, version_id: str | None, version_dirty: bool | None,
     explicit_export: DatasetExport | None,
+    export_id_explicit: bool = False,
+    version_id_explicit: bool = False,
+    version_dirty_explicit: bool = False,
 ) -> tuple[str | None, str | None, bool | None, list[str]]:
-    if explicit_export is not None:
-        return (
-            export_id,
-            version_id if version_id is not None else explicit_export.version_id,
-            version_dirty if version_dirty is not None else explicit_export.version_dirty,
-            [],
-        )
     warnings: list[str] = []
+    if explicit_export is not None:
+        eff_version_id = version_id if version_id_explicit else (
+            version_id if version_id is not None else explicit_export.version_id
+        )
+        if (
+            eff_version_id is not None
+            and explicit_export.version_id is not None
+            and eff_version_id != explicit_export.version_id
+        ):
+            warnings.append(
+                "Selected export belongs to a different snapshot than the selected version_id"
+            )
+            eff_dirty = version_dirty if version_dirty_explicit else None
+        elif version_id_explicit and eff_version_id is None:
+            eff_dirty = version_dirty if version_dirty_explicit else None
+        else:
+            eff_dirty = version_dirty if version_dirty_explicit else (
+                version_dirty if version_dirty is not None else explicit_export.version_dirty
+            )
+        return export_id, eff_version_id, eff_dirty, warnings
+
+    if export_id_explicit and version_id_explicit:
+        return None, version_id, version_dirty, warnings
+
     link = await _probe_sidecar_for_folders(db, parsed.dataset_folders, dataset_id=dataset_id)
     if link is not None and link.matched_dataset and link.dataset_id == dataset_id:
         if link.stale:
-            warnings.append("Export sidecar is marked stale; skipped auto-linking export")
+            if not export_id_explicit:
+                warnings.append("Export sidecar is marked stale; skipped auto-linking export")
         elif version_id is not None and (
             (link.matched_export and link.version_id != version_id)
             or (link.version_id is not None and link.version_id != version_id)
         ):
-            warnings.append(
-                "Export sidecar belongs to a different snapshot than the selected version_id; "
-                "skipped auto-linking export"
-            )
+            if not export_id_explicit:
+                warnings.append(
+                    "Export sidecar belongs to a different snapshot than the selected version_id; "
+                    "skipped auto-linking export"
+                )
         else:
-            if link.matched_export and link.export_id is not None:
+            if not export_id_explicit and link.matched_export and link.export_id is not None:
                 export_id = link.export_id
-            if version_id is None and link.version_id is not None:
+            if not version_id_explicit and version_id is None and link.version_id is not None:
                 version_id = link.version_id
-            if version_dirty is None and link.version_dirty is not None:
+            if (
+                not version_dirty_explicit
+                and version_dirty is None
+                and link.version_dirty is not None
+                and (not version_id_explicit or version_id == link.version_id)
+            ):
                 version_dirty = link.version_dirty
     return export_id, version_id, version_dirty, warnings
 
@@ -321,6 +348,8 @@ async def _create_notes_only_run(
     version_dirty: bool | None,
     export_id: str | None,
     explicit_export: DatasetExport | None,
+    version_id_explicit: bool = False,
+    version_dirty_explicit: bool = False,
     notes: str,
     base_model: str | None,
     base_model_arch: str | None,
@@ -337,15 +366,32 @@ async def _create_notes_only_run(
     if not cleaned_name:
         raise TrainingValidationError("Training run name is required for notes-only runs")
 
+    warnings: list[str] = []
     eff_export_id = export_id
-    eff_version_id = version_id if version_id is not None else (explicit_export.version_id if explicit_export else None)
-    eff_version_dirty = (
-        version_dirty if version_dirty is not None else (explicit_export.version_dirty if explicit_export else None)
+    eff_version_id = (
+        version_id
+        if version_id_explicit
+        else (version_id if version_id is not None else (explicit_export.version_id if explicit_export else None))
     )
+    if (
+        explicit_export is not None
+        and eff_version_id is not None
+        and explicit_export.version_id is not None
+        and eff_version_id != explicit_export.version_id
+    ):
+        warnings.append("Selected export belongs to a different snapshot than the selected version_id")
+        eff_version_dirty = version_dirty if version_dirty_explicit else None
+    elif version_id_explicit and eff_version_id is None:
+        eff_version_dirty = version_dirty if version_dirty_explicit else None
+    else:
+        eff_version_dirty = (
+            version_dirty
+            if version_dirty_explicit
+            else (version_dirty if version_dirty is not None else (explicit_export.version_dirty if explicit_export else None))
+        )
 
     loss_curve: list[dict[str, Any]] | None = None
     loss_summary: dict[str, Any] | None = None
-    warnings: list[str] = []
     if (loss_csv_text is not None and loss_csv_text.strip()) or loss_csv_path is not None:
         csv_source: Path | str = loss_csv_text if (loss_csv_text is not None and loss_csv_text.strip()) else loss_csv_path  # type: ignore[assignment]
         loop = asyncio.get_running_loop()
@@ -387,7 +433,12 @@ async def import_run(
     trainer: str = "generic", source_dir: Path | None = None, name: str | None = None,
     status: str | None = None, parent_run_id: str | None = None,
     version_id: str | None = None, version_dirty: bool | None = None,
-    export_id: str | None = None, notes: str = "", selected_steps: list[int] | None = None,
+    export_id: str | None = None,
+    export_id_explicit: bool = False,
+    version_id_explicit: bool = False,
+    version_dirty_explicit: bool = False,
+    notes: str = "", selected_steps: list[int] | None = None,
+    excluded_steps: list[int] | None = None,
     step_regex: str | None = None, sample_subdir: str | None = None,
     config_path: Path | None = None, loss_csv_path: Path | None = None,
     loss_csv_text: str | None = None, manual_hyperparams: dict[str, Any] | None = None,
@@ -410,6 +461,7 @@ async def import_run(
             trainer=trainer, name=name, parent_run_id=parent_run_id,
             version_id=version_id, version_dirty=version_dirty,
             export_id=export_id, explicit_export=explicit_export,
+            version_id_explicit=version_id_explicit, version_dirty_explicit=version_dirty_explicit,
             notes=notes, base_model=base_model, base_model_arch=base_model_arch,
             loss_csv_path=csv_path, loss_csv_text=loss_csv_text,
             manual_hyperparams=manual_hyperparams,
@@ -423,15 +475,21 @@ async def import_run(
     )
     eff_export_id, eff_version_id, eff_version_dirty, link_warnings = await _resolve_import_links(
         db, dataset_id, parsed,
-        export_id=export_id, version_id=version_id, version_dirty=version_dirty, explicit_export=explicit_export,
+        export_id=export_id, version_id=version_id, version_dirty=version_dirty,
+        explicit_export=explicit_export,
+        export_id_explicit=export_id_explicit,
+        version_id_explicit=version_id_explicit,
+        version_dirty_explicit=version_dirty_explicit,
     )
 
     chosen_ckpts = _filter_checkpoints(parsed.checkpoints, selected_steps)
-    excluded_steps = (
-        sorted({c.step for c in parsed.checkpoints} - {c.step for c in chosen_ckpts})
-        if selected_steps is not None
-        else []
-    )
+    chosen_steps = {c.step for c in chosen_ckpts}
+    if excluded_steps is not None:
+        resolved_excluded_steps = sorted({int(s) for s in excluded_steps} - chosen_steps)
+    elif selected_steps is not None:
+        resolved_excluded_steps = sorted({c.step for c in parsed.checkpoints} - chosen_steps)
+    else:
+        resolved_excluded_steps = []
     flat_pairs = [(ckpt.step, s) for ckpt in chosen_ckpts for s in ckpt.samples]
     run_id = str(uuid4())
     ds_folder = Path(ds.folder_path)
@@ -458,7 +516,7 @@ async def import_run(
             "step_regex": step_regex, "sample_subdir": sample_subdir,
             "config_path": str(cfg_path) if cfg_path else None,
             "loss_csv_path": str(csv_path) if csv_path else None,
-            "excluded_steps": excluded_steps,
+            "excluded_steps": resolved_excluded_steps,
         }
         if manual_hyperparams is not None:
             import_config["manual_hyperparams"] = sanitize_hyperparams(dict(manual_hyperparams))
@@ -527,14 +585,34 @@ async def update_run(db: AsyncSession, run_id: str, updates: dict[str, Any]) -> 
     if "parent_run_id" in updates:
         await _validate_parent_run(db, run_row.dataset_id, updates["parent_run_id"], self_run_id=run_row.id)
         run_row.parent_run_id = updates["parent_run_id"]
+    old_export_id = run_row.export_id
+    old_version_id = run_row.version_id
+    linked_export: DatasetExport | None = None
     if "version_id" in updates:
         await _validate_dataset_child(db, DatasetVersion, updates["version_id"], run_row.dataset_id, "Dataset snapshot")
         run_row.version_id = updates["version_id"]
     if "version_dirty" in updates:
         run_row.version_dirty = updates["version_dirty"]
     if "export_id" in updates:
-        await _validate_dataset_child(db, DatasetExport, updates["export_id"], run_row.dataset_id, "Dataset export")
+        linked_export = await _validate_dataset_child(
+            db, DatasetExport, updates["export_id"], run_row.dataset_id, "Dataset export"
+        )
         run_row.export_id = updates["export_id"]
+    if (
+        ("export_id" in updates or "version_id" in updates)
+        and "version_dirty" not in updates
+        and (run_row.export_id != old_export_id or run_row.version_id != old_version_id)
+    ):
+        if run_row.export_id is not None:
+            if linked_export is None:
+                linked_export = await db.get(DatasetExport, run_row.export_id)
+            run_row.version_dirty = (
+                linked_export.version_dirty
+                if linked_export is not None and linked_export.version_id == run_row.version_id
+                else None
+            )
+        else:
+            run_row.version_dirty = None
     if "base_model" in updates:
         val = updates["base_model"]
         run_row.base_model = sanitize_model_name_or_path(val) if isinstance(val, str) and val.strip() else None

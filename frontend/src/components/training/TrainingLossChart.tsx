@@ -1,4 +1,4 @@
-import { useMemo, useState, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import type {
   TrainingCheckpoint,
@@ -27,10 +27,10 @@ export interface TrainingLossChartProps {
   onToggleOpen: () => void;
 }
 
-const CHART_W = 760;
-const CHART_H = 180;
+const DEFAULT_CHART_W = 760;
+const MIN_CHART_W = 420;
+const CHART_H = 196;
 const PAD = { l: 48, r: 16, t: 12, b: 26 };
-const PLOT_W = CHART_W - PAD.l - PAD.r;
 const PLOT_H = CHART_H - PAD.t - PAD.b;
 const SVG_FONT = "Geist Mono, ui-monospace, monospace";
 
@@ -113,6 +113,22 @@ export function TrainingLossSparkline({
 export default function TrainingLossChart({ runA, runB, detailA, detailB, open, onToggleOpen }: TrainingLossChartProps) {
   const [showSecondary, setShowSecondary] = useState(false);
   const [hoverStep, setHoverStep] = useState<number | null>(null);
+  const [chartW, setChartW] = useState(DEFAULT_CHART_W);
+  const svgWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = svgWrapRef.current;
+    if (!el) return;
+    const syncWidth = () => {
+      const w = Math.round(el.getBoundingClientRect().width);
+      if (w > 0) setChartW(Math.max(MIN_CHART_W, w));
+    };
+    syncWidth();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [open, runA?.id, runB?.id]);
 
   const series = useMemo<LossSeries[]>(() => {
     const entries: Array<["A" | "B", TrainingRunSummary | null, TrainingRunDetail | null, string]> = [
@@ -160,16 +176,28 @@ export default function TrainingLossChart({ runA, runB, detailA, detailB, open, 
     return { minStep, maxStep, minLoss: Math.max(0, rawMin - padY), maxLoss: rawMax + padY };
   }, [series, secondaryOn, secondaryKey]);
 
-  const xOf = (step: number) => PAD.l + ((step - bounds.minStep) / (bounds.maxStep - bounds.minStep || 1)) * PLOT_W;
+  const plotW = chartW - PAD.l - PAD.r;
+  const xOf = (step: number) => PAD.l + ((step - bounds.minStep) / (bounds.maxStep - bounds.minStep || 1)) * plotW;
   const yOf = (loss: number) => PAD.t + (1 - (loss - bounds.minLoss) / (bounds.maxLoss - bounds.minLoss || 0.01)) * PLOT_H;
   const yTicks = [0, 0.33, 0.66, 1].map((t) => bounds.minLoss + t * (bounds.maxLoss - bounds.minLoss));
   const xTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => Math.round(bounds.minStep + t * (bounds.maxStep - bounds.minStep)));
   const decimals = bounds.maxLoss - bounds.minLoss < 0.02 ? 4 : 3;
 
   const handlePointerMove = (e: PointerEvent<SVGSVGElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const ratio = Math.min(1, Math.max(0, (((e.clientX - rect.left) / rect.width) * CHART_W - PAD.l) / PLOT_W));
+    const svg = e.currentTarget;
+    let svgX: number;
+    const ctm = svg.getScreenCTM?.();
+    if (ctm) {
+      const pt = svg.createSVGPoint();
+      pt.x = e.clientX;
+      pt.y = e.clientY;
+      svgX = pt.matrixTransform(ctm.inverse()).x;
+    } else {
+      const rect = svg.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      svgX = ((e.clientX - rect.left) / rect.width) * chartW;
+    }
+    const ratio = Math.min(1, Math.max(0, (svgX - PAD.l) / plotW));
     setHoverStep(bounds.minStep + ratio * (bounds.maxStep - bounds.minStep));
   };
 
@@ -204,7 +232,7 @@ export default function TrainingLossChart({ runA, runB, detailA, detailB, open, 
         <div className="panel-b" data-testid="training-loss-chart">
           {series.length === 0 ? (
             <div className="py-5 px-4 text-center text-fg-mute text-[12.5px]">
-              Neither selected run has a loss curve yet. Import an AI-Toolkit run (<span className="mono">loss_log.db</span>) or attach a CSV loss log via Sync.
+              Neither selected run has a loss curve yet. Import an AI-Toolkit run (<span className="mono">loss_log.db</span>) or attach a CSV loss log when importing a Generic Folder run.
             </div>
           ) : (
             <div className="training-loss-wrap">
@@ -256,20 +284,21 @@ export default function TrainingLossChart({ runA, runB, detailA, detailB, open, 
                 )}
               </div>
 
-              <svg
-                viewBox={`0 0 ${CHART_W} ${CHART_H}`}
-                className="training-loss-svg"
-                role="img"
-                aria-label="Training loss curve comparison"
-                onPointerMove={handlePointerMove}
-                onPointerLeave={() => setHoverStep(null)}
-              >
-                {yTicks.map((v, i) => (
-                  <g key={`y-${i}`}>
-                    <line x1={PAD.l} y1={yOf(v)} x2={CHART_W - PAD.r} y2={yOf(v)} stroke="var(--line)" strokeDasharray="3 3" />
-                    <text x={PAD.l - 6} y={yOf(v) + 3.5} textAnchor="end" fill="var(--fg-dim)" fontFamily={SVG_FONT} fontSize="10">{v.toFixed(decimals)}</text>
-                  </g>
-                ))}
+              <div ref={svgWrapRef} className="w-full">
+                <svg
+                  viewBox={`0 0 ${chartW} ${CHART_H}`}
+                  className="training-loss-svg"
+                  role="img"
+                  aria-label="Training loss curve comparison"
+                  onPointerMove={handlePointerMove}
+                  onPointerLeave={() => setHoverStep(null)}
+                >
+                  {yTicks.map((v, i) => (
+                    <g key={`y-${i}`}>
+                      <line x1={PAD.l} y1={yOf(v)} x2={chartW - PAD.r} y2={yOf(v)} stroke="var(--line)" strokeDasharray="3 3" />
+                      <text x={PAD.l - 6} y={yOf(v) + 3.5} textAnchor="end" fill="var(--fg-dim)" fontFamily={SVG_FONT} fontSize="10">{v.toFixed(decimals)}</text>
+                    </g>
+                  ))}
                 {xTicks.map((step, i) => (
                   <text key={`x-${i}`} x={xOf(step)} y={CHART_H - 7} textAnchor="middle" fill="var(--fg-dim)" fontFamily={SVG_FONT} fontSize="10">{step}</text>
                 ))}
@@ -310,6 +339,7 @@ export default function TrainingLossChart({ runA, runB, detailA, detailB, open, 
                   </g>
                 )}
               </svg>
+              </div>
             </div>
           )}
         </div>

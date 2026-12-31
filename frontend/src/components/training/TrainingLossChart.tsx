@@ -1,0 +1,319 @@
+import { useMemo, useState, type PointerEvent } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import type {
+  TrainingCheckpoint,
+  TrainingLossPoint,
+  TrainingLossSummary,
+  TrainingRunDetail,
+  TrainingRunSummary,
+} from "../../types/training";
+import { formatLossSource } from "../../utils/trainingFormat";
+
+interface LossSeries {
+  slot: "A" | "B";
+  run: TrainingRunSummary;
+  color: string;
+  points: TrainingLossPoint[];
+  summary: TrainingLossSummary | null;
+  checkpoints: TrainingCheckpoint[];
+}
+
+export interface TrainingLossChartProps {
+  runA: TrainingRunSummary | null;
+  runB: TrainingRunSummary | null;
+  detailA: TrainingRunDetail | null;
+  detailB: TrainingRunDetail | null;
+  open: boolean;
+  onToggleOpen: () => void;
+}
+
+const CHART_W = 760;
+const CHART_H = 180;
+const PAD = { l: 48, r: 16, t: 12, b: 26 };
+const PLOT_W = CHART_W - PAD.l - PAD.r;
+const PLOT_H = CHART_H - PAD.t - PAD.b;
+const SVG_FONT = "Geist Mono, ui-monospace, monospace";
+
+function validLossPoints(curve: TrainingLossPoint[] | null | undefined): TrainingLossPoint[] {
+  return curve?.filter((p) => Number.isFinite(p.step) && Number.isFinite(p.loss)) ?? [];
+}
+
+function formatLr(lr: number | undefined): string | null {
+  if (lr == null || !Number.isFinite(lr)) return null;
+  if (lr === 0) return "0";
+  return Math.abs(lr) < 0.01 ? lr.toExponential(2).replace(/\.?0+e/, "e") : lr.toPrecision(3);
+}
+
+function hasFinite(points: TrainingLossPoint[], key: string): boolean {
+  return points.some((p) => typeof p[key] === "number" && Number.isFinite(p[key]));
+}
+
+function findSecondaryMetricKey(seriesList: LossSeries[]): string | null {
+  if (seriesList.some((s) => hasFinite(s.points, "val_loss"))) return "val_loss";
+  for (const s of seriesList) {
+    const keys = [...(s.summary?.metric_keys ?? []), ...s.points.flatMap((pt) => Object.keys(pt))];
+    const match = keys.find((k) => k !== "loss" && k.startsWith("loss_") && hasFinite(s.points, k));
+    if (match) return match;
+  }
+  return null;
+}
+
+function nearestPoint(points: TrainingLossPoint[], step: number): TrainingLossPoint | null {
+  if (!points.length) return null;
+  return points.reduce((best, pt) => (Math.abs(pt.step - step) < Math.abs(best.step - step) ? pt : best));
+}
+
+export function TrainingLossSparkline({
+  curve,
+  color = "var(--accent)",
+  finalLoss,
+}: {
+  curve: TrainingLossPoint[] | null | undefined;
+  color?: string;
+  finalLoss?: number | null;
+}) {
+  const pts = useMemo(() => validLossPoints(curve), [curve]);
+  const displayVal =
+    finalLoss != null && Number.isFinite(finalLoss) ? finalLoss : pts.at(-1)?.loss ?? null;
+
+  if (pts.length < 2) {
+    return displayVal != null ? (
+      <span className="mono training-tnum text-[11px] text-fg-mute">{displayVal.toFixed(3)}</span>
+    ) : (
+      <span className="mono text-[10.5px] text-fg-dim">No loss log</span>
+    );
+  }
+
+  const w = 96;
+  const h = 22;
+  const pad = 2;
+  const minX = Math.min(...pts.map((p) => p.step));
+  const dx = Math.max(...pts.map((p) => p.step)) - minX || 1;
+  const minY = Math.min(...pts.map((p) => p.loss));
+  const dy = Math.max(...pts.map((p) => p.loss)) - minY || 0.01;
+  const poly = pts
+    .map((p) => `${(pad + ((p.step - minX) / dx) * (w - pad * 2)).toFixed(1)},${(h - pad - ((p.loss - minY) / dy) * (h - pad * 2)).toFixed(1)}`)
+    .join(" ");
+  const last = pts[pts.length - 1];
+  const finalNum = displayVal ?? last.loss;
+
+  return (
+    <span
+      className="inline-flex items-center gap-1.5"
+      title={`Loss curve (${pts.length} pts · final ${finalNum.toFixed(3)} @ step ${last.step})`}
+    >
+      <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="block shrink-0" aria-hidden="true">
+        <polyline fill="none" stroke={color} strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" points={poly} />
+      </svg>
+      <span className="mono training-tnum text-[11px] text-fg">{finalNum.toFixed(3)}</span>
+    </span>
+  );
+}
+
+export default function TrainingLossChart({ runA, runB, detailA, detailB, open, onToggleOpen }: TrainingLossChartProps) {
+  const [showSecondary, setShowSecondary] = useState(false);
+  const [hoverStep, setHoverStep] = useState<number | null>(null);
+
+  const series = useMemo<LossSeries[]>(() => {
+    const entries: Array<["A" | "B", TrainingRunSummary | null, TrainingRunDetail | null, string]> = [
+      ["A", runA, detailA, "var(--accent)"],
+      ["B", runB && runB.id !== runA?.id ? runB : null, detailB, "var(--info)"],
+    ];
+    return entries.flatMap(([slot, run, detail, color]) => {
+      if (!run) return [];
+      const points = validLossPoints(detail?.loss_curve_json ?? run.loss_curve_json);
+      if (!points.length) return [];
+      return [{
+        slot,
+        run,
+        color,
+        points,
+        summary: detail?.loss_summary_json ?? run.loss_summary_json,
+        checkpoints: detail?.checkpoints ?? [],
+      }];
+    });
+  }, [runA, runB, detailA, detailB]);
+
+  const secondaryKey = useMemo(() => findSecondaryMetricKey(series), [series]);
+  const secondaryOn = showSecondary && secondaryKey !== null;
+
+  const bounds = useMemo(() => {
+    const allPts = series.flatMap((s) => s.points);
+    const ckValid = series.flatMap((s) =>
+      s.checkpoints.filter((ck): ck is TrainingCheckpoint & { loss_mean: number } =>
+        ck.loss_mean != null && Number.isFinite(ck.loss_mean),
+      ),
+    );
+    const allX = [...allPts.map((p) => p.step), ...ckValid.map((ck) => ck.step)];
+    const minStep = allX.length ? Math.min(0, ...allX) : 0;
+    const maxStep = allX.length ? Math.max(...allX, minStep + 1) : 100;
+    const allY = [...allPts.map((p) => p.loss), ...ckValid.map((ck) => ck.loss_mean)];
+    if (secondaryOn && secondaryKey) {
+      for (const p of allPts) {
+        const v = p[secondaryKey];
+        if (typeof v === "number" && Number.isFinite(v)) allY.push(v);
+      }
+    }
+    const rawMin = allY.length ? Math.min(...allY) : 0;
+    const rawMax = allY.length ? Math.max(...allY) : 1;
+    const padY = Math.max((rawMax - rawMin) * 0.08, 0.004);
+    return { minStep, maxStep, minLoss: Math.max(0, rawMin - padY), maxLoss: rawMax + padY };
+  }, [series, secondaryOn, secondaryKey]);
+
+  const xOf = (step: number) => PAD.l + ((step - bounds.minStep) / (bounds.maxStep - bounds.minStep || 1)) * PLOT_W;
+  const yOf = (loss: number) => PAD.t + (1 - (loss - bounds.minLoss) / (bounds.maxLoss - bounds.minLoss || 0.01)) * PLOT_H;
+  const yTicks = [0, 0.33, 0.66, 1].map((t) => bounds.minLoss + t * (bounds.maxLoss - bounds.minLoss));
+  const xTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => Math.round(bounds.minStep + t * (bounds.maxStep - bounds.minStep)));
+  const decimals = bounds.maxLoss - bounds.minLoss < 0.02 ? 4 : 3;
+
+  const handlePointerMove = (e: PointerEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.min(1, Math.max(0, (((e.clientX - rect.left) / rect.width) * CHART_W - PAD.l) / PLOT_W));
+    setHoverStep(bounds.minStep + ratio * (bounds.maxStep - bounds.minStep));
+  };
+
+  const hovered = useMemo(() => {
+    if (hoverStep === null) return [];
+    return series.flatMap((s) => {
+      const point = nearestPoint(s.points, hoverStep);
+      return point ? [{ series: s, point }] : [];
+    });
+  }, [hoverStep, series]);
+
+  return (
+    <section className="panel" data-testid="training-loss-panel">
+      <div className="panel-h justify-between flex-wrap gap-2.5">
+        <div className="row-flex">
+          <button type="button" className="training-panel-toggle" aria-expanded={open} onClick={onToggleOpen}>
+            {open ? <ChevronDown className="w-3.5 h-3.5 text-fg-dim" /> : <ChevronRight className="w-3.5 h-3.5 text-fg-dim" />}
+            <h3>Loss Curve Comparison</h3>
+          </button>
+          <span className="mono text-[11px] text-fg-dim">Run A vs Run B · checkpoint markers plotted on curve</span>
+        </div>
+        <div className="row-flex gap-1.5">
+          <span className="badge accent-fill">A</span>
+          <span className="mono text-[11.5px] text-fg max-w-[160px] truncate">{runA?.name ?? "—"}</span>
+          <span className="text-fg-dim text-[11px]">vs</span>
+          <span className="badge training-badge-b">B</span>
+          <span className="mono text-[11.5px] text-fg max-w-[160px] truncate">{runB?.name ?? "—"}</span>
+        </div>
+      </div>
+
+      {open && (
+        <div className="panel-b" data-testid="training-loss-chart">
+          {series.length === 0 ? (
+            <div className="py-5 px-4 text-center text-fg-mute text-[12.5px]">
+              Neither selected run has a loss curve yet. Import an AI-Toolkit run (<span className="mono">loss_log.db</span>) or attach a CSV loss log via Sync.
+            </div>
+          ) : (
+            <div className="training-loss-wrap">
+              <div className="training-loss-legend">
+                <div className="row-flex gap-3.5">
+                  {series.map((s) => {
+                    const minPt = s.points.reduce((a, b) => (b.loss < a.loss ? b : a), s.points[0]);
+                    const minVal = s.summary?.min_loss ?? minPt.loss;
+                    const minStep = s.summary?.min_loss_step ?? minPt.step;
+                    const finalVal = s.summary?.final_loss ?? s.points[s.points.length - 1].loss;
+                    return (
+                      <span key={s.slot} className="inline-flex items-center gap-1.5 flex-wrap">
+                        <span className="training-loss-swatch" style={{ background: s.color }} />
+                        <strong className="mono text-fg">{s.slot}: {s.run.name}</strong>
+                        <span className="badge solid text-[10px]">{formatLossSource(s.summary?.source)}</span>
+                        <span className="mono training-tnum text-[11px] text-fg-dim">
+                          min {minVal.toFixed(3)} @ {minStep} · final {finalVal.toFixed(3)}
+                        </span>
+                      </span>
+                    );
+                  })}
+                </div>
+                {secondaryKey && (
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-fg-mute cursor-pointer select-none">
+                    <input type="checkbox" className="checkbox" checked={showSecondary} onChange={(e) => setShowSecondary(e.target.checked)} />
+                    <span>Show {secondaryKey} (dashed)</span>
+                  </label>
+                )}
+              </div>
+
+              <div className="training-loss-readout mono training-tnum">
+                {hovered.length > 0 ? (
+                  hovered.map(({ series: s, point }) => {
+                    const lrText = formatLr(point.lr);
+                    const secVal = secondaryOn && secondaryKey ? point[secondaryKey] : undefined;
+                    return (
+                      <span key={s.slot} className="inline-flex items-center gap-1.5">
+                        <span className="training-loss-swatch" style={{ background: s.color }} />
+                        <strong className="text-fg">{s.slot}</strong>
+                        <span>step {point.step}</span>
+                        <span>loss {point.loss.toFixed(4)}</span>
+                        {typeof secVal === "number" && Number.isFinite(secVal) && <span>{secondaryKey} {secVal.toFixed(4)}</span>}
+                        {lrText && <span>lr {lrText}</span>}
+                      </span>
+                    );
+                  })
+                ) : (
+                  <span className="text-fg-dim">Hover chart to inspect step, loss, and learning rate</span>
+                )}
+              </div>
+
+              <svg
+                viewBox={`0 0 ${CHART_W} ${CHART_H}`}
+                className="training-loss-svg"
+                role="img"
+                aria-label="Training loss curve comparison"
+                onPointerMove={handlePointerMove}
+                onPointerLeave={() => setHoverStep(null)}
+              >
+                {yTicks.map((v, i) => (
+                  <g key={`y-${i}`}>
+                    <line x1={PAD.l} y1={yOf(v)} x2={CHART_W - PAD.r} y2={yOf(v)} stroke="var(--line)" strokeDasharray="3 3" />
+                    <text x={PAD.l - 6} y={yOf(v) + 3.5} textAnchor="end" fill="var(--fg-dim)" fontFamily={SVG_FONT} fontSize="10">{v.toFixed(decimals)}</text>
+                  </g>
+                ))}
+                {xTicks.map((step, i) => (
+                  <text key={`x-${i}`} x={xOf(step)} y={CHART_H - 7} textAnchor="middle" fill="var(--fg-dim)" fontFamily={SVG_FONT} fontSize="10">{step}</text>
+                ))}
+                {series.map((s) => {
+                  const mainPath = s.points.map((p) => `${xOf(p.step).toFixed(1)},${yOf(p.loss).toFixed(1)}`).join(" ");
+                  const secPath = secondaryOn && secondaryKey
+                    ? s.points
+                        .filter((p) => typeof p[secondaryKey] === "number" && Number.isFinite(p[secondaryKey]))
+                        .map((p) => `${xOf(p.step).toFixed(1)},${yOf(p[secondaryKey] as number).toFixed(1)}`)
+                        .join(" ")
+                    : "";
+                  return (
+                    <g key={s.slot}>
+                      {secPath && <polyline fill="none" stroke={s.color} strokeOpacity="0.5" strokeWidth="1.4" strokeDasharray="4 3" points={secPath} />}
+                      {s.points.length > 1 ? (
+                        <polyline fill="none" stroke={s.color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" points={mainPath} />
+                      ) : (
+                        <circle cx={xOf(s.points[0].step)} cy={yOf(s.points[0].loss)} r="3.5" fill={s.color} />
+                      )}
+                      {s.checkpoints.map((ck) => {
+                        if (ck.loss_mean == null || !Number.isFinite(ck.loss_mean)) return null;
+                        const lrPart = ck.lr != null ? ` · lr ${formatLr(ck.lr)}` : "";
+                        return (
+                          <circle key={ck.id} cx={xOf(ck.step)} cy={yOf(ck.loss_mean)} r="3.5" fill="var(--surface-1)" stroke={s.color} strokeWidth="2">
+                            <title>{`${s.run.name} @ step ${ck.step} · loss ${ck.loss_mean.toFixed(3)}${lrPart}`}</title>
+                          </circle>
+                        );
+                      })}
+                    </g>
+                  );
+                })}
+                {hoverStep !== null && (
+                  <g pointerEvents="none">
+                    <line x1={xOf(hoverStep)} y1={PAD.t} x2={xOf(hoverStep)} y2={CHART_H - PAD.b} stroke="var(--line-2)" strokeDasharray="3 3" />
+                    {hovered.map(({ series: s, point }) => (
+                      <circle key={`h-${s.slot}`} cx={xOf(point.step)} cy={yOf(point.loss)} r="4" fill={s.color} stroke="var(--surface-1)" strokeWidth="1.5" />
+                    ))}
+                  </g>
+                )}
+              </svg>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

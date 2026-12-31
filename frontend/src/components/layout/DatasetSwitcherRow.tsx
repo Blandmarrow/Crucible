@@ -6,7 +6,7 @@ import type { Dataset } from "../../types";
 const SWITCHABLE_SUBPAGES = new Set([
   "gallery", "quality", "stats", "health", "chat",
   "captioning", "bulk-edit", "consolidate",
-  "comfy", "runs", "versions", "export",
+  "comfy", "runs", "versions", "export", "training",
 ]);
 
 /* ── Dataset switcher row (Row 1 of Dataset + Version card) ── */

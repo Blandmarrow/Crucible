@@ -16,6 +16,7 @@ import {
   IcoQuality,
   IcoRuns,
   IcoStats,
+  IcoTraining,
   IcoVersions,
 } from "./SidebarIcons";
 
@@ -41,6 +42,7 @@ export default function SidebarDatasetNav({ datasetId, currentSegment, data }: P
     runsActiveOrPausedCount,
     runsHasPaused,
     runsHasRunning,
+    trainingRunCount,
   } = data;
 
   return (
@@ -142,10 +144,17 @@ export default function SidebarDatasetNav({ datasetId, currentSegment, data }: P
         </>
       )}
 
-      {/* Group 4: SHIP & ITERATE (Training lands below Export in M14) */}
+      {/* Group 4: SHIP & ITERATE */}
       <div className="sidebar-group-h" data-testid="sidebar-group-ship">Ship &amp; Iterate</div>
       <NavItem to={`/datasets/${datasetId}/versions`} icon={<IcoVersions />} label="Versions" />
       <NavItem to={`/datasets/${datasetId}/export`} icon={<IcoExport />} label="Export" />
+      <NavItem
+        to={`/datasets/${datasetId}/training`}
+        icon={<IcoTraining />}
+        label="Training"
+        tail={trainingRunCount > 0 ? trainingRunCount.toLocaleString() : undefined}
+        testId="sidebar-training-link"
+      />
     </>
   );
 }

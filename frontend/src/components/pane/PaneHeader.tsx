@@ -14,6 +14,7 @@ const PAGE_OPTIONS: { value: PageType; label: string }[] = [
   { value: "health",       label: "Health" },
   { value: "chat",         label: "Analyst" },
   { value: "export",       label: "Export" },
+  { value: "training",     label: "Training" },
   { value: "bulk-edit",    label: "Bulk Edit" },
   { value: "consolidate",  label: "Consolidate Tags" },
   { value: "versions",     label: "Versions" },
@@ -32,7 +33,7 @@ const UNPICKABLE_LABELS: Partial<Record<PageType, string>> = {
   compare: "Compare",
 };
 
-const NEEDS_DATASET = new Set<PageType>(["gallery", "captioning", "quality", "stats", "health", "chat", "export", "bulk-edit", "consolidate", "versions", "comfy", "runs"]);
+const NEEDS_DATASET = new Set<PageType>(["gallery", "captioning", "quality", "stats", "health", "chat", "export", "training", "bulk-edit", "consolidate", "versions", "comfy", "runs"]);
 
 interface Props {
   paneId: string;

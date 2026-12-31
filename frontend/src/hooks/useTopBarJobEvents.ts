@@ -3,6 +3,7 @@ import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { jobsApi } from "../api/jobs";
 import { datasetExportsKey } from "../api/export";
+import { trainingRunsKey } from "../api/training";
 import { TERMINAL_JOB_STATUSES } from "../constants/jobs";
 import { invalidateAttributeScope, invalidateDatasetContentScope } from "../constants/queryKeys";
 import type { JobProgress } from "../types";
@@ -137,6 +138,12 @@ export function useTopBarJobEvents(jobs: Map<string, JobProgress>) {
         }
         if (progress.job_type === "export" && progress.dataset_id) {
           qc.invalidateQueries({ queryKey: datasetExportsKey(progress.dataset_id) });
+        }
+        if (progress.job_type === "training_memorization") {
+          if (progress.dataset_id) {
+            qc.invalidateQueries({ queryKey: trainingRunsKey(progress.dataset_id) });
+          }
+          qc.invalidateQueries({ queryKey: ["training-run"] });
         }
         if (progress.dataset_id && IMAGE_MODIFYING_JOB_TYPES.has(progress.job_type)) {
           // A live job's throttled refetch may still be waiting. The two keys

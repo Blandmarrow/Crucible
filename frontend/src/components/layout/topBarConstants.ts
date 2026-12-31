@@ -20,6 +20,7 @@ export const PAGE_LABELS: Record<string, string> = {
   consolidate: "Consolidate Tags",
   versions: "Versions",
   runs: "Runs",
+  training: "Training",
 };
 
 export const PAUSED_PLAN_STATUSES = new Set([

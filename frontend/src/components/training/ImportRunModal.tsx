@@ -108,6 +108,11 @@ export default function ImportRunModal({
     loss_csv_text: lossCsvText.trim() || null,
   });
 
+  const clearPreview = () => {
+    setPreview(null);
+    setPreviewTab(null);
+  };
+
   async function handlePreview() {
     if (tab === "notes" || !sourceDir.trim()) return;
     setPreviewLoading(true);
@@ -123,8 +128,9 @@ export default function ImportRunModal({
       setSelectedSteps(new Set(res.checkpoints.map((c) => c.step)));
       setRunName(res.name);
       const link = res.sidecar_link;
-      setExportId(link?.matched_export && link.export_id ? link.export_id : "");
-      setVersionId(link?.version_id ?? "");
+      const sameDataset = Boolean(link && !link.stale && link.matched_dataset && link.dataset_id === datasetId);
+      setExportId(sameDataset && link?.matched_export && link.export_id ? link.export_id : "");
+      setVersionId(sameDataset && link?.version_id ? link.version_id : "");
     } catch (err) {
       setError(apiErrorDetail(err, "Failed to preview training run folder."));
     } finally {
@@ -265,7 +271,7 @@ export default function ImportRunModal({
                     className="input flex-1"
                     placeholder={tab === "aitoolkit" ? "Path to AI-Toolkit output folder (config.yaml / samples / loss_log.db)" : "Path to external training output folder"}
                     value={sourceDir}
-                    onChange={(e) => setSourceDir(e.target.value)}
+                    onChange={(e) => { setSourceDir(e.target.value); clearPreview(); }}
                   />
                   <button type="button" className="btn" onClick={() => setPickerOpen(true)}>
                     <FolderOpen size={14} /> Browse…
@@ -281,11 +287,11 @@ export default function ImportRunModal({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
                       <label className="label" htmlFor={`${uid}-subdir`}>Sample subfolder (optional)</label>
-                      <input id={`${uid}-subdir`} className="input" placeholder="e.g. samples" value={sampleSubdir} onChange={(e) => setSampleSubdir(e.target.value)} />
+                      <input id={`${uid}-subdir`} className="input" placeholder="e.g. samples" value={sampleSubdir} onChange={(e) => { setSampleSubdir(e.target.value); clearPreview(); }} />
                     </div>
                     <div>
                       <label className="label" htmlFor={`${uid}-regex`}>Step regex (optional)</label>
-                      <input id={`${uid}-regex`} className="input font-mono text-xs" placeholder="(?i)step[_-]?(\d+)" value={stepRegex} onChange={(e) => setStepRegex(e.target.value)} />
+                      <input id={`${uid}-regex`} className="input font-mono text-xs" placeholder="(?i)step[_-]?(\d+)" value={stepRegex} onChange={(e) => { setStepRegex(e.target.value); clearPreview(); }} />
                     </div>
                   </div>
 
@@ -308,23 +314,24 @@ export default function ImportRunModal({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
                       <label className="label" htmlFor={`${uid}-cfg`}>Config file path (optional)</label>
-                      <input id={`${uid}-cfg`} className="input" placeholder="Optional YAML / TOML / JSON path" value={configPath} onChange={(e) => setConfigPath(e.target.value)} />
+                      <input id={`${uid}-cfg`} className="input" placeholder="Optional YAML or JSON config path" value={configPath} onChange={(e) => { setConfigPath(e.target.value); clearPreview(); }} />
                     </div>
                     <div>
                       <label className="label" htmlFor={`${uid}-csv`}>Loss CSV path (optional)</label>
-                      <input id={`${uid}-csv`} className="input" placeholder="Optional path to loss CSV" value={lossCsvPath} onChange={(e) => setLossCsvPath(e.target.value)} />
+                      <input id={`${uid}-csv`} className="input" placeholder="Optional path to loss CSV" value={lossCsvPath} onChange={(e) => { setLossCsvPath(e.target.value); clearPreview(); }} />
                     </div>
                   </div>
 
                   <div>
                     <label className="label" htmlFor={`${uid}-csv-text`}>Or paste loss CSV text (optional)</label>
-                    <textarea id={`${uid}-csv-text`} className="input font-mono text-xs" rows={2} placeholder={"step,loss,lr\n100,0.42,1e-4"} value={lossCsvText} onChange={(e) => setLossCsvText(e.target.value)} />
+                    <textarea id={`${uid}-csv-text`} className="input font-mono text-xs" rows={2} placeholder={"step,loss,lr\n100,0.42,1e-4"} value={lossCsvText} onChange={(e) => { setLossCsvText(e.target.value); clearPreview(); }} />
                   </div>
                 </div>
               )}
 
               {activePreview && (
                 <ImportPreviewSection
+                  datasetId={datasetId}
                   preview={activePreview}
                   runName={runName}
                   onRunNameChange={setRunName}
@@ -355,7 +362,7 @@ export default function ImportRunModal({
           title="Select training output folder"
           confirmLabel="Select folder"
           onCancel={() => setPickerOpen(false)}
-          onConfirm={(path) => { setSourceDir(path); setPickerOpen(false); }}
+          onConfirm={(path) => { setSourceDir(path); clearPreview(); setPickerOpen(false); }}
         />
       )}
     </>

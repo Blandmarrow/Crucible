@@ -293,16 +293,16 @@ export function ClipCheckModal({
             onCommit={setThreshold}
           />
           <div className="text-[11px] text-fg-dim mt-1">
-            Samples with nearest-neighbor cosine ≥ {threshold.toFixed(2)} are flagged.
+            Samples with nearest-neighbor cosine &gt; {threshold.toFixed(2)} are flagged.
           </div>
         </div>
 
         <label className="flex items-start gap-2 cursor-pointer text-xs">
           <input type="checkbox" className="checkbox mt-0.5" checked={forceReembed} onChange={(e) => setForceReembed(e.target.checked)} />
           <span>
-            <span className="font-medium text-fg">Force re-embed samples & corpus</span>
+            <span className="font-medium text-fg">Force re-embed training samples (ignore cached sample CLIP vectors)</span>
             <span className="block text-fg-mute text-[11px]">
-              Recompute cached CLIP embeddings instead of reusing stored vectors.
+              Recompute CLIP embeddings for training samples instead of reusing stored sample vectors.
             </span>
           </span>
         </label>

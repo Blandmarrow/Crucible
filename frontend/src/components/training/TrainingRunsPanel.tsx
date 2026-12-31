@@ -152,7 +152,7 @@ export default function TrainingRunsPanel(props: TrainingRunsPanelProps) {
     const missing = Math.max(0, total - embedded);
     const tip = `Corpus: ${run.memorization_corpus_source ?? "unknown"} (${embedded}/${total} embedded${missing > 0 ? `, ${missing} missing CLIP` : ""}) · Threshold ${threshold.toFixed(2)}${run.memorization_flagged_count > 0 ? ` · ${run.memorization_flagged_count} flagged` : ""}`;
     const tone: TrainingBadgeTone =
-      run.memorization_flagged_count > 0 || (maxCos != null && maxCos >= threshold) ? "bad"
+      run.memorization_flagged_count > 0 || (maxCos != null && maxCos > threshold) ? "bad"
         : maxCos != null && maxCos > 0.85 ? "warn" : "good";
     const star = missing > 0 ? " *" : "";
     const label = maxCos != null ? `cos ${maxCos.toFixed(2)}${star}`
@@ -199,7 +199,7 @@ export default function TrainingRunsPanel(props: TrainingRunsPanelProps) {
     const cls = compact ? "btn sm ghost" : "btn sm";
     return (
       <>
-        {run.source_dir != null && (
+        {Boolean(run.source_dir) && run.status !== "notes_only" && (
           <button type="button" className={cls} disabled={isSyncing} title="Refresh checkpoints, samples & loss from source folder" onClick={() => props.onSyncRun(run.id)}>
             {!compact && <RefreshCw className={`w-3 h-3${isSyncing ? " animate-spin" : ""}`} />}
             {isSyncing ? "Syncing…" : "Sync"}

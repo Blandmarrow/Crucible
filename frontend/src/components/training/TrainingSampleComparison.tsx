@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeftRight, AlertTriangle, Maximize2, Search, X } from "lucide-react";
 import { trainingSampleFileUrl } from "../../api/training";
 import type {
@@ -95,7 +95,7 @@ function SampleCard(p: {
           <div className="flex items-center justify-center w-full h-full text-xs text-fg-mute">Removing…</div>
         ) : (
           <button type="button" onClick={() => p.onZoom(sample)} className="w-full h-full flex items-center justify-center bg-transparent border-0 p-0 cursor-zoom-in group" title="Click to zoom">
-            <img src={trainingSampleFileUrl(sample.id, sample.source_mtime_ns)} alt={sample.prompt_text || `Step ${sample.step} prompt ${sample.prompt_index}`} loading="lazy" className="max-w-full max-h-full object-contain" />
+            <img src={trainingSampleFileUrl(sample.id, sample.rel_path)} alt={sample.prompt_text || `Step ${sample.step} prompt ${sample.prompt_index}`} loading="lazy" className="max-w-full max-h-full object-contain" />
             <span className="on-media absolute bottom-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity rounded px-1.5 py-1 text-fg" style={SCRIM_BG}>
               <Maximize2 size={12} />
             </span>
@@ -123,7 +123,6 @@ function SampleCard(p: {
 
 function RunStepPicker(p: {
   side: "A" | "B";
-  tone: "info" | "good";
   runs: TrainingRunSummary[];
   run: TrainingRunSummary | null;
   detail: TrainingRunDetail | null;
@@ -133,7 +132,7 @@ function RunStepPicker(p: {
 }) {
   return (
     <>
-      <span className={`badge ${p.tone} font-mono`}>{p.side}</span>
+      <span className={`badge ${p.side === "A" ? "accent-fill" : "training-badge-b"} font-mono`}>{p.side}</span>
       <select className="select max-w-[200px]" aria-label={`Run ${p.side}`} value={p.run?.id ?? ""} onChange={(e) => p.onSelectRun(e.target.value)}>
         {p.runs.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
       </select>
@@ -150,14 +149,8 @@ function CheckpointNoteCard(p: {
   onSave: (runId: string, checkpointId: string, notes: string) => void;
 }) {
   const { checkpoint } = p;
-  const [draft, setDraft] = useState(checkpoint.notes);
-  const [seenNotes, setSeenNotes] = useState(checkpoint.notes);
-  if (checkpoint.notes !== seenNotes) {
-    setSeenNotes(checkpoint.notes);
-    setDraft(checkpoint.notes);
-  }
-
-  const commit = () => { if (draft !== checkpoint.notes) p.onSave(p.runId, checkpoint.id, draft); };
+  const [draft, setDraft] = useState<string | null>(null);
+  const skipBlur = useRef(false);
   const meta = [
     checkpoint.epoch != null ? `ep ${checkpoint.epoch}` : null,
     checkpoint.loss_mean != null ? `loss ${checkpoint.loss_mean.toFixed(4)}` : null,
@@ -178,10 +171,18 @@ function CheckpointNoteCard(p: {
         data-testid={`checkpoint-note-${checkpoint.step}`}
         aria-label={`Notes for step ${checkpoint.step}`}
         placeholder="Checkpoint notes…"
-        value={draft}
+        value={draft ?? checkpoint.notes}
+        onFocus={() => { skipBlur.current = false; setDraft(checkpoint.notes); }}
         onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => { if (e.key === "Enter") { commit(); e.currentTarget.blur(); } }}
+        onBlur={() => {
+          if (!skipBlur.current && draft !== null && draft !== checkpoint.notes) p.onSave(p.runId, checkpoint.id, draft);
+          skipBlur.current = false;
+          setDraft(null);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") skipBlur.current = true;
+          if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
+        }}
       />
     </div>
   );
@@ -189,6 +190,8 @@ function CheckpointNoteCard(p: {
 
 export default function TrainingSampleComparison(p: Props) {
   const [zoom, setZoom] = useState<{ sample: TrainingSample; label: string } | null>(null);
+  const activeZoom = zoom && p.runs.some((r) => r.id === zoom.sample.run_id) ? zoom : null;
+  if (zoom && !activeZoom) setZoom(null);
 
   const ckA = useMemo(() => p.detailA?.checkpoints.find((c) => c.step === p.stepA) ?? null, [p.detailA, p.stepA]);
   const ckB = useMemo(() => p.detailB?.checkpoints.find((c) => c.step === p.stepB) ?? null, [p.detailB, p.stepB]);
@@ -253,9 +256,9 @@ export default function TrainingSampleComparison(p: Props) {
         ) : p.compareMode === "compare" ? (
           <>
             <div className="flex flex-wrap items-center gap-2">
-              <RunStepPicker side="A" tone="info" runs={p.runs} run={p.runA} detail={p.detailA} step={p.stepA} onSelectRun={p.onSelectRunA} onSelectStep={p.onSelectStepA} />
+              <RunStepPicker side="A" runs={p.runs} run={p.runA} detail={p.detailA} step={p.stepA} onSelectRun={p.onSelectRunA} onSelectStep={p.onSelectStepA} />
               <button type="button" className="btn sm" onClick={p.onSwapRuns} title="Swap A and B" aria-label="Swap A and B"><ArrowLeftRight size={13} /></button>
-              <RunStepPicker side="B" tone="good" runs={p.runs} run={p.runB} detail={p.detailB} step={p.stepB} onSelectRun={p.onSelectRunB} onSelectStep={p.onSelectStepB} />
+              <RunStepPicker side="B" runs={p.runs} run={p.runB} detail={p.detailB} step={p.stepB} onSelectRun={p.onSelectRunB} onSelectStep={p.onSelectStepB} />
             </div>
 
             {compareNotesOnly ? (
@@ -266,7 +269,7 @@ export default function TrainingSampleComparison(p: Props) {
               <div className="flex flex-col gap-4">
                 {comparisonRows.map((row) => (
                   <PromptGroupCard key={row.promptIndex} index={row.promptIndex} text={row.promptText} seed={row.seed}>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="training-sample-grid">
                       <SampleCard
                         sample={row.sampleA} badgeText={`A${p.stepA != null ? ` @${p.stepA}` : ""}`}
                         deleting={isDeleting(row.sampleA)} onInspectCulprit={p.onInspectCulprit}
@@ -328,26 +331,26 @@ export default function TrainingSampleComparison(p: Props) {
         )}
       </div>
 
-      {zoom && (
-        <ModalShell label={zoom.label} onClose={() => setZoom(null)} closeOnBackdrop style={{ maxWidth: 920, width: "92vw" }}>
+      {activeZoom && (
+        <ModalShell label={activeZoom.label} onClose={() => setZoom(null)} closeOnBackdrop style={{ maxWidth: 920, width: "92vw" }}>
           <div className="flex items-center justify-between gap-3 mb-3">
-            <h3 className="m-0 truncate">{zoom.label}</h3>
+            <h3 className="m-0 truncate">{activeZoom.label}</h3>
             <button type="button" className="icon-btn" aria-label="Close zoom" onClick={() => setZoom(null)}><X size={16} /></button>
           </div>
           <div className="flex items-center justify-center bg-bg rounded border border-line overflow-hidden mb-3 min-h-[240px]">
-            {isDeleting(zoom.sample) ? (
+            {isDeleting(activeZoom.sample) ? (
               <div className="py-16 text-sm text-fg-mute">Removing…</div>
             ) : (
-              <img src={trainingSampleFileUrl(zoom.sample.id, zoom.sample.source_mtime_ns)} alt={zoom.sample.prompt_text || zoom.label} className="max-w-full max-h-[70vh] object-contain" />
+              <img src={trainingSampleFileUrl(activeZoom.sample.id, activeZoom.sample.rel_path)} alt={activeZoom.sample.prompt_text || activeZoom.label} className="max-w-full max-h-[70vh] object-contain" />
             )}
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-fg-mute">
             <div className="min-w-0 flex-1">
-              {zoom.sample.prompt_text && <div className="text-fg mb-1">{zoom.sample.prompt_text}</div>}
-              <div className="font-mono">{sampleMetaLine(zoom.sample, true)}</div>
+              {activeZoom.sample.prompt_text && <div className="text-fg mb-1">{activeZoom.sample.prompt_text}</div>}
+              <div className="font-mono">{sampleMetaLine(activeZoom.sample, true)}</div>
             </div>
-            {zoom.sample.nn_image_id && (
-              <button type="button" className="btn sm" onClick={() => { const id = zoom.sample.nn_image_id!; setZoom(null); p.onInspectCulprit(id); }}>
+            {activeZoom.sample.nn_image_id && (
+              <button type="button" className="btn sm" onClick={() => { const id = activeZoom.sample.nn_image_id!; setZoom(null); p.onInspectCulprit(id); }}>
                 Inspect culprit
               </button>
             )}

@@ -170,8 +170,8 @@ export function useTrainingPageState(datasetId: string | undefined) {
   const firstFlaggedId = runs.find((r) => r.memorization_flagged_count > 0)?.id ?? null;
   const detailIds = useMemo(
     () =>
-      [...new Set([compareAId, compareBId, stepRunId, firstFlaggedId].filter((id): id is string => Boolean(id)))],
-    [compareAId, compareBId, stepRunId, firstFlaggedId],
+      [...new Set([compareAId, compareBId, stepRunId, firstFlaggedId].filter((id): id is string => Boolean(id) && id !== deletingRunId))],
+    [compareAId, compareBId, stepRunId, firstFlaggedId, deletingRunId],
   );
 
   const detailQueries = useQueries({
@@ -212,7 +212,13 @@ export function useTrainingPageState(datasetId: string | undefined) {
     return list.find((p) => p.job_type === "training_memorization" && p.dataset_id === datasetId && !TERMINAL_JOB_STATUSES.has(p.status)) ?? null;
   }, [activeJobs, datasetId]);
 
-  const seenTerminalClipJobs = useRef<Set<string>>(new Set());
+  const seenTerminalClipJobs = useRef<Set<string>>(
+    new Set(
+      [...useJobStore.getState().activeJobs.entries()]
+        .filter(([, p]) => p.job_type === "training_memorization" && TERMINAL_JOB_STATUSES.has(p.status) && !p.optimistic)
+        .map(([id]) => id),
+    ),
+  );
   useEffect(() => {
     if (!datasetId) return;
     activeJobs.forEach((p, jobId) => {
@@ -288,6 +294,14 @@ export function useTrainingPageState(datasetId: string | undefined) {
     try {
       await waitTwoFrames();
       await trainingApi.deleteRun(target.id);
+      qc.setQueryData<TrainingRunSummary[]>(trainingRunsKey(datasetId), (prev) => prev?.filter((r) => r.id !== target.id));
+      setSelection((s) => ({
+        compareAId: s.compareAId === target.id ? null : s.compareAId,
+        compareBId: s.compareBId === target.id ? null : s.compareBId,
+        stepRunId: s.stepRunId === target.id ? null : s.stepRunId,
+        stepA: s.compareAId === target.id ? null : s.stepA,
+        stepB: s.compareBId === target.id ? null : s.stepB,
+      }));
       setActiveModal(null);
       setSyncNotice((prev) => (prev?.runId === target.id ? null : prev));
       qc.removeQueries({ queryKey: ["training-run", target.id] });
@@ -305,13 +319,13 @@ export function useTrainingPageState(datasetId: string | undefined) {
     setSelection((s) =>
       runs.length === 0
         ? { ...s, compareAId: run.id, stepA: null, stepRunId: run.id }
-        : { ...s, compareBId: run.id, stepB: null, stepRunId: run.id },
+        : { ...s, compareAId: s.compareAId ?? compareAId, compareBId: run.id, stepB: null, stepRunId: run.id },
     );
     setActiveModal(null);
     qc.setQueryData(trainingRunDetailKey(run.id), run);
     invalidateTraining();
     toast.success(`Imported "${run.name}"`);
-  }, [invalidateTraining, qc, runs.length]);
+  }, [compareAId, invalidateTraining, qc, runs.length]);
 
   const handleRunEdited = useCallback((updated: TrainingRunDetail) => {
     setActiveModal(null);

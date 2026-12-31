@@ -90,6 +90,7 @@ function MiniLossSparkline({ points }: { points: TrainingLossPoint[] }) {
 }
 
 interface PreviewProps {
+  datasetId: string;
   preview: TrainingImportPreview;
   runName: string;
   onRunNameChange: (v: string) => void;
@@ -107,7 +108,9 @@ export default function ImportPreviewSection(p: PreviewProps) {
   const chips = formatHyperparamsChips(p.preview.parsed_hyperparams);
   const statusMeta = getTrainingStatusMeta(p.preview.status);
   const sidecar = p.preview.sidecar_link;
-  const matched = Boolean(sidecar?.matched_export || sidecar?.matched_dataset);
+  const sameDataset = Boolean(sidecar?.matched_dataset && sidecar.dataset_id === p.datasetId);
+  const matchedExport = sameDataset && Boolean(sidecar?.matched_export);
+  const isWarn = Boolean(sidecar && (sidecar.stale || !sameDataset));
 
   return (
     <div className="flex flex-col gap-3 pt-3 border-t border-line">
@@ -115,28 +118,24 @@ export default function ImportPreviewSection(p: PreviewProps) {
         <div
           className="rounded border px-3 py-2 text-xs flex flex-col gap-1"
           style={{
-            borderColor: sidecar.stale
+            borderColor: isWarn
               ? "color-mix(in srgb, var(--warn) 45%, transparent)"
-              : matched
-                ? "color-mix(in srgb, var(--good) 40%, transparent)"
-                : "var(--line-2)",
-            background: sidecar.stale
+              : "color-mix(in srgb, var(--good) 40%, transparent)",
+            background: isWarn
               ? "color-mix(in srgb, var(--warn) 10%, transparent)"
-              : matched
-                ? "color-mix(in srgb, var(--good) 8%, transparent)"
-                : "var(--surface-2)",
+              : "color-mix(in srgb, var(--good) 8%, transparent)",
           }}
         >
           <div className="flex flex-wrap items-center gap-1.5">
-            {sidecar.stale ? (
+            {isWarn ? (
               <FileWarning size={14} className="text-warn shrink-0" />
             ) : (
-              <CheckCircle2 size={14} className={matched ? "text-good shrink-0" : "text-fg-mute shrink-0"} />
+              <CheckCircle2 size={14} className="text-good shrink-0" />
             )}
             <span className="font-medium text-fg">.crucible-export.json receipt</span>
-            {sidecar.matched_export && <span className="badge good">Matched export</span>}
-            {!sidecar.matched_export && sidecar.matched_dataset && <span className="badge info">Matched dataset</span>}
-            {!matched && <span className="badge warn">Different dataset</span>}
+            {matchedExport && <span className="badge good">Matched export</span>}
+            {!matchedExport && sameDataset && <span className="badge info">Matched dataset</span>}
+            {!sameDataset && <span className="badge warn">Different dataset</span>}
             {sidecar.version_name && <span className="badge solid">Snapshot: {sidecar.version_name}</span>}
             {sidecar.version_dirty && <span className="badge warn">Dirty snapshot</span>}
             {sidecar.stale && <span className="badge warn">Stale sidecar</span>}

@@ -27,7 +27,7 @@ Three import modes are available:
 
 Point **Source folder** at an AI-Toolkit run directory:
 
-- **Automatic config & loss parsing** — Reads `config.yaml` (falling back to `.job_config.json`) up to 512 KB, extracts normalized hyperparameters (scrubbing host paths and secret keys), and reads native `loss_log.db` automatically when present. You can also supply an explicit CSV loss file or paste CSV text to override `loss_log.db`.
+- **Automatic config & loss parsing** — Reads `config.yaml` (falling back to `.job_config.json`) up to 512 KB, extracts normalized hyperparameters (scrubbing host paths and secret keys), and reads native `loss_log.db` automatically when present.
 - **Automatic export provenance** — Probes the dataset folder referenced in the trainer config for `.crucible-export.json` (both inside the concept folder and in its parent directory for Plain exports) and verifies it against your live database. Matching exports auto-fill the linked **Export**, **Snapshot** (with a **clean** or amber **dirty** badge if the dataset changed after the snapshot), and **Image Set**. If the sidecar is marked stale or conflicts with a snapshot you selected manually, Crucible warns you and skips auto-linking.
 - **Checkpoints & samples** — Matches sample images in `samples/` and `.safetensors` checkpoints in the run root, keeping each sample's prompt text and seed.
 - **Selective import** — Preview parsed hyperparameters, warnings, and discovered checkpoints, then uncheck any steps you want to skip before copying samples into the dataset.
@@ -38,7 +38,7 @@ Use **Generic Folder** for Kohya (`sd-scripts`), SimpleTuner, OneTrainer, or any
 
 - **Folder & sample subfolder** — Pick the run's root folder and optionally specify a relative **Sample subfolder** (for example, `sample` or `previews`).
 - **Live step-regex tester** — Crucible includes built-in step patterns (covering common `step_1000`, `__000001000_`, and Kohya naming styles), or you can enter a custom regular expression with a capturing group for the step number and test it live against the filenames in your folder before importing.
-- **Optional config & manual hyperparameters** — Attach an optional YAML or JSON config file and/or enter key-value hyperparameters manually; host paths and secret keys are stripped automatically.
+- **Optional config file** — Attach an optional YAML or JSON config file to extract normalized hyperparameters; host paths and secret keys are stripped automatically.
 - **CSV loss log** — Provide a CSV file path or paste CSV text (up to 20 MB). Headers are matched case-insensitively and require a step column (`step` or `global_step`) plus a primary loss column (`loss`, `loss/loss`, or `train_loss`), with optional `lr` / `learning_rate`, `epoch`, `val_loss`, and extra `loss_*` / `loss/*` columns.
 - **Manual links & selective checkpoints** — Choose a linked **Export**, **Snapshot**, and optional **Parent run** (`v1 → v2` lineage), review discovered steps, and pick which checkpoints to import.
 
@@ -64,7 +64,7 @@ For any run imported from a local folder, click **Sync** to pull in new checkpoi
 - **Preserves your work** — User-written checkpoint notes and manually edited base model fields are kept intact. If a sync cannot read a loss log or config (for example, a run whose loss was pasted from CSV), Crucible keeps the previously stored curve and hyperparameters and reports a warning instead of wiping them.
 - **Preserves CLIP cache** — Existing samples whose source file has not changed and whose copied preview is still on disk are skipped untouched, keeping their cached CLIP embeddings and memorization scores.
 - **Flags new or changed samples** — Newly added or overwritten samples are staged and swapped in safely, have their CLIP scores cleared, and flag the run so you know a new **CLIP Memorization Check** is needed.
-- **Respects selective import** — Steps you intentionally unchecked during import stay skipped on plain Sync, while brand-new steps are added automatically. You can also supply explicit steps or an updated CSV loss log during Sync.
+- **Respects selective import** — Steps you intentionally unchecked during import stay skipped on Sync, while brand-new steps are added automatically.
 
 ## Loss curve and sample comparison
 

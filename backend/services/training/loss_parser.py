@@ -67,15 +67,53 @@ def _parse_step_int(raw: Any) -> int | None:
     return parsed
 
 
+def _classify_float(raw: str) -> tuple[float | None, bool]:
+    """Return `(finite_float, is_nonfinite)` for a CSV numeric cell."""
+    text = raw.strip()
+    if not text:
+        return (None, False)
+    try:
+        val = float(text)
+    except (TypeError, ValueError):
+        return (None, False)
+    if math.isfinite(val):
+        return (val, False)
+    return (None, True)
+
+
 def _is_extra_loss_key(lower_key: str, primary_key: str) -> bool:
     """Return True if a metric key is an auxiliary loss metric worth tracking."""
     if lower_key == primary_key:
         return False
     return (
-        lower_key == "val_loss"
+        lower_key in ("val_loss", "val/loss")
         or lower_key.startswith("loss/")
         or lower_key.startswith("loss_")
     )
+
+
+def _canonical_extra_key(key: str) -> str:
+    """Normalize `val/loss` (any case) to `val_loss`, preserving other spellings."""
+    return "val_loss" if key.lower() == "val/loss" else key
+
+
+def _append_loss_anomaly_warnings(
+    warnings: list[str],
+    nonfinite_steps: set[int],
+    points: Sequence[LossPoint],
+) -> None:
+    """Append distinct warnings for NaN/non-finite and exact-zero primary loss values."""
+    if nonfinite_steps:
+        first_nf = min(nonfinite_steps)
+        warnings.append(
+            f"Loss became NaN/non-finite at step {first_nf} ({len(nonfinite_steps)} step(s) skipped)"
+        )
+    zero_steps = [p.step for p in points if p.loss == 0.0]
+    if zero_steps:
+        warnings.append(
+            f"Loss reached exact 0.0 at step {zero_steps[0]} ({len(zero_steps)} step(s)); "
+            "trainer may log 0.0 when loss becomes non-finite"
+        )
 
 
 def _sqlite_ro_uri(db_path: Path) -> str:
@@ -168,16 +206,14 @@ def parse_aitoolkit_loss_db(db_path: Path) -> LossSeries | None:
         placeholders = ",".join("?" for _ in selected_keys)
         sql = (
             f"SELECT step, key, value_real FROM metrics "
-            f"WHERE key IN ({placeholders}) AND value_real IS NOT NULL "
+            f"WHERE key IN ({placeholders}) "
             f"ORDER BY step ASC"
         )
 
         by_step: dict[int, dict[str, float]] = {}
+        nonfinite_primary_steps: set[int] = set()
         for step_raw, key, val_raw in con.execute(sql, selected_keys):
             if step_raw is None:
-                continue
-            val = _is_finite_float(val_raw)
-            if val is None:
                 continue
             try:
                 step_int = int(step_raw)
@@ -185,7 +221,15 @@ def parse_aitoolkit_loss_db(db_path: Path) -> LossSeries | None:
                 continue
             if step_int < 0 or step_int > SQLITE_INT64_MAX:
                 continue
-            by_step.setdefault(step_int, {})[key] = val
+            val = _is_finite_float(val_raw)
+            if key == primary_key:
+                if val is None:
+                    nonfinite_primary_steps.add(step_int)
+                    continue
+                nonfinite_primary_steps.discard(step_int)
+                by_step.setdefault(step_int, {})[key] = val
+            elif val is not None:
+                by_step.setdefault(step_int, {})[key] = val
 
         points: list[LossPoint] = []
         for step_int in sorted(by_step):
@@ -193,23 +237,33 @@ def parse_aitoolkit_loss_db(db_path: Path) -> LossSeries | None:
             primary_val = bucket.get(primary_key)
             if primary_val is None:
                 continue
-            extras = {k: bucket[k] for k in extra_keys if k in bucket} or None
+            extras_map: dict[str, float] = {}
+            for k in extra_keys:
+                if k in bucket:
+                    canon = _canonical_extra_key(k)
+                    if canon not in extras_map or k.lower() == "val_loss":
+                        extras_map[canon] = bucket[k]
             points.append(
                 LossPoint(
                     step=step_int,
                     loss=primary_val,
                     lr=bucket.get(lr_key) if lr_key else None,
                     epoch=bucket.get(epoch_key) if epoch_key else None,
-                    extras=extras,
+                    extras=extras_map or None,
                 )
             )
 
-        metric_keys = [primary_key]
+        _append_loss_anomaly_warnings(warnings, nonfinite_primary_steps, points)
+
+        metric_keys: list[str] = [primary_key]
         if lr_key:
             metric_keys.append(lr_key)
         if epoch_key:
             metric_keys.append(epoch_key)
-        metric_keys.extend(extra_keys)
+        for k in extra_keys:
+            canon = _canonical_extra_key(k)
+            if canon not in metric_keys:
+                metric_keys.append(canon)
 
         return LossSeries(
             source="aitoolkit_db",
@@ -252,7 +306,10 @@ def parse_loss_csv(source: Path | str, *, max_bytes: int = MAX_CSV_BYTES) -> Los
             raise ValueError(
                 f"Loss CSV exceeds maximum allowed size ({size} > {max_bytes} bytes)"
             )
-        text = source.read_text(encoding="utf-8-sig")
+        try:
+            text = source.read_text(encoding="utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"Loss CSV file '{source.name}' is not valid UTF-8") from exc
     else:
         raw_bytes = len(source.encode("utf-8"))
         if raw_bytes > max_bytes:
@@ -262,7 +319,10 @@ def parse_loss_csv(source: Path | str, *, max_bytes: int = MAX_CSV_BYTES) -> Los
         text = source.lstrip("\ufeff")
 
     reader = csv.reader(io.StringIO(text))
-    header_row = next(reader, None)
+    try:
+        header_row = next(reader, None)
+    except csv.Error as exc:
+        raise ValueError("Invalid CSV formatting in loss file") from exc
     if not header_row:
         raise ValueError("Loss CSV is empty (no header row)")
 
@@ -284,10 +344,7 @@ def parse_loss_csv(source: Path | str, *, max_bytes: int = MAX_CSV_BYTES) -> Los
     if primary_entry is None:
         missing.append("'loss' (or 'loss/loss' / 'train_loss')")
     if missing:
-        found = ", ".join(h for h in cleaned_headers if h) or "(none)"
-        raise ValueError(
-            f"Loss CSV missing required column(s): {', '.join(missing)}. Found: {found}"
-        )
+        raise ValueError(f"Loss CSV missing required column(s): {', '.join(missing)}")
 
     assert step_entry is not None and primary_entry is not None
     step_idx, _ = step_entry
@@ -297,63 +354,78 @@ def parse_loss_csv(source: Path | str, *, max_bytes: int = MAX_CSV_BYTES) -> Los
     lr_entry = next((index_by_lower[a] for a in _LR_ALIASES if a in index_by_lower), None)
     epoch_entry = index_by_lower.get("epoch")
 
-    extra_entries: list[tuple[int, str]] = []
+    extra_entries: list[tuple[int, str, str]] = []
     for lower, (idx, orig_name) in sorted(index_by_lower.items()):
         if _is_extra_loss_key(lower, primary_lower):
-            extra_entries.append((idx, orig_name))
+            extra_entries.append((idx, lower, _canonical_extra_key(orig_name)))
 
     warnings: list[str] = []
     skipped_rows = 0
+    nonfinite_steps: set[int] = set()
     by_step: dict[int, LossPoint] = {}
 
-    for row in reader:
-        if not row or not any(cell.strip() for cell in row):
-            continue
-        if step_idx >= len(row) or primary_idx >= len(row):
-            skipped_rows += 1
-            continue
-        step_val = _parse_step_int(row[step_idx])
-        loss_val = _is_finite_float(row[primary_idx].strip())
-        if step_val is None or loss_val is None:
-            skipped_rows += 1
-            continue
+    try:
+        for row in reader:
+            if not row or not any(cell.strip() for cell in row):
+                continue
+            if step_idx >= len(row) or primary_idx >= len(row):
+                skipped_rows += 1
+                continue
+            step_val = _parse_step_int(row[step_idx])
+            if step_val is None:
+                skipped_rows += 1
+                continue
+            loss_val, is_nonfinite = _classify_float(row[primary_idx])
+            if is_nonfinite:
+                nonfinite_steps.add(step_val)
+                by_step.pop(step_val, None)
+                continue
+            if loss_val is None:
+                skipped_rows += 1
+                continue
+            nonfinite_steps.discard(step_val)
 
-        lr_val = (
-            _is_finite_float(row[lr_entry[0]].strip())
-            if lr_entry is not None and lr_entry[0] < len(row)
-            else None
-        )
-        epoch_val = (
-            _is_finite_float(row[epoch_entry[0]].strip())
-            if epoch_entry is not None and epoch_entry[0] < len(row)
-            else None
-        )
+            lr_val = (
+                _is_finite_float(row[lr_entry[0]].strip())
+                if lr_entry is not None and lr_entry[0] < len(row)
+                else None
+            )
+            epoch_val = (
+                _is_finite_float(row[epoch_entry[0]].strip())
+                if epoch_entry is not None and epoch_entry[0] < len(row)
+                else None
+            )
 
-        extras: dict[str, float] = {}
-        for idx, orig_name in extra_entries:
-            if idx < len(row):
-                v = _is_finite_float(row[idx].strip())
-                if v is not None:
-                    extras[orig_name] = v
+            extras: dict[str, float] = {}
+            for idx, lower, canon_name in extra_entries:
+                if idx < len(row):
+                    v = _is_finite_float(row[idx].strip())
+                    if v is not None and (canon_name not in extras or lower == "val_loss"):
+                        extras[canon_name] = v
 
-        by_step[step_val] = LossPoint(
-            step=step_val,
-            loss=loss_val,
-            lr=lr_val,
-            epoch=epoch_val,
-            extras=extras or None,
-        )
+            by_step[step_val] = LossPoint(
+                step=step_val,
+                loss=loss_val,
+                lr=lr_val,
+                epoch=epoch_val,
+                extras=extras or None,
+            )
+    except csv.Error as exc:
+        raise ValueError("Invalid CSV formatting in loss file") from exc
 
+    points = tuple(by_step[s] for s in sorted(by_step))
+    _append_loss_anomaly_warnings(warnings, nonfinite_steps, points)
     if skipped_rows:
         warnings.append(f"Skipped {skipped_rows} malformed or non-numeric CSV row(s)")
 
-    points = tuple(by_step[s] for s in sorted(by_step))
-    metric_keys = [primary_name]
+    metric_keys: list[str] = [primary_name]
     if lr_entry is not None:
         metric_keys.append(lr_entry[1])
     if epoch_entry is not None:
         metric_keys.append(epoch_entry[1])
-    metric_keys.extend(name for _, name in extra_entries)
+    for _, _, canon_name in extra_entries:
+        if canon_name not in metric_keys:
+            metric_keys.append(canon_name)
 
     return LossSeries(
         source="csv",
@@ -546,3 +618,33 @@ def checkpoint_loss_stats(
         else None
     )
     return (loss_mean, lr_val, metrics_json)
+
+
+def load_loss_series(
+    source_dir: Path,
+    *,
+    loss_csv_path: str | Path | None = None,
+    loss_csv_text: str | None = None,
+    try_aitoolkit_db: bool = False,
+) -> LossSeries | None:
+    """Load loss series from explicit CSV override, or `loss_log.db` for AI-Toolkit."""
+    if loss_csv_text is not None and loss_csv_text.strip():
+        return parse_loss_csv(loss_csv_text)
+    if loss_csv_path is not None and str(loss_csv_path).strip():
+        return parse_loss_csv(Path(loss_csv_path))
+    if try_aitoolkit_db:
+        return parse_aitoolkit_loss_db(source_dir / "loss_log.db")
+    return None
+
+
+def resolve_epoch_at_step(series: LossSeries | None, step: int) -> float | None:
+    """Return the epoch at or nearest before `step` if present in `series`."""
+    if series is None or not series.points:
+        return None
+    best: float | None = None
+    for pt in series.points:
+        if pt.step > step:
+            break
+        if pt.epoch is not None:
+            best = pt.epoch
+    return best

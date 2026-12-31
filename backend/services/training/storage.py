@@ -1,13 +1,12 @@
 """On-disk sample storage, path safety, and frozen dataset summaries for training runs.
 
 Kept deliberately independent of `types.py` so storage and summary helpers remain a
-narrow leaf module: callers pass duck-typed sample descriptors (or explicit kwargs to
-`copy_single_sample`) and receive `CopiedSample` records with validated relative POSIX
-paths under `{dataset}/.training_runs/{run_id}/samples/`.
+narrow leaf module: callers pass duck-typed sample descriptors and receive
+`CopiedSample` / `StagedSample` records with validated relative POSIX paths under
+`{dataset}/.training_runs/{run_id}/samples/`.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 import shutil
@@ -25,7 +24,9 @@ from backend.config import settings
 from backend.media_types import IMAGE_EXTENSIONS
 from backend.services.training.summary import build_dataset_summary
 from backend.utils import (
+    FileInUseError,
     contained_path,
+    rename_retrying,
     replace_retrying,
     require_free_space,
     safe_dataset_path,
@@ -45,11 +46,14 @@ __all__ = [
     "build_dataset_summary",
     "cleanup_staged_paths",
     "copy_run_samples",
-    "copy_single_sample",
     "delete_run_files",
     "ensure_run_samples_dir",
+    "remove_staged_run_dir",
+    "replace_retrying",
     "resolve_sample_path",
+    "restore_staged_run_dir",
     "sample_file_exists",
+    "stage_delete_run_files",
     "stage_sync_samples",
     "unlink_superseded_samples",
     "validate_rel_path",
@@ -319,7 +323,7 @@ def copy_run_samples(
             safe_dst = _validate_destination(
                 samples_dir / filename, samples_dir, root, context="training.copy_run_samples", run_id=run_id
             )
-            shutil.copy2(src, safe_dst)
+            shutil.copyfile(src, safe_dst)
             written.append(safe_dst)
             width, height = _read_image_dimensions(safe_dst)
             copied.append(
@@ -387,7 +391,7 @@ def stage_sync_samples(
             safe_tmp = _validate_destination(
                 samples_dir / f".tmp_{uuid4().hex}{ext}", samples_dir, root, context=ctx, run_id=run_id
             )
-            shutil.copy2(src, safe_tmp)
+            shutil.copyfile(src, safe_tmp)
             written_tmps.append(safe_tmp)
             width, height = _read_image_dimensions(safe_tmp)
             staged.append(
@@ -433,124 +437,125 @@ async def unlink_superseded_samples(
             logger.warning("%s %s: failed to unlink superseded sample %s", ctx, run_id, rel, exc_info=True)
 
 
-async def copy_single_sample(
+def _resolve_contained_run_dir(
     dataset_folder: Path,
     run_id: str,
     *,
-    source_path: Path,
-    step: int,
-    prompt_index: int,
-    source_filename: str,
-    source_mtime_ns: int | None = None,
-    existing_rel_path: str | None = None,
-    base_dir: Path | None = None,
-    check_free_space: bool = True,
-) -> CopiedSample:
-    """Copy or atomically replace one sample image (offloads disk I/O to executor)."""
-    _validate_run_id(run_id)
-    src = Path(source_path)
-    root = _datasets_root(base_dir)
-    ds_dir = Path(dataset_folder)
-    ctx = "training.copy_single_sample"
-    loop = asyncio.get_running_loop()
-
-    def _prepare_tmp() -> tuple[Path, Path, str, Path | None]:
-        if not src.is_file():
-            raise FileNotFoundError(f"Training sample source not found: {src}")
-        if check_free_space:
-            require_free_space(ds_dir, needed_bytes=src.stat().st_size)
-        samples_dir = ensure_run_samples_dir(ds_dir, run_id, base_dir=root)
-        ext = _normalize_sample_suffix(src, source_filename)
-
-        old_to_unlink: Path | None = None
-        target_dst: Path | None = None
-        rel_posix = ""
-        if existing_rel_path:
-            existing_rel = validate_rel_path(existing_rel_path)
-            safe_existing = _validate_destination(ds_dir / existing_rel, samples_dir, root, context=ctx, run_id=run_id)
-            if existing_rel.suffix.lower() == ext:
-                target_dst = safe_existing
-                rel_posix = existing_rel.as_posix()
-            else:
-                old_to_unlink = safe_existing
-
-        if target_dst is None:
-            filename = _pick_sample_filename(samples_dir, step, prompt_index, ext, set())
-            target_dst = _validate_destination(samples_dir / filename, samples_dir, root, context=ctx, run_id=run_id)
-            rel_posix = _sample_rel_posix(run_id, filename)
-
-        safe_tmp = _validate_destination(
-            samples_dir / f".tmp_{uuid4().hex}{ext}", samples_dir, root, context=ctx, run_id=run_id
-        )
-        shutil.copy2(src, safe_tmp)
-        return safe_tmp, target_dst, rel_posix, old_to_unlink
-
-    safe_tmp, target_dst, rel_posix, old_to_unlink = await loop.run_in_executor(None, _prepare_tmp)
-    try:
-        await replace_retrying(safe_tmp, target_dst)
-    except Exception:
-        cleanup_staged_paths((safe_tmp,))
-        raise
-
-    if old_to_unlink is not None and old_to_unlink != target_dst:
-        try:
-            await unlink_retrying(old_to_unlink, missing_ok=True)
-        except Exception:
-            cleanup_staged_paths((target_dst,))
-            raise
-
-    width, height = await loop.run_in_executor(None, _read_image_dimensions, target_dst)
-    return CopiedSample(
-        rel_path=rel_posix,
-        width=width,
-        height=height,
-        source_filename=str(source_filename),
-        source_mtime_ns=source_mtime_ns,
-    )
-
-
-async def delete_run_files(
-    dataset_folder: Path,
-    run_id: str,
-    *,
-    base_dir: Path | None = None,
-) -> None:
-    """Delete all copied files under `{dataset}/.training_runs/{run_id}/`.
-
-    Gates the run directory and every file/subdirectory through `utils.contained_path`
-    and unlinks files through `await utils.unlink_retrying(...)` so a Windows handle
-    lock propagates `FileInUseError` (HTTP 409) *before* any DB row is deleted.
-    """
+    base_dir: Path | None,
+    ctx: str,
+) -> tuple[Path, Path] | None:
     _validate_run_id(run_id)
     root = _datasets_root(base_dir)
     ds_dir = Path(dataset_folder)
     runs_root = ds_dir / TRAINING_RUNS_DIR
     run_dir = runs_root / run_id
-    ctx = "training.delete_run_files"
 
     if not run_dir.exists() and not run_dir.is_symlink():
-        return
+        return None
 
     safe_run_dir = contained_path(str(run_dir), root, context=ctx, ident=run_id)
-    if safe_run_dir is None:
+    safe_runs_root = contained_path(str(runs_root), root, context=ctx, ident=run_id)
+    if safe_run_dir is None or safe_runs_root is None:
+        return None
+    if safe_run_dir == safe_runs_root or not safe_run_dir.is_relative_to(safe_runs_root):
+        logger.warning(
+            "%s %s: refusing to touch path outside %s: %s",
+            ctx, run_id, safe_runs_root, safe_run_dir,
+        )
+        return None
+    return safe_run_dir, safe_runs_root
+
+
+async def stage_delete_run_files(
+    dataset_folder: Path,
+    run_id: str,
+    *,
+    base_dir: Path | None = None,
+) -> Path | None:
+    """Atomically rename `{runs_root}/{run_id}` aside before DB deletion (PM-021).
+
+    Returns the staged `.deleting_{run_id}_{hex}` directory path, or None if the
+    run folder does not exist or failed containment validation. Raises
+    `FileInUseError` (HTTP 409) without deleting any files if a sample is locked.
+    """
+    ctx = "training.stage_delete_run_files"
+    resolved = _resolve_contained_run_dir(dataset_folder, run_id, base_dir=base_dir, ctx=ctx)
+    if resolved is None:
+        return None
+    safe_run_dir, safe_runs_root = resolved
+    root = _datasets_root(base_dir)
+    trash_candidate = safe_runs_root / f".deleting_{run_id}_{uuid4().hex}"
+    safe_trash = contained_path(str(trash_candidate), root, context=ctx, ident=run_id)
+    if safe_trash is None or not safe_trash.is_relative_to(safe_runs_root):
+        return None
+    await rename_retrying(safe_run_dir, safe_trash)
+    return safe_trash
+
+
+async def restore_staged_run_dir(
+    dataset_folder: Path,
+    run_id: str,
+    trash_dir: Path | None,
+    *,
+    base_dir: Path | None = None,
+) -> None:
+    """Rename a staged `.deleting_*` directory back to `{runs_root}/{run_id}`."""
+    if trash_dir is None:
+        return
+    _validate_run_id(run_id)
+    ctx = "training.restore_staged_run_dir"
+    root = _datasets_root(base_dir)
+    runs_root = Path(dataset_folder) / TRAINING_RUNS_DIR
+    safe_runs_root = contained_path(str(runs_root), root, context=ctx, ident=run_id)
+    safe_trash = contained_path(str(trash_dir), root, context=ctx, ident=run_id)
+    safe_orig = contained_path(str(runs_root / run_id), root, context=ctx, ident=run_id)
+    if (
+        safe_runs_root is None
+        or safe_trash is None
+        or safe_orig is None
+        or not safe_trash.exists()
+        or not safe_trash.is_relative_to(safe_runs_root)
+        or not safe_orig.is_relative_to(safe_runs_root)
+    ):
+        return
+    await rename_retrying(safe_trash, safe_orig)
+
+
+async def remove_staged_run_dir(
+    dataset_folder: Path,
+    run_id: str,
+    trash_dir: Path | None,
+    *,
+    base_dir: Path | None = None,
+) -> None:
+    """Bottom-up unlink and rmdir of a staged `.deleting_*` directory."""
+    if trash_dir is None:
+        return
+    _validate_run_id(run_id)
+    ctx = "training.remove_staged_run_dir"
+    root = _datasets_root(base_dir)
+    runs_root = Path(dataset_folder) / TRAINING_RUNS_DIR
+    safe_runs_root = contained_path(str(runs_root), root, context=ctx, ident=run_id)
+    safe_trash = contained_path(str(trash_dir), root, context=ctx, ident=run_id)
+    if (
+        safe_runs_root is None
+        or safe_trash is None
+        or safe_trash == safe_runs_root
+        or not safe_trash.is_relative_to(safe_runs_root)
+        or (not safe_trash.exists() and not safe_trash.is_symlink())
+    ):
         return
 
-    resolved_runs_root = runs_root.resolve()
-    if safe_run_dir == resolved_runs_root or not safe_run_dir.is_relative_to(resolved_runs_root):
-        logger.warning("%s %s: refusing to delete path outside %s: %s", ctx, run_id, resolved_runs_root, safe_run_dir)
-        return
-
-    # Walk bottom-up without following directory symlinks.
-    for dirpath, dirnames, filenames in os.walk(safe_run_dir, topdown=False, followlinks=False):
+    for dirpath, dirnames, filenames in os.walk(safe_trash, topdown=False, followlinks=False):
         current = Path(dirpath)
         for fname in filenames:
             safe_file = contained_path(str(current / fname), root, context=ctx, ident=run_id)
-            if safe_file is not None and safe_file.is_relative_to(safe_run_dir):
+            if safe_file is not None and safe_file.is_relative_to(safe_trash):
                 await unlink_retrying(safe_file, missing_ok=True)
         for dname in dirnames:
             dpath = current / dname
             safe_sub = contained_path(str(dpath), root, context=ctx, ident=run_id)
-            if safe_sub is None or not safe_sub.is_relative_to(safe_run_dir):
+            if safe_sub is None or not safe_sub.is_relative_to(safe_trash):
                 continue
             if dpath.is_symlink():
                 await unlink_retrying(dpath, missing_ok=True)
@@ -561,6 +566,33 @@ async def delete_run_files(
                     logger.warning("%s %s: could not remove subdir %s", ctx, run_id, safe_sub)
 
     try:
-        safe_run_dir.rmdir()
+        safe_trash.rmdir()
     except OSError:
-        logger.warning("%s %s: could not remove run dir %s", ctx, run_id, safe_run_dir)
+        logger.warning("%s %s: could not remove staged dir %s", ctx, run_id, safe_trash)
+
+
+async def delete_run_files(
+    dataset_folder: Path,
+    run_id: str,
+    *,
+    base_dir: Path | None = None,
+) -> None:
+    """Delete all copied files under `{dataset}/.training_runs/{run_id}/`.
+
+    Renames the run directory aside first and restores it if removal raises
+    `FileInUseError` so a locked file never leaves a partial delete.
+    """
+    trash_dir = await stage_delete_run_files(dataset_folder, run_id, base_dir=base_dir)
+    if trash_dir is None:
+        return
+    try:
+        await remove_staged_run_dir(dataset_folder, run_id, trash_dir, base_dir=base_dir)
+    except FileInUseError:
+        try:
+            await restore_staged_run_dir(dataset_folder, run_id, trash_dir, base_dir=base_dir)
+        except Exception:
+            logger.warning(
+                "training.delete_run_files %s: failed to restore staged dir %s after lock error",
+                run_id, trash_dir, exc_info=True,
+            )
+        raise

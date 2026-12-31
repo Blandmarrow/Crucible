@@ -8,6 +8,7 @@ canonical contract without circular dependencies.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -100,6 +101,7 @@ class SidecarLink:
     matched_export: bool
     matched_dataset: bool
     sidecar_path: str | None = None
+    created_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -120,6 +122,8 @@ class ParsedRun:
     warnings: tuple[str, ...] = ()
     status_inferred: bool = False
     config_loaded: bool = False
+    earliest_file_mtime_ns: int | None = None
+    unmatched_sample_filenames: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -212,6 +212,8 @@ ISOLATED_MODULES = (
     "backend.schemas.training",
     "backend.routers.training",
     "backend.services.training",
+    "backend.services.training.aitoolkit_importer",
+    "backend.services.training.generic_importer",
     "backend.services.training.importers",
     "backend.services.training.loss_parser",
     "backend.services.training.memorization",

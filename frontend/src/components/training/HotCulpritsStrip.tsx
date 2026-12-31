@@ -48,7 +48,7 @@ export default function HotCulpritsStrip({ culprits, onInspectCulprit }: Props) 
           />
           <span className="training-culprits-title">Hot Culprits</span>
           <span className={`badge ${flaggedCount > 0 ? "bad" : "warn"} mono training-tnum`}>
-            {culprits.length}
+            {culprits.length > 8 ? `8 of ${culprits.length}` : culprits.length}
           </span>
           <span className="mono text-[11px] text-fg-mute training-tnum">
             peak cos {peakCosine.toFixed(2)}
@@ -56,7 +56,7 @@ export default function HotCulpritsStrip({ culprits, onInspectCulprit }: Props) 
         </button>
 
         <span className="text-[11px] text-fg-dim">
-          Click an image to inspect in split view
+          Click an image to inspect it
         </span>
       </div>
 

@@ -100,7 +100,9 @@ export default function RunComparisonDiffStrip({ runA, runB }: Props) {
 
         <div className="training-diff-chips">
           {diff.changedCount === 0 ? (
-            <span className="badge solid">No differences</span>
+            <span className="badge solid">
+              {diff.hasUnshownDifferences ? "No differences in the fields shown" : "No differences"}
+            </span>
           ) : (
             <>
               {diff.topDiffs.map((row) => (
@@ -109,9 +111,9 @@ export default function RunComparisonDiffStrip({ runA, runB }: Props) {
                   className="training-diff-chip mono training-tnum"
                   title={`${row.label}: ${row.valueA} → ${row.valueB}${row.delta ? ` (${row.delta})` : ""}`}
                 >
-                  <span className="training-diff-chip-label">{row.label}:</span>{" "}
-                  <span>{row.valueA}</span>
-                  <span className="text-fg-dim">→</span>
+                  <span className="training-diff-chip-label">{row.label}:</span>
+                  <span className="training-diff-chip-a">{row.valueA}</span>
+                  <span className="training-diff-chip-arrow text-fg-dim">→</span>
                   <span className="training-diff-chip-b">{row.valueB}</span>
                 </span>
               ))}
@@ -157,13 +159,21 @@ export default function RunComparisonDiffStrip({ runA, runB }: Props) {
                 title="Hyperparameters"
                 rows={diff.hyperparamRows}
                 showUnchanged={showUnchanged}
-                emptyLabel="No hyperparameter differences."
+                emptyLabel={
+                  diff.hasUnshownDifferences
+                    ? "No differences in the fields shown."
+                    : "No hyperparameter differences."
+                }
               />
               <DiffSectionTable
                 title="Frozen Dataset Snapshot"
                 rows={diff.datasetRows}
                 showUnchanged={showUnchanged}
-                emptyLabel="No dataset snapshot differences."
+                emptyLabel={
+                  diff.hasUnshownDifferences
+                    ? "No differences in the fields shown."
+                    : "No dataset snapshot differences."
+                }
               />
             </div>
           </div>

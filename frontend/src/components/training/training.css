@@ -1,4 +1,5 @@
-/* M14 Phase 5c: Training page, runs panel, loss chart, and sample comparison styles.
+/* M14 Phase 5c: Training page, runs panel, and sample comparison styles
+   (loss chart styles live in training-charts.css; diff/culprits/zoom styles in training-inspect.css).
    All colors come from index.css tokens and color-mix() so Dark and Studio Grey Light
    themes stay consistent with zero hardcoded palette colors. */
 

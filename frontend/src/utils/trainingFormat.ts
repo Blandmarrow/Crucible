@@ -3,11 +3,6 @@ import type {
   TrainingRunStatus,
 } from "../types/training";
 export {
-  buildPromptComparisonRows,
-  formatSampleMetaLine,
-  type PromptComparisonRow,
-} from "./trainingSampleGroups";
-export {
   formatLossSource,
   formatSyncTimestamp,
   getRunMaxCosine,

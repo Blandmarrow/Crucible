@@ -40,15 +40,28 @@
   font-size: 11px;
   color: var(--fg-mute);
   max-width: 240px;
+  overflow: hidden;
+  white-space: nowrap;
 }
-.training-diff-chip,
 .training-zoom-badge {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.training-diff-chip-label,
+.training-diff-chip-arrow {
+  flex-shrink: 0;
+}
 .training-diff-chip-label {
   color: var(--fg-dim);
+}
+.training-diff-chip-a,
+.training-diff-chip-b {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .training-diff-chip-b {
   color: var(--fg);
@@ -273,7 +286,20 @@
 
 /* ── Sample zoom modal peek & culprit split ── */
 .training-zoom-stage {
+  display: grid;
+  place-items: center;
   min-height: 240px;
+}
+.training-zoom-stage-img {
+  grid-area: 1 / 1;
+}
+.training-zoom-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.training-zoom-chip:disabled:hover {
+  color: var(--fg-mute);
+  border-color: var(--line-2);
 }
 .training-zoom-pane {
   border: 1px solid var(--line);

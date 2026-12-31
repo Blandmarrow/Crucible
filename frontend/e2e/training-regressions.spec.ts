@@ -594,6 +594,55 @@ test('stale modelFilter clamps to All models after editing or deleting the filte
   await expect(cardA).toBeVisible()
   await expect(cardB).toHaveCount(0)
   await expect(page.getByText('No runs match the current filters')).toHaveCount(0)
+
+  // Batch 1 review Finding 13: adding a new run with the previously deleted model ("wan21")
+  // keeps the filter at "all" instead of silently re-narrowing to the stale stored value.
+  const runCName = `model-gamma-${stamp}`
+  const resC = await request.post(`/api/v1/datasets/${ds.id}/training-runs`, {
+    data: {
+      trainer: 'generic',
+      status: 'notes_only',
+      name: runCName,
+      base_model: 'wan-ai/wan21',
+      base_model_arch: 'wan21',
+    },
+  })
+  expect(resC.status(), await resC.text()).toBe(201)
+  await page.reload()
+  // Also test without reload via creating from the Notes-Only modal so React state stays live.
+  await page.getByTestId('training-import-btn').click()
+  const importDialog = page.getByRole('dialog')
+  await importDialog.getByRole('tab', { name: 'Notes-Only Run' }).click()
+  const runDName = `model-delta-${stamp}`
+  await importDialog.getByLabel('Run name *').fill(runDName)
+  await importDialog.getByLabel('Architecture').fill('sdxl')
+  await importDialog.getByRole('button', { name: 'Create Notes-Only Run' }).click()
+  await expect(importDialog).toHaveCount(0)
+
+  // Filter to "sdxl", delete runD, then create another "sdxl" run in the same session.
+  await modelFilter.selectOption('sdxl')
+  const cardD = page.locator('article.training-run-card').filter({ hasText: runDName })
+  await expect(cardD).toBeVisible()
+  await expect(cardA).toHaveCount(0)
+  await cardD.getByRole('button', { name: 'Delete' }).click()
+  const confirmD = page.getByRole('dialog')
+  await confirmD.getByRole('button', { name: 'Delete run' }).click()
+  await expect(confirmD).toHaveCount(0)
+  await expect(modelFilter).toHaveValue('all')
+  await expect(cardA).toBeVisible()
+
+  await page.getByTestId('training-import-btn').click()
+  const importDialog2 = page.getByRole('dialog')
+  await importDialog2.getByRole('tab', { name: 'Notes-Only Run' }).click()
+  const runEName = `model-epsilon-${stamp}`
+  await importDialog2.getByLabel('Run name *').fill(runEName)
+  await importDialog2.getByLabel('Architecture').fill('sdxl')
+  await importDialog2.getByRole('button', { name: 'Create Notes-Only Run' }).click()
+  await expect(importDialog2).toHaveCount(0)
+
+  await expect(modelFilter).toHaveValue('all')
+  await expect(cardA).toBeVisible()
+  await expect(page.locator('article.training-run-card').filter({ hasText: runEName })).toBeVisible()
 })
 
 // Batch 1 (T1-4 / T1-5): 404 on a deleted culprit training image falls back cleanly

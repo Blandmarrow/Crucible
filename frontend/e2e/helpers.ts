@@ -14,7 +14,18 @@ import { expect } from '@playwright/test'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { deflateSync } from 'node:zlib'
+
+const E2E_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+
+/** Locate the repo venv Python interpreter (falling back to PATH in CI). */
+export function findPython(): string {
+  const isWin = process.platform === 'win32'
+  const venvPython = path.join(E2E_REPO_ROOT, 'venv', isWin ? 'Scripts' : 'bin', isWin ? 'python.exe' : 'python')
+  if (fs.existsSync(venvPython)) return venvPython
+  return isWin ? 'python' : 'python3'
+}
 
 // A real 32×32 PNG, inlined as base64 so no binary fixture lives in git.
 const PNG_BASE64 =
@@ -299,23 +310,40 @@ function chunk(type: string, data: Buffer): Buffer {
   crc.writeUInt32BE(crc32(body))
   return Buffer.concat([len, body, crc])
 }
-/** A 16x16 PNG of one colour, with `text` written as tEXt chunks before the pixels
- * (keys and values are Latin-1, as tEXt requires — keep them ASCII). */
-export function solidPng(r: number, g: number, b: number, text: Record<string, string> = {}): Buffer {
-  const size = 16
+/** A solid-colour PNG of arbitrary dimensions (e.g. for differing aspect-ratio zoom tests). */
+export function solidPngSized(
+  width: number,
+  height: number,
+  r: number,
+  g: number,
+  b: number,
+  text: Record<string, string> = {},
+): Buffer {
   const ihdr = Buffer.alloc(13)
-  ihdr.writeUInt32BE(size, 0)
-  ihdr.writeUInt32BE(size, 4)
-  ihdr[8] = 8 // bit depth
-  ihdr[9] = 2 // truecolour
-  const row = Buffer.concat([Buffer.from([0]), Buffer.from(Array.from({ length: size }, () => [r, g, b]).flat())])
-  const raw = Buffer.concat(Array.from({ length: size }, () => row))
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8
+  ihdr[9] = 2
+  const row = Buffer.alloc(1 + width * 3)
+  for (let x = 0; x < width; x++) {
+    row[1 + x * 3] = r
+    row[2 + x * 3] = g
+    row[3 + x * 3] = b
+  }
+  const raw = Buffer.concat(Array.from({ length: height }, () => row))
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk('IHDR', ihdr),
     ...Object.entries(text).map(([k, v]) => chunk('tEXt', Buffer.from(`${k}\0${v}`, 'latin1'))),
-    chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0)),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
   ])
+}
+
+/** A 16x16 PNG of one colour, with `text` written as tEXt chunks before the pixels
+ * (keys and values are Latin-1, as tEXt requires — keep them ASCII). */
+export function solidPng(r: number, g: number, b: number, text: Record<string, string> = {}): Buffer {
+  return solidPngSized(16, 16, r, g, b, text)
 }
 
 /** A 32x32 PNG with alternating gray stripes so OpenCV technical scoring produces a

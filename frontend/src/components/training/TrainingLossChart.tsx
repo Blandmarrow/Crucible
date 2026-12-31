@@ -50,14 +50,13 @@ export default function TrainingLossChart({
   const [selectedSecondary, setSelectedSecondary] = useState("");
   const [clipSpikes, setClipSpikes] = useState(false);
   const [showLr, setShowLr] = useState(false);
-  const [xAxisOverride, setXAxisOverride] = useState<{ pairKey: string; mode: LossXAxisMode } | null>(null);
-  const [smoothingOverride, setSmoothingOverride] = useState<{ pairKey: string; mode: LossSmoothingMode } | null>(null);
+  const [xAxisChoice, setXAxisChoice] = useState<LossXAxisMode>("steps");
+  const [smoothingChoice, setSmoothingChoice] = useState<LossSmoothingMode | null>(null);
   const [hoverX, setHoverX] = useState<number | null>(null);
   const [chartW, setChartW] = useState(DEFAULT_CHART_W);
   const svgWrapRef = useRef<HTMLDivElement | null>(null);
 
   const distinctRunB = runB && runB.id !== runA?.id ? runB : null;
-  const runPairKey = `${runA?.id ?? ""}|${distinctRunB?.id ?? ""}`;
 
   const series = useMemo<LossSeries[]>(() => {
     const entries: Array<["A" | "B", TrainingRunSummary | null, TrainingRunDetail | null]> = [
@@ -74,19 +73,33 @@ export default function TrainingLossChart({
         slot, run, points, hyperparams, datasetSummary,
         summary: detail?.loss_summary_json ?? run.loss_summary_json,
         checkpoints: detail?.checkpoints ?? [],
-        xMeta: buildXAxisMeta({ points, hyperparams, datasetSummary }),
+        xMeta: buildXAxisMeta({ points, hyperparams, datasetSummary, trainer: run.trainer }),
       }];
     });
   }, [runA, distinctRunB, detailA, detailB]);
 
   const hasSeries = series.length > 0;
-  const maxPoints = useMemo(() => series.reduce((m, s) => Math.max(m, s.points.length), 0), [series]);
-  const smoothing: LossSmoothingMode =
-    smoothingOverride?.pairKey === runPairKey ? smoothingOverride.mode : defaultSmoothingForCount(maxPoints);
+  const minPoints = useMemo(
+    () => (series.length ? series.reduce((m, s) => Math.min(m, s.points.length), Infinity) : 0),
+    [series],
+  );
+  const smoothing: LossSmoothingMode = smoothingChoice ?? defaultSmoothingForCount(minPoints);
 
-  const xAxisAvail = useMemo(() => getXAxisAvailability(series), [series]);
-  const rawXAxis: LossXAxisMode = xAxisOverride?.pairKey === runPairKey ? xAxisOverride.mode : "steps";
-  const xAxisMode: LossXAxisMode = xAxisAvail[rawXAxis].available ? rawXAxis : "steps";
+  const xAxisAvail = useMemo(
+    () =>
+      getXAxisAvailability(
+        series.map((s) => ({
+          points: s.points,
+          hyperparams: s.hyperparams,
+          datasetSummary: s.datasetSummary,
+          trainer: s.run.trainer,
+        })),
+      ),
+    [series],
+  );
+  const xAxisMode: LossXAxisMode = xAxisAvail[xAxisChoice].available ? xAxisChoice : "steps";
+  const epochsApprox =
+    xAxisMode === "epochs" && series.some((s) => s.xMeta.epochSource === "computed");
 
   useEffect(() => {
     const el = svgWrapRef.current;
@@ -111,38 +124,62 @@ export default function TrainingLossChart({
 
   const { plottedSeries, bounds, lrBounds } = useMemo(() => {
     const allX: number[] = [];
-    const yValues: number[] = [];
+    const primaryYValues: number[] = [];
+    const secondaryYValues: number[] = [];
     const lrValues: number[] = [];
-    const plotted: PlottedLossSeries[] = series.map((s) => {
-      const smoothed = smoothing === "raw" ? null : computeEmaValues(s.points, EMA_BETA[smoothing]);
-      const points: PlottedLossPoint[] = [];
-      s.points.forEach((point, idx) => {
+
+    const prepped = series.map((s) => {
+      const resolvedPts: Array<{ point: TrainingLossPoint; x: number }> = [];
+      for (const point of s.points) {
         if (typeof point.lr === "number" && Number.isFinite(point.lr)) lrValues.push(point.lr);
         const x = resolveXValue(point.step, point.epoch, xAxisMode, s.xMeta);
-        if (x === null) return;
+        if (x === null) continue;
         allX.push(x);
-        yValues.push(point.loss);
+        primaryYValues.push(point.loss);
         if (secondaryOn && secondaryKey) {
           const v = point[secondaryKey];
-          if (typeof v === "number" && Number.isFinite(v)) yValues.push(v);
+          if (typeof v === "number" && Number.isFinite(v)) secondaryYValues.push(v);
         }
-        points.push({ point, x, rawLoss: point.loss, smoothedLoss: smoothed ? smoothed[idx] : point.loss });
-      });
-
+        resolvedPts.push({ point, x });
+      }
       const checkpoints: PlottedCheckpointMarker[] = [];
       for (const ck of s.checkpoints) {
         if (ck.loss_mean == null || !Number.isFinite(ck.loss_mean)) continue;
         const x = resolveCheckpointX(ck, s.points, xAxisMode, s.xMeta);
         if (x !== null) {
           allX.push(x);
-          if (!clipSpikes) yValues.push(ck.loss_mean);
+          if (!clipSpikes) primaryYValues.push(ck.loss_mean);
           checkpoints.push({ checkpoint: ck, x, lossMean: ck.loss_mean });
         }
       }
       const activeStep = s.slot === "A" ? stepA : stepB;
       const activeCk = activeStep !== null ? s.checkpoints.find((ck) => ck.step === activeStep) : undefined;
       const activeGuideX =
-        activeStep === null ? null : resolveCheckpointX({ step: activeStep, epoch: activeCk?.epoch ?? null }, s.points, xAxisMode, s.xMeta);
+        activeStep === null
+          ? null
+          : resolveCheckpointX({ step: activeStep, epoch: activeCk?.epoch ?? null }, s.points, xAxisMode, s.xMeta);
+      return { s, resolvedPts, checkpoints, activeGuideX };
+    });
+
+    const yBounds = computeClippedYBounds(primaryYValues, clipSpikes, secondaryYValues);
+    const emaClamp =
+      clipSpikes && yBounds.clipped ? { min: yBounds.clipMin, max: yBounds.clipMax } : null;
+
+    const plotted: PlottedLossSeries[] = prepped.map(({ s, resolvedPts, checkpoints, activeGuideX }) => {
+      const smoothed =
+        smoothing === "raw"
+          ? null
+          : computeEmaValues(
+              resolvedPts.map((r) => r.point),
+              EMA_BETA[smoothing],
+              emaClamp,
+            );
+      const points: PlottedLossPoint[] = resolvedPts.map(({ point, x }, idx) => ({
+        point,
+        x,
+        rawLoss: point.loss,
+        smoothedLoss: smoothed ? smoothed[idx] : point.loss,
+      }));
       return { slot: s.slot, runName: s.run.name, points, checkpoints, activeGuideX };
     });
 
@@ -151,7 +188,7 @@ export default function TrainingLossChart({
     const maxX = rawMaxX > minX ? rawMaxX : minX + 1;
     return {
       plottedSeries: plotted,
-      bounds: { minX, maxX, ...computeClippedYBounds(yValues, clipSpikes) },
+      bounds: { minX, maxX, ...yBounds },
       lrBounds: computeLrBounds(lrValues),
     };
   }, [series, smoothing, xAxisMode, secondaryOn, secondaryKey, clipSpikes, stepA, stepB]);
@@ -219,7 +256,7 @@ export default function TrainingLossChart({
               <div className="training-chart-controls">
                 <select
                   className="select training-select-sm" data-testid="training-loss-smoothing" aria-label="Loss smoothing"
-                  value={smoothing} onChange={(e) => setSmoothingOverride({ pairKey: runPairKey, mode: e.target.value as LossSmoothingMode })}
+                  value={smoothing} onChange={(e) => setSmoothingChoice(e.target.value as LossSmoothingMode)}
                 >
                   {LOSS_SMOOTHING_OPTIONS.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
                 </select>
@@ -242,7 +279,7 @@ export default function TrainingLossChart({
                     <button
                       key={opt.value} type="button" aria-pressed={xAxisMode === opt.value} disabled={!xAxisAvail[opt.value].available}
                       title={xAxisAvail[opt.value].reason ?? `Plot X-axis in ${opt.label.toLowerCase()}`}
-                      onClick={() => setXAxisOverride({ pairKey: runPairKey, mode: opt.value })}
+                      onClick={() => setXAxisChoice(opt.value)}
                     >
                       {opt.label}
                     </button>
@@ -283,7 +320,7 @@ export default function TrainingLossChart({
                       <span key={s.slot} className="inline-flex items-center gap-1.5">
                         <span className="training-loss-swatch" style={{ background: LOSS_SLOT_STYLES[s.slot].color }} />
                         <strong className="text-fg">{s.slot}</strong>
-                        <span>{formatReadoutX(item.x, item.point.step, xAxisMode)}</span>
+                        <span>{formatReadoutX(item.x, item.point.step, xAxisMode, epochsApprox)}</span>
                         <span>{isSmoothed ? `ema ${item.smoothedLoss.toFixed(4)} (raw ${item.rawLoss.toFixed(4)})` : `loss ${item.rawLoss.toFixed(4)}`}</span>
                         {typeof secVal === "number" && Number.isFinite(secVal) && <span>{secondaryKey} {secVal.toFixed(4)}</span>}
                         {lrText && <span>lr {lrText}</span>}
@@ -297,8 +334,8 @@ export default function TrainingLossChart({
 
               <div ref={svgWrapRef} className="w-full">
                 <LossCurvePlot
-                  series={plottedSeries} chartW={chartW} xAxisMode={xAxisMode} smoothing={smoothing}
-                  bounds={bounds} secondaryKey={secondaryKey} secondaryOn={secondaryOn}
+                  series={plottedSeries} chartW={chartW} xAxisMode={xAxisMode} epochsApprox={epochsApprox}
+                  smoothing={smoothing} bounds={bounds} secondaryKey={secondaryKey} secondaryOn={secondaryOn}
                   showLr={lrActive} lrBounds={lrBounds} stepA={stepA} stepB={stepB}
                   hoverX={hoverX} hovered={hovered} onHoverXChange={setHoverX}
                   onSelectCheckpointStep={onSelectCheckpointStep}

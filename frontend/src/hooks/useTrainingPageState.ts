@@ -11,7 +11,7 @@ import type {
 } from "../types";
 import {
   computeMemorizationAlert, INITIAL_TRAINING_FILTERS, INITIAL_TRAINING_SELECTION,
-  resolveRunStep,
+  resolveRunStep, runModelLabel,
   type ImportRunInitialTab, type ImportWarningsNotice, type RunDetailFetchState,
   type SyncNotice, type TrainingCompareMode, type TrainingRunsViewMode, type TrainingStatusFilter,
 } from "../utils/trainingSummary";
@@ -54,6 +54,13 @@ export function useTrainingPageState(datasetId: string | undefined) {
   });
 
   const runs = useMemo(() => runsQuery.data ?? [], [runsQuery.data]);
+  if (
+    runsQuery.data !== undefined &&
+    filters.modelFilter !== "all" &&
+    !runs.some((r) => runModelLabel(r) === filters.modelFilter)
+  ) {
+    setFilters((f) => ({ ...f, modelFilter: "all" }));
+  }
   const runById = useMemo(() => new Map(runs.map((r) => [r.id, r])), [runs]);
   const runsWithSamples = runs.filter((r) => r.sample_count > 0);
   const defaultAId = runsWithSamples[0]?.id ?? runs[0]?.id ?? null;

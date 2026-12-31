@@ -132,9 +132,12 @@ All required fields already exist in `TrainingRunSummaryOut` and `TrainingRunDet
     with faint raw polyline underneath and `ema (raw)` hover readout.
   - `Clip spikes (p5–p95)` chip using SVG `<clipPath>` + visible `"Y clipped p5–p95"` caption.
   - `LR` chip drawing dotted LR overlay on a Right Y-axis (`PAD.r` widens `16 -> 56`).
-  - X-axis segmented toggle `Steps` | `Epochs` | `Samples` (reading both
-    `gradient_accumulation` and `gradient_accumulation_steps`; disabling unavailable modes
-    with tooltip).
+  - X-axis segmented toggle `Steps` | `Epochs` | `Samples` (for `trainer === "aitoolkit"`,
+    multiply `batch_size` by `gradient_accumulation` only—ignoring `gradient_accumulation_steps`—and
+    divide computed epochs by `num_repeats` and distinct resolution count; for `generic` runs,
+    read `batch_size`/`train_batch_size` and `gradient_accumulation`/`gradient_accumulation_steps`;
+    label computed epochs `Epochs (approx.)` and disable computed epochs on multi-dataset runs
+    without logged epochs, with explanatory tooltips).
 - **T1-4 — "Hot Culprit" training images rollup:**
   - New collapsible `HotCulpritsStrip.tsx` under `frontend/src/components/training/` placed
     inside `TrainingSampleComparison.tsx` above prompt groups (hidden when 0 hits ≥ 0.85 or
@@ -151,9 +154,10 @@ All required fields already exist in `TrainingRunSummaryOut` and `TrainingRunDet
   - `Compare culprit` toggle switches stage to a 50/50 split (1-col below `640px`) showing the
     sample beside `imagesApi.fileUrl(sample.nn_image_id)` with 404 deleted-image fallback.
 - **Batch 1 gate:** `npm run build`, `npm run typecheck:e2e`, `scripts/check_code_health.py`,
-  extended Playwright tests in `frontend/e2e/training.spec.ts` &
-  `frontend/e2e/training-regressions.spec.ts`, and Dark + Studio Grey Light + narrow
-  split-pane visual check.
+  extended Playwright tests in `frontend/e2e/training.spec.ts`,
+  `frontend/e2e/training-batch1.spec.ts`, & `frontend/e2e/training-regressions.spec.ts`,
+  and Dark + Studio Grey Light + narrow split-pane visual check (`training-inspect.css`
+  and `training-charts.css`).
 
 ---
 
@@ -161,6 +165,15 @@ All required fields already exist in `TrainingRunSummaryOut` and `TrainingRunDet
 
 Adds the one 1-column Alembic migration (`verdict`) plus backend loss-parser upgrades and
 their matching UI controls.
+
+- **Step 0 — Pre-split check before Batch 2 UI edits:**
+  - `SampleZoomStage.tsx`, `LossCheckpointDots.tsx`, `trainingChartAxis.ts`, and
+    `trainingDiffValues.ts` were already extracted during Batch 1 review, leaving headroom in
+    `SampleZoomModal.tsx` (282 SLOC) and `LossCurvePlot.tsx` (294 SLOC) for verdict pills and
+    verdict marker shapes.
+  - `TrainingSampleComparison.tsx` (331/350 SLOC) and `TrainingLossChart.tsx` (329/350 SLOC)
+    sit near their 350 SLOC caps; split a clean sub-component (such as the chart controls bar
+    or compare header) first if Batch 2 adds UI there.
 
 - **T4-2 — Checkpoint verdicts (`sweet_spot`, `underfit`, `overcooked`, `artifacted`):**
   - **Backend:** Add nullable `verdict: String(24)` on `TrainingCheckpoint`

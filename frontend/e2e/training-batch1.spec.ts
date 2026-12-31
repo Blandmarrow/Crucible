@@ -3,17 +3,7 @@ import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { createDatasetViaApi, solidPng, uploadViaApi } from './helpers'
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
-
-function findPython(): string {
-  const isWin = process.platform === 'win32'
-  const venvPython = path.join(REPO_ROOT, 'venv', isWin ? 'Scripts' : 'bin', isWin ? 'python.exe' : 'python')
-  if (fs.existsSync(venvPython)) return venvPython
-  return isWin ? 'python' : 'python3'
-}
+import { createDatasetViaApi, findPython, solidPng, solidPngSized, uploadViaApi } from './helpers'
 
 function createLossLogDb(dbPath: string, rows: Array<[number, number, number]>): void {
   const script = `
@@ -39,12 +29,20 @@ interface AiToolkitFixtureOpts {
   linear?: number
   linearAlpha?: number
   batchSize?: number
+  gradAccum?: number
+  gradAccumSteps?: number
   steps?: number
   lr?: number
   optimizer?: string
-  resolution?: number
+  weightDecay?: number
+  useEma?: boolean
+  resolution?: number | number[]
+  numRepeats?: number
+  secondDataset?: boolean
+  guidanceScale?: number
   lossBase?: number
   spikeStep?: number
+  sampleSize?: [number, number]
   prompts?: [string, string]
 }
 
@@ -57,14 +55,14 @@ function writeAiToolkitRun(runDir: string, opts: AiToolkitFixtureOpts): void {
   const steps = opts.steps ?? 2000
   const lr = opts.lr ?? 0.0001
   const optimizer = opts.optimizer ?? 'adamw8bit'
-  const resolution = opts.resolution ?? 1024
+  const resArr = Array.isArray(opts.resolution) ? opts.resolution : [opts.resolution ?? 1024]
   const lossBase = opts.lossBase ?? 0.46
   const prompts = opts.prompts ?? [
     'batch1 studio portrait in warm rim light',
     'batch1 ceramic vessel on slate table',
   ]
 
-  const yaml = [
+  const lines = [
     'job: extension',
     'config:',
     `  name: ${JSON.stringify(opts.runName)}`,
@@ -76,23 +74,34 @@ function writeAiToolkitRun(runDir: string, opts: AiToolkitFixtureOpts): void {
     `        linear_alpha: ${linearAlpha}`,
     '      datasets:',
     '        - folder_path: "/nonexistent/placeholder"',
-    `          resolution: [${resolution}]`,
+    `          resolution: [${resArr.join(', ')}]`,
+    ...(opts.numRepeats != null ? [`          num_repeats: ${opts.numRepeats}`] : []),
+    ...(opts.secondDataset
+      ? ['        - folder_path: "/nonexistent/reg"', '          resolution: [512]', '          is_reg: true']
+      : []),
     '      train:',
     `        batch_size: ${batchSize}`,
+    ...(opts.gradAccum != null ? [`        gradient_accumulation: ${opts.gradAccum}`] : []),
+    ...(opts.gradAccumSteps != null ? [`        gradient_accumulation_steps: ${opts.gradAccumSteps}`] : []),
     `        steps: ${steps}`,
     `        lr: ${lr}`,
     `        optimizer: ${optimizer}`,
+    ...(opts.weightDecay != null ? ['        optimizer_params:', `          weight_decay: ${opts.weightDecay}`] : []),
+    ...(opts.useEma != null
+      ? ['        ema_config:', `          use_ema: ${opts.useEma ? 'true' : 'false'}`]
+      : []),
     '      model:',
     '        name_or_path: "black-forest-labs/FLUX.1-dev"',
     '        arch: flux',
     '      sample:',
     '        seed: 42',
+    ...(opts.guidanceScale != null ? [`        guidance_scale: ${opts.guidanceScale}`] : []),
     '        prompts:',
     `          - ${JSON.stringify(prompts[0])}`,
     `          - ${JSON.stringify(prompts[1])}`,
     '',
-  ].join('\n')
-  fs.writeFileSync(path.join(runDir, 'config.yaml'), yaml, 'utf-8')
+  ]
+  fs.writeFileSync(path.join(runDir, 'config.yaml'), lines.join('\n'), 'utf-8')
 
   const lossRows: Array<[number, number, number]> = []
   for (let step = 100; step <= 2000; step += 100) {
@@ -106,10 +115,11 @@ function writeAiToolkitRun(runDir: string, opts: AiToolkitFixtureOpts): void {
   fs.writeFileSync(path.join(runDir, `${opts.runName}_000001000.safetensors`), Buffer.alloc(16))
   fs.writeFileSync(path.join(runDir, `${opts.runName}.safetensors`), Buffer.alloc(16))
 
-  fs.writeFileSync(path.join(samplesDir, '1700000000000__000001000_0.png'), solidPng(60, 145, 210))
-  fs.writeFileSync(path.join(samplesDir, '1700000000000__000001000_1.png'), solidPng(180, 115, 70))
-  fs.writeFileSync(path.join(samplesDir, '1700000000000__000002000_0.png'), solidPng(40, 190, 150))
-  fs.writeFileSync(path.join(samplesDir, '1700000000000__000002000_1.png'), solidPng(210, 145, 55))
+  const [sw, sh] = opts.sampleSize ?? [16, 16]
+  fs.writeFileSync(path.join(samplesDir, '1700000000000__000001000_0.png'), solidPngSized(sw, sh, 60, 145, 210))
+  fs.writeFileSync(path.join(samplesDir, '1700000000000__000001000_1.png'), solidPngSized(sw, sh, 180, 115, 70))
+  fs.writeFileSync(path.join(samplesDir, '1700000000000__000002000_0.png'), solidPngSized(sw, sh, 40, 190, 150))
+  fs.writeFileSync(path.join(samplesDir, '1700000000000__000002000_1.png'), solidPngSized(sw, sh, 210, 145, 55))
 }
 
 // T1-1 & T1-2: Collapsible "What Changed (A → B)" diff strip + clickable/keyboard
@@ -172,6 +182,8 @@ test('T1-1 diff strip collapse/expand/auto-hide and T1-2 clickable + keyboard ch
     await expect(diffStrip.getByTestId('training-diff-body')).toHaveCount(0)
     await expect(diffStrip.locator('.training-diff-chip').first()).toBeVisible()
     await expect(diffStrip).toContainText('Learning rate:')
+    await expect(diffStrip).toContainText('1e-4')
+    await expect(diffStrip).toContainText('2e-4')
 
     // Expand to reveal both diff tables and the Show unchanged toggle.
     await diffToggle.click()
@@ -186,6 +198,11 @@ test('T1-1 diff strip collapse/expand/auto-hide and T1-2 clickable + keyboard ch
     await diffBody.getByLabel('Show unchanged').check()
     expect(await diffBody.locator('tr.training-diff-row.is-unchanged').count()).toBeGreaterThan(0)
     await expect(diffBody).toContainText('Resolution')
+
+    // Collapse back to 1-line summary.
+    await diffToggle.click()
+    await expect(diffToggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(diffStrip.getByTestId('training-diff-body')).toHaveCount(0)
 
     // Selecting the same run for A and B auto-hides the diff strip; restoring brings it back.
     const cmp = page.getByTestId('training-sample-comparison')
@@ -301,17 +318,24 @@ test('T1-3 loss chart smoothing defaults, spike clip, LR overlay, and X-axis mod
     await expect(chart.getByTestId('training-loss-smoothing')).toHaveValue('ema85')
     await expect(svg.getByTestId('training-loss-curve-A')).toBeVisible()
     await expect(svg.getByTestId('training-loss-raw-A')).toBeVisible()
+    expect(await svg.getByTestId('training-loss-curve-A').getAttribute('points')).not.toBe(
+      await svg.getByTestId('training-loss-raw-A').getAttribute('points'),
+    )
 
-    // Clip spikes (p5-p95) enables caption and SVG <clipPath>.
+    // Clip spikes (p5-p95) enables caption, lowers Y-axis ceiling, and keeps checkpoint dots visible.
+    const yTickTexts = async () =>
+      svg.locator('text[text-anchor="end"]').allTextContents().then((ts) => ts.map(Number).filter(Number.isFinite))
+    const maxYBefore = Math.max(...(await yTickTexts()))
     await expect(chart.getByTestId('training-loss-clip-caption')).toHaveCount(0)
     const clipToggle = chart.getByTestId('training-loss-clip-toggle')
     await clipToggle.click()
     await expect(clipToggle).toHaveAttribute('aria-pressed', 'true')
     await expect(chart.getByTestId('training-loss-clip-caption')).toHaveText('Y clipped p5–p95')
-    await expect(svg.locator('defs clipPath')).toHaveCount(1)
-    const clipId = await svg.locator('defs clipPath').getAttribute('id')
-    expect(clipId).toBeTruthy()
-    await expect(svg.locator(`g[clip-path="url(#${clipId})"]`)).toHaveCount(1)
+    const maxYAfter = Math.max(...(await yTickTexts()))
+    expect(maxYAfter).toBeLessThan(maxYBefore / 2)
+    await expect(svg.getByTestId('training-loss-ck-A-1000')).toBeVisible()
+    await expect(svg.getByTestId('training-loss-ck-A-2000')).toBeVisible()
+    await expect(svg.getByTestId('training-loss-active-halo-A')).toBeVisible()
 
     // LR toggle renders right Y-axis and dotted LR polyline.
     await expect(svg.getByTestId('training-loss-lr-axis')).toHaveCount(0)
@@ -332,6 +356,7 @@ test('T1-3 loss chart smoothing defaults, spike clip, LR overlay, and X-axis mod
 
     await epochsBtn.click()
     await expect(epochsBtn).toHaveAttribute('aria-pressed', 'true')
+    await expect(svg.getByTestId('training-loss-epochs-approx')).toHaveText('Epochs (approx.)')
     await samplesBtn.click()
     await expect(samplesBtn).toHaveAttribute('aria-pressed', 'true')
     // batch_size=2 at max step 2000 -> 4,000 samples on the X-axis.
@@ -347,7 +372,7 @@ test('T1-3 loss chart smoothing defaults, spike clip, LR overlay, and X-axis mod
     await expect(epochsBtn).toBeDisabled()
     await expect(samplesBtn).toBeDisabled()
     await expect(epochsBtn).toHaveAttribute('title', /Requires/)
-    await expect(samplesBtn).toHaveAttribute('title', /Requires batch_size/)
+    await expect(samplesBtn).toHaveAttribute('title', /Requires batch size/)
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true })
   }
@@ -499,21 +524,31 @@ test('T1-5 SampleZoomModal Space peek, pointer-hold peek, note Space guard, and 
     await expect(stageBadge).toHaveText('A @2000')
     await expect(peekBtn).toBeEnabled()
 
-    // Holding Space immediately after opening (keydown -> keyup) swaps badge A -> B -> A.
+    // Holding Space immediately after opening (keydown -> keyup) swaps badge and visible image A -> B -> A.
+    const primaryImg = zoomDialog.getByTestId('sample-zoom-primary-img')
+    const pairedImg = zoomDialog.getByTestId('sample-zoom-paired-img')
+    await expect(primaryImg).toHaveAttribute('aria-hidden', 'false')
+    await expect(pairedImg).toHaveAttribute('aria-hidden', 'true')
     await page.keyboard.down('Space')
     await expect(stageBadge).toHaveText('B @2000')
     await expect(peekBtn).toHaveAttribute('aria-pressed', 'true')
+    await expect(primaryImg).toHaveAttribute('aria-hidden', 'true')
+    await expect(pairedImg).toHaveAttribute('aria-hidden', 'false')
     await page.keyboard.up('Space')
     await expect(stageBadge).toHaveText('A @2000')
     await expect(peekBtn).toHaveAttribute('aria-pressed', 'false')
+    await expect(primaryImg).toHaveAttribute('aria-hidden', 'false')
+    await expect(pairedImg).toHaveAttribute('aria-hidden', 'true')
 
-    // Pointer-holding sample-zoom-peek-btn swaps badge A -> B -> A.
+    // Pointer-holding sample-zoom-peek-btn swaps badge and image A -> B -> A.
     const peekBox = (await peekBtn.boundingBox())!
     await page.mouse.move(peekBox.x + peekBox.width / 2, peekBox.y + peekBox.height / 2)
     await page.mouse.down()
     await expect(stageBadge).toHaveText('B @2000')
+    await expect(pairedImg).toHaveAttribute('aria-hidden', 'false')
     await page.mouse.up()
     await expect(stageBadge).toHaveText('A @2000')
+    await expect(primaryImg).toHaveAttribute('aria-hidden', 'false')
 
     // Pressing Space while focused inside checkpoint note types a space instead of peeking.
     const note = zoomDialog.getByTestId('sample-zoom-checkpoint-note')
@@ -526,7 +561,7 @@ test('T1-5 SampleZoomModal Space peek, pointer-hold peek, note Space guard, and 
     await expect(note).toHaveValue('hi there')
     await note.press('Escape')
 
-    // Toggling Compare culprit shows 50/50 split stage and disables Space peek.
+    // Toggling Compare culprit shows 50/50 split stage and disables Space peek (with disabled styling).
     const culpritToggle = zoomDialog.getByTestId('sample-zoom-culprit-toggle')
     await culpritToggle.click()
     await expect(culpritToggle).toHaveAttribute('aria-pressed', 'true')
@@ -536,9 +571,16 @@ test('T1-5 SampleZoomModal Space peek, pointer-hold peek, note Space guard, and 
       .poll(() => zoomDialog.getByTestId('sample-zoom-culprit-img').evaluate((el: HTMLImageElement) => el.naturalWidth))
       .toBeGreaterThan(0)
     await expect(peekBtn).toBeDisabled()
+    const disabledStyle = await peekBtn.evaluate((el) => {
+      const s = getComputedStyle(el)
+      return { opacity: Number(s.opacity), cursor: s.cursor }
+    })
+    expect(disabledStyle.opacity).toBeLessThan(0.7)
+    expect(disabledStyle.cursor).toBe('not-allowed')
 
     await zoomDialog.focus()
     await page.keyboard.down('Space')
+    await expect(peekBtn).toHaveAttribute('aria-pressed', 'false')
     await expect(stageBadge).toHaveText('A @2000')
     await page.keyboard.up('Space')
 
@@ -547,6 +589,241 @@ test('T1-5 SampleZoomModal Space peek, pointer-hold peek, note Space guard, and 
     await expect(peekBtn).toBeEnabled()
 
     await page.unroute('**/api/v1/training-runs/*')
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
+  }
+})
+
+// Review regressions (Findings 1–5, 8–10): close dots, integer epochs CSV, nested/fractional diff,
+// Kohya train_batch_size, AI-Toolkit grad_accum_steps / num_repeats / multi-res, short+long EMA, Swap.
+test('Batch 1 review regressions: close dots, epochs/samples math, nested diff, and Swap persistence', async ({
+  page,
+  request,
+}) => {
+  const stamp = Date.now()
+  const ds = await createDatasetViaApi(request, `e2e-train-b1-rev1-${stamp}`)
+  for (let i = 1; i <= 4; i++) await uploadViaApi(request, ds.id, `img_${i}.png`)
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crucible-e2e-b1-rev1-'))
+  try {
+    const dirA = path.join(tmpRoot, 'close-a')
+    const dirB = path.join(tmpRoot, 'close-b')
+    writeAiToolkitRun(dirA, {
+      runName: `rev-a-${stamp}`,
+      linearAlpha: 16,
+      batchSize: 1,
+      gradAccumSteps: 4,
+      numRepeats: 10,
+      weightDecay: 0.0001,
+      useEma: true,
+      guidanceScale: 4,
+      lossBase: 0.45,
+    })
+    writeAiToolkitRun(dirB, {
+      runName: `rev-b-${stamp}`,
+      linearAlpha: 0.5,
+      batchSize: 1,
+      gradAccumSteps: 4,
+      numRepeats: 10,
+      weightDecay: 0.01,
+      useEma: false,
+      guidanceScale: 7,
+      secondDataset: true,
+      lossBase: 0.462,
+    })
+
+    for (const [dir, name] of [
+      [dirA, `rev-a-${stamp}`],
+      [dirB, `rev-b-${stamp}`],
+    ]) {
+      const r = await request.post(`/api/v1/datasets/${ds.id}/training-runs`, {
+        data: { trainer: 'aitoolkit', source_dir: dir, name },
+      })
+      expect(r.status(), await r.text()).toBe(201)
+    }
+
+    await page.goto(`/datasets/${ds.id}/training`)
+
+    // Findings 3 & 4: nested optimizer_params/ema_config, sample.guidance_scale, 2nd dataset, fractional alpha.
+    const diffStrip = page.getByTestId('training-diff-strip')
+    await expect(diffStrip).toBeVisible()
+    await expect(diffStrip).not.toContainText('No differences')
+    await diffStrip.getByTestId('training-diff-toggle').click()
+    const diffBody = diffStrip.getByTestId('training-diff-body')
+    await expect(diffBody).toContainText('LoRA alpha')
+    await expect(diffBody).toContainText('0.5')
+    await expect(diffBody).toContainText('Optimizer params weight decay')
+    await expect(diffBody).toContainText('Ema config use ema')
+    await expect(diffBody).toContainText('Sample guidance scale')
+    await expect(diffBody).toContainText('Datasets')
+
+    // Finding 1: clicking run A's dot when A and B are ~0.012 loss apart updates Step A, not Step B.
+    const cmp = page.getByTestId('training-sample-comparison')
+    const svg = page.locator('svg.training-loss-svg')
+    const dotA1000 = svg.getByTestId('training-loss-ck-A-1000')
+    await dotA1000.click()
+    await expect(cmp.getByLabel('Step A')).toHaveValue('1000')
+    await expect(cmp.getByLabel('Step B')).toHaveValue('2000')
+
+    // Findings 5b, 5c, 10: AI-Toolkit ignores gradient_accumulation_steps (Samples=2,000, not 8,000);
+    // multi-dataset run B disables computed Epochs; Swap keeps Raw and Samples.
+    const chart = page.getByTestId('training-loss-chart')
+    const xAxis = chart.getByTestId('training-loss-xaxis')
+    await expect(xAxis.getByRole('button', { name: 'Epochs' })).toBeDisabled()
+    await expect(xAxis.getByRole('button', { name: 'Epochs' })).toHaveAttribute('title', /multi-dataset/)
+    await xAxis.getByRole('button', { name: 'Samples' }).click()
+    await expect(svg).toContainText('2,000')
+    await expect(svg).not.toContainText('8,000')
+
+    await chart.getByTestId('training-loss-smoothing').selectOption('raw')
+    await cmp.getByRole('button', { name: 'Swap A and B' }).click()
+    await expect(chart.getByTestId('training-loss-smoothing')).toHaveValue('raw')
+    await expect(xAxis.getByRole('button', { name: 'Samples' })).toHaveAttribute('aria-pressed', 'true')
+
+    // Findings 2, 5a, 9: integer epoch CSV spreads across X; Kohya train_batch_size enables Samples;
+    // short (<20pt) run beside 20pt run defaults to Raw.
+    const dsGen = await createDatasetViaApi(request, `e2e-train-b1-rev-gen-${stamp}`)
+    await uploadViaApi(request, dsGen.id, 'g1.png')
+    const genDir = path.join(tmpRoot, 'gen-int-ep')
+    fs.mkdirSync(genDir, { recursive: true })
+    fs.writeFileSync(path.join(genDir, 'sample_step0050.png'), solidPng(100, 140, 200))
+    const csvRows = ['step,loss,epoch']
+    for (let i = 0; i < 30; i++) csvRows.push(`${(i + 1) * 10},${(0.5 - i * 0.01).toFixed(4)},${Math.floor(i / 10) + 1}`)
+    const csvPath = path.join(genDir, 'loss.csv')
+    fs.writeFileSync(csvPath, `${csvRows.join('\n')}\n`, 'utf-8')
+    const cfgPath = path.join(genDir, 'kohya.json')
+    fs.writeFileSync(cfgPath, JSON.stringify({ train_batch_size: 4, max_train_steps: 300 }), 'utf-8')
+
+    const rGen = await request.post(`/api/v1/datasets/${dsGen.id}/training-runs`, {
+      data: {
+        trainer: 'generic',
+        source_dir: genDir,
+        step_regex: 'step(\\d+)',
+        loss_csv_path: csvPath,
+        config_path: cfgPath,
+        name: `gen-int-ep-${stamp}`,
+      },
+    })
+    expect(rGen.status(), await rGen.text()).toBe(201)
+
+    await page.goto(`/datasets/${dsGen.id}/training`)
+    const genXAxis = chart.getByTestId('training-loss-xaxis')
+    await expect(genXAxis.getByRole('button', { name: 'Samples' })).toBeEnabled()
+    await genXAxis.getByRole('button', { name: 'Epochs' }).click()
+    await expect(svg.getByTestId('training-loss-epochs-approx')).toHaveCount(0)
+    const ptsAttr = (await svg.getByTestId('training-loss-curve-A').getAttribute('points')) ?? ''
+    const xs = new Set(ptsAttr.trim().split(/\s+/).map((pair) => pair.split(',')[0]))
+    expect(xs.size).toBeGreaterThan(20)
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
+  }
+})
+
+// Review regressions (Findings 6, 7, 11, 12): Space after mouse click, keyboard Peek button,
+// differing-height zoom peek stability, >8 Hot Culprits count, and reworded hint.
+test('Batch 1 review regressions: zoom Space after click, differing-height peek, and >8 Hot Culprits', async ({
+  page,
+  request,
+}) => {
+  const stamp = Date.now()
+  const ds = await createDatasetViaApi(request, `e2e-train-b1-rev2-${stamp}`)
+  await uploadViaApi(request, ds.id, 'seed.png')
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crucible-e2e-b1-rev2-'))
+  try {
+    const dirA = path.join(tmpRoot, 'tall-a')
+    const dirB = path.join(tmpRoot, 'tall-b')
+    writeAiToolkitRun(dirA, { runName: `zoom-a-${stamp}`, sampleSize: [512, 512] })
+    writeAiToolkitRun(dirB, { runName: `zoom-b-${stamp}`, sampleSize: [512, 768] })
+
+    const runIds: string[] = []
+    for (const [dir, name] of [
+      [dirA, `zoom-a-${stamp}`],
+      [dirB, `zoom-b-${stamp}`],
+    ]) {
+      const r = await request.post(`/api/v1/datasets/${ds.id}/training-runs`, {
+        data: { trainer: 'aitoolkit', source_dir: dir, name },
+      })
+      expect(r.status(), await r.text()).toBe(201)
+      runIds.push(((await r.json()) as { id: string }).id)
+    }
+
+    // Inject 12 distinct culprit image ids across checkpoints to test Finding 11 ("8 of 12").
+    await page.route('**/api/v1/training-runs/*', async (route) => {
+      const url = route.request().url()
+      if (route.request().method() === 'GET' && runIds.some((id) => url.endsWith(`/training-runs/${id}`))) {
+        const resp = await route.fetch()
+        const detail = (await resp.json()) as {
+          id: string
+          checkpoints: Array<{ step: number; samples: Array<Record<string, unknown>> }>
+        }
+        const runIdx = runIds.indexOf(detail.id)
+        const baseSamples = detail.checkpoints[0]?.samples ?? []
+        if (runIdx === 0 && baseSamples.length > 0) {
+          detail.checkpoints[0].samples = Array.from({ length: 12 }, (_, k) => ({
+            ...baseSamples[0],
+            id: `${baseSamples[0].id as string}-${k}`,
+            prompt_index: k,
+            nn_image_id: `00000000-0000-4000-8000-${String(k + 1).padStart(12, '0')}`,
+            nn_cosine: Number((0.86 + k * 0.008).toFixed(3)),
+            nn_flagged: k >= 9,
+          }))
+        }
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(detail) })
+        return
+      }
+      await route.continue()
+    })
+
+    await page.goto(`/datasets/${ds.id}/training`)
+
+    // Findings 11 & 12: "8 of 12" badge and reworded hint.
+    const culprits = page.getByTestId('training-hot-culprits')
+    await expect(culprits).toBeVisible()
+    await expect(culprits).toContainText('8 of 12')
+    await expect(culprits).toContainText('Click an image to inspect it')
+    await expect(culprits).not.toContainText('inspect in split view')
+
+    await page.unroute('**/api/v1/training-runs/*')
+    await page.reload()
+
+    // Findings 6 & 7: differing-height samples (512x512 vs 512x768) in zoom modal.
+    await page.setViewportSize({ width: 1280, height: 1000 })
+    const cmp = page.getByTestId('training-sample-comparison')
+    await cmp.locator('button[title="Click to zoom"]').first().click()
+    const zoomDialog = page.getByRole('dialog')
+    await expect(zoomDialog).toBeVisible()
+
+    const stageBadge = zoomDialog.getByTestId('sample-zoom-stage-badge')
+    const peekBtn = zoomDialog.getByTestId('sample-zoom-peek-btn')
+    const counter = zoomDialog.getByTestId('sample-zoom-counter')
+
+    // Click Next with mouse, then hold Space -> peeks B instead of advancing to 3 / 4.
+    await zoomDialog.getByRole('button', { name: 'Next sample' }).click()
+    await expect(counter).toHaveText('2 / 4')
+    await page.keyboard.down('Space')
+    await expect(stageBadge).toHaveText('A @2000')
+    await page.keyboard.up('Space')
+    await expect(counter).toHaveText('2 / 4')
+    await expect(stageBadge).toHaveText('B @2000')
+
+    // Tab/focus Peek button and hold Space -> aria-pressed becomes true.
+    await peekBtn.focus()
+    await page.keyboard.down('Space')
+    await expect(peekBtn).toHaveAttribute('aria-pressed', 'true')
+    await page.keyboard.up('Space')
+    await expect(peekBtn).toHaveAttribute('aria-pressed', 'false')
+
+    // Pointer hold on Peek button holds across differing heights without shifting dialog top.
+    const topBefore = (await zoomDialog.boundingBox())!.y
+    const peekBox = (await peekBtn.boundingBox())!
+    await page.mouse.move(peekBox.x + peekBox.width / 2, peekBox.y + peekBox.height / 2)
+    await page.mouse.down()
+    await expect(stageBadge).toHaveText('A @2000')
+    const topDuring = (await zoomDialog.boundingBox())!.y
+    expect(Math.abs(topDuring - topBefore)).toBeLessThanOrEqual(2)
+    await page.mouse.up()
+    await expect(stageBadge).toHaveText('B @2000')
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true })
   }

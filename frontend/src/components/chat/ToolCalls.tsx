@@ -230,7 +230,15 @@ export default function ToolCalls({ calls, running, datasetId }: { calls: ToolCa
           </summary>
           <div style={{ fontSize: 11.5, color: "var(--fg-dim)", margin: "4px 0 2px" }}>
             Sent to the model: {c.chars.toLocaleString()} characters
-            {c.images?.length ? ` and ${c.images.length} image${c.images.length === 1 ? "" : "s"}` : ""}
+            {c.name === "view_training_samples"
+              ? c.images?.length
+                ? ` plus training sample images and ${c.images.length} dataset image${c.images.length === 1 ? "" : "s"}`
+                : c.categories?.includes("images")
+                  ? " plus training sample images"
+                  : ""
+              : c.images?.length
+                ? ` and ${c.images.length} image${c.images.length === 1 ? "" : "s"}`
+                : ""}
             {c.categories?.length ? `, carrying ${c.categories.join(", ").replace(/_/g, " ")}` : ""}.
           </div>
           {c.images?.length ? (

@@ -16,14 +16,15 @@ rationale in [decisions.md](decisions.md).
 
 Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **Landed**.
 
-## Next session (updated 2026-12-30)
+## Next session (updated 2026-12-31)
 
 1. **M14 — Phase 5c (`Training` page UI):** add `+1` page under `SHIP & ITERATE` (7-site
    routing), preview-first import modal, Sync / Refresh, loss curve chart, CLIP
    memorization badges, checkpoint sample comparison, and `OTHER_PAGES` `"Training"` entry —
    [ui-placement-plan.md § 4](analyst-next-plan/ui-placement-plan.md#4-m14-training-ui-blueprint-ships-in-m14-not-m13-pass).
 
-Earlier handoffs: [roadmap-archive/handoff-2026-12-30.md](roadmap-archive/handoff-2026-12-30.md),
+Earlier handoffs: [roadmap-archive/handoff-2026-12-31.md](roadmap-archive/handoff-2026-12-31.md),
+[roadmap-archive/handoff-2026-12-30.md](roadmap-archive/handoff-2026-12-30.md),
 [roadmap-archive/handoff-2026-12-28.md](roadmap-archive/handoff-2026-12-28.md),
 [roadmap-archive/pre-m14-settings-pipeline-hardening.md](roadmap-archive/pre-m14-settings-pipeline-hardening.md).
 
@@ -175,4 +176,6 @@ items here are unlikely to be built soon and may be cut. Long entries live in
   [handoff-2026-12-22.md](roadmap-archive/handoff-2026-12-22.md),
   [handoff-2026-12-26.md](roadmap-archive/handoff-2026-12-26.md),
   [handoff-2026-12-27.md](roadmap-archive/handoff-2026-12-27.md),
-  [handoff-2026-12-28.md](roadmap-archive/handoff-2026-12-28.md).
+  [handoff-2026-12-28.md](roadmap-archive/handoff-2026-12-28.md),
+  [handoff-2026-12-30.md](roadmap-archive/handoff-2026-12-30.md),
+  [handoff-2026-12-31.md](roadmap-archive/handoff-2026-12-31.md).

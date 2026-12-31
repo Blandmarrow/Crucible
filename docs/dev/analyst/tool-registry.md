@@ -17,8 +17,8 @@ offers the tools and calls them is [tool-loop.md](tool-loop.md).
   filter). It sits beside `build_context` on purpose: these two are the only code that turns
   dataset data into text an LLM sees.
 - `backend/services/analyst_tools/` (`__init__.py` facade, `contracts.py`, `schemas.py`
-  for `TOOLS`, `dispatch.py` for `offered`, `tool_specs`, and `run_tool`, plus `training.py`
-  and `training_format.py` for M14 Phase 5b training tools). Per-tool
+  for `TOOLS`, `dispatch.py` for `offered`, `tool_specs`, and `run_tool`, plus `training.py`,
+  `training_format.py`, and `training_hyperparams.py` for M14 Phase 5b training tools). Per-tool
   handlers, `ToolFilter`, and `backend/services/analyst_breakdown.py`
   are documented in [tool-catalog.md](tool-catalog.md); `search_visual`,
   `find_near_duplicates`, `make_set`, and `solve_quota` are documented in [tool-sets.md](tool-sets.md).
@@ -86,20 +86,28 @@ captions once captions are turned off ([chat-history.md](chat-history.md) § His
 Tool schemas travel with every request that offers tools, so holding the tool count down
 matters. With `PLAN_DRAFTING_ENABLED = True` (the default since Phase 4 PR 3 shipped the
 Plan Card UI, offering `propose_plan` and `get_guide("plan")`), every category on yields:
-datasets without attribute axes offer 18 tools (20,275 characters as compact JSON; 21,633
-with default spacing) with vision or 17 tools (18,743 compact; 20,000 default) without
-vision; datasets with at least one attribute axis add `solve_quota` for 19 tools (22,605
-compact; 24,139 default) with vision or 18 tools (21,073 compact; 22,506 default) without
-vision. When the kill-switch `PLAN_DRAFTING_ENABLED = False` is set (tested via
-monkeypatch), hiding `propose_plan` and the `"plan"` guide topic lowers those counts to
-17 tools (19,194 compact; 20,473 default) with vision or 16 tools (17,662 compact; 18,840
-default) without vision without axes, and 18 tools (21,524 compact; 22,979 default) with
-vision or 17 tools (19,992 compact; 21,346 default) without vision with axes. Tools with
-`needs=frozenset()` (`search_docs`, `read_doc`) remain offered even when every dataset
-privacy toggle is off (in which case `build_context` swaps `TOOLS_PROMPT` for the short
-`DOCS_TOOLS_PROMPT` so no unoffered dataset tools are named). The nested `ToolFilter` schema is sent once (on `count_images`,
-after Decision 25 Step 8 dropped `sample_captions`'s inline `filter` and the 2026-12-26
-prompt diet tightened descriptions).
+
+- **No training runs, no attribute axes:** 18 tools (20,275 characters as compact JSON;
+  21,633 with default spacing) with vision, or 17 tools (18,743 compact; 20,000 default)
+  without vision.
+- **No training runs, with attribute axes (`solve_quota`):** 19 tools (22,605 compact;
+  24,139 default) with vision, or 18 tools (21,073 compact; 22,506 default) without vision.
+- **With training runs (`has_training_runs=True`, adding the three training tools and
+  `get_guide("training")`):** 21 tools (23,398 compact; 24,937 default) with vision or 19
+  tools (20,266 compact; 21,610 default) without vision without attribute axes; 22 tools
+  (25,728 compact; 27,443 default) with vision or 20 tools (22,596 compact; 24,116 default)
+  without vision with attribute axes.
+- **Kill-switch `PLAN_DRAFTING_ENABLED = False`** (tested via monkeypatch, hiding
+  `propose_plan` and the `"plan"` guide topic): lowers the no-training-runs counts to 17
+  tools (19,194 compact; 20,473 default) with vision or 16 tools (17,662 compact; 18,840
+  default) without vision without axes, and 18 tools (21,524 compact; 22,979 default) with
+  vision or 17 tools (19,992 compact; 21,346 default) without vision with axes.
+
+Tools with `needs=frozenset()` (`search_docs`, `read_doc`) remain offered even when every
+dataset privacy toggle is off (in which case `build_context` swaps `TOOLS_PROMPT` for the
+short `DOCS_TOOLS_PROMPT` so no unoffered dataset tools are named). The nested `ToolFilter`
+schema is sent once (on `count_images`, after Decision 25 Step 8 dropped `sample_captions`'s
+inline `filter` and the 2026-12-26 prompt diet tightened descriptions).
 
 Each `Tool` in `TOOLS` has:
 
@@ -165,7 +173,7 @@ call's row ([refs.md](refs.md) § Written by tools, committed by the loop).
 | `solve_quota` | `target_total`, `constraints` (`axis`, `value`, min/max count or percent), `balance_axes`, `filter_number`, `exclude_rejects`, `dedupe_similarity`, `no_dedupe`, `dedupe_across_videos`, `rank_by`, `diversity_weight` | numbers, identity, and `has_attributes=True` | `quota_solver.solve_and_save_quota_set`: pure-NumPy MRV + joint dedupe + incremental FPS diversity; saves `ChatImageSet(kind="quota_set")` with `part="keep"` and `part="runner_up"` numbered as `[[filter:N]]` | selected/runner-up counts, `[[filter:N]]` links, dedupe/vector/score/shortfall counts (numbers); per-constraint reports and balance distributions (identity) |
 | `propose_plan` | `title`, `goal`, `steps` (`[{kind, title, params}]`, 1–12 steps) | numbers (plus per-step categories validated inside `validate_and_dry_run_plan`, e.g. `images` for `tag_attributes`/`visual_audit`, `identity` for axes/quota, `tags` for labels); enabled by default (`PLAN_DRAFTING_ENABLED = True`), hidden if kill-switched `False`, and refused when `in_wakeup=True` | `analyst_plan_service.validate_and_dry_run_plan`: validates VRAM phase order, CLIP coverage, privacy, Tier 1/Tier 2 rules, and dry-run token estimates; stages draft on `ToolRender.staged_plan` for commit-bound persistence on clean completion ([plan-and-run.md](plan-and-run.md)) | staged step count, per-step tier/estimate lines, warnings (numbers); plan title (identity) |
 | `list_training_runs` | `limit` ≤ 50 (default 20), optional `status`, `trainer` | numbers and `has_training_runs=True` | safe columns of `TrainingRun`, checkpoint/sample counts, linked parent/version names (never `source_dir`, `import_config_json`, or `raw_config_text`) | run ids, trainer, status, dates, counts, step range, lineage/snapshot/export links, loss & memorization summaries, sanitized base model (numbers); run/parent/snapshot names (identity); truncated notes (notes) |
-| `compare_training_runs` | `run_id`, optional `other_run_id`, `include_checkpoints` (default true), `include_loss_curve` (default false) | numbers and `has_training_runs=True` | safe columns of `TrainingRun`, `TrainingCheckpoint` (omitting `filename`), `TrainingSample`, live `Image` rows for `nn_image_id` | overview, frozen dataset stats/deltas, scrubbed numeric hyperparams/diffs, loss summary/curve, checkpoints, memorization stats & culprit `[[image:N]]` refs (numbers); run/parent/snapshot names, frozen identity & attribute mix (identity); trigger words (tags); sample/config prompts (prompts); run & checkpoint notes (notes); sample & culprit basenames (file_names) |
+| `compare_training_runs` | `run_id`, optional `other_run_id`, `include_checkpoints` (default true), `include_loss_curve` (default false) | numbers and `has_training_runs=True` | safe columns of `TrainingRun`, `TrainingCheckpoint` (omitting `filename`), `TrainingSample`, live `Image` rows for `nn_image_id` | overview, frozen dataset stats/deltas, numeric and allowlisted technical text hyperparams/diffs plus count of omitted unrecognized text settings, loss summary/curve, checkpoints, memorization stats & culprit `[[image:N]]` refs (numbers); run/parent/snapshot names, config run/output/metadata/dir names, frozen identity & attribute mix (identity); trigger words (tags); config captions (captions); sample/config prompts (prompts); run & checkpoint notes (notes); sample & culprit basenames (file_names) |
 | `view_training_samples` | `run_id`, optional `other_run_id`, `steps` (≤ 12), `prompt_index`, `flagged_only`, `include_nearest_neighbor`, `batch_mode` (`auto`/`1x1`/`multi_part`/`sheet_2x2`), `limit`, `page` | numbers, images, `vision`, and `has_training_runs=True` | safe columns of `TrainingSample` (ordered single-run or interleaved cross-run), live `Image` rows for `nn_image_id`; shares `max_images_per_reply` budget with `view_images` | counts, page, `A1..B2` sheet legend, step/seed/cosine/`[[image:N]]` (numbers); run names (identity); sample & culprit basenames (file_names); sample prompt (prompts); `SampleImageItem` + optional culprit `ImageItem` (images) |
 | `get_guide` | `topic` (dynamic enum of currently offered topics from `analyst_guides.GUIDES`: `recaption`, `content_groups`, `attributes`, `plan` unless kill-switched `False`, and `training` when `has_training_runs=True`) | numbers (plus per-guide `needs`, e.g. `identity` for `content_groups` and `attributes`, and `has_training_runs=True` for `training`; omitted when no guide is offered) | `analyst_guides.GUIDES`: Crucible's own static syntax/workflow rules (kept after dataset tools so `list_snapshots` stays tool #0 for e2e `[[fake:tool]]`); every guide fits inside `TOOL_RESULT_MIN_CHARS` (1,500) with zero truncation; `analyst_actions.prompt_section` forwards `privacy` and `has_training_runs` to `guide_index_prompt`, which splits action vs. workflow wording | `- Guide: <topic>` header (read by `format_tool_digest`, never raw arguments) plus Crucible's own block syntax or workflow rules (`numbers`, `own=True`) |
 | `search_docs` | `query` (1–200 chars), `limit` ≤ 12 (default 6) | *(none)* (`frozenset()`) | `user_docs_service.search_docs` over the allowlisted top-level `docs/*.md` index | `- Docs search: N match(es).` header (read by `format_tool_digest`), ranked `[[doc:slug]]` / `[[doc:slug#anchor]]` hits with titles, headings, and excerpts (`category=None`, `own=True`) |
@@ -181,7 +189,7 @@ Per-tool notes, filter rules, and breakdown view details are in
 2. A handler returning `ContextItem`s: dataset or user text never `own`, numbers `own`.
 3. Its `needs`: every category it cannot do without. A category it only sometimes sends
    (a label) need not be in `needs`; the filter handles it. A tool that shows images is
-   `vision=True` and returns `ImageItem`s.
+   `vision=True` and returns `ImageItem`s (or `SampleImageItem`s for training sample images).
 4. Add calls to `_calls` in `test_analyst_tools.py`, so the sentinel test runs them
    under all 256 combinations, and seed a sentinel for any new kind of text.
 
@@ -221,7 +229,11 @@ Per-tool notes, filter rules, and breakdown view details are in
   plus forbidden columns `source_dir`, `import_config_json`, `raw_config_text`, `rel_path`,
   and `TrainingCheckpoint.filename`), `has_training_runs` gating, filtering/diffs/modes,
   `materialize_training_samples` containment safety, and tool digests;
+  `backend/tests/test_analyst_training_fixes.py` covers unknown/widened hyperparam privacy,
+  6,000/1,500-char comparisons, real-output multi-run digests, contact-sheet placeholders,
+  and multi-sheet/leftover/held-back packing;
   `backend/tests/test_chat_training_tools.py` covers end-to-end `fake_llm` chat turns,
-  `1x1`/`sheet_2x2` delivery, `Images`-off history withholding, shared per-reply budget
-  with `view_images`, and `include_nearest_neighbor=True` recording `ChatToolCall.images`.
+  `1x1`/`sheet_2x2`/`auto` delivery, `run_plan_wakeup` refusal, multi-turn digests,
+  `Images`-off history withholding, shared per-reply budget with `view_images`, and
+  `include_nearest_neighbor=True` recording `ChatToolCall.images`.
 - The numbering itself is in `backend/tests/test_analyst_refs.py` ([refs.md](refs.md)).

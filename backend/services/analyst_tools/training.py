@@ -4,10 +4,13 @@
 Every field is routed through `ContextItem` / `SampleImageItem` / `ImageItem`
 under its exact privacy category (Analyst Invariant #1). Forbidden columns
 (`source_dir`, `import_config_json`, `raw_config_text`, `TrainingCheckpoint.filename`,
-`TrainingSample.rel_path`, `TrainingSample.clip_embedding`) are never queried.
+`TrainingSample.clip_embedding`) are never queried by any handler; the three tool
+handlers also never query `TrainingSample.rel_path` (`analyst_images.materialize_training_samples`
+loads and validates `rel_path` via `resolve_sample_path` without sending it to the LLM).
 """
 from __future__ import annotations
 
+from itertools import zip_longest
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, ValidationInfo, model_validator
@@ -22,7 +25,8 @@ from backend.services.analyst_tools.contracts import Outcome, Tool, ToolCtx, _Ar
 from backend.services.analyst_tools.training_format import (
     TRAINING_SHEET_SAMPLES_MAX,
     build_sample_view_items,
-    emit_checkpoints,
+    emit_checkpoint_rows_interleaved,
+    emit_checkpoint_summary,
     emit_diff_dataset_summary,
     emit_diff_hyperparams,
     emit_loss_curve,
@@ -228,40 +232,71 @@ async def _list_training_runs(
     return Outcome(items)
 
 
-async def _emit_memorization_block(
-    db: AsyncSession, ds: Dataset, ctx: ToolCtx, items: list[ContextItem], run_row: Any, samples: list[Any],
+def _emit_memorization_summary(
+    items: list[ContextItem], run_label: str, run_row: Any, samples: list[Any],
 ) -> None:
     if run_row.memorization_checked_at is None:
-        items.append(ContextItem("numbers", f"Memorization ({run_row.id}): not checked yet.", own=True))
+        items.append(ContextItem("numbers", f"Memorization ({run_label}): not checked yet.", own=True))
         return
     scored = [s for s in samples if s.nn_cosine is not None]
-    flagged = [s for s in scored if s.nn_flagged]
     max_cos = max((float(s.nn_cosine) for s in scored), default=None)
     thr = run_row.memorization_threshold if run_row.memorization_threshold is not None else 0.92
     max_str = f", max cos {max_cos:.4f}" if max_cos is not None else ""
     items.append(ContextItem(
         "numbers",
-        f"Memorization ({run_row.id}): {run_row.memorization_flagged_count} flagged "
+        f"Memorization ({run_label}): {run_row.memorization_flagged_count} flagged "
         f"(threshold {thr:.2f}{max_str}, corpus {run_row.memorization_corpus_source or 'live'}: "
         f"{run_row.memorization_corpus_embedded or 0}/{run_row.memorization_corpus_count or 0} embedded).",
         own=True,
     ))
+
+
+def _emit_flagged_by_step(
+    items: list[ContextItem], run_label: str, run_row: Any, samples: list[Any],
+) -> None:
+    if run_row.memorization_checked_at is None:
+        return
     per_step: dict[int, int] = {}
-    for s in flagged:
-        per_step[s.step] = per_step.get(s.step, 0) + 1
+    for s in samples:
+        if s.nn_cosine is not None and s.nn_flagged:
+            per_step[s.step] = per_step.get(s.step, 0) + 1
     if per_step:
         items.append(ContextItem(
             "numbers",
-            f"Flagged by step ({run_row.id}): " + ", ".join(f"step {st}: {cnt}" for st, cnt in sorted(per_step.items())) + ".",
+            f"Flagged by step ({run_label}): " + ", ".join(f"step {st}: {cnt}" for st, cnt in sorted(per_step.items())) + ".",
             own=True,
         ))
-    top_samples = (
-        sorted(flagged, key=lambda s: (-float(s.nn_cosine), s.step, s.prompt_index))[:10]
-        if flagged else sorted(scored, key=lambda s: (-float(s.nn_cosine), s.step, s.prompt_index))[:3]
-    )
-    if not top_samples:
+
+
+async def _emit_memorization_samples(
+    db: AsyncSession,
+    ds: Dataset,
+    ctx: ToolCtx,
+    items: list[ContextItem],
+    run_entries: list[tuple[str, Any, list[Any]]],
+    *,
+    multi_run: bool,
+) -> None:
+    """Emit interleaved top memorization samples, deduplicated culprit filenames, and
+    prompts given once per `prompt_index`."""
+    per_run_top: list[tuple[str, list[Any]]] = []
+    for run_label, run_row, samples in run_entries:
+        if run_row.memorization_checked_at is None:
+            per_run_top.append((run_label, []))
+            continue
+        scored = [s for s in samples if s.nn_cosine is not None]
+        flagged = [s for s in scored if s.nn_flagged]
+        top_samples = (
+            sorted(flagged, key=lambda s: (-float(s.nn_cosine), s.step, s.prompt_index))[:10]
+            if flagged else sorted(scored, key=lambda s: (-float(s.nn_cosine), s.step, s.prompt_index))[:3]
+        )
+        per_run_top.append((run_label, top_samples))
+
+    all_top = [s for _, tops in per_run_top for s in tops]
+    if not all_top:
         return
-    nn_ids = list(dict.fromkeys(s.nn_image_id for s in top_samples if s.nn_image_id))
+
+    nn_ids = list(dict.fromkeys(s.nn_image_id for s in all_top if s.nn_image_id))
     live_map = (
         {iid: fname or "" for iid, fname in (await db.execute(
             select(Image.id, Image.filename).where(Image.dataset_id == ds.id, Image.id.in_(nn_ids))
@@ -271,19 +306,48 @@ async def _emit_memorization_block(
     live_ordered = [iid for iid in nn_ids if iid in live_map]
     nn_nums = await analyst_refs.number_images(db, ctx.chat_id, live_ordered) if live_ordered else {}
     shown_nn_files: set[int] = set()
-    for s in top_samples:
-        flag_tag = " [FLAGGED]" if s.nn_flagged else ""
-        nn_num = nn_nums.get(s.nn_image_id) if s.nn_image_id else None
-        nn_ref = f" -> [[image:{nn_num}]]" if nn_num is not None else (" -> nearest neighbor deleted from dataset" if s.nn_image_id else "")
-        items.append(ContextItem(
-            "numbers", f"{run_row.id} step {s.step} p{s.prompt_index}: cos {float(s.nn_cosine):.4f}{flag_tag}{nn_ref}",
-            own=True, label=base_name(s.source_filename or ""), label_category="file_names",
-        ))
-        if nn_num is not None and nn_num not in shown_nn_files and live_map.get(s.nn_image_id or ""):
-            shown_nn_files.add(nn_num)
-            items.append(ContextItem("file_names", base_name(live_map[s.nn_image_id]), prefix=f"Culprit [[image:{nn_num}]]: "))
-        if (s.prompt_text or "").strip():
-            items.append(ContextItem("prompts", s.prompt_text.strip(), prefix=f"{run_row.id} step {s.step} p{s.prompt_index} prompt: "))
+    prompts_by_idx: dict[int, list[tuple[str, str]]] = {}
+
+    for row_tuple in zip_longest(*(tops for _, tops in per_run_top)):
+        for (run_label, _), s in zip(per_run_top, row_tuple):
+            if s is None:
+                continue
+            flag_tag = " [FLAGGED]" if s.nn_flagged else ""
+            nn_num = nn_nums.get(s.nn_image_id) if s.nn_image_id else None
+            nn_ref = (
+                f" -> [[image:{nn_num}]]"
+                if nn_num is not None
+                else (" -> nearest neighbor deleted from dataset" if s.nn_image_id else "")
+            )
+            sample_head = f"{run_label} step {s.step} p{s.prompt_index}" if multi_run else f"step {s.step} p{s.prompt_index}"
+            items.append(ContextItem(
+                "numbers", f"{sample_head}: cos {float(s.nn_cosine):.4f}{flag_tag}{nn_ref}",
+                own=True, label=base_name(s.source_filename or ""), label_category="file_names",
+            ))
+            if nn_num is not None and nn_num not in shown_nn_files and live_map.get(s.nn_image_id or ""):
+                shown_nn_files.add(nn_num)
+                items.append(ContextItem("file_names", base_name(live_map[s.nn_image_id]), prefix=f"Culprit [[image:{nn_num}]]: "))
+            pt = (s.prompt_text or "").strip()
+            if pt:
+                prompts_by_idx.setdefault(s.prompt_index, []).append((run_label, pt))
+
+    for pidx in sorted(prompts_by_idx):
+        unique_texts = list(dict.fromkeys(pt for _, pt in prompts_by_idx[pidx]))
+        if len(unique_texts) == 1:
+            items.append(ContextItem("prompts", unique_texts[0], prefix=f"Prompt p{pidx}: "))
+        else:
+            seen_pair: set[tuple[str, str]] = set()
+            for run_label, pt in prompts_by_idx[pidx]:
+                if (run_label, pt) in seen_pair:
+                    continue
+                seen_pair.add((run_label, pt))
+                prefix = f"{run_label} p{pidx} prompt: " if multi_run else f"Prompt p{pidx}: "
+                items.append(ContextItem("prompts", pt, prefix=prefix))
+
+
+def _model_text(r: Any) -> str:
+    bits = [b for b in (r.base_model, f"({r.base_model_arch})" if r.base_model_arch else None) if b]
+    return " ".join(bits)
 
 
 async def _compare_training_runs(
@@ -302,7 +366,9 @@ async def _compare_training_runs(
         if other is None:
             return _fail(f"No training run with id {args.other_run_id!r} exists in this dataset.")
 
-    target_runs = [other, run] if other is not None else [run]
+    multi_run = other is not None
+    labeled_runs: list[tuple[str, Any]] = [("v1", other), ("v2", run)] if multi_run else [(run.id, run)]
+    target_runs = [r for _, r in labeled_runs]
     run_ids = [r.id for r in target_runs]
     ckpts_by_run: dict[str, list[Any]] = {rid: [] for rid in run_ids}
     for c in (await db.execute(
@@ -322,14 +388,16 @@ async def _compare_training_runs(
 
     parent_names, version_names = await _load_link_names(db, ds.id, target_runs)
     items: list[ContextItem] = []
-    if other is not None:
-        items.append(ContextItem("numbers", f"Comparing training runs {other.id} -> {run.id}.", own=True))
 
-    for r in target_runs:
-        role = "Baseline" if (other is not None and r.id == other.id) else ("Primary" if other is not None else "Training run")
+    # 1. Header, run overviews, base model, and identity links.
+    if multi_run and other is not None:
+        items.append(ContextItem("numbers", f"Comparing training runs v1 ({other.id}) -> v2 ({run.id}).", own=True))
+
+    for lbl, r in labeled_runs:
+        head = lbl if multi_run else f"Training run {r.id}"
         facts = [
-            f"{role} {r.id}", r.trainer, r.status, f"created {r.created_at:%Y-%m-%d %H:%M}",
-            f"{len(ckpts_by_run[r.id])} checkpoints", f"{len(samples_by_run[r.id])} samples",
+            head, r.trainer, r.status, f"created {r.created_at:%Y-%m-%d %H:%M}",
+            f"{len(ckpts_by_run[r.id])} ckpts", f"{len(samples_by_run[r.id])} samples",
         ]
         if r.parent_run_id:
             facts.append(f"parent {r.parent_run_id}")
@@ -340,45 +408,84 @@ async def _compare_training_runs(
         if r.last_synced_at is not None:
             facts.append(f"synced {r.last_synced_at:%Y-%m-%d %H:%M}")
         items.append(ContextItem("numbers", " · ".join(facts), own=True))
-        items.append(ContextItem("identity", r.name, prefix=f"Run {r.id} name: "))
-        model_bits = [b for b in (r.base_model, f"({r.base_model_arch})" if r.base_model_arch else None) if b]
-        if model_bits:
-            items.append(ContextItem("numbers", " ".join(model_bits), prefix=f"{r.id} base model: "))
-        if r.parent_run_id and r.parent_run_id in parent_names:
-            items.append(ContextItem("identity", parent_names[r.parent_run_id], prefix=f"{r.id} parent name: "))
-        if r.version_id and r.version_id in version_names:
-            items.append(ContextItem("identity", version_names[r.version_id], prefix=f"{r.id} snapshot name: "))
-        if (r.notes or "").strip():
-            items.append(ContextItem("notes", r.notes.strip(), prefix=f"{r.id} notes: "))
 
-    if other is not None and other.version_id and run.version_id and other.version_id != run.version_id:
+    model_texts = [(lbl, _model_text(r)) for lbl, r in labeled_runs]
+    if multi_run and model_texts[0][1] and model_texts[0][1] == model_texts[1][1]:
+        items.append(ContextItem("numbers", model_texts[0][1], prefix="Base model (both): "))
+    else:
+        for lbl, mtxt in model_texts:
+            if mtxt:
+                prefix = f"{lbl} base model: " if multi_run else "Base model: "
+                items.append(ContextItem("numbers", mtxt, prefix=prefix))
+
+    for lbl, r in labeled_runs:
+        name_prefix = f"{lbl} name: " if multi_run else f"Run {r.id} name: "
+        items.append(ContextItem("identity", r.name, prefix=name_prefix))
+        if r.parent_run_id and r.parent_run_id in parent_names:
+            items.append(ContextItem("identity", parent_names[r.parent_run_id], prefix=f"{lbl} parent name: "))
+        if r.version_id and r.version_id in version_names:
+            items.append(ContextItem("identity", version_names[r.version_id], prefix=f"{lbl} snapshot name: "))
+
+    # 2. Core metrics for both runs up front so both survive even tight caps (1,500 chars).
+    for lbl, r in labeled_runs:
+        brief = format_loss_summary_brief(r.loss_summary_json)
+        items.append(ContextItem("numbers", f"Loss summary ({lbl}): {brief or 'none recorded'}.", own=True))
+    for lbl, r in labeled_runs:
+        emit_checkpoint_summary(items, lbl, ckpts_by_run[r.id], include_rows=args.include_checkpoints)
+    for lbl, r in labeled_runs:
+        _emit_memorization_summary(items, lbl, r, samples_by_run[r.id])
+
+    # 3. Snapshot link hint and frozen dataset stats / diff.
+    if multi_run and other is not None and other.version_id and run.version_id and other.version_id != run.version_id:
         items.append(ContextItem(
             "numbers",
             f"Snapshots differ: call compare_snapshot(version_id={run.version_id!r}, other_version_id={other.version_id!r}) for image-level changes.",
             own=True,
         ))
-    elif other is None and run.version_id:
+    elif not multi_run and run.version_id:
         items.append(ContextItem(
             "numbers",
             f"Linked snapshot: call compare_snapshot(version_id={run.version_id!r}) to diff against the live dataset.",
             own=True,
         ))
 
-    if other is None:
+    if not multi_run:
         emit_single_dataset_summary(items, run.dataset_summary_json)
         emit_single_hyperparams(items, run.parsed_hyperparams_json)
     else:
+        assert other is not None
         emit_diff_dataset_summary(items, other.dataset_summary_json, run.dataset_summary_json)
         emit_diff_hyperparams(items, other.parsed_hyperparams_json, run.parsed_hyperparams_json)
 
-    for r in target_runs:
-        brief = format_loss_summary_brief(r.loss_summary_json)
-        items.append(ContextItem("numbers", f"Loss summary ({r.id}): {brief or 'none recorded'}.", own=True))
-        if args.include_loss_curve:
-            emit_loss_curve(items, r.id, r.loss_curve_json)
-        if args.include_checkpoints:
-            emit_checkpoints(items, r.id, ckpts_by_run[r.id], sample_counts_by_run_step[r.id])
-        await _emit_memorization_block(db, ds, ctx, items, r, samples_by_run[r.id])
+    # 4. Run notes.
+    for lbl, r in labeled_runs:
+        if (r.notes or "").strip():
+            prefix = f"{lbl} notes: " if multi_run else "Run notes: "
+            items.append(ContextItem("notes", r.notes.strip(), prefix=prefix))
+
+    # 5. Optional loss curves (both runs).
+    if args.include_loss_curve:
+        for lbl, r in labeled_runs:
+            emit_loss_curve(items, lbl, r.loss_curve_json)
+
+    # 6. Flagged-by-step summaries (both runs).
+    for lbl, r in labeled_runs:
+        _emit_flagged_by_step(items, lbl, r, samples_by_run[r.id])
+
+    # 7. Interleaved checkpoint rows.
+    if args.include_checkpoints:
+        emit_checkpoint_rows_interleaved(
+            items,
+            [(lbl, ckpts_by_run[r.id], sample_counts_by_run_step[r.id]) for lbl, r in labeled_runs],
+            multi_run=multi_run,
+        )
+
+    # 8. Interleaved top memorization samples, deduplicated culprits, and deduplicated prompts.
+    await _emit_memorization_samples(
+        db, ds, ctx, items,
+        [(lbl, r, samples_by_run[r.id]) for lbl, r in labeled_runs],
+        multi_run=multi_run,
+    )
     return Outcome(items)
 
 

@@ -195,8 +195,9 @@ _DIGEST_TR_COMPARE_ONE_RE = re.compile(
 _DIGEST_TR_CKPTS_RE = re.compile(
     r"^- Checkpoints\b[^:\n]*:\s*(\d+)\b", re.MULTILINE | re.IGNORECASE
 )
-_DIGEST_TR_MEM_FLAG_RE = re.compile(
-    r"^- Memorization\b[^\n]*\b(\d+)\s+flagged\b", re.MULTILINE | re.IGNORECASE
+_DIGEST_TR_MEM_RE = re.compile(
+    r"^- Memorization\b[^\n]*:\s*(?:(\d+)\s+flagged\b|(not checked)\b)",
+    re.MULTILINE | re.IGNORECASE,
 )
 _DIGEST_TR_SAMPLES_SHOW_RE = re.compile(
     r"^- Showing\s+(\d+)(?:\s+of\s+(\d+))?\s+(?:training\s+)?samples?\b", re.MULTILINE | re.IGNORECASE
@@ -385,11 +386,23 @@ def _digest_one_call(c: ChatToolCall) -> str:
             details.append("2 runs")
         elif _DIGEST_TR_COMPARE_ONE_RE.search(facts):
             details.append("1 run")
-        if m := _DIGEST_TR_CKPTS_RE.search(facts):
-            n = int(m.group(1))
+        ckpts = _DIGEST_TR_CKPTS_RE.findall(facts)
+        if len(ckpts) >= 2:
+            details.append(f"checkpoints {ckpts[0]} -> {ckpts[1]}")
+        elif len(ckpts) == 1:
+            n = int(ckpts[0])
             details.append(f"{n} {'checkpoint' if n == 1 else 'checkpoints'}")
-        if m := _DIGEST_TR_MEM_FLAG_RE.search(facts):
-            details.append(f"{m.group(1)} flagged")
+        mems = [
+            m.group(1) if m.group(1) is not None else "unchecked"
+            for m in _DIGEST_TR_MEM_RE.finditer(facts)
+        ]
+        if len(mems) >= 2:
+            if mems[0] == "unchecked" and mems[1] == "unchecked":
+                details.append("memorization unchecked")
+            else:
+                details.append(f"flagged {mems[0]} -> {mems[1]}")
+        elif len(mems) == 1:
+            details.append("memorization unchecked" if mems[0] == "unchecked" else f"{mems[0]} flagged")
         return f"compare_training_runs ({', '.join(details)})" if details else name
     if name == "view_training_samples":
         details = []

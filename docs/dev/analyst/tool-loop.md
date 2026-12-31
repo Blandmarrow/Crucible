@@ -55,9 +55,9 @@ the model is a **round**:
    `analyst_tools.run_tool`, stores it as a `ChatToolCall` row, and emits `tool_call` and
    `tool_result`. The next request carries the round's assistant message (its text and
    its calls, through `ToolCallOut.as_message_call`, so a Gemini thought signature goes
-   back) and one `tool` message per call. When a call showed images (`view_images`), one
-   user message with their pixels follows the `tool` messages: many servers take only text
-   in a tool message ([images-chat.md](images-chat.md) § view_images). It stays for the turn's later
+   back) and one `tool` message per call. When a call showed images (`view_images` or
+   `view_training_samples`), one user message with their pixels follows the `tool` messages:
+   many servers take only text in a tool message ([images-chat.md](images-chat.md) § view_images). It stays for the turn's later
    rounds.
 4. **Any other ending ends the turn** (but for the one refusal on the wrap-up round, below), and the last call's usage and the reply are stored
    by `_finish`, as in phase 2. The message's tokens are the sum of every round. The
@@ -75,7 +75,7 @@ After `sizing.max_tool_rounds` rounds, or once the turn's tool results leave les
 `Sizing.tool_turn_chars` (24,000 with the window unknown, otherwise sized to it,
 [chat-history.md](chat-history.md) § Sizing to the window), `_execute` appends a wrap-up notice naming which
 limit was reached to the trailing `tool` message — keeping strict `assistant → tool → assistant`
-role order for servers such as Mistral — or merges it into `view_images`'s trailing `user`
+role order for servers such as Mistral — or merges it into `view_images` / `view_training_samples`'s trailing `user`
 message when the last round sent pictures (so strict templates never see consecutive `user`
 turns), and keeps `tool_choice="auto"`: Strata (Qwen 4) and LM Studio (Gemma 4) both disable
 tool-call parsing under `tool_choice="none"` and leak raw tags instead

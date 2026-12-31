@@ -8,30 +8,23 @@ never emitted.
 """
 from __future__ import annotations
 
+from itertools import zip_longest
 import math
-import re
 from collections.abc import Sequence
 from typing import Any
 
 from backend.services.analyst_context import ContextItem, ImageItem, SampleImageItem, base_name
-from backend.services.training.sanitize import (
-    _HOST_PATH_KEYS,
-    is_secret_key,
-    strip_abs_host_path,
+from backend.services.analyst_tools.training_hyperparams import (
+    _SAFE_KEY_RE,
+    emit_diff_hyperparams,
+    emit_single_hyperparams,
+    fmt_num,
+    format_hp_value,
+    is_safe_scalar,
+    partition_hyperparams,
 )
 
-_SAFE_KEY_RE = re.compile(r"^[A-Za-z0-9_.\[\]-]+$")
 _VALID_CORPUS_SOURCES = frozenset({"export", "version", "live"})
-_TAG_HP_KEYS = frozenset({
-    "trigger_word", "trigger_words", "class_tokens", "instance_token",
-    "activation_tag", "activation_tags",
-})
-_PROMPT_HP_KEYS = frozenset({
-    "prompt", "prompts", "neg", "negative_prompt", "negative_prompts",
-    "sample_prompts", "instance_prompt", "class_prompt",
-})
-_CAPTION_HP_KEYS = frozenset({"default_caption", "caption"})
-_IDENTITY_HP_KEYS = frozenset({"run_name", "output_name", "project_name"})
 _STANDARD_METRIC_PREFIXES = ("loss", "val_loss", "lr", "epoch")
 
 CHECKPOINTS_SHOWN_MAX = 20
@@ -39,18 +32,29 @@ LOSS_CURVE_POINTS_MAX = 12
 TRAINING_SHEET_SAMPLES_MAX = 16
 _GRID_2X2_LABELS = ("A1", "B1", "A2", "B2")
 
-
-def fmt_num(val: Any) -> str:
-    """Compact formatting for floats/ints without noisy trailing zeros."""
-    if isinstance(val, bool):
-        return "true" if val else "false"
-    if isinstance(val, int):
-        return str(val)
-    if isinstance(val, float):
-        if not math.isfinite(val):
-            return "n/a"
-        return "0" if val == 0 else f"{val:.4g}"
-    return str(val)
+__all__ = [
+    "CHECKPOINTS_SHOWN_MAX",
+    "LOSS_CURVE_POINTS_MAX",
+    "TRAINING_SHEET_SAMPLES_MAX",
+    "build_sample_view_items",
+    "emit_checkpoint_rows_interleaved",
+    "emit_checkpoint_summary",
+    "emit_checkpoints",
+    "emit_diff_dataset_summary",
+    "emit_diff_hyperparams",
+    "emit_loss_curve",
+    "emit_single_dataset_summary",
+    "emit_single_hyperparams",
+    "fmt_lr",
+    "fmt_num",
+    "format_hp_value",
+    "format_loss_summary_brief",
+    "is_safe_scalar",
+    "order_training_samples",
+    "pack_training_samples",
+    "partition_hyperparams",
+    "snippet",
+]
 
 
 def fmt_lr(val: float) -> str:
@@ -60,166 +64,6 @@ def fmt_lr(val: float) -> str:
 def snippet(text: str, limit: int = 160) -> str:
     cleaned = " ".join((text or "").split())
     return cleaned if len(cleaned) <= limit else cleaned[: limit - 1].rstrip() + "…"
-
-
-def is_safe_scalar(val: Any) -> bool:
-    if val is None or isinstance(val, (bool, int)):
-        return True
-    if isinstance(val, float):
-        return math.isfinite(val)
-    if isinstance(val, list):
-        return all(isinstance(x, (bool, int, float)) and (not isinstance(x, float) or math.isfinite(x)) for x in val)
-    return False
-
-
-def format_hp_value(val: Any) -> str:
-    if val is None:
-        return "none"
-    if isinstance(val, bool):
-        return "true" if val else "false"
-    if isinstance(val, (int, float)):
-        return fmt_num(val)
-    if isinstance(val, list):
-        return "[" + ", ".join(format_hp_value(x) for x in val) + "]"
-    if isinstance(val, str):
-        return strip_abs_host_path(val)
-    return str(val)
-
-
-def _flatten_hyperparams(
-    data: Any, prefix: str, buckets: dict[str, dict[str, Any]], *, top_level: bool = False,
-) -> None:
-    if not isinstance(data, dict):
-        return
-    for raw_key, val in sorted(data.items(), key=lambda kv: str(kv[0])):
-        key = str(raw_key)
-        kl = key.lower()
-        if kl in _HOST_PATH_KEYS or is_secret_key(key) or kl in ("source_dir", "import_config_json", "raw_config_text"):
-            continue
-        path = f"{prefix}.{key}" if prefix else key
-
-        if kl in _IDENTITY_HP_KEYS or (top_level and kl == "name"):
-            if isinstance(val, str) and val.strip():
-                buckets["identity"][path] = val.strip()
-            continue
-        if kl in _TAG_HP_KEYS:
-            if isinstance(val, list):
-                for idx, item in enumerate(val):
-                    if isinstance(item, str) and item.strip():
-                        buckets["tags"][f"{path}[{idx}]"] = item.strip()
-            elif isinstance(val, str) and val.strip():
-                buckets["tags"][path] = val.strip()
-            continue
-        if kl in _PROMPT_HP_KEYS:
-            if isinstance(val, list):
-                for idx, item in enumerate(val):
-                    if isinstance(item, str) and item.strip():
-                        buckets["prompts"][f"{path}[{idx}]"] = item.strip()
-                    elif isinstance(item, dict) and isinstance(item.get("prompt"), str) and item["prompt"].strip():
-                        buckets["prompts"][f"{path}[{idx}]"] = item["prompt"].strip()
-            elif isinstance(val, str) and val.strip():
-                buckets["prompts"][path] = val.strip()
-            continue
-        if kl in _CAPTION_HP_KEYS:
-            if isinstance(val, str) and val.strip():
-                buckets["captions"][path] = val.strip()
-            continue
-        if kl == "samples" and isinstance(val, list):
-            for idx, entry in enumerate(val):
-                if isinstance(entry, str) and entry.strip():
-                    buckets["prompts"][f"{path}[{idx}]"] = entry.strip()
-                elif isinstance(entry, dict):
-                    _flatten_hyperparams(entry, f"{path}[{idx}]", buckets, top_level=False)
-            continue
-
-        if isinstance(val, dict):
-            _flatten_hyperparams(val, path, buckets, top_level=False)
-        elif isinstance(val, list):
-            if val and any(isinstance(x, (dict, list)) for x in val):
-                for idx, entry in enumerate(val):
-                    if isinstance(entry, dict):
-                        _flatten_hyperparams(entry, f"{path}[{idx}]", buckets, top_level=False)
-                    elif entry is not None:
-                        buckets["numbers"][f"{path}[{idx}]"] = entry
-            elif val:
-                buckets["numbers"][path] = val
-        elif val is not None:
-            buckets["numbers"][path] = val
-
-
-def partition_hyperparams(raw: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
-    buckets: dict[str, dict[str, Any]] = {
-        "numbers": {}, "tags": {}, "prompts": {}, "captions": {}, "identity": {},
-    }
-    if isinstance(raw, dict):
-        _flatten_hyperparams(raw, "", buckets, top_level=True)
-    return buckets
-
-
-def _emit_hp_entry(items: list[ContextItem], key: str, val_text: str, *, numeric_only: bool) -> None:
-    items.append(ContextItem("numbers", f"{key}: {val_text}", own=bool(numeric_only and _SAFE_KEY_RE.match(key))))
-
-
-def emit_single_hyperparams(items: list[ContextItem], raw: dict[str, Any] | None) -> None:
-    buckets = partition_hyperparams(raw)
-    if not any(buckets.values()):
-        items.append(ContextItem("numbers", "Hyperparameters: none recorded.", own=True))
-        return
-    if buckets["numbers"]:
-        by_group: dict[str, list[tuple[str, Any]]] = {}
-        for k, v in buckets["numbers"].items():
-            by_group.setdefault(k.split(".", 1)[0].split("[", 1)[0], []).append((k, v))
-        for grp, pairs in by_group.items():
-            safe_pairs: list[str] = []
-            text_pairs: list[tuple[str, str]] = []
-            for k, v in pairs:
-                short_k = k.removeprefix(f"{grp}.") if k.startswith(f"{grp}.") else k
-                formatted = format_hp_value(v)
-                if is_safe_scalar(v) and _SAFE_KEY_RE.match(k):
-                    safe_pairs.append(f"{short_k}={formatted}")
-                else:
-                    text_pairs.append((k, formatted))
-            if safe_pairs:
-                items.append(ContextItem(
-                    "numbers", f"Hyperparams ({grp}): " + ", ".join(safe_pairs), own=bool(_SAFE_KEY_RE.match(grp)),
-                ))
-            for k, formatted in text_pairs:
-                _emit_hp_entry(items, f"Hyperparam {k}", formatted, numeric_only=False)
-    for cat in ("tags", "prompts", "captions", "identity"):
-        for k, v in buckets[cat].items():
-            items.append(ContextItem(cat, f"{k}: {v}", prefix="Hyperparam: "))
-
-
-def emit_diff_hyperparams(
-    items: list[ContextItem], other_raw: dict[str, Any] | None, primary_raw: dict[str, Any] | None,
-) -> None:
-    b_old, b_new = partition_hyperparams(other_raw), partition_hyperparams(primary_raw)
-    changed_num: list[tuple[str, Any, Any]] = []
-    unchanged_num = 0
-    for k in sorted(set(b_old["numbers"]) | set(b_new["numbers"])):
-        v1, v2 = b_old["numbers"].get(k), b_new["numbers"].get(k)
-        if v1 == v2:
-            unchanged_num += 1
-        else:
-            changed_num.append((k, v1, v2))
-    items.append(ContextItem(
-        "numbers",
-        f"Hyperparams diff (other -> primary): {len(changed_num)} changed, {unchanged_num} unchanged.",
-        own=True,
-    ))
-    for k, v1, v2 in changed_num:
-        _emit_hp_entry(
-            items, k, f"{format_hp_value(v1)} -> {format_hp_value(v2)}",
-            numeric_only=is_safe_scalar(v1) and is_safe_scalar(v2),
-        )
-    for cat in ("tags", "prompts", "captions", "identity"):
-        for k in sorted(set(b_old[cat]) | set(b_new[cat])):
-            v1, v2 = b_old[cat].get(k), b_new[cat].get(k)
-            if v1 != v2:
-                items.append(ContextItem(
-                    cat, f"{k}: {v1 if v1 is not None else '(none)'} -> {v2 if v2 is not None else '(none)'}",
-                    prefix="Hyperparam diff: ",
-                ))
 
 
 def _safe_summary_parts(
@@ -342,7 +186,7 @@ def emit_diff_dataset_summary(
             diffs.append(f"{sk}_mean {v1} -> {v2}")
 
     if diffs:
-        items.append(ContextItem("numbers", "Frozen dataset diff (other -> primary): " + "; ".join(diffs) + ".", own=True))
+        items.append(ContextItem("numbers", "Frozen dataset diff (v1 -> v2): " + "; ".join(diffs) + ".", own=True))
     else:
         items.append(ContextItem("numbers", f"Frozen dataset numeric stats identical ({n2.get('image_count', 0)} images).", own=True))
 
@@ -403,42 +247,80 @@ def emit_loss_curve(items: list[ContextItem], run_label: str, curve: list[dict[s
     items.append(ContextItem("numbers", f"Loss curve ({run_label}){note}: " + "; ".join(segs) + ".", own=True))
 
 
-def emit_checkpoints(
-    items: list[ContextItem], run_label: str, ckpts: Sequence[Any], sample_counts_by_step: dict[int, int],
+def _pick_checkpoints(ckpts: Sequence[Any]) -> list[Any]:
+    n = len(ckpts)
+    if n <= CHECKPOINTS_SHOWN_MAX:
+        return list(ckpts)
+    return [
+        ckpts[i]
+        for i in sorted({round(j * (n - 1) / (CHECKPOINTS_SHOWN_MAX - 1)) for j in range(CHECKPOINTS_SHOWN_MAX)})
+    ]
+
+
+def emit_checkpoint_summary(
+    items: list[ContextItem], run_label: str, ckpts: Sequence[Any], *, include_rows: bool = True,
 ) -> None:
     if not ckpts:
         items.append(ContextItem("numbers", f"Checkpoints ({run_label}): 0.", own=True))
         return
     n = len(ckpts)
-    picked = (
-        list(ckpts)
-        if n <= CHECKPOINTS_SHOWN_MAX
-        else [ckpts[i] for i in sorted({round(j * (n - 1) / (CHECKPOINTS_SHOWN_MAX - 1)) for j in range(CHECKPOINTS_SHOWN_MAX)})]
-    )
-    extra = f" (showing {len(picked)}, evenly sampled)" if len(picked) < n else ""
+    picked_n = min(n, CHECKPOINTS_SHOWN_MAX)
+    extra = f" (showing {picked_n}, evenly sampled)" if (include_rows and picked_n < n) else ""
     items.append(ContextItem("numbers", f"Checkpoints ({run_label}): {n}{extra}.", own=True))
-    for c in picked:
-        bits: list[str] = [f"step {c.step}"]
-        if c.epoch is not None:
-            bits.append(f"epoch {fmt_num(c.epoch)}")
-        if c.loss_mean is not None:
-            bits.append(f"loss {fmt_num(c.loss_mean)}")
-        if c.lr is not None:
-            bits.append(f"lr {fmt_lr(c.lr)}")
-        sc = sample_counts_by_step.get(c.step, 0)
-        if sc:
-            bits.append(f"{sc} sample{'s' if sc != 1 else ''}")
-        items.append(ContextItem("numbers", f"  {run_label} · " + ", ".join(bits), own=True))
-        if isinstance(c.metrics_json, dict) and c.metrics_json:
-            custom_bits = [f"{k}={fmt_num(v)}" for k, v in sorted(c.metrics_json.items()) if isinstance(v, (int, float))]
-            if custom_bits:
-                all_std = all(
-                    _SAFE_KEY_RE.match(str(k)) and str(k).lower().startswith(_STANDARD_METRIC_PREFIXES)
-                    for k in c.metrics_json
-                )
-                items.append(ContextItem("numbers", f"{run_label} step {c.step} metrics: " + ", ".join(custom_bits), own=all_std))
-        if (c.notes or "").strip():
-            items.append(ContextItem("notes", c.notes.strip(), prefix=f"{run_label} step {c.step} note: "))
+
+
+def _emit_one_checkpoint_row(
+    items: list[ContextItem],
+    run_label: str,
+    c: Any,
+    sample_counts_by_step: dict[int, int],
+    *,
+    show_label: bool,
+) -> None:
+    bits: list[str] = [f"step {c.step}"]
+    if c.epoch is not None:
+        bits.append(f"epoch {fmt_num(c.epoch)}")
+    if c.loss_mean is not None:
+        bits.append(f"loss {fmt_num(c.loss_mean)}")
+    if c.lr is not None:
+        bits.append(f"lr {fmt_lr(c.lr)}")
+    sc = sample_counts_by_step.get(c.step, 0)
+    if sc:
+        bits.append(f"{sc} sample{'s' if sc != 1 else ''}")
+    row_head = f"  {run_label} · " if show_label else "  "
+    items.append(ContextItem("numbers", row_head + ", ".join(bits), own=True))
+    step_tag = f"{run_label} step {c.step}" if show_label else f"step {c.step}"
+    if isinstance(c.metrics_json, dict) and c.metrics_json:
+        custom_bits = [f"{k}={fmt_num(v)}" for k, v in sorted(c.metrics_json.items()) if isinstance(v, (int, float))]
+        if custom_bits:
+            all_std = all(
+                _SAFE_KEY_RE.match(str(k)) and str(k).lower().startswith(_STANDARD_METRIC_PREFIXES)
+                for k in c.metrics_json
+            )
+            items.append(ContextItem("numbers", f"{step_tag} metrics: " + ", ".join(custom_bits), own=all_std))
+    if (c.notes or "").strip():
+        items.append(ContextItem("notes", c.notes.strip(), prefix=f"{step_tag} note: "))
+
+
+def emit_checkpoint_rows_interleaved(
+    items: list[ContextItem],
+    runs_ckpts: Sequence[tuple[str, Sequence[Any], dict[int, int]]],
+    *,
+    multi_run: bool,
+) -> None:
+    """Emit sampled checkpoint rows taking turns across runs so both runs survive tight caps."""
+    picked_per_run = [(lbl, _pick_checkpoints(ckpts), sc) for lbl, ckpts, sc in runs_ckpts]
+    for row_tuple in zip_longest(*(p[1] for p in picked_per_run)):
+        for (lbl, _picked, sc), ckpt in zip(picked_per_run, row_tuple):
+            if ckpt is not None:
+                _emit_one_checkpoint_row(items, lbl, ckpt, sc, show_label=multi_run)
+
+
+def emit_checkpoints(
+    items: list[ContextItem], run_label: str, ckpts: Sequence[Any], sample_counts_by_step: dict[int, int],
+) -> None:
+    emit_checkpoint_summary(items, run_label, ckpts, include_rows=True)
+    emit_checkpoint_rows_interleaved(items, [(run_label, ckpts, sample_counts_by_step)], multi_run=False)
 
 
 def order_training_samples(

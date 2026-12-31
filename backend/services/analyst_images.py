@@ -25,11 +25,14 @@ and `render_tool_result`, CLAUDE.md's invariant. See docs/dev/analyst/images.md.
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Sequence
+import io
 import json
 import logging
 import math
 from pathlib import Path
+import statistics
 from typing import TYPE_CHECKING, Literal
 
 from fastapi import HTTPException
@@ -290,6 +293,92 @@ def _is_readable_image(path_str: str) -> bool:
         return False
 
 
+def _build_training_contact_sheet(
+    slots: Sequence[Path | None], *, sheet_px: int, gap: int = 4, jpeg_quality: int = 90,
+) -> tuple[str, list[str]]:
+    """Build a 2x2 contact sheet preserving exact `A1..B2` slot positions.
+
+    When all slots are present, delegates to `vision_batching.build_contact_sheet`.
+    When one or more slots are `None` (missing/unreadable), draws a dark `"Unavailable"`
+    placeholder tile in those cells so remaining samples stay in their original slots."""
+    from PIL import Image as PilImage, ImageDraw, ImageOps
+    from backend.ml.image_utils import open_rgb
+    from backend.services import vision_batching
+
+    if not slots or len(slots) > 4:
+        raise ValueError(f"Expected 1..4 slots for a 2x2 sheet, got {len(slots)}")
+    if all(p is not None for p in slots):
+        url, active_labels, _meta = vision_batching.build_contact_sheet(
+            [str(p) for p in slots], 2, 2, sheet_px=sheet_px, gap=gap, jpeg_quality=jpeg_quality,
+        )
+        return url, active_labels
+
+    cols, rows = 2, 2
+    active_labels = vision_batching.grid_cell_labels(cols, rows)[:len(slots)]
+    loaded: list[PilImage.Image | None] = []
+    try:
+        for p in slots:
+            loaded.append(open_rgb(str(p)) if p is not None else None)
+        present = [im for im in loaded if im is not None]
+        if not present:
+            raise ValueError("No readable images in contact sheet")
+
+        ratios = [im.width / max(im.height, 1) for im in present]
+        target_ar = min(max(float(statistics.median(ratios)), 0.4), 2.5)
+        hdr = max(24, min(36, round(sheet_px * 0.03)))
+        max_w = (sheet_px - gap * (cols + 1)) / cols
+        max_h = max(32.0, (sheet_px - gap * (rows + 1)) / rows - hdr)
+        cell_w = max_w
+        cell_h = cell_w / target_ar
+        if cell_h > max_h:
+            cell_h = max_h
+            cell_w = cell_h * target_ar
+        cell_w_i, cell_h_i = max(32, int(round(cell_w))), max(32, int(round(cell_h)))
+
+        sheet_w = cols * cell_w_i + gap * (cols + 1)
+        sheet_h = rows * (cell_h_i + hdr) + gap * (rows + 1)
+        canvas = PilImage.new("RGB", (sheet_w, sheet_h), (16, 16, 20))
+        try:
+            draw = ImageDraw.Draw(canvas)
+            font = vision_batching._load_header_font(max(14, int(hdr * 0.68)))
+            for idx, (im, label) in enumerate(zip(loaded, active_labels)):
+                r, c = idx // cols, idx % cols
+                x0 = gap + c * (cell_w_i + gap)
+                y0 = gap + r * (cell_h_i + hdr + gap)
+                img_y0 = y0 + hdr
+                draw.rectangle((x0, y0, x0 + cell_w_i - 1, img_y0 - 1), fill=(24, 24, 30))
+                draw.text((x0 + 8, y0 + max(2, (hdr - int(hdr * 0.72)) // 2)), label, fill=(255, 255, 255), font=font)
+                if im is not None:
+                    fitted = ImageOps.contain(im, (cell_w_i, cell_h_i), method=PilImage.Resampling.LANCZOS)
+                    try:
+                        off_x = x0 + (cell_w_i - fitted.width) // 2
+                        off_y = img_y0 + (cell_h_i - fitted.height) // 2
+                        canvas.paste(fitted, (off_x, off_y))
+                    finally:
+                        fitted.close()
+                else:
+                    draw.rectangle(
+                        (x0, img_y0, x0 + cell_w_i - 1, img_y0 + cell_h_i - 1),
+                        fill=(32, 32, 38), outline=(90, 90, 102),
+                    )
+                    msg = "Unavailable"
+                    bbox = draw.textbbox((0, 0), msg, font=font)
+                    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+                    draw.text(
+                        (x0 + max(4, (cell_w_i - tw) // 2), img_y0 + max(4, (cell_h_i - th) // 2)),
+                        msg, fill=(195, 195, 205), font=font,
+                    )
+            buf = io.BytesIO()
+            canvas.save(buf, format="JPEG", quality=jpeg_quality)
+        finally:
+            canvas.close()
+        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii"), active_labels
+    finally:
+        for im in loaded:
+            if im is not None:
+                im.close()
+
+
 async def materialize_training_samples(
     db: AsyncSession,
     ds: Dataset,
@@ -304,12 +393,12 @@ async def materialize_training_samples(
     every path via `backend.services.training.storage.resolve_sample_path`. Items sharing
     a non-None `sheet_group` are packed into `2x2` contact sheets on the default thread
     pool (never the GPU thread); standalone items (`sheet_group is None`) are encoded via
-    `encode_data_url` on the default thread pool. Any missing, out-of-tree, or unreadable
-    sample becomes a text notice without failing the turn."""
+    `encode_data_url` on the default thread pool. Missing, out-of-tree, or unreadable
+    samples emit a text notice without failing the turn, and inside a contact sheet render
+    an `"Unavailable"` placeholder cell so remaining samples keep their `A1..B2` slots."""
     if not sample_items or provider is None:
         return [], 0
 
-    from backend.services import vision_batching
     from backend.services.training.storage import resolve_sample_path
 
     sample_ids = list(dict.fromkeys(item.sample_id for item in sample_items))
@@ -341,11 +430,8 @@ async def materialize_training_samples(
             return None
         return resolved
 
-    def _build_sheet(path_strs: list[str]) -> tuple[str, list[str]]:
-        url, active_labels, _meta = vision_batching.build_contact_sheet(
-            path_strs, 2, 2, sheet_px=sheet_px,
-        )
-        return url, active_labels
+    def _build_sheet(slots: list[Path | None]) -> tuple[str, list[str]]:
+        return _build_training_contact_sheet(slots, sheet_px=sheet_px)
 
     # Preserve input order while grouping items that share a non-None `sheet_group`.
     units: list[tuple[str | None, list[SampleImageItem]]] = []
@@ -383,46 +469,49 @@ async def materialize_training_samples(
             encoded_count += 1
             continue
 
-        # Contact sheet chunks (up to 4 items per 2x2 sheet).
+        # Contact sheet chunks (up to 4 items per 2x2 sheet, preserving slot indices).
         for start in range(0, len(group_items), 4):
             chunk = group_items[start:start + 4]
-            valid: list[tuple[SampleImageItem, Path]] = []
+            resolved_slots: list[Path | None] = []
             for item in chunk:
                 resolved = _safe_path(item)
                 if resolved is None:
                     parts.append({"type": "text", "text": f"(sample {item.label} could not be read)"})
-                else:
-                    valid.append((item, resolved))
-            if not valid:
+                resolved_slots.append(resolved)
+            if not any(p is not None for p in resolved_slots):
                 continue
             try:
-                url, active_labels = await loop.run_in_executor(
-                    None, _build_sheet, [str(p) for _, p in valid],
-                )
-            except Exception:  # noqa: BLE001 — isolate corrupt sample(s) without failing the turn
+                url, active_labels = await loop.run_in_executor(None, _build_sheet, resolved_slots)
+            except Exception:  # noqa: BLE001 — isolate corrupt sample(s) while keeping slot positions
                 logger.warning("Analyst training sample contact sheet %s failed; retrying readable items",
                                group_name, exc_info=True)
-                readable: list[tuple[SampleImageItem, Path]] = []
-                for item, p in valid:
+                filtered_slots: list[Path | None] = []
+                for item, p in zip(chunk, resolved_slots):
+                    if p is None:
+                        filtered_slots.append(None)
+                        continue
                     ok = await loop.run_in_executor(None, _is_readable_image, str(p))
                     if ok:
-                        readable.append((item, p))
+                        filtered_slots.append(p)
                     else:
                         parts.append({"type": "text", "text": f"(sample {item.label} could not be read)"})
-                if not readable:
+                        filtered_slots.append(None)
+                if not any(p is not None for p in filtered_slots):
                     continue
-                valid = readable
+                resolved_slots = filtered_slots
                 try:
-                    url, active_labels = await loop.run_in_executor(
-                        None, _build_sheet, [str(p) for _, p in valid],
-                    )
+                    url, active_labels = await loop.run_in_executor(None, _build_sheet, resolved_slots)
                 except Exception:  # noqa: BLE001
                     logger.warning("Analyst training sample contact sheet %s failed after filtering",
                                    group_name, exc_info=True)
-                    for item, _ in valid:
-                        parts.append({"type": "text", "text": f"(sample {item.label} could not be read)"})
+                    for item, p in zip(chunk, resolved_slots):
+                        if p is not None:
+                            parts.append({"type": "text", "text": f"(sample {item.label} could not be read)"})
                     continue
-            legend = ", ".join(f"{cell}={it.label}" for cell, (it, _) in zip(active_labels, valid))
+            legend = ", ".join(
+                f"{cell}={it.label}" if slot is not None else f"{cell}={it.label} [unreadable]"
+                for cell, it, slot in zip(active_labels, chunk, resolved_slots)
+            )
             parts.append({"type": "text", "text": f"Contact sheet ({legend}):"})
             parts.append(image_part(url))
             encoded_count += 1

@@ -11,7 +11,8 @@ def open_rgb_bytes(image_bytes: bytes) -> Image.Image:
     from stored paths, so if only one of the two EXIF-transposes, style
     similarity silently compares two different orientations of one picture.
     """
-    img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    with Image.open(io.BytesIO(image_bytes)) as raw:
+        img = raw.convert("RGB")
     return ImageOps.exif_transpose(img)
 
 
@@ -24,7 +25,8 @@ def open_rgb(image_path: str) -> Image.Image:
     the returned image (call ``img.close()`` right after handing pixels to the
     model's preprocessor, per the "Close PIL Images after preprocessing" invariant).
     """
-    img = Image.open(image_path).convert("RGB")
+    with Image.open(image_path) as raw:
+        img = raw.convert("RGB")
     return ImageOps.exif_transpose(img)
 
 

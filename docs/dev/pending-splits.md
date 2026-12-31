@@ -61,6 +61,13 @@ Executed splits, and what each one taught, are recorded newest first in
 [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md). Executing a split
 deletes its entry below and adds a paragraph to the top of that record.
 
+## docs/dev/analyst/tool-registry.md
+
+- **Moves:** the 21-row tool summary table inside § The registry (~1,600 words) and § Adding a tool (~100 words)
+- **New file:** docs/dev/analyst/tool-summary-table.md
+- **Why here:** `docs/dev/analyst/tool-registry.md` reached 3,545 / 3,500 words after documenting the M14 Phase 5b training tool counts and updated `compare_training_runs` privacy fields; moving the 21-row tool reference table into a sibling file inside the `docs/dev/analyst/` hub family leaves `tool-registry.md` (~1,850 words, ~53%) focused on the `ContextItem`/`ImageItem`/`SampleImageItem` contract, `render_tool_result`, schema/budget counts, and tests, with both halves under 60% of budget and zero impact on `CLAUDE.md`
+- **Watch for:** add a hub row in `docs/dev/analyst.md` and check inbound links to `docs/dev/analyst/tool-registry.md` from `docs/dev/training.md`, `docs/dev/analyst/tool-catalog.md`, and `docs/dev/analyst/tool-sets.md`
+
 ## docs/dev/roadmap-archive/splits-executed.md
 
 - **Moves:** § November 2026 (351 words) and the older half of § December 2026 (~1,600+ words, chronological cutoff around mid-December)

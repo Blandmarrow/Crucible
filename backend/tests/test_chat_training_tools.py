@@ -15,14 +15,17 @@ from PIL import Image as PilImage
 from sqlalchemy import select
 
 from backend.models import (
+    AnalystPlan,
     ChatMessage,
     ChatToolCall,
     Dataset,
+    OpenAIProvider,
     TrainingCheckpoint,
     TrainingRun,
     TrainingSample,
 )
 from backend.schemas.chat import PRIVACY_CATEGORIES
+from backend.services import chat_runner
 from backend.services.analyst_context import WITHHELD_REPLY
 from backend.services.training.storage import ensure_run_samples_dir
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
@@ -411,5 +414,115 @@ def test_include_nearest_neighbor_records_dataset_culprit_in_chat_tool_call_imag
                 reply = await db.get(ChatMessage, final["id"])
                 img_cat = reply.context_manifest["categories"]["images"]
             assert img_cat["sent"] is True and img_cat["items"] == 2
+
+    run(scenario())
+
+
+def test_batch_mode_auto_uses_provider_contact_sheet_recommendation(fake_llm, tmp_path):
+    """When a provider's vision_probe recommends `contact_sheet`, calling
+    `view_training_samples` with `batch_mode='auto'` materializes a 2x2 sheet."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, prov, chat_id, imgs = await _setup_chat(env, name="runs-auto-sheet")
+            runs = await _seed_runs(env, ds["id"], imgs)
+
+            async with env.Session() as db:
+                p_row = await db.get(OpenAIProvider, prov["id"])
+                vp = dict(p_row.vision_probe or {})
+                vp["fake-chat"] = {**dict(vp.get("fake-chat") or {}), "recommended_batch_mode": "contact_sheet"}
+                p_row.vision_probe = vp
+                await db.commit()
+
+            fake_llm.replies.extend([
+                _call("view_training_samples", {"run_id": runs["r1_id"], "limit": 4, "batch_mode": "auto"}),
+                Reply(text="Auto mode produced a 2x2 contact sheet."),
+            ])
+            final = (await _send(env, chat_id, "Inspect samples with auto batching."))[-1][1]
+            assert final["status"] == "complete", final
+
+            last_req = _chat_requests(fake_llm)[-1]
+            img_parts = _image_parts(last_req)
+            assert len(img_parts) == 1
+            fmt, _size = _decode_image(img_parts[0])
+            assert fmt == "JPEG"
+            text_blob = "\n".join(
+                p["text"] for p in last_req["messages"][-1]["content"] if p.get("type") == "text"
+            )
+            assert "Contact sheet (A1=" in text_blob and "B2=" in text_blob
+
+    run(scenario())
+
+
+def test_plan_wakeup_refuses_view_training_samples(fake_llm, tmp_path):
+    """End-to-end `run_plan_wakeup` refuses `view_training_samples` while keeping the
+    tool schema intact for KV-cache prefix stability."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, prov, chat_id, imgs = await _setup_chat(env, name="runs-wakeup")
+            runs = await _seed_runs(env, ds["id"], imgs)
+
+            async with env.Session() as db:
+                plan = AnalystPlan(
+                    chat_id=chat_id,
+                    dataset_id=ds["id"],
+                    title="Review training",
+                    goal="Summarize run",
+                    status="waking",
+                    provider_id=prov["id"],
+                    model="fake-chat",
+                )
+                db.add(plan)
+                await db.commit()
+                plan_id = plan.id
+
+            fake_llm.replies.extend([
+                _call("view_training_samples", {"run_id": runs["r1_id"], "limit": 2}),
+                Reply(text="Summarized without viewing sample pixels during wakeup."),
+            ])
+            await chat_runner.run_plan_wakeup(
+                plan_id,
+                reason="completed",
+                summary_lines=["Plan completed cleanly."],
+                next_status="completed",
+                expect_waking=False,
+            )
+
+            calls = await _calls(env)
+            assert len(calls) == 1 and calls[0].name == "view_training_samples"
+            assert calls[0].status == "error"
+            assert "automatic plan wakeups" in calls[0].result_text.lower()
+            assert all(len(_image_parts(req)) == 0 for req in _chat_requests(fake_llm))
+
+    run(scenario())
+
+
+def test_two_turn_compare_digest_carries_both_runs(fake_llm, tmp_path):
+    """After a two-run `compare_training_runs`, the next turn's `[Tools used: ...]`
+    digest must carry both runs' checkpoint and memorization counts."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id, imgs = await _setup_chat(env, name="runs-digest-turn")
+            runs = await _seed_runs(env, ds["id"], imgs)
+
+            async with env.Session() as db:
+                r1 = await db.get(TrainingRun, runs["r1_id"])
+                r2 = await db.get(TrainingRun, runs["r2_id"])
+                r1.memorization_flagged_count = 0
+                r2.memorization_flagged_count = 7
+                r2.memorization_checked_at = r1.memorization_checked_at
+                r2.memorization_threshold = 0.92
+                await db.commit()
+
+            fake_llm.replies.extend([
+                _call("compare_training_runs", {"run_id": runs["r2_id"], "other_run_id": runs["r1_id"]}),
+                Reply(text="v2 has 7 flagged samples vs 0 on v1."),
+                Reply(text="Acknowledged both runs."),
+            ])
+            await _send(env, chat_id, "Compare v1 and v2.")
+            await _send(env, chat_id, "What should I do next?")
+
+            last_req = _chat_requests(fake_llm)[-1]
+            last_user = last_req["messages"][-1]["content"]
+            assert "[Tools used: compare_training_runs (2 runs, checkpoints 4 -> 1, flagged 0 -> 7)]" in last_user
 
     run(scenario())

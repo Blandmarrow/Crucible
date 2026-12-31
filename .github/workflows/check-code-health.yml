@@ -17,6 +17,7 @@ name: check-code-health
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
 
@@ -43,4 +44,4 @@ jobs:
           !contains(github.event.pull_request.labels.*.name, 'allow-baseline-increase')
         run: |
           git fetch --no-tags --depth=1 origin ${{ github.event.pull_request.base.sha }}
-          python scripts/check_code_health.py --check-baseline-diff ${{ github.event.pull_request.base.sha }}
+          python scripts/check_code_health.py --check-baseline-diff ${{ github.event.pull_request.base.sha }} --strict-new-baseline

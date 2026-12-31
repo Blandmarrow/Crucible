@@ -6,14 +6,14 @@ Documentation Map near the end; load only the ones a task needs.
 
 ## Working here
 
-**Milestone (2026-12-29):** M1–M3, M5, M6 (ComfyUI automation, PR #110), M7's style port,
+**Milestone (2026-12-31):** M1–M3, M5, M6 (ComfyUI automation, PR #110), M7's style port,
 M9 (scale and data safety, decisions 13 and 15), M10 (job throughput, decision 14), M11
 (but for #48), M12 (the dataset analyst, PR #271), Decision 25 (analyst sets and loop
 reliability), M13 (Autonomous Analyst & Dataset Attributes, Phases 1–4 + UI Placement
-Passes A & B), and Pre-M14 Settings & Pipeline Hardening (decision 28, Passes 1–3) are
-done. Next up is **M14** (LoRA Training Iteration Loop), tracked in `docs/dev/roadmap.md`
-and `docs/dev/analyst-next-plan/README.md`. Older parked work (M4 on `feat/m4-rating-port`,
-M7 Stage 3, M9/M10 deferred items) lives under `docs/dev/roadmap.md` § Later.
+Passes A & B), Pre-M14 Settings & Pipeline Hardening (decision 28, Passes 1–3), and
+**M14** (LoRA Training Iteration Loop, Phases 5a–5c) are done. Next steps are tracked in
+`docs/dev/roadmap.md`; older parked work (M4 on `feat/m4-rating-port`, M7 Stage 3,
+M9/M10 deferred items) lives under `docs/dev/roadmap.md` § Later.
 
 ## Commands
 
@@ -210,7 +210,7 @@ substantial edit.
 | `docs/dev/statistics-panels.md` | Working on `HistPanel`, `FilteredImagesModal` or the Stats page's panels — the on-demand `score-values` lists, editable edges, the half-open click-through rule, the Detections & Masks and Licenses panels | ~1750 |
 | `docs/dev/labels.md` | **Start here for anything labels** — the label vocabulary and the `/labels` router, a label filter or export narrowing, labels across snapshots, copies and derivatives, the Settings Labels tab, `LabelsBulkModal` and the detail-view label hotkeys; its § Where things live table routes from a code path to the file in `docs/dev/labels/` that owns it | ~350 (+ details) |
 | `docs/dev/attributes.md` | Working on dataset attributes (`attribute_axes`, `image_attributes`, `attribute_service.py`, `routers/attributes.py`), the shared vision batching contract (`vision_batching.py`), the resumable batch tagger (`attribute_tagger.py`, calibration + disagreement matrix, `tag_run_id`, `LlmUsage` `source="batch_job"` isolation), the pure-NumPy MRV quota solver (`quota_solver.py`, immutable child-set backfill, `save-as-label`), Analyst attribute tools/guides, or frontend Attributes/Quota UI | ~3350 |
-| `docs/dev/training.md` | LoRA training runs (M14 Phases 5a–5b), `routers/training.py`, `services/training/`, `.training_runs/` | ~3050 |
+| `docs/dev/training.md` | LoRA training runs (M14 Phases 5a–5c), `routers/training.py`, `services/training/`, `.training_runs/`, `TrainingPage` UI | ~3350 |
 | `docs/dev/analyst.md` | **Start here for anything on the dataset analyst (M12)** — the health report (`health_service.py`, its findings and `FilterSpec`, the card badge, dismissals, the snapshot delta), dataset and app-wide notes, the `goal`/`target_resolution` fields, `HealthPage`, the analyst chat (`build_context`, sending, budgets, the shared provider limit, `ChatPage` and `chatStore`, note proposals, Settings → Analyst, tool calls and the per-model tool-call probe, the read-only tools and their privacy filter, image and filter numbers and their chips, actions with their confirm, snapshot and Undo, images in the chat, Plan-and-Run Auto Mode and `propose_plan`), the caption check, look for and content groups; its § Invariants holds its two rules, and its § Where things live table routes from a code path to the file in `docs/dev/analyst/` that owns it | ~2750 (+ details) |
 | `docs/dev/image-filters.md` | Adding or changing a `GET /images/` filter param — plus `GET /images/count` and `/images/ids` and the `ImageFilterParams` model all three share | ~2250 |
 | `docs/dev/settings.md` | Working on `SettingsPage`, a new app-wide setting or secret, `threshold_service.py` or `secrets_service.py` — the DB-over-`.env` secret precedence and the `HF_TOKEN` projection | ~3400 |
@@ -233,7 +233,7 @@ substantial edit.
 | `docs/dev/comfyui.md` | **Start here for anything ComfyUI** — the `comfy` router, `comfy_service.py` and ComfyClient, plans, pins and prompt rows, the `comfy_generate` run and the fake ComfyUI, `ComfyPage`, the prompt library panel, Copy to plan and drag and drop, LLM prompt generation (`prompt_generator.py`), blueprints (`comfy_leaves`, `blueprint_expand.py`/`blueprint_service.py`, Apply, Top up, the `comfy_outline` draft job, the `comfy_rewrite` prose pass and `prompt_origin`), workflow sync and the bridge extension, automated runs (`Run`, `run_service.py`, `advance_run`, the Runs page) and their goal loop (`next_pass`, the gate and `rejects/`, budgets, the paid-call cap, carrying on past a cap), the snapshot stage, the dry run and shared start check (`plan_run`), run recipes (`run_recipes`, export/import) and the remembered start form; its § Where things live table routes from a code path to the file in `docs/dev/comfyui/` that owns it | ~1850 (+ details) |
 | `docs/dev/code-architecture.md` | Splitting an oversized module, planning a new file/feature, or checking module boundaries — SLOC role caps, cohesion test, Python/TS safe-splitting playbooks, `scripts/code-health-baseline.json` ratchet workflow | ~2600 |
 | `docs/dev/postmortems.md` | Doing a code review or investigating a bug — the postmortem index: past incidents as one-line rows with LIVE/MITIGATED/STRUCTURAL status, linking `docs/dev/postmortems/` | ~2750 |
-| `docs/dev/roadmap.md` | Deciding what to work on next, landing a task, or picking up a branch mid-way — order and dependencies of open work and the dated "Next session" handoff; tick it in the same session | ~1600 |
+| `docs/dev/roadmap.md` | Deciding what to work on next, landing a task, or picking up a branch mid-way — order and dependencies of open work and the dated "Next session" handoff; tick it in the same session | ~1400 |
 | `docs/dev/decisions.md` | Asking *why* the project does X, or proposing to change direction — the decision log: what was decided, by whom, and what was rejected | ~2900 |
 | `docs/dev/multiple-installs.md` | Running a second install, on this machine or another — ports per install, the never-share-a-datasets-folder rule, datasets on a network share, moving a database between machines, running as a systemd service | ~650 |
 

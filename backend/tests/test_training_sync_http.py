@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import undefer
 
-from sqlalchemy import select
-
+from backend.config import settings
 from backend.database import utcnow
-from backend.models import DatasetExport, DatasetVersion, TrainingRun, TrainingSample
+from backend.models import Dataset, DatasetExport, DatasetVersion, TrainingRun, TrainingSample
 from backend.services.training import storage as training_storage
-from backend.tests.conftest import API, api_env, run
+from backend.services.training.service import import_run, sync_run
+from backend.tests.conftest import API, api_env, enforce_foreign_keys, init_fast_sqlite_db, run
 from backend.tests.test_training_http import _build_aitk_run_dir, _write_image
 from backend.utils import FileInUseError
 
@@ -126,16 +130,16 @@ def test_sync_partial_failure_leaves_existing_files_and_db_consistent(tmp_path, 
             _write_image(aitk_dir / "samples" / "1700000901__000000200_1.jpg", color=(10, 200, 10))
 
             # Part A: Phase 1 staging failure on the 2nd sample.
-            real_copy2 = training_storage.shutil.copy2
+            real_copyfile = training_storage.shutil.copyfile
 
             def _fail_second_copy(src, dst, **kwargs):
                 if "000000200_1" in str(src):
                     raise FileNotFoundError(src)
-                return real_copy2(src, dst, **kwargs)
+                return real_copyfile(src, dst, **kwargs)
 
-            monkeypatch.setattr(training_storage.shutil, "copy2", _fail_second_copy)
+            monkeypatch.setattr(training_storage.shutil, "copyfile", _fail_second_copy)
             r_sync1 = await env.client.post(f"{API}/training-runs/{run_id}/sync", json={})
-            monkeypatch.setattr(training_storage.shutil, "copy2", real_copy2)
+            monkeypatch.setattr(training_storage.shutil, "copyfile", real_copyfile)
             assert r_sync1.status_code == 400, r_sync1.text
             r_file1 = await env.client.get(f"{API}/training-runs/samples/{s0_id}/file")
             assert r_file1.status_code == 200 and r_file1.content == orig_bytes
@@ -331,19 +335,19 @@ def test_import_error_handling_locked_source_yaml_date_and_notes_only(tmp_path, 
             _write_image(d_lock / "b_step200.png")
             runs_root = ds_folder / ".training_runs"
             before_dirs = set(runs_root.iterdir()) if runs_root.is_dir() else set()
-            real_copy2 = training_storage.shutil.copy2
+            real_copyfile = training_storage.shutil.copyfile
 
             def _locked(src, dst, **kwargs):
                 if "b_step200" in str(src):
                     raise PermissionError(13, "locked", str(src))
-                return real_copy2(src, dst, **kwargs)
+                return real_copyfile(src, dst, **kwargs)
 
-            monkeypatch.setattr(training_storage.shutil, "copy2", _locked)
+            monkeypatch.setattr(training_storage.shutil, "copyfile", _locked)
             r_lock = await env.client.post(
                 f"{API}/datasets/{ds_id}/training-runs",
                 json={"trainer": "generic", "source_dir": str(d_lock)},
             )
-            monkeypatch.setattr(training_storage.shutil, "copy2", real_copy2)
+            monkeypatch.setattr(training_storage.shutil, "copyfile", real_copyfile)
             assert r_lock.status_code == 400, r_lock.text
             after_dirs = set(runs_root.iterdir()) if runs_root.is_dir() else set()
             assert after_dirs == before_dirs
@@ -459,13 +463,13 @@ def test_sync_concurrency_generic_delete_missing_copy_and_nonblocking_io(tmp_pat
                 json={"trainer": "generic", "source_dir": str(g_slow), "selected_steps": [1]},
             )
             sid = r_s.json()["id"]
-            real_copy2 = training_storage.shutil.copy2
+            real_copyfile = training_storage.shutil.copyfile
 
             def _slow_copy(src, dst, **kwargs):
                 time.sleep(0.025)
-                return real_copy2(src, dst, **kwargs)
+                return real_copyfile(src, dst, **kwargs)
 
-            monkeypatch.setattr(training_storage.shutil, "copy2", _slow_copy)
+            monkeypatch.setattr(training_storage.shutil, "copyfile", _slow_copy)
             ticks = 0
             stop = False
 
@@ -485,7 +489,7 @@ def test_sync_concurrency_generic_delete_missing_copy_and_nonblocking_io(tmp_pat
             finally:
                 stop = True
                 await ticker_task
-                monkeypatch.setattr(training_storage.shutil, "copy2", real_copy2)
+                monkeypatch.setattr(training_storage.shutil, "copyfile", real_copyfile)
             assert ticks >= 5
 
     run(scenario())
@@ -702,5 +706,226 @@ def test_review_findings_unchecked_counts_explicit_links_excluded_steps_and_dirt
             r_list_after = await env.client.get(f"{API}/datasets/{ds_id}/training-runs")
             after_summary = next(r for r in r_list_after.json() if r["id"] == part_id)
             assert after_summary["unchecked_sample_count"] == 1
+
+    run(scenario())
+
+
+def test_sync_wal_concurrent_write_succeeds_during_slow_copy(tmp_path, monkeypatch):
+    """Finding 3: Sync must not hold SQLite's write lock while copying sample files."""
+    async def scenario():
+        datasets_dir = tmp_path / "datasets"
+        ds_sync_dir = datasets_dir / "wal_sync_ds"
+        ds_other_dir = datasets_dir / "wal_other_ds"
+        ds_sync_dir.mkdir(parents=True)
+        ds_other_dir.mkdir(parents=True)
+        monkeypatch.setattr(settings, "datasets_dir", datasets_dir)
+
+        db_path = init_fast_sqlite_db(tmp_path / "wal_sync.db")
+        engine = create_async_engine(
+            f"sqlite+aiosqlite:///{db_path}",
+            connect_args={"check_same_thread": False},
+        )
+        enforce_foreign_keys(engine)
+        Session = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text("PRAGMA journal_mode=WAL"))
+
+            async with Session() as db:
+                ds_sync = Dataset(name="wal_sync_ds", folder_path=str(ds_sync_dir))
+                ds_other = Dataset(name="wal_other_ds", folder_path=str(ds_other_dir))
+                db.add_all([ds_sync, ds_other])
+                await db.commit()
+                ds_sync_id, ds_other_id = ds_sync.id, ds_other.id
+
+            aitk_dir = _build_aitk_run_dir(tmp_path / "wal_aitk", dataset_folder=tmp_path / "none")
+            async with Session() as db:
+                imp = await import_run(db, ds_sync_id, trainer="aitoolkit", source_dir=aitk_dir)
+                run_id = imp["id"]
+
+            # Add a new sample so Sync performs a copy in Phase 1.
+            _write_image(aitk_dir / "samples" / "1700000500__000000400_0.jpg", color=(90, 180, 30))
+
+            entered_copy = threading.Event()
+            release_copy = threading.Event()
+            real_copyfile = training_storage.shutil.copyfile
+
+            def _gated_copy(src, dst, **kwargs):
+                entered_copy.set()
+                release_copy.wait(timeout=5.0)
+                return real_copyfile(src, dst, **kwargs)
+
+            async def _do_sync():
+                async with Session() as sync_db:
+                    return await sync_run(sync_db, run_id)
+
+            monkeypatch.setattr(training_storage.shutil, "copyfile", _gated_copy)
+            sync_task = asyncio.create_task(_do_sync())
+            try:
+                for _ in range(200):
+                    if entered_copy.is_set():
+                        break
+                    await asyncio.sleep(0.01)
+                assert entered_copy.is_set(), "Sync never entered copyfile"
+
+                # A concurrent DB write on another dataset with a tiny busy_timeout must succeed.
+                async with Session() as writer_db:
+                    await writer_db.execute(text("PRAGMA busy_timeout=100"))
+                    await writer_db.execute(
+                        text("UPDATE datasets SET goal = :g WHERE id = :id"),
+                        {"g": "written during sync", "id": ds_other_id},
+                    )
+                    await writer_db.commit()
+            finally:
+                release_copy.set()
+                _, diff = await sync_task
+                monkeypatch.setattr(training_storage.shutil, "copyfile", real_copyfile)
+
+            assert diff.samples_added == 1
+        finally:
+            await engine.dispose()
+
+    run(scenario())
+
+
+def test_preview_and_sync_path_checks_do_not_block_event_loop(tmp_path, monkeypatch):
+    """Finding 13: source_dir.is_dir() checks run in executor so the event loop stays responsive."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id = (await env.create_dataset("f13_probe_ds"))["id"]
+            gen_dir = tmp_path / "f13_slow_probe"
+            _write_image(gen_dir / "a_step100.png")
+
+            r_imp = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"trainer": "generic", "source_dir": str(gen_dir)},
+            )
+            assert r_imp.status_code == 201
+            run_id = r_imp.json()["id"]
+
+            real_is_dir = Path.is_dir
+            target_str = str(gen_dir)
+
+            def _slow_is_dir(self: Path) -> bool:
+                if str(self) == target_str:
+                    time.sleep(0.06)
+                return real_is_dir(self)
+
+            monkeypatch.setattr(Path, "is_dir", _slow_is_dir)
+
+            for call in (
+                lambda: env.client.post(
+                    f"{API}/datasets/{ds_id}/training-runs/preview",
+                    json={"trainer": "generic", "source_dir": target_str},
+                ),
+                lambda: env.client.post(f"{API}/training-runs/{run_id}/sync", json={}),
+            ):
+                ticks = 0
+                stop = False
+
+                async def _ticker():
+                    nonlocal ticks
+                    while not stop:
+                        await asyncio.sleep(0.005)
+                        ticks += 1
+
+                t = asyncio.create_task(_ticker())
+                try:
+                    resp = await call()
+                    assert resp.status_code == 200, resp.text
+                finally:
+                    stop = True
+                    await t
+                assert ticks >= 3
+
+    run(scenario())
+
+
+def test_generic_sync_nested_subfolders_and_legacy_basename_upgrade(tmp_path):
+    """Finding 23: Generic Sync matches relative POSIX paths so removing one subfolder never
+    overwrites siblings, and legacy basename-only rows upgrade in place preserving CLIP."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id = (await env.create_dataset("f23_ds"))["id"]
+            gen_dir = tmp_path / "f23_nested"
+            p1 = _write_image(gen_dir / "p1" / "step_100.png", color=(220, 20, 20))
+            time.sleep(0.02)
+            p2 = _write_image(gen_dir / "p2" / "step_100.png", color=(20, 20, 220))
+            time.sleep(0.02)
+            _write_image(gen_dir / "p3" / "step_100.png", color=(20, 220, 20))
+
+            r_imp = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"trainer": "generic", "source_dir": str(gen_dir)},
+            )
+            assert r_imp.status_code == 201, r_imp.text
+            run_id = r_imp.json()["id"]
+            orig_samples = r_imp.json()["checkpoints"][0]["samples"]
+            assert [s["source_filename"] for s in orig_samples] == [
+                "p1/step_100.png",
+                "p2/step_100.png",
+                "p3/step_100.png",
+            ]
+            orig_bytes = [
+                (await env.client.get(f"{API}/training-runs/samples/{s['id']}/file")).content
+                for s in orig_samples
+            ]
+
+            # Remove p1/ and Sync -> red, blue, green bytes must all remain intact!
+            p1.unlink()
+            (gen_dir / "p1").rmdir()
+            r_sync1 = await env.client.post(f"{API}/training-runs/{run_id}/sync", json={})
+            assert r_sync1.status_code == 200, r_sync1.text
+            assert r_sync1.json()["diff"]["samples_updated"] == 0
+            after_bytes = [
+                (await env.client.get(f"{API}/training-runs/samples/{s['id']}/file")).content
+                for s in orig_samples
+            ]
+            assert after_bytes == orig_bytes
+
+            # Legacy basename-only upgrade: simulate pre-fix DB rows with basename source_filename
+            # and cached CLIP embeddings, then Sync -> upgraded in place without re-copy or CLIP wipe.
+            emb_p2 = b"\x05" * 1536
+            emb_p3 = b"\x06" * 1536
+            s_p2_id, s_p3_id = orig_samples[1]["id"], orig_samples[2]["id"]
+            async with env.Session() as db:
+                row_p2 = await db.get(TrainingSample, s_p2_id)
+                row_p3 = await db.get(TrainingSample, s_p3_id)
+                assert row_p2 is not None and row_p3 is not None
+                row_p2.source_filename = "step_100.png"
+                row_p2.clip_embedding = emb_p2
+                row_p2.nn_cosine = 0.88
+                row_p3.source_filename = "step_100.png"
+                row_p3.clip_embedding = emb_p3
+                row_p3.nn_cosine = 0.91
+                await db.commit()
+            assert p2.is_file()
+
+            r_upgrade = await env.client.post(f"{API}/training-runs/{run_id}/sync", json={})
+            assert r_upgrade.status_code == 200, r_upgrade.text
+            assert r_upgrade.json()["diff"]["samples_updated"] == 0
+            assert r_upgrade.json()["diff"]["samples_added"] == 0
+            async with env.Session() as db:
+                db_p2 = (
+                    await db.execute(
+                        select(TrainingSample)
+                        .where(TrainingSample.id == s_p2_id)
+                        .options(undefer(TrainingSample.clip_embedding))
+                    )
+                ).scalar_one()
+                db_p3 = (
+                    await db.execute(
+                        select(TrainingSample)
+                        .where(TrainingSample.id == s_p3_id)
+                        .options(undefer(TrainingSample.clip_embedding))
+                    )
+                ).scalar_one()
+                assert db_p2.source_filename == "p2/step_100.png"
+                assert db_p2.clip_embedding == emb_p2
+                assert db_p2.nn_cosine == pytest.approx(0.88)
+                assert db_p3.source_filename == "p3/step_100.png"
+                assert db_p3.clip_embedding == emb_p3
+                assert db_p3.nn_cosine == pytest.approx(0.91)
 
     run(scenario())

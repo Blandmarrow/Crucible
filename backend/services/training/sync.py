@@ -79,36 +79,105 @@ def _resolve_sync_checkpoints(
     return list(parsed_checkpoints)
 
 
+def _probe_sync_paths(
+    source_dir: Path,
+    saved_cfg: str | None,
+    saved_csv: str | None,
+) -> tuple[bool, bool, bool]:
+    """Probe source dir and optional saved config/CSV files off the event loop."""
+    if not source_dir.is_dir():
+        return (False, False, False)
+    cfg_ok = Path(saved_cfg).is_file() if saved_cfg else False
+    csv_ok = Path(saved_csv).is_file() if saved_csv else False
+    return (True, cfg_ok, csv_ok)
+
+
+def _is_legacy_filename_upgrade(
+    trainer: str,
+    existing: TrainingSample,
+    p_sample: ParsedSample,
+) -> bool:
+    """True when a legacy generic basename row upgrades to a relative POSIX path."""
+    return (
+        trainer == "generic"
+        and "/" not in existing.source_filename
+        and "/" in p_sample.source_filename
+        and p_sample.source_filename.rsplit("/", 1)[-1] == existing.source_filename
+    )
+
+
 def _match_samples_for_sync(
     trainer: str,
     chosen_ckpts: list[ParsedCheckpoint],
     existing_samples: list[TrainingSample],
 ) -> list[tuple[ParsedSample, TrainingSample | None, int]]:
-    """Pair parsed samples with existing DB rows without positional index drift."""
-    by_step_idx = {(s.step, s.prompt_index): s for s in existing_samples}
-    by_step_name: dict[tuple[int, str], list[TrainingSample]] = {}
+    """Pair parsed samples with existing DB rows without positional index drift.
+
+    For `generic`, runs two passes: (1) exact `(step, source_filename)` match on
+    relative POSIX paths; (2) legacy basename-only fallback preferring matching
+    `source_mtime_ns` (then FIFO) so nested subfolders never collide or drift.
+    """
+    ordered_existing = sorted(existing_samples, key=lambda row: row.prompt_index)
+    if trainer != "generic":
+        by_step_idx = {(s.step, s.prompt_index): s for s in ordered_existing}
+        return [
+            (p_sample, by_step_idx.get((p_sample.step, p_sample.prompt_index)), p_sample.prompt_index)
+            for p_ckpt in chosen_ckpts
+            for p_sample in p_ckpt.samples
+        ]
+
+    flat_parsed = [p_sample for p_ckpt in chosen_ckpts for p_sample in p_ckpt.samples]
+    exact_queues: dict[tuple[int, str], list[TrainingSample]] = {}
     max_idx_by_step: dict[int, int] = {}
-    for s in sorted(existing_samples, key=lambda row: row.prompt_index):
-        by_step_name.setdefault((s.step, s.source_filename), []).append(s)
+    for s in ordered_existing:
+        exact_queues.setdefault((s.step, s.source_filename), []).append(s)
         prev = max_idx_by_step.get(s.step, -1)
         if s.prompt_index > prev:
             max_idx_by_step[s.step] = s.prompt_index
 
+    paired: list[TrainingSample | None] = [None] * len(flat_parsed)
+    claimed_ids: set[str] = set()
+
+    # Pass 1: exact (step, relative POSIX source_filename).
+    for idx, p_sample in enumerate(flat_parsed):
+        queue = exact_queues.get((p_sample.step, p_sample.source_filename))
+        if queue:
+            row = queue.pop(0)
+            paired[idx] = row
+            claimed_ids.add(row.id)
+
+    # Pass 2: legacy basename-only rows (`"/" not in existing.source_filename`),
+    # preferring matching source_mtime_ns then FIFO order.
+    legacy_queues: dict[tuple[int, str], list[TrainingSample]] = {}
+    for s in ordered_existing:
+        if s.id not in claimed_ids and "/" not in s.source_filename:
+            legacy_queues.setdefault((s.step, s.source_filename), []).append(s)
+
+    for idx, p_sample in enumerate(flat_parsed):
+        if paired[idx] is not None or "/" not in p_sample.source_filename:
+            continue
+        base_name = p_sample.source_filename.rsplit("/", 1)[-1]
+        queue = legacy_queues.get((p_sample.step, base_name))
+        if not queue:
+            continue
+        chosen_pos = 0
+        if p_sample.source_mtime_ns is not None:
+            for q_idx, candidate in enumerate(queue):
+                if candidate.source_mtime_ns == p_sample.source_mtime_ns:
+                    chosen_pos = q_idx
+                    break
+        row = queue.pop(chosen_pos)
+        paired[idx] = row
+        claimed_ids.add(row.id)
+
     matched: list[tuple[ParsedSample, TrainingSample | None, int]] = []
-    for p_ckpt in chosen_ckpts:
-        for p_sample in p_ckpt.samples:
-            if trainer == "generic":
-                queue = by_step_name.get((p_sample.step, p_sample.source_filename))
-                existing = queue.pop(0) if queue else None
-                if existing is not None:
-                    assigned_idx = existing.prompt_index
-                else:
-                    assigned_idx = max_idx_by_step.get(p_sample.step, -1) + 1
-                    max_idx_by_step[p_sample.step] = assigned_idx
-            else:
-                existing = by_step_idx.get((p_sample.step, p_sample.prompt_index))
-                assigned_idx = p_sample.prompt_index
-            matched.append((p_sample, existing, assigned_idx))
+    for p_sample, existing in zip(flat_parsed, paired):
+        if existing is not None:
+            assigned_idx = existing.prompt_index
+        else:
+            assigned_idx = max_idx_by_step.get(p_sample.step, -1) + 1
+            max_idx_by_step[p_sample.step] = assigned_idx
+        matched.append((p_sample, existing, assigned_idx))
     return matched
 
 
@@ -140,15 +209,20 @@ async def sync_run(
         if run_row.status == "notes_only" or not run_row.source_dir:
             raise TrainingValidationError("Notes-only training runs have no source directory to sync")
         source_dir = Path(run_row.source_dir)
-        if not source_dir.is_dir():
-            raise TrainingValidationError("Training run source directory is missing or unavailable on disk")
-
         import_cfg = dict(run_row.import_config_json or {})
         pre_warnings: list[str] = []
 
         saved_cfg = import_cfg.get("config_path")
+        saved_csv = None if loss_csv_path is not None else import_cfg.get("loss_csv_path")
+        loop = asyncio.get_running_loop()
+        src_ok, cfg_ok, csv_ok = await loop.run_in_executor(
+            None, _probe_sync_paths, source_dir, saved_cfg, saved_csv
+        )
+        if not src_ok:
+            raise TrainingValidationError("Training run source directory is missing or unavailable on disk")
+
         effective_cfg: str | None = saved_cfg
-        if saved_cfg and not Path(saved_cfg).is_file():
+        if saved_cfg and not cfg_ok:
             effective_cfg = None
             pre_warnings.append("Saved config file is no longer available on disk; kept stored settings")
 
@@ -156,8 +230,7 @@ async def sync_run(
             effective_csv: str | None = str(loss_csv_path)
             import_cfg["loss_csv_path"] = str(loss_csv_path)
         else:
-            saved_csv = import_cfg.get("loss_csv_path")
-            if saved_csv and not Path(saved_csv).is_file():
+            if saved_csv and not csv_ok:
                 effective_csv = None
                 pre_warnings.append("Saved loss CSV file is no longer available on disk; kept stored loss data")
             else:
@@ -174,33 +247,51 @@ async def sync_run(
             manual_hyperparams=import_cfg.get("manual_hyperparams"),
         )
 
+        # Keep `run_row` completely clean until Phase 2 (after `stage_sync_samples`
+        # finishes) so SQLAlchemy autoflush never acquires SQLite's write lock
+        # while copying sample files off the event loop.
         sync_warnings: list[str] = [*pre_warnings, *parsed.warnings]
         prev_loss_steps = (run_row.loss_summary_json or {}).get("total_steps")
         prev_loss_curve = run_row.loss_curve_json
         has_loss = bool(parsed.loss_curve)
         loss_updated = False
+        new_loss_curve: list[dict[str, Any]] | None = None
+        new_loss_summary: dict[str, Any] | None = None
         if has_loss:
             new_loss_steps = (parsed.loss_summary or {}).get("total_steps")
             loss_updated = (new_loss_steps != prev_loss_steps) or (parsed.loss_curve != prev_loss_curve)
-            run_row.loss_curve_json = parsed.loss_curve
-            run_row.loss_summary_json = parsed.loss_summary
-        elif run_row.loss_curve_json:
+            new_loss_curve = parsed.loss_curve
+            new_loss_summary = parsed.loss_summary
+        elif prev_loss_curve:
             sync_warnings.append("No loss data found during sync; kept previously stored loss curve and metrics")
 
         saved_cfg_missing = bool(saved_cfg and effective_cfg is None)
-        if parsed.config_loaded and not saved_cfg_missing:
-            run_row.parsed_hyperparams_json = dict(parsed.parsed_hyperparams)
-            if parsed.raw_config_text is not None:
-                run_row.raw_config_text = parsed.raw_config_text
-        elif not saved_cfg_missing and run_row.parsed_hyperparams_json and (run_row.trainer == "aitoolkit" or saved_cfg):
+        update_hyperparams = bool(parsed.config_loaded and not saved_cfg_missing)
+        new_hyperparams = dict(parsed.parsed_hyperparams) if update_hyperparams else None
+        new_raw_config_text = parsed.raw_config_text if update_hyperparams else None
+        if (
+            not update_hyperparams
+            and not saved_cfg_missing
+            and run_row.parsed_hyperparams_json
+            and (run_row.trainer == "aitoolkit" or saved_cfg)
+        ):
             sync_warnings.append("No valid config parsed during sync; kept previously stored hyperparameters")
 
-        if not run_row.base_model and parsed.base_model is not None:
-            run_row.base_model = parsed.base_model
-        if not run_row.base_model_arch and parsed.base_model_arch is not None:
-            run_row.base_model_arch = parsed.base_model_arch
-        if parsed.status_inferred and run_row.status in ("running", "stopped") and parsed.status == "completed":
-            run_row.status = "completed"
+        new_base_model = (
+            parsed.base_model
+            if (not run_row.base_model and parsed.base_model is not None)
+            else None
+        )
+        new_base_model_arch = (
+            parsed.base_model_arch
+            if (not run_row.base_model_arch and parsed.base_model_arch is not None)
+            else None
+        )
+        promote_completed = bool(
+            parsed.status_inferred
+            and run_row.status in ("running", "stopped")
+            and parsed.status == "completed"
+        )
 
         existing_ckpts = {
             c.step: c
@@ -216,7 +307,6 @@ async def sync_run(
         matched_samples = _match_samples_for_sync(run_row.trainer, chosen_ckpts, existing_sample_rows)
 
         ds_folder = Path(ds.folder_path)
-        loop = asyncio.get_running_loop()
 
         # Check in executor whether stored copies for otherwise-unchanged samples still exist on disk.
         unchanged_candidates = [
@@ -224,7 +314,10 @@ async def sync_run(
             for p_sample, existing, _ in matched_samples
             if (
                 existing is not None
-                and existing.source_filename == p_sample.source_filename
+                and (
+                    existing.source_filename == p_sample.source_filename
+                    or _is_legacy_filename_upgrade(run_row.trainer, existing, p_sample)
+                )
                 and existing.source_mtime_ns == p_sample.source_mtime_ns
             )
         ]
@@ -240,14 +333,24 @@ async def sync_run(
             missing_stored_ids = await loop.run_in_executor(None, _find_missing)
 
         pending_copies: list[_PendingCopy] = []
+        legacy_filename_upgrades: list[tuple[TrainingSample, str]] = []
         for p_sample, existing, assigned_idx in matched_samples:
+            name_matches = (
+                existing is not None
+                and (
+                    existing.source_filename == p_sample.source_filename
+                    or _is_legacy_filename_upgrade(run_row.trainer, existing, p_sample)
+                )
+            )
             unchanged = (
                 existing is not None
-                and existing.source_filename == p_sample.source_filename
+                and name_matches
                 and existing.source_mtime_ns == p_sample.source_mtime_ns
                 and existing.id not in missing_stored_ids
             )
             if unchanged:
+                if existing.source_filename != p_sample.source_filename:
+                    legacy_filename_upgrades.append((existing, p_sample.source_filename))
                 continue
             pending_copies.append(
                 _PendingCopy(
@@ -277,8 +380,25 @@ async def sync_run(
         swapped_targets: list[Path] = []
         old_rel_paths: list[str] = []
 
-        # Phase 2–4 (PM-013): stage DB rows -> flush -> swap staged files -> commit.
+        # Phase 2–4 (PM-013): apply run/checkpoint/sample mutations -> flush -> swap -> commit.
         try:
+            if has_loss:
+                run_row.loss_curve_json = new_loss_curve
+                run_row.loss_summary_json = new_loss_summary
+            if update_hyperparams and new_hyperparams is not None:
+                run_row.parsed_hyperparams_json = new_hyperparams
+                if new_raw_config_text is not None:
+                    run_row.raw_config_text = new_raw_config_text
+            if new_base_model is not None:
+                run_row.base_model = new_base_model
+            if new_base_model_arch is not None:
+                run_row.base_model_arch = new_base_model_arch
+            if promote_completed:
+                run_row.status = "completed"
+
+            for ex_row, upgraded_rel_name in legacy_filename_upgrades:
+                ex_row.source_filename = upgraded_rel_name
+
             for p_ckpt in chosen_ckpts:
                 ckpt_row = existing_ckpts.get(p_ckpt.step)
                 if ckpt_row is None:

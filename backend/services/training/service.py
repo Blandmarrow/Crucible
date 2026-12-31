@@ -47,7 +47,13 @@ from backend.services.training.sanitize import (
     sanitize_hyperparams,
     sanitize_model_name_or_path,
 )
-from backend.services.training.sidecar import probe_crucible_sidecar, resolve_sidecar_link
+from backend.services.training.sidecar import (
+    probe_sidecar_for_folders as _probe_sidecar_for_folders,
+)
+from backend.services.training.sidecar import (
+    resolve_import_links as _resolve_import_links,
+)
+from backend.services.training.sidecar import sidecar_auto_link_warning
 from backend.services.training.sync import sync_run
 from backend.services.training.types import (
     DEFAULT_MEMORIZATION_THRESHOLD,
@@ -56,7 +62,6 @@ from backend.services.training.types import (
     ParsedCheckpoint,
     ParsedRun,
     ParsedSample,
-    SidecarLink,
 )
 from backend.utils import FileInUseError, InsufficientDiskSpaceError, regex_error
 
@@ -149,14 +154,8 @@ async def _parse_in_executor(trainer: str, source_dir: Path, **options: Any) -> 
         raise TrainingValidationError(
             f"Unsupported trainer {trainer!r}; expected one of {', '.join(VALID_TRAINERS)}"
         )
-    if not source_dir.is_dir():
-        raise TrainingValidationError(f"Training run folder does not exist: {source_dir}")
     cfg_path = _as_opt_path(options.get("config_path"))
     csv_path = _as_opt_path(options.get("loss_csv_path"))
-    if cfg_path is not None and not cfg_path.is_file():
-        raise TrainingValidationError(f"Config file not found: {cfg_path}")
-    if csv_path is not None and not csv_path.is_file():
-        raise TrainingValidationError(f"Loss CSV file not found: {csv_path}")
 
     importer = get_importer(trainer)
     cleaned = {k: v for k, v in options.items() if v is not None}
@@ -165,40 +164,22 @@ async def _parse_in_executor(trainer: str, source_dir: Path, **options: Any) -> 
     if csv_path is not None:
         cleaned["loss_csv_path"] = csv_path
 
+    def _run_parse() -> ParsedRun:
+        if not source_dir.is_dir():
+            raise ValueError(f"Training run folder does not exist: {source_dir}")
+        if cfg_path is not None and not cfg_path.is_file():
+            raise ValueError(f"Config file not found: {cfg_path}")
+        if csv_path is not None and not csv_path.is_file():
+            raise ValueError(f"Loss CSV file not found: {csv_path}")
+        return importer.parse_run(source_dir, **cleaned)
+
     loop = asyncio.get_running_loop()
     try:
-        return await loop.run_in_executor(None, lambda: importer.parse_run(source_dir, **cleaned))
+        return await loop.run_in_executor(None, _run_parse)
     except TimeoutError as exc:
         raise TrainingTimeoutError(str(exc)) from exc
-    except (ValueError, regex_error, OSError) as exc:
+    except (ValueError, regex_error, OSError, RecursionError) as exc:
         raise TrainingValidationError(str(exc)) from exc
-
-
-async def _probe_sidecar_for_folders(
-    db: AsyncSession, dataset_folders: tuple[str, ...], *, dataset_id: str
-) -> SidecarLink | None:
-    """Probe candidate dataset folders for `.crucible-export.json` (M14-01)."""
-    if not dataset_folders:
-        return None
-    loop = asyncio.get_running_loop()
-    first_matched: SidecarLink | None = None
-    first_found: SidecarLink | None = None
-
-    for raw_folder in dataset_folders:
-        raw_sidecar, probed_path = await loop.run_in_executor(None, probe_crucible_sidecar, raw_folder)
-        if raw_sidecar is None:
-            continue
-        link = await resolve_sidecar_link(db, raw_sidecar, probed_path)
-        if link is None:
-            continue
-        if link.matched_dataset and link.dataset_id == dataset_id:
-            return link
-        if first_matched is None and (link.matched_export or link.matched_dataset):
-            first_matched = link
-        if first_found is None:
-            first_found = link
-
-    return first_matched or first_found
 
 
 def _make_checkpoint_row(run_id: str, ckpt: ParsedCheckpoint, now: datetime) -> TrainingCheckpoint:
@@ -252,8 +233,9 @@ async def preview_import(
     )
     sidecar_link = await _probe_sidecar_for_folders(db, parsed.dataset_folders, dataset_id=dataset_id)
     warnings = list(parsed.warnings)
-    if sidecar_link is not None and sidecar_link.stale:
-        warnings.append("Export sidecar is marked stale; import will not auto-link this export")
+    skip_warning = sidecar_auto_link_warning(sidecar_link, parsed.earliest_file_mtime_ns, preview=True)
+    if skip_warning is not None:
+        warnings.append(skip_warning)
     preview_ckpts = [
         {
             **{k: getattr(c, k) for k in _PREVIEW_CKPT_FIELDS},
@@ -271,70 +253,9 @@ async def preview_import(
         "total_samples": sum(c["sample_count"] for c in preview_ckpts),
         "loss_curve": parsed.loss_curve, "loss_summary": parsed.loss_summary,
         "sidecar_link": dataclasses.asdict(sidecar_link) if sidecar_link is not None else None,
+        "unmatched_sample_filenames": list(parsed.unmatched_sample_filenames),
         "warnings": warnings,
     }
-
-
-async def _resolve_import_links(
-    db: AsyncSession, dataset_id: str, parsed: ParsedRun, *,
-    export_id: str | None, version_id: str | None, version_dirty: bool | None,
-    explicit_export: DatasetExport | None,
-    export_id_explicit: bool = False,
-    version_id_explicit: bool = False,
-    version_dirty_explicit: bool = False,
-) -> tuple[str | None, str | None, bool | None, list[str]]:
-    warnings: list[str] = []
-    if explicit_export is not None:
-        eff_version_id = version_id if version_id_explicit else (
-            version_id if version_id is not None else explicit_export.version_id
-        )
-        if (
-            eff_version_id is not None
-            and explicit_export.version_id is not None
-            and eff_version_id != explicit_export.version_id
-        ):
-            warnings.append(
-                "Selected export belongs to a different snapshot than the selected version_id"
-            )
-            eff_dirty = version_dirty if version_dirty_explicit else None
-        elif version_id_explicit and eff_version_id is None:
-            eff_dirty = version_dirty if version_dirty_explicit else None
-        else:
-            eff_dirty = version_dirty if version_dirty_explicit else (
-                version_dirty if version_dirty is not None else explicit_export.version_dirty
-            )
-        return export_id, eff_version_id, eff_dirty, warnings
-
-    if export_id_explicit and version_id_explicit:
-        return None, version_id, version_dirty, warnings
-
-    link = await _probe_sidecar_for_folders(db, parsed.dataset_folders, dataset_id=dataset_id)
-    if link is not None and link.matched_dataset and link.dataset_id == dataset_id:
-        if link.stale:
-            if not export_id_explicit:
-                warnings.append("Export sidecar is marked stale; skipped auto-linking export")
-        elif version_id is not None and (
-            (link.matched_export and link.version_id != version_id)
-            or (link.version_id is not None and link.version_id != version_id)
-        ):
-            if not export_id_explicit:
-                warnings.append(
-                    "Export sidecar belongs to a different snapshot than the selected version_id; "
-                    "skipped auto-linking export"
-                )
-        else:
-            if not export_id_explicit and link.matched_export and link.export_id is not None:
-                export_id = link.export_id
-            if not version_id_explicit and version_id is None and link.version_id is not None:
-                version_id = link.version_id
-            if (
-                not version_dirty_explicit
-                and version_dirty is None
-                and link.version_dirty is not None
-                and (not version_id_explicit or version_id == link.version_id)
-            ):
-                version_dirty = link.version_dirty
-    return export_id, version_id, version_dirty, warnings
 
 
 async def _create_notes_only_run(
@@ -397,14 +318,17 @@ async def _create_notes_only_run(
         loop = asyncio.get_running_loop()
         try:
             series = await loop.run_in_executor(None, parse_loss_csv, csv_source)
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, RecursionError) as exc:
             raise TrainingValidationError(str(exc)) from exc
         warnings.extend(series.warnings)
         if series.points:
             loss_curve = downsample_loss_curve(series.points)
             loss_summary = summarize_loss_series(series)
 
-    parsed_hp = sanitize_hyperparams(manual_hyperparams) if isinstance(manual_hyperparams, dict) else {}
+    try:
+        parsed_hp = sanitize_hyperparams(manual_hyperparams) if isinstance(manual_hyperparams, dict) else {}
+    except (ValueError, RecursionError) as exc:
+        raise TrainingValidationError(str(exc)) from exc
     dataset_summary = await storage.build_dataset_summary(
         db, dataset_id, export_id=eff_export_id, version_id=eff_version_id
     )
@@ -645,15 +569,38 @@ async def update_checkpoint(
 
 
 async def delete_run(db: AsyncSession, run_id: str) -> None:
-    """Delete a training run files-first so Windows lock errors return 409 safely."""
+    """Stage-rename run files aside before DB deletion, then remove post-commit (PM-021)."""
     run_row = await db.get(TrainingRun, run_id)
     if run_row is None:
         raise TrainingNotFoundError("Training run not found")
+    canonical_run_id = run_row.id
     ds = await db.get(Dataset, run_row.dataset_id)
-    if ds is not None:
-        await storage.delete_run_files(Path(ds.folder_path), run_row.id)
-    await db.delete(run_row)
-    await db.commit()
+    ds_folder = Path(ds.folder_path) if ds is not None else None
+    trash_dir: Path | None = None
+    if ds_folder is not None:
+        trash_dir = await storage.stage_delete_run_files(ds_folder, canonical_run_id)
+    try:
+        await db.delete(run_row)
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        if ds_folder is not None and trash_dir is not None:
+            try:
+                await storage.restore_staged_run_dir(ds_folder, canonical_run_id, trash_dir)
+            except Exception:
+                logger.warning(
+                    "training.service: failed to restore staged dir %s after DB error",
+                    trash_dir, exc_info=True,
+                )
+        raise
+    if ds_folder is not None and trash_dir is not None:
+        try:
+            await storage.remove_staged_run_dir(ds_folder, canonical_run_id, trash_dir)
+        except Exception:
+            logger.warning(
+                "training.service: post-commit cleanup failed for staged dir %s",
+                trash_dir, exc_info=True,
+            )
 
 
 async def enqueue_memorization_check(

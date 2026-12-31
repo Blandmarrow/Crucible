@@ -20,6 +20,7 @@ from backend.services.training.types import (
 )
 
 _MODEL_FILE_EXTS = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".onnx")
+MAX_SANITIZE_DEPTH = 64
 
 _HOST_PATH_KEYS = frozenset({
     "training_folder", "sqlite_db_path", "folder_path", "mask_path",
@@ -48,7 +49,10 @@ def read_capped_text(path: Path, *, max_bytes: int = MAX_CONFIG_BYTES) -> str:
         raise ValueError(
             f"Config file '{path.name}' exceeds maximum size ({size} > {max_bytes} bytes)"
         )
-    return path.read_text(encoding="utf-8-sig")
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"Config file '{path.name}' is not valid UTF-8") from exc
 
 
 def clamp_sqlite_int(val: int, *, allow_negative: bool = False) -> int | None:
@@ -143,8 +147,7 @@ def strip_abs_host_path(value: str) -> str:
     return parts[-1] if parts else ""
 
 
-def to_json_safe(value: Any) -> Any:
-    """Recursively convert non-JSON YAML/Python types (e.g. `date`, `Path`) to JSON-safe values."""
+def _to_json_safe(value: Any, depth: int, max_depth: int, seen: set[int]) -> Any:
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, (datetime, date)):
@@ -155,31 +158,61 @@ def to_json_safe(value: Any) -> Any:
         return value.name
     if isinstance(value, (bytes, bytearray, memoryview)):
         return bytes(value).decode("utf-8", errors="replace")
-    if isinstance(value, dict):
-        return {str(k): to_json_safe(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return [to_json_safe(item) for item in value]
+    if isinstance(value, (dict, list, tuple, set, frozenset)):
+        if depth >= max_depth:
+            raise ValueError(f"Configuration exceeds maximum nesting depth ({max_depth})")
+        obj_id = id(value)
+        if obj_id in seen:
+            raise ValueError("Configuration contains a circular reference")
+        seen.add(obj_id)
+        try:
+            if isinstance(value, dict):
+                return {
+                    str(k): _to_json_safe(v, depth + 1, max_depth, seen)
+                    for k, v in value.items()
+                }
+            return [_to_json_safe(item, depth + 1, max_depth, seen) for item in value]
+        finally:
+            seen.remove(obj_id)
     return str(value)
 
 
-def sanitize_hyperparams(value: Any) -> Any:
-    """Drop host-path and secret keys, strip absolute host path values, and normalize for JSON."""
-    if isinstance(value, dict):
-        out: dict[str, Any] = {}
-        for key, item in value.items():
-            key_str = str(key)
-            key_lower = key_str.lower()
-            if key_lower in _HOST_PATH_KEYS or is_secret_key(key_str):
-                continue
-            if key_lower in _MODEL_PATH_KEYS and isinstance(item, str):
-                sanitized = sanitize_model_name_or_path(item)
-                if sanitized is not None:
-                    out[key_str] = sanitized
-                continue
-            out[key_str] = sanitize_hyperparams(item)
-        return out
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return [sanitize_hyperparams(item) for item in value]
+def to_json_safe(value: Any, *, max_depth: int = MAX_SANITIZE_DEPTH) -> Any:
+    """Recursively convert non-JSON YAML/Python types (e.g. `date`, `Path`) to JSON-safe values."""
+    return _to_json_safe(value, 0, max_depth, set())
+
+
+def _sanitize_hyperparams(value: Any, depth: int, max_depth: int, seen: set[int]) -> Any:
+    if isinstance(value, (dict, list, tuple, set, frozenset)):
+        if depth >= max_depth:
+            raise ValueError(f"Hyperparameters exceed maximum nesting depth ({max_depth})")
+        obj_id = id(value)
+        if obj_id in seen:
+            raise ValueError("Hyperparameters contain a circular reference")
+        seen.add(obj_id)
+        try:
+            if isinstance(value, dict):
+                out: dict[str, Any] = {}
+                for key, item in value.items():
+                    key_str = str(key)
+                    key_lower = key_str.lower()
+                    if key_lower in _HOST_PATH_KEYS or is_secret_key(key_str):
+                        continue
+                    if key_lower in _MODEL_PATH_KEYS and isinstance(item, str):
+                        sanitized = sanitize_model_name_or_path(item)
+                        if sanitized is not None:
+                            out[key_str] = sanitized
+                        continue
+                    out[key_str] = _sanitize_hyperparams(item, depth + 1, max_depth, seen)
+                return out
+            return [_sanitize_hyperparams(item, depth + 1, max_depth, seen) for item in value]
+        finally:
+            seen.remove(obj_id)
     if isinstance(value, str):
         return strip_abs_host_path(value)
-    return to_json_safe(value)
+    return _to_json_safe(value, depth, max_depth, seen)
+
+
+def sanitize_hyperparams(value: Any, *, max_depth: int = MAX_SANITIZE_DEPTH) -> Any:
+    """Drop host-path and secret keys, strip absolute host path values, and normalize for JSON."""
+    return _sanitize_hyperparams(value, 0, max_depth, set())

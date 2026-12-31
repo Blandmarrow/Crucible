@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import sqlite3
 import sys
+import time
 import types
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -640,7 +643,7 @@ def test_delete_run_locked_409_and_clean_delete(tmp_path, monkeypatch):
             async def _locked(*_args, **_kwargs):
                 raise FileInUseError("Sample file is open by another process")
 
-            monkeypatch.setattr(training_storage, "delete_run_files", _locked)
+            monkeypatch.setattr(training_storage, "stage_delete_run_files", _locked)
             r_409 = await env.client.delete(f"{API}/training-runs/{run_id}")
             assert r_409.status_code == 409, r_409.text
 
@@ -648,7 +651,7 @@ def test_delete_run_locked_409_and_clean_delete(tmp_path, monkeypatch):
             assert r_still.status_code == 200
             assert r_still.json()["id"] == run_id
 
-            # Restore real delete_run_files -> 204, files & DB rows removed.
+            # Restore real stage_delete_run_files -> 204, files & DB rows removed.
             monkeypatch.undo()
             r_del = await env.client.delete(f"{API}/training-runs/{run_id}")
             assert r_del.status_code == 204
@@ -771,5 +774,196 @@ def test_memorization_check_route(tmp_path, monkeypatch):
                 json={},
             )
             assert r_404.status_code == 404
+
+    run(scenario())
+
+
+def test_http_config_csv_validation_unmatched_preview_and_sidecar_timestamp(tmp_path):
+    """Findings 2, 19, 20, 27 over HTTP: config/CSV validation hardening, 400 on bad CSV/depth,
+    unmatched_sample_filenames in preview, and skipping auto-link when sidecar post-dates run."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id = (await env.create_dataset("hardening_http_ds"))["id"]
+
+            gen_dir = tmp_path / "gen_hard"
+            _write_image(gen_dir / "step_100.png")
+            _write_image(gen_dir / "unmatched_a.png")
+            _write_image(gen_dir / "unmatched_b.png")
+
+            # Finding 27: preview returns unmatched_sample_filenames.
+            r_prev = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs/preview",
+                json={"trainer": "generic", "source_dir": str(gen_dir)},
+            )
+            assert r_prev.status_code == 200, r_prev.text
+            assert r_prev.json()["unmatched_sample_filenames"] == [
+                "unmatched_a.png",
+                "unmatched_b.png",
+            ]
+
+            # Finding 2: unsupported config extension -> 400; non-mapping YAML -> raw_config_text None.
+            txt_cfg = tmp_path / "plain.txt"
+            txt_cfg.write_text("alpha=1\n", encoding="utf-8")
+            r_ext = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"trainer": "generic", "source_dir": str(gen_dir), "config_path": str(txt_cfg)},
+            )
+            assert r_ext.status_code == 400
+
+            scalar_yaml = tmp_path / "scalar.yaml"
+            scalar_yaml.write_text("just_a_scalar_value\n", encoding="utf-8")
+            r_sc = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"trainer": "generic", "source_dir": str(gen_dir), "config_path": str(scalar_yaml)},
+            )
+            assert r_sc.status_code == 201, r_sc.text
+            r_raw = await env.client.get(f"{API}/training-runs/{r_sc.json()['id']}?include_raw_config=true")
+            assert r_raw.status_code == 200
+            assert r_raw.json()["raw_config_text"] is None
+
+            # Finding 2 + 19: missing CSV columns omit header values; NUL CSV and deep hyperparams -> 400.
+            r_csv_hdr = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs/preview",
+                json={
+                    "trainer": "generic",
+                    "source_dir": str(gen_dir),
+                    "loss_csv_text": "header_one,header_two\n1,2\n",
+                },
+            )
+            assert r_csv_hdr.status_code == 400
+            assert "header_one" not in r_csv_hdr.text
+
+            oversized_quoted_csv = 'step,loss\n1,"' + ("0" * (csv.field_size_limit() + 16))
+            r_csv_err = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs/preview",
+                json={
+                    "trainer": "generic",
+                    "source_dir": str(gen_dir),
+                    "loss_csv_text": oversized_quoted_csv,
+                },
+            )
+            assert r_csv_err.status_code == 400
+
+            deep_hp: dict = {}
+            cur = deep_hp
+            for _ in range(70):
+                nxt: dict = {}
+                cur["k"] = nxt
+                cur = nxt
+            r_deep = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"status": "notes_only", "name": "deep-run", "manual_hyperparams": deep_hp},
+            )
+            assert r_deep.status_code == 400
+
+            # Finding 20: sidecar created_at newer than run's earliest file skips auto-link
+            # (with warning) while still allowing explicit export_id.
+            export_dir = tmp_path / "exp_newer"
+            export_dir.mkdir()
+            async with env.Session() as db:
+                ver = DatasetVersion(dataset_id=ds_id, name="snap-v2", image_count=2)
+                db.add(ver)
+                await db.flush()
+                exp = DatasetExport(
+                    dataset_id=ds_id,
+                    version_id=ver.id,
+                    version_dirty=False,
+                    export_kind="aitoolkit",
+                    output_dir=str(export_dir),
+                    image_count=2,
+                    image_ids=[],
+                )
+                db.add(exp)
+                await db.commit()
+                exp_id, ver_id = exp.id, ver.id
+
+            old_run_dir = _build_aitk_run_dir(tmp_path / "old_run", dataset_folder=export_dir)
+            past_ts = time.time() - 3600
+            for p in old_run_dir.rglob("*"):
+                if p.is_file():
+                    os.utime(p, (past_ts, past_ts))
+
+            newer_created = datetime.now(timezone.utc).isoformat()
+            (export_dir / ".crucible-export.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "export_id": exp_id,
+                        "dataset_id": ds_id,
+                        "version_id": ver_id,
+                        "created_at": newer_created,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            r_prev_new = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs/preview",
+                json={"trainer": "aitoolkit", "source_dir": str(old_run_dir)},
+            )
+            assert r_prev_new.status_code == 200
+            assert any("created after" in w.lower() for w in r_prev_new.json()["warnings"])
+
+            r_auto = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={"trainer": "aitoolkit", "source_dir": str(old_run_dir), "name": "auto-skip"},
+            )
+            assert r_auto.status_code == 201, r_auto.text
+            assert r_auto.json()["export_id"] is None
+            assert r_auto.json()["version_id"] is None
+            assert any("created after" in w.lower() for w in r_auto.json()["warnings"])
+
+            r_manual = await env.client.post(
+                f"{API}/datasets/{ds_id}/training-runs",
+                json={
+                    "trainer": "aitoolkit",
+                    "source_dir": str(old_run_dir),
+                    "name": "manual-link",
+                    "export_id": exp_id,
+                },
+            )
+            assert r_manual.status_code == 201, r_manual.text
+            assert r_manual.json()["export_id"] == exp_id
+            assert r_manual.json()["version_id"] == ver_id
+
+    run(scenario())
+
+
+def test_delete_run_restores_staged_files_on_db_error(tmp_path):
+    """Finding 21: if DB delete/commit fails after staging the run folder, files are restored."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("del_rb_ds")
+            run_dir = _build_aitk_run_dir(tmp_path / "del_rb_run", dataset_folder=tmp_path / "none")
+            r_imp = await env.client.post(
+                f"{API}/datasets/{ds['id']}/training-runs",
+                json={"trainer": "aitoolkit", "source_dir": str(run_dir)},
+            )
+            assert r_imp.status_code == 201
+            run_id = r_imp.json()["id"]
+            sample_id = r_imp.json()["checkpoints"][0]["samples"][0]["id"]
+            stored_run_dir = Path(ds["folder_path"]) / ".training_runs" / run_id
+
+            from backend.services.training.service import delete_run
+
+            async with env.Session() as db:
+                orig_commit = db.commit
+
+                async def _boom_commit():
+                    raise RuntimeError("simulated DB commit failure")
+
+                db.commit = _boom_commit  # type: ignore[method-assign]
+                try:
+                    try:
+                        await delete_run(db, run_id)
+                        assert False, "Expected RuntimeError"
+                    except RuntimeError:
+                        pass
+                finally:
+                    db.commit = orig_commit  # type: ignore[method-assign]
+
+            assert stored_run_dir.is_dir()
+            r_file = await env.client.get(f"{API}/training-runs/samples/{sample_id}/file")
+            assert r_file.status_code == 200
 
     run(scenario())

@@ -51,9 +51,10 @@ export default function ProviderCapabilities({ provider: p }: { provider: Provid
   const logprobsVerdict = model ? p.logprobs_probe?.[model] : undefined;
   const visionVerdict = model ? p.vision_probe?.[model] : undefined;
   const visionStale = isVisionResolutionStale(visionVerdict, p.max_image_px);
+  const logprobsMissing = !logprobsVerdict && visionVerdict?.ok !== false;
   const hasMissing = Boolean(model) && (
     !toolsVerdict
-    || (p.sends_images && (!visionVerdict || visionStale || !logprobsVerdict))
+    || (p.sends_images && (!visionVerdict || visionStale || logprobsMissing))
   );
 
   const probeAll = useMutation({

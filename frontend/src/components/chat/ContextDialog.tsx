@@ -40,8 +40,8 @@ function historySize(m: ContextManifest, window: number | null | undefined): str
 }
 
 /** The line under the Images box: whether images could go to this model, and why not. */
-function imagesStatus(images: ContextPreview["images"]): string {
-  const why = imagesReasonWords(images);
+function imagesStatus(images: ContextPreview["images"], visionHeldOff = false): string {
+  const why = imagesReasonWords(images, visionHeldOff);
   return why === null ? "Can be sent to this model." : `Not sent: ${why}.`;
 }
 
@@ -88,7 +88,7 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
   const providerPrivacy = provider?.analyst_privacy_effective ?? null;
   const providerName = provider?.name ?? null;
   // The model this chat sends to: its own, or the provider's default.
-  const model = chat.model || provider?.default_model || "";
+  const model = (chat.model || provider?.default_model || "").trim();
   // The choice being saved (null: back to the provider's), shown from the click until
   // the save and its refetches land. State, not the mutation's variables: React puts
   // a controlled checkbox back at the end of the click, before those arrive.
@@ -145,7 +145,7 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
                   </span>
                   {c === "images" && preview && (
                     <span style={{ display: "block", fontSize: 11.5, color: "var(--fg-mute)", marginTop: 2 }} data-testid="context-images">
-                      {imagesStatus(preview.images)}
+                      {imagesStatus(preview.images, preview.vision_probe_held_off)}
                       {preview.images.sendable && preview.manifest.tools_offered?.includes("view_images")
                         ? ` The analyst can ask to see up to ${preview.images.view_per_reply.toLocaleString()} image${preview.images.view_per_reply === 1 ? "" : "s"} per reply.`
                         : ""}
@@ -186,14 +186,19 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
                 </>
               )}
             </>
+          ) : preview.manifest.tools_omitted_reason === "context_window" ? (
+            "Tools are left out for this message because the model's context window is too small to fit the tool definitions and results. Load a larger context window (or turn categories off above) to use tools."
           ) : provider && model && provider.tools_probe?.[model]?.ok === false ? (
             "No tools enabled. This model failed the tool check below."
+          ) : preview.tools_probe_held_off ? (
+            "No tools enabled. The last automatic tool check could not finish, so auto-checking is paused for this chat. Adjust Max tokens or run Check tool support below."
           ) : (
             "No tools enabled yet. Tool support will check automatically on your next message, or run Check tool support below."
           )}
         </p>
       )}
-      {preview && provider && model && !preview.manifest.tools_offered?.length && (
+      {preview && provider && model && !preview.manifest.tools_offered?.length
+        && !(preview.manifest.tools_omitted_reason === "context_window" && provider.tools_probe?.[model]?.ok === true) && (
         <div style={{ margin: "0 0 10px" }}>
           <ToolCheck providerId={provider.id} model={model} verdict={provider.tools_probe?.[model]} />
         </div>
@@ -202,6 +207,7 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
       {preview && provider && model && (
         preview.images.reason === "unchecked"
         || preview.images.reason === "failed"
+        || preview.images.reason === "capped_by_probe"
         || (preview.images.sendable && isVisionResolutionStale(provider.vision_probe?.[model], provider.max_image_px))
       ) && (
         <div style={{ margin: "0 0 10px" }}>

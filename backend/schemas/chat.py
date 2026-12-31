@@ -424,6 +424,11 @@ class ChatCreate(BaseModel):
     provider_id: str | None = Field(None, max_length=36)
     model: str = Field("", max_length=255)
 
+    @field_validator("model")
+    @classmethod
+    def _strip_model(cls, v: str) -> str:
+        return v.strip()
+
 
 class ChatUpdate(BaseModel):
     """Absent fields are left alone. `privacy: null` clears the override (read through
@@ -435,6 +440,11 @@ class ChatUpdate(BaseModel):
     provider_id: str | None = Field(None, max_length=36)
     model: str | None = Field(None, max_length=255)
     privacy: dict[str, bool] | None = None
+
+    @field_validator("model")
+    @classmethod
+    def _strip_model(cls, v: str | None) -> str | None:
+        return v.strip() if v is not None else None
 
     @field_validator("privacy")
     @classmethod
@@ -524,8 +534,12 @@ class ContextManifest(BaseModel):
     # proposal's accept compares against (docs/dev/analyst/proposals.md).
     field_values: dict[str, str] = Field(default_factory=dict)
     # The tools offered with this context (phase 3), by name; empty when the chat's model
-    # has not passed the tool-call probe or its privacy offers none.
+    # has not passed the tool-call probe, its privacy offers none, or tools did not fit
+    # the model's context window.
     tools_offered: list[str] = Field(default_factory=list)
+    # Why tools were omitted when eligible: "context_window" when the window could not fit
+    # the prompt, tool schemas, reply reserve, and a minimal tool result.
+    tools_omitted_reason: Literal["context_window"] | None = None
     # The actions the system prompt offered (phase 4), by name; empty when `numbers` is
     # off, since the model then saw no findings to act on.
     actions_offered: list[str] = Field(default_factory=list)
@@ -577,7 +591,7 @@ class ImagesOut(BaseModel):
     """Whether an image may go to this chat's model, and if not, the first gate that is
     shut (`analyst_images.image_gate`). `reason` is None exactly when `sendable`."""
     sendable: bool
-    reason: Literal["no_provider", "privacy", "send_images", "unchecked", "failed"] | None = None
+    reason: Literal["no_provider", "privacy", "send_images", "unchecked", "failed", "capped_by_probe"] | None = None
     # `view_images`' caps (batch F3), so the page states them without keeping a copy.
     view_per_call: int
     view_per_reply: int
@@ -591,6 +605,10 @@ class PreviewOut(BaseModel):
     # None when the chat has no provider yet.
     context: ContextOut | None = None
     images: ImagesOut
+    # True when chat auto-probing is currently held off after a model-side inconclusive
+    # probe (cut off at Max tokens or timed out), until edited or manually re-checked.
+    tools_probe_held_off: bool = False
+    vision_probe_held_off: bool = False
     # Attached ids left out because they are not images of the chat's dataset (deleted or
     # moved since): the page takes them out of the draft (batch F2).
     dropped_images: list[str] = Field(default_factory=list)

@@ -244,9 +244,20 @@ def context_status(prompt: int, provider: OpenAIProvider, window: "context_windo
 
 def overflow_detail(prompt: int, window: int | None, server_text: str) -> str:
     """The stored message of a request the server refused as too big for its context."""
-    size = f"the model's context of {window:,} tokens" if window else "the model's context"
-    return (f"This chat's request, about {prompt:,} tokens, is too big for {size}. Start a new chat, "
-            f"or send less: turn categories off under What gets sent. The server said: {server_text}")
+    if window:
+        size = f"the model's context of {window:,} tokens"
+        advice = (
+            "Load the model with a larger context, start a new chat, or send less: "
+            "turn categories off under What gets sent."
+        )
+    else:
+        size = "the model's context"
+        advice = (
+            "Load the model with a larger context (and set Context size in Settings → LLM Providers "
+            "if the server does not report it), start a new chat, or send less: "
+            "turn categories off under What gets sent."
+        )
+    return f"This chat's request, about {prompt:,} tokens, is too big for {size}. {advice} The server said: {server_text}"
 
 
 def length_ending(tokens_in: int | None, tokens_out: int | None, max_tokens: int,

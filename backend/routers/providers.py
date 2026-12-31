@@ -142,6 +142,7 @@ async def update_provider(provider_id: str, body: OpenAIProviderUpdate, db: Asyn
         # 0 is "detect it again": exclude_none could not carry a None this far.
         data["context_tokens"] = None
     was = (row.base_url, provider_is_billed(row))
+    old_api_key = row.api_key or ""
     for field, value in data.items():
         setattr(row, field, value)
     if (row.base_url, provider_is_billed(row)) != was:
@@ -156,6 +157,12 @@ async def update_provider(provider_id: str, body: OpenAIProviderUpdate, db: Asyn
             # The provider's own override was the user's word about the old server too.
             # One sent with this same change is about the new one, and stays.
             row.analyst_privacy = None
+    elif (row.api_key or "") != old_api_key:
+        # A new API key may fix a bad-key 400 or point at a different account; clear stored
+        # probe verdicts while keeping each chat's privacy choices intact.
+        row.tools_probe = None
+        row.logprobs_probe = None
+        row.vision_probe = None
     if row.base_url != was[0] and body.send_images is None:
         # The switch was the user's word about the old server; a new address follows
         # the URL again, so a remote server never inherits "send images".
@@ -214,7 +221,7 @@ async def get_context_window(provider_id: str, model: str | None = None, db: Asy
     row = await db.get(OpenAIProvider, provider_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Provider not found")
-    name = model or row.default_model
+    name = (model or row.default_model or "").strip()
     found = await context_window.detect(row, name or None)
     return ContextWindowOut(model=name, tokens=found.tokens, source=found.source, detail=found.detail)
 

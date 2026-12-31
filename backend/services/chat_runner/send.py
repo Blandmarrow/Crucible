@@ -45,7 +45,7 @@ async def start(
     provider = await db.get(OpenAIProvider, chat.provider_id) if chat.provider_id else None
     if provider is None:
         raise HTTPException(422, "Choose a provider for this chat first.")
-    model = chat.model or provider.default_model
+    model = (chat.model or provider.default_model or "").strip()
     if not model:
         raise HTTPException(422, "Choose a model for this chat, or set the provider's default model.")
     gpu_busy = await llm_server.active_exclusive_gpu_reason_if_enabled(provider.base_url, db)
@@ -137,6 +137,8 @@ async def _begin(
     need_tools, need_vision = model_probes.chat_probes_needed(
         provider, model, want_vision=bool(privacy_now.get("images")),
     )
+    if preview is not None and preview.manifest.tools_omitted_reason == "context_window":
+        need_tools = False
     auto_probe = (need_tools, need_vision) if (need_tools or need_vision) else None
 
     if auto_probe is not None and preview is not None:

@@ -15,13 +15,14 @@ anything else that went wrong in the call, `NoChoices` a reply with nothing in i
 `llm_limiter.SlotSkipped` (a stop before the request was sent) passes through untouched.
 """
 import asyncio
+import contextlib
 import logging
 
 import openai
 
 from backend.ml import openai_compat_captioner, yes_no_logprobs
 from backend.ml.chat_stream import cached_tokens, usage_tokens
-from backend.services import chat_runner, llm_limiter
+from backend.services import chat_runner, llm_limiter, probe_round
 
 logger = logging.getLogger(__name__)
 
@@ -106,9 +107,14 @@ async def ask(cfg, model: str, url: str, text: str, extra: dict | None, cap: int
     sent = False
     refused = False
     try:
-        async with llm_limiter.slot(
-            cfg.id, cfg.max_concurrent, base_url=cfg.base_url, priority=priority, stop=stop,
-        ):
+        slot_cm = (
+            contextlib.nullcontext()
+            if probe_round.is_slot_held(cfg)
+            else llm_limiter.slot(
+                cfg.id, cfg.max_concurrent, base_url=cfg.base_url, priority=priority, stop=stop,
+            )
+        )
+        async with slot_cm:
             own = client is None
             if own:
                 client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, cfg.timeout_s)

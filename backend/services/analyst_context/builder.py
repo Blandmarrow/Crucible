@@ -2,6 +2,7 @@
 `backend/services/analyst_context/`."""
 import json
 import math
+from typing import Literal
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,8 +39,11 @@ from backend.services.analyst_context.contracts import (
     DOCS_TOOLS_PROMPT,
     HISTORY_FLOOR_MESSAGES,
     HISTORY_STEP_SHARE,
+    IMAGE_WINDOW_OUTPUT_RESERVE_MAX,
     SYSTEM_PROMPT,
+    TOOL_RESULT_MIN_CHARS,
     TOOLS_PROMPT,
+    USABLE_WINDOW_SHARE,
     VIEW_PROMPT,
     ContextBuild,
     _DOC_ONLY_TOOLS,
@@ -83,6 +87,8 @@ async def build_context(
     model_override: str | None = None,
     privacy_override: dict[str, bool] | None = None,
     exclude_message_id: int | None = None,
+    allow_tools: bool = True,
+    tools_omitted_reason: Literal["context_window"] | None = None,
 ) -> ContextBuild:
     """The messages the next send for `chat` would use, and the manifest of what they
     carry. `draft` is a message not yet stored (the preview's), with `draft_images` the
@@ -220,15 +226,21 @@ async def build_context(
 
     # Tools, only for a model that passed the probe. Imported here: analyst_tools builds
     # on this module.
-    from backend.schemas.openai_provider import tools_ok
+    from backend.schemas.openai_provider import tools_ok, tools_verdict
     from backend.services import analyst_tools
-    from backend.services.analyst_images import image_gate
+    from backend.services.analyst_images import (
+        IMAGE_CHARS,
+        VIEW_RESERVE_MAX_IMAGES,
+        image_gate,
+        image_tokens_for,
+        image_tokens_for_size,
+    )
 
     model = (
         model_override
         if model_override is not None
         else (chat.model or (provider.default_model if provider is not None else ""))
-    )
+    ).strip()
     billed = provider is None or provider_is_billed(provider)
     max_rounds, max_calls, max_images = resolve_loop_limits(thresholds, billed=billed)
     loop_limits = dict(
@@ -244,7 +256,9 @@ async def build_context(
         select(AttributeAxis.id).where(AttributeAxis.dataset_id == ds.id).limit(1)
     ))
     gate = image_gate(provider, model, privacy)
-    tools = (
+    tools_passed = provider is not None and tools_ok(provider, model)
+    tools_unchecked = provider is not None and tools_verdict(provider, model) is None
+    candidate_tools = (
         analyst_tools.tool_specs(
             privacy,
             vision=gate is None,
@@ -252,10 +266,9 @@ async def build_context(
             has_attributes=has_attributes,
             has_training_runs=has_training_runs,
         )
-        if provider is not None and tools_ok(provider, model)
+        if allow_tools and provider is not None and (tools_passed or (tools_unchecked and window and window > 0))
         else []
     )
-    can_view = any(t["function"]["name"] == "view_images" for t in tools)
 
     blocks = [s.text for s in parts.sections]
     data_text = "\n\n".join(s.text for s in parts.data if s.text)
@@ -270,40 +283,28 @@ async def build_context(
 
     # The label actions need Tags as well: a label name is a tag (batch D, ruling 3).
     actions = analyst_actions.offered(privacy) if privacy["numbers"] else []
-    prompt = SYSTEM_PROMPT
-    if settings := settings_prompt(privacy):
-        prompt += "\n\n" + settings
-    if tools:
-        has_dataset_tools = any(t["function"]["name"] not in _DOC_ONLY_TOOLS for t in tools)
-        if has_dataset_tools:
-            prompt += "\n\n" + TOOLS_PROMPT
-            if can_view:
-                prompt += "\n\n" + VIEW_PROMPT
-        else:
-            prompt += "\n\n" + DOCS_TOOLS_PROMPT
-    if actions:
-        prompt += "\n\n" + analyst_actions.prompt_section(
-            actions, tools=bool(tools), privacy=privacy, has_training_runs=has_training_runs,
-        )
-    system = prompt + "\n\n# Context\n\n" + "\n\n".join(blocks)
+    context_body = "\n\n# Context\n\n" + "\n\n".join(blocks)
+    settings_text = settings_prompt(privacy)
 
-    lines, pixels, draft_line = await _attachments(db, chat, gate, history_rows, draft_images, can_view=can_view)
-    is_live_send = assign_numbers and not draft.strip() and draft_filter is None
-    filter_lines, draft_filter_line, filter_warnings, filter_cats = await _filter_attachments(
-        db, chat, history_rows, draft_filter, privacy, draft_n=draft_filter_n,
-        is_live_send=is_live_send,
-    )
-    for mid, fline in filter_lines.items():
-        lines[mid] = f"{lines[mid]}\n{fline}" if mid in lines else fline
-    if draft_filter_line:
-        draft_line = f"{draft_line}\n{draft_filter_line}" if draft_line else draft_filter_line
-    from backend.services.analyst_images import (
-        IMAGE_CHARS,
-        VIEW_RESERVE_MAX_IMAGES,
-        image_tokens_for,
-        image_tokens_for_size,
-    )
+    def _build_system(tool_list: list[dict], allow_view: bool) -> str:
+        prompt = SYSTEM_PROMPT
+        if settings_text:
+            prompt += "\n\n" + settings_text
+        if tool_list:
+            has_dataset_tools = any(t["function"]["name"] not in _DOC_ONLY_TOOLS for t in tool_list)
+            if has_dataset_tools:
+                prompt += "\n\n" + TOOLS_PROMPT
+                if allow_view:
+                    prompt += "\n\n" + VIEW_PROMPT
+            else:
+                prompt += "\n\n" + DOCS_TOOLS_PROMPT
+        if actions:
+            prompt += "\n\n" + analyst_actions.prompt_section(
+                actions, tools=bool(tool_list), privacy=privacy, has_training_runs=has_training_runs,
+            )
+        return prompt + context_body
 
+    lines, pixels, draft_line = await _attachments(db, chat, gate, history_rows, draft_images, can_view=False)
     per_image_tokens = image_tokens_for(provider, model)
     per_image_chars = per_image_tokens * CHARS_PER_TOKEN
     attached_image_tokens = 0
@@ -316,6 +317,39 @@ async def build_context(
             image_tokens_for_size(provider, model, *dims.get(iid, (None, None)))
             for _, iid in pixels
         )
+
+    omitted_reason: Literal["context_window"] | None = tools_omitted_reason
+    if provider is not None and window and window > 0 and candidate_tools:
+        candidate_can_view = any(t["function"]["name"] == "view_images" for t in candidate_tools)
+        system_with_tools = _build_system(candidate_tools, candidate_can_view)
+        newest_user_chars = (
+            len(draft)
+            if draft
+            else (len(history_rows[-1].content) if history_rows and history_rows[-1].role == "user" else 0)
+        )
+        fixed_chars = len(system_with_tools) + len(json.dumps(candidate_tools)) + newest_user_chars
+        fixed_tokens = math.ceil(fixed_chars / CHARS_PER_TOKEN) + attached_image_tokens
+        output_reserve = min(int(provider.max_tokens), IMAGE_WINDOW_OUTPUT_RESERVE_MAX)
+        min_tool_result_tokens = math.ceil(TOOL_RESULT_MIN_CHARS / CHARS_PER_TOKEN)
+        if fixed_tokens + output_reserve + min_tool_result_tokens > int(window * USABLE_WINDOW_SHARE):
+            candidate_tools = []
+            omitted_reason = "context_window"
+
+    tools = candidate_tools if tools_passed else []
+    can_view = any(t["function"]["name"] == "view_images" for t in tools)
+    system = _build_system(tools, can_view)
+    if can_view and lines:
+        lines, pixels, draft_line = await _attachments(db, chat, gate, history_rows, draft_images, can_view=True)
+
+    is_live_send = assign_numbers and not draft.strip() and draft_filter is None
+    filter_lines, draft_filter_line, filter_warnings, filter_cats = await _filter_attachments(
+        db, chat, history_rows, draft_filter, privacy, draft_n=draft_filter_n,
+        is_live_send=is_live_send,
+    )
+    for mid, fline in filter_lines.items():
+        lines[mid] = f"{lines[mid]}\n{fline}" if mid in lines else fline
+    if draft_filter_line:
+        draft_line = f"{draft_line}\n{draft_filter_line}" if draft_line else draft_filter_line
     if provider is None:
         sizing = default_sizing(**loop_limits)
         step_basis = sizing.history_chars
@@ -416,6 +450,7 @@ async def build_context(
         note_numbers=note_numbers,
         field_values=_field_values(ds, privacy),
         tools_offered=[t["function"]["name"] for t in tools],
+        tools_omitted_reason=omitted_reason,
         actions_offered=actions,
         images_sent=[n for n, _ in pixels],
     )

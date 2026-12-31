@@ -39,6 +39,10 @@ TOOL_TURN_MAX_CHARS = 24_000
 # window). The estimate is characters ÷ 4 and runs low on tag-style text, so only this
 # share of the window is planned for.
 USABLE_WINDOW_SHARE = 0.85
+# Cap the output-token reserve used when sizing tool/image fit against a known window:
+# reasoning models often configure `max_tokens` to 16,000+ as a ceiling for occasional
+# long thinking, while `USABLE_WINDOW_SHARE` (0.85) already holds back 15% of the window.
+IMAGE_WINDOW_OUTPUT_RESERVE_MAX = 4_000
 # The most history, and tool results in one turn, whatever the window: two settings,
 # `ThresholdSettings.analyst_local_history_chars` for a free provider (a long prompt costs
 # a local model time on every turn; the default was picked with the trials script) and

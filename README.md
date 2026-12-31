@@ -322,6 +322,7 @@ Start at the [feature index](docs/features.md), or jump straight to a topic:
 | Source & License Provenance | [docs/provenance.md](docs/provenance.md) |
 | Licenses and Credits | [docs/licenses.md](docs/licenses.md) |
 | Export | [docs/export.md](docs/export.md) |
+| Training — LoRA runs, loss curves, checkpoint samples, and CLIP memorization | [docs/training.md](docs/training.md) |
 | Settings | [docs/settings.md](docs/settings.md) |
 | LLM Providers and Analyst Settings | [docs/llm-providers.md](docs/llm-providers.md) |
 | Workspace — guides, dialogs, jobs, hardware meters, split view, logs, booru lookup | [docs/workspace.md](docs/workspace.md) |

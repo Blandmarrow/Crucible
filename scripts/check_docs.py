@@ -210,6 +210,7 @@ TRANSIENT_DIRS: set[str] = {
     "docs/dev/scale-plan",
     "docs/dev/style-embedding-plan",
     "docs/dev/throughput-plan",
+    "docs/dev/training-m14-1-plan",
 }
 
 # Inline-code tokens that look like paths but are illustrative, not files.

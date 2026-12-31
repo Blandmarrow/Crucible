@@ -18,16 +18,14 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
 
 ## Next session (updated 2026-12-31)
 
-1. **Merge pre-`v1.11.0` review fixes & cut `v1.11.0`:** M14 Phase 5c is merged on `main`,
-   and the pre-`v1.11.0` release-review fixes (small-context chat tool omission, automatic
-   model probe hold-off/key-change handling, training config/CSV validation hardening,
-   write-lock-safe Sync, Kohya sidecar probing, Analyst training tool fixes, Training UI
-   and gallery scroll fixes, code-health checker hardening, and doc splits/audits) are
-   implemented on `fix/pre-v1.11.0-review`. Merge after `qa-smoke`, then cut `v1.11.0` via
-   the `release` skill.
-2. **Pick the next milestone or maintenance batch:** choose the next priority from
-   **Later** below, or execute queued splits from `docs/dev/pending-splits.md` /
-   `docs/dev/pending-code-splits.md`.
+1. **Cut `v1.11.0` (optional before starting M14.1):** PR #339 (`fix/pre-v1.11.0-review`) is
+   merged on `main`; cut `v1.11.0` via the `release` skill whenever ready.
+2. **Start M14.1 Batch 0 (behavior-preserving pre-splits):** Execute the backend and frontend
+   SLOC splits in [training-m14-1-plan/README.md](training-m14-1-plan/README.md#batch-0--behavior-preserving-sloc-pre-splits)
+   first so all crowded training files sit cleanly under `check_code_health.py` caps before
+   Batch 1 UI features begin.
+3. **Continue M14.1 in order (Batches 1 → 2 → 3):** Each batch in **Now** below is sized for
+   one focused session/PR with its own test gate.
 
 Earlier handoffs: [roadmap-archive/handoff-2026-12-31.md](roadmap-archive/handoff-2026-12-31.md),
 [roadmap-archive/handoff-2026-12-30.md](roadmap-archive/handoff-2026-12-30.md),
@@ -38,7 +36,30 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-31.md](roadmap-archive/handof
 
 ### Active milestones
 
-None right now. **M14 — LoRA Training Iteration Loop** (Pre-M14 code splits + Phases
+**M14.1 — Training Telemetry, Analytics & UI Pass**
+([design & batch plan](training-m14-1-plan/README.md); skips T3-4 and T4-1):
+
+- [ ] **Batch 0 — Behavior-preserving SLOC pre-splits:** Extract backend (`loss_stats`,
+  `trajectories`, `training_samples`) and frontend (`trainingChartMath`,
+  `useTrainingMutations`, `TrainingRunCard`, `TrainingRunsTable`, `SampleZoomModal`) helpers
+  with zero behavior change ([details](training-m14-1-plan/README.md#batch-0--behavior-preserving-sloc-pre-splits)).
+- [ ] **Batch 1 — UI quick wins (frontend only, zero migration):** T1-1 collapsible A→B diff
+  strip, T1-2 clickable chart dots ↔ sample linking, T1-3 EMA (`0.85` default) / spike clip /
+  LR / X-axis controls, T1-4 Hot Culprits strip, T1-5 Hold-Space A/B flicker & 50/50 culprit
+  split ([details](training-m14-1-plan/README.md#batch-1--surface-existing-data--inspection-ux-frontend-only-zero-migration)).
+- [ ] **Batch 2 — Verdicts, live pace/ETA & loss telemetry:** T4-2 1-column `verdict`
+  migration + batched `best_checkpoint_step` + verdict pills/chart markers, T2-1 `wall_time`
+  pause-clamped pace/progress/ETA, T2-2 uniform bucket `loss_std` (fixing single-step
+  min-pinning), T2-3 widened extra metrics + auto right Y-axis, T2-4 opt-in 60s Auto-sync
+  ([details](training-m14-1-plan/README.md#batch-2--checkpoint-verdicts-live-paceeta--loss-telemetry)).
+- [ ] **Batch 3 — Sync merge fix, CLIP & Aesthetic (V2.5 + LAION) trajectories, mode collapse
+  & Analyst:** Two-pass immutable `sync.py` `metrics_json` merge/invalidation, pure-NumPy
+  CLIP drift + centroid + `clip_inter_prompt_sim` mode collapse, CPU LAION default + GPU
+  Aesthetic V2.5 matching option with `dataset_summary_json` scorer guard, `CLIP Trajectory`
+  chart tab, Analyst tools/guides/256-combo privacy tests, and `docs/training.md` updates
+  ([details](training-m14-1-plan/README.md#batch-3--sync-merge-fix-clip--aesthetic-v25--laion-trajectories-mode-collapse--analyst)).
+
+Previous milestone **M14 — LoRA Training Iteration Loop** (Pre-M14 code splits + Phases
 5a–5c) landed on 2026-12-31 and is archived in
 [m14-lora-training-loop.md](roadmap-archive/m14-lora-training-loop.md). Older milestones
 M13 and Pre-M14 Settings & Pipeline Hardening are archived in

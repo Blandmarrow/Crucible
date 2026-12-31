@@ -266,8 +266,12 @@ test('unmount note save, pinned zoom step across Sync, and immediate list cache 
     await page.goto(`/datasets/${ds.id}/stats`)
     await page.getByTestId('sidebar-training-link').click()
     await expect(page).toHaveURL(new RegExp(`/datasets/${ds.id}/training$`))
-    const parentCard = page.locator('article.training-run-card').filter({ hasText: parentName })
-    const childCard = page.locator('article.training-run-card').filter({ hasText: childName })
+    const parentCard = page
+      .locator('article.training-run-card')
+      .filter({ has: page.locator('strong', { hasText: parentName }) })
+    const childCard = page
+      .locator('article.training-run-card')
+      .filter({ has: page.locator('strong', { hasText: childName }) })
     await expect(parentCard).toBeVisible()
     await expect(childCard).toContainText(`← ${parentName}`)
 
@@ -335,7 +339,9 @@ test('unmount note save, pinned zoom step across Sync, and immediate list cache 
     await editDialog.getByRole('button', { name: 'Save changes' }).click()
     await expect(editDialog).toHaveCount(0)
 
-    const renamedCard = page.locator('article.training-run-card').filter({ hasText: renamedParent })
+    const renamedCard = page
+      .locator('article.training-run-card')
+      .filter({ has: page.locator('strong', { hasText: renamedParent }) })
     await expect(renamedCard).toBeVisible()
     await expect(childCard).toContainText(`← ${renamedParent}`)
     releaseList()
@@ -399,7 +405,7 @@ test('EditRunModal sends minimal partial PATCH and skips API on no-op save', asy
   const ds = await createDatasetViaApi(request, `e2e-train-f25-${stamp}`)
   const initialName = `partial-patch-${stamp}`
   const created = await request.post(`/api/v1/datasets/${ds.id}/training-runs`, {
-    data: { trainer: 'generic', status: 'running', name: initialName },
+    data: { trainer: 'generic', status: 'notes_only', name: initialName },
   })
   expect(created.status(), await created.text()).toBe(201)
   const run = (await created.json()) as { id: string }
@@ -457,6 +463,8 @@ test('deleting a snapshot in split view refreshes the Training pane immediately'
   const ds = await createDatasetViaApi(request, `e2e-train-f28-${stamp}`)
   await uploadViaApi(request, ds.id, 'v.png')
 
+  // Seed a baseline snapshot first because deleting the sole snapshot on a branch is refused (400).
+  await createSnapshotViaApi(request, ds.id, `snap-base-${stamp}`)
   const snapName = `snap-del-${stamp}`
   const snap = await createSnapshotViaApi(request, ds.id, snapName)
   const runName = `snap-linked-${stamp}`
@@ -475,13 +483,22 @@ test('deleting a snapshot in split view refreshes the Training pane immediately'
   const rightPane = page.getByTestId('pane-leaf').nth(1)
 
   await rightPane.locator('select').first().selectOption('versions')
-  await expect(rightPane.getByText(snapName)).toBeVisible({ timeout: 15_000 })
+  await expect(rightPane.getByText(snapName, { exact: true })).toBeVisible({ timeout: 15_000 })
 
-  await rightPane.getByRole('button', { name: 'Delete', exact: true }).first().click()
+  const snapRow = rightPane
+    .locator('div')
+    .filter({ has: page.getByText(snapName, { exact: true }) })
+    .filter({ has: page.getByRole('button', { name: 'Delete', exact: true }) })
+    .last()
+  const deleteResp = page.waitForResponse(
+    (r) => r.request().method() === 'DELETE' && r.url().includes(`/versions/${snap.id}`),
+  )
+  await snapRow.getByRole('button', { name: 'Delete', exact: true }).click()
   const confirm = page.getByRole('dialog', { name: 'Delete Snapshot' })
   await expect(confirm).toBeVisible()
   await confirm.getByRole('button', { name: 'Delete', exact: true }).click()
   await expect(confirm).toHaveCount(0)
+  expect((await deleteResp).ok()).toBe(true)
 
   // Left Training pane drops the deleted snapshot badge without a reload.
   const leftCard = leftPane.locator('article.training-run-card').filter({ hasText: runName })

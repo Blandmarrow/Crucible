@@ -34,7 +34,14 @@ from backend.ml.chat_stream import ChatStreamError, StreamResult
 from backend.models import OpenAIProvider
 from backend.schemas.openai_provider import ToolProbeOut, provider_is_billed
 from backend.services import chat_runner
-from backend.services.probe_round import ProbeInconclusive, request_chars, round_trip
+from backend.services.probe_round import (
+    ProbeInconclusive,
+    ProbeInconclusiveHTTP,
+    hold_probe_slot,
+    plain_control_succeeds,
+    request_chars,
+    round_trip,
+)
 from backend.services.threshold_service import get_thresholds
 
 logger = logging.getLogger(__name__)
@@ -115,19 +122,30 @@ def _word(arguments: str) -> str | None:
     return word.strip() if isinstance(word, str) else None
 
 
-async def _verdict(cfg, model: str) -> tuple[bool, str]:
+async def _verdict(cfg, model: str, *, automatic: bool = False) -> tuple[bool, str]:
     """Run the two calls; (ok, detail) for a verdict, or `ProbeInconclusive`."""
     messages: list[dict] = [{"role": "user", "content": PROBE_PROMPT}]
     try:
         text, first = await _round(cfg, model, messages)
     except ChatStreamError as exc:
         if exc.kind == "rejected":
+            if automatic and not await plain_control_succeeds(cfg, model, label="Tool probe control"):
+                raise ProbeInconclusive(
+                    "The server refused the request, and a plain request also failed: "
+                    + chat_runner.scrub(str(exc), cfg.api_key),
+                    hold_off=False,
+                ) from exc
             return False, "The server refused a request that offers tools: " + chat_runner.scrub(str(exc), cfg.api_key)
-        raise ProbeInconclusive(f"The call failed ({exc.kind}): {chat_runner.scrub(str(exc), cfg.api_key)}") from exc
+        raise ProbeInconclusive(
+            f"The call failed ({exc.kind}): {chat_runner.scrub(str(exc), cfg.api_key)}",
+            hold_off=(exc.kind == "timeout"),
+        ) from exc
     if first.finish_reason == "length" and not first.tool_calls:
         raise ProbeInconclusive(
             "The reply was cut off by the provider's Max tokens before it called the tool. "
-            "Raise Max tokens and check again.")
+            "Raise Max tokens and check again.",
+            hold_off=True,
+        )
     if not first.tool_calls:
         return False, "The model answered in text instead of calling the tool."
     echo = next((c for c in first.tool_calls if c.name == PROBE_TOOL_NAME), None)
@@ -138,7 +156,9 @@ async def _verdict(cfg, model: str) -> tuple[bool, str]:
         # Cut off inside the arguments: Max tokens ran out, which says nothing about tools.
         raise ProbeInconclusive(
             "The reply was cut off by the provider's Max tokens while it called the tool. "
-            "Raise Max tokens and check again.")
+            "Raise Max tokens and check again.",
+            hold_off=True,
+        )
     if word is None:
         return False, "The model called the tool, but its arguments were not the JSON the tool asks for."
     if word.lower() != PROBE_WORD:
@@ -163,19 +183,24 @@ async def _verdict(cfg, model: str) -> tuple[bool, str]:
         # Even a `rejected` here is no verdict: the model did call the tool, and a refusal
         # of the answer is as likely to be about how Crucible sent it as about the model.
         raise ProbeInconclusive(
-            f"The server refused the tool's answer ({exc.kind}): {chat_runner.scrub(str(exc), cfg.api_key)}"
+            f"The server refused the tool's answer ({exc.kind}): {chat_runner.scrub(str(exc), cfg.api_key)}",
+            hold_off=(exc.kind == "timeout"),
         ) from exc
     if code in reply:
         return True, PASSED
     if second.finish_reason == "length":
         raise ProbeInconclusive(
-            "The answer was cut off by the provider's Max tokens. Raise Max tokens and check again.")
+            "The answer was cut off by the provider's Max tokens. Raise Max tokens and check again.",
+            hold_off=True,
+        )
     if second.tool_calls:
         return False, "The model called the tool again instead of using its answer."
     return False, "The model did not use the tool's answer in its reply."
 
 
-async def probe(db: AsyncSession, provider_id: str, model: str | None) -> ToolProbeOut:
+async def probe(
+    db: AsyncSession, provider_id: str, model: str | None, *, automatic: bool = False,
+) -> ToolProbeOut:
     """Probe one model on one provider and store the verdict. Raises HTTPException:
     404 no provider, 422 no model, 409 a probe of it already running or a billed daily
     budget that could not cover it, 502 no verdict (`ProbeInconclusive`)."""
@@ -216,24 +241,28 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> ToolPr
         await db.commit()
         await llm_server.prepare_gpu_for_local_llm(cfg.base_url)
         total_s = _probe_total_s(cfg)
-        try:
-            ok, detail = await asyncio.wait_for(_verdict(cfg, model), total_s)
-        except asyncio.TimeoutError:
-            raise ProbeInconclusive(
-                f"The model took longer than {total_s:g} s. If it is a reasoning model, "
-                "it may still handle tools: check again when the server is less busy.") from None
+        async with hold_probe_slot(cfg):
+            try:
+                ok, detail = await asyncio.wait_for(_verdict(cfg, model, automatic=automatic), total_s)
+            except asyncio.TimeoutError:
+                raise ProbeInconclusive(
+                    f"The model took longer than {total_s:g} s. If it is a reasoning model, "
+                    "it may still handle tools: check again when the server is less busy.",
+                    hold_off=True,
+                ) from None
     except ProbeInconclusive as exc:
         logger.info("Tool probe: provider %s, model %s: no verdict", cfg.id, model)
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise ProbeInconclusiveHTTP(str(exc), hold_off=exc.hold_off) from exc
     finally:
         _probing.discard(key)
 
     entry = {"ok": ok, "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "detail": detail}
     logger.info("Tool probe: provider %s, model %s: %s", cfg.id, model, "passed" if ok else "failed")
     row = await db.get(OpenAIProvider, provider_id, populate_existing=True)
-    # Store only against the server that was probed: an edit to the address or to
-    # whether it bills while the probe ran clears the results, and this one is stale.
-    if row is not None and (row.base_url, provider_is_billed(row)) == (cfg.base_url, cfg.billed):
+    # Store only against the server that was probed: an edit to the address, to whether
+    # it bills, or to the API key while the probe ran clears the results, and this one is stale.
+    if row is not None and (row.base_url, provider_is_billed(row), row.api_key or "") == (
+            cfg.base_url, cfg.billed, cfg.api_key):
         probes = dict(row.tools_probe or {})  # a copy: an in-place edit is not seen as a change
         probes[model] = entry
         row.tools_probe = probes

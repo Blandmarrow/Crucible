@@ -221,7 +221,7 @@ async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
     manifest = msg.context_manifest or {}
     numbering = manifest.get("note_numbers") or {}
     # The fields as the reply's context showed them, only those its privacy showed:
-    # `analyst_context._field_values`.
+    # `analyst_context/dataset_sections.py::_field_values`.
     shown_fields = manifest.get("field_values") or {}
     active: set[str] | None = None
     seen_fields: set[str] = set()

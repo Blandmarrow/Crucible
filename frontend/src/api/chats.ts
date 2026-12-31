@@ -63,6 +63,8 @@ export interface ContextManifest {
   note_numbers: Record<string, string[]>;
   /** The tools the request offered (phase 3); absent on a reply stored before them. */
   tools_offered?: string[];
+  /** Why tools were omitted when eligible (e.g. "context_window"). */
+  tools_omitted_reason?: "context_window" | null;
   /** How many tool calls the reply made. */
   tool_calls?: number;
 }
@@ -409,6 +411,9 @@ export interface ContextPreview {
   /** Whether images could be sent to this chat's model, and if not, why. `reason` is null
    *  exactly when `sendable` is true. */
   images: { sendable: boolean; reason: ImagesReason | null; view_per_call: number; view_per_reply: number };
+  /** True when chat auto-probing is paused after a model-side inconclusive attempt. */
+  tools_probe_held_off?: boolean;
+  vision_probe_held_off?: boolean;
   /** Attached ids left out because they are no longer images of the chat's dataset
    *  (deleted or moved since they were attached); the page takes them out of the draft. */
   dropped_images: string[];
@@ -419,7 +424,7 @@ export interface ContextPreview {
   filter_privacy_warnings?: PrivacyCategory[];
 }
 
-export type ImagesReason = "no_provider" | "privacy" | "send_images" | "unchecked" | "failed";
+export type ImagesReason = "no_provider" | "privacy" | "send_images" | "unchecked" | "failed" | "capped_by_probe";
 
 export interface ChatUpdate {
   title?: string;
@@ -466,11 +471,7 @@ export const chatsApi = {
   cancel: (chatId: string, messageId: number) =>
     client.post<ChatMessage>(`/chats/${chatId}/messages/${messageId}/cancel`).then((r) => r.data),
   getImageSet: (datasetId: string, setId: string, part?: string) =>
-    client
-      .get<ImageSetInfo>(`/datasets/${datasetId}/image-sets/${setId}`, {
-        params: part ? { part } : undefined,
-      })
-      .then((r) => r.data),
+    client.get<ImageSetInfo>(`/datasets/${datasetId}/image-sets/${setId}`, { params: part ? { part } : undefined }).then((r) => r.data),
 };
 
 /** One server-sent event from a reply's stream (`docs/dev/analyst/sending.md` § Events). */

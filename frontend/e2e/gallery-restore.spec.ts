@@ -802,3 +802,48 @@ test('moving the saved subfolder to another dataset drops it from Back to my fil
   await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
   await expect(page.getByTestId('restore-previous-filters')).toHaveCount(0)
 })
+
+// Finding 34: React 19 detaches refs before `useEffect` cleanups run, so reading
+// `scrollRef.current?.scrollTop` on unmount always saved 0. Navigating immediately
+// (without waiting out the debounce timer) must persist and restore non-zero scrollTop.
+test('gallery restores non-zero scroll position after immediate navigation to detail view and Back', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000)
+  const ds = await createDatasetViaApi(request, `scroll-restore-${Date.now()}`)
+  for (let i = 0; i < 24; i++) {
+    await uploadViaApi(request, ds.id, `img-${String(i).padStart(2, '0')}.png`)
+  }
+
+  await page.setViewportSize({ width: 1280, height: 500 })
+  await page.goto(`/datasets/${ds.id}/gallery`)
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(24)
+
+  const scroller = page.getByTestId('gallery-grid').locator('..')
+  const scrolledTop = await scroller.evaluate(
+    (el) =>
+      new Promise<number>((resolve) => {
+        el.scrollTop = el.scrollHeight
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(el.scrollTop)))
+      }),
+  )
+  expect(scrolledTop).toBeGreaterThan(150)
+
+  // Click the last tile (already visible at the bottom of the scrolled container)
+  // immediately without waiting out PERSIST_DEBOUNCE_MS so only the unmount cleanup saves it.
+  await page.getByTestId('gallery-tile').last().click()
+  await expect(page.getByRole('button', { name: 'Back' })).toBeVisible()
+
+  const persistedScrollTop = await page.evaluate(
+    (k) => (JSON.parse(localStorage.getItem(k)!) as { scrollTop: number }).scrollTop,
+    `gallery-state-${ds.id}`,
+  )
+  expect(persistedScrollTop).toBeGreaterThan(100)
+
+  await page.getByRole('button', { name: 'Back' }).click()
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(24)
+  await expect
+    .poll(() => scroller.evaluate((el) => el.scrollTop), { timeout: 10_000 })
+    .toBeGreaterThan(100)
+})

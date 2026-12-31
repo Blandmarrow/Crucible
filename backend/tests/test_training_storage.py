@@ -5,6 +5,7 @@ import importlib.util
 import os
 import shutil
 import sqlite3
+import stat
 import sys
 import types
 from dataclasses import dataclass
@@ -39,7 +40,6 @@ from backend.services.training.storage import (
     CopiedSample,
     build_dataset_summary,
     copy_run_samples,
-    copy_single_sample,
     delete_run_files,
     resolve_sample_path,
     validate_rel_path,
@@ -475,7 +475,7 @@ def test_resolve_sample_path_refuses_symlink_escape(tmp_path):
     assert exc2.value.status_code == 403
 
 
-# ── copy_run_samples, copy_single_sample & delete_run_files ──────────────────
+# ── copy_run_samples & delete_run_files ──────────────────────────────────────
 
 
 def test_copy_run_samples_normalizes_suffix_handles_exif_and_collisions(tmp_path):
@@ -540,7 +540,7 @@ def test_copy_run_samples_enforces_free_space_and_cleans_up_on_error(tmp_path, m
 
     # Restore require_free_space and fail on second copy -> first copied file cleaned up.
     monkeypatch.setattr(training_storage, "require_free_space", lambda *a, **k: None)
-    real_copy2 = shutil.copy2
+    real_copyfile = shutil.copyfile
     calls = 0
 
     def _fail_second(src, dst):
@@ -548,9 +548,9 @@ def test_copy_run_samples_enforces_free_space_and_cleans_up_on_error(tmp_path, m
         calls += 1
         if calls == 2:
             raise OSError("boom mid-batch")
-        return real_copy2(src, dst)
+        return real_copyfile(src, dst)
 
-    monkeypatch.setattr(training_storage.shutil, "copy2", _fail_second)
+    monkeypatch.setattr(training_storage.shutil, "copyfile", _fail_second)
     with pytest.raises(OSError, match="boom mid-batch"):
         copy_run_samples(
             ds_dir,
@@ -560,92 +560,6 @@ def test_copy_run_samples_enforces_free_space_and_cleans_up_on_error(tmp_path, m
         )
     # Failed copy removes both copied files and empty run directory (Finding 11).
     assert not (ds_dir / TRAINING_RUNS_DIR / "run-partial").exists()
-
-
-def test_copy_single_sample_replaces_atomically_and_handles_ext_change(tmp_path, monkeypatch):
-    async def scenario():
-        datasets_root = tmp_path / "datasets"
-        ds_dir = datasets_root / "ds1"
-        ds_dir.mkdir(parents=True)
-
-        v1 = _write_rgb_image(tmp_path / "v1.png", size=(32, 32), fmt="PNG")
-        v2 = _write_rgb_image(tmp_path / "v2.png", size=(96, 48), fmt="PNG")
-        v3 = _write_rgb_image(tmp_path / "v3.jpg", size=(64, 64), fmt="JPEG")
-
-        first = await copy_single_sample(
-            ds_dir,
-            "run-sync",
-            source_path=v1,
-            step=100,
-            prompt_index=0,
-            source_filename="v1.png",
-            source_mtime_ns=10,
-            base_dir=datasets_root,
-        )
-        assert first.rel_path == ".training_runs/run-sync/samples/step_000000100_000.png"
-        assert (first.width, first.height) == (32, 32)
-
-        # Spy on replace_retrying to prove overwrite uses it.
-        replace_calls: list[tuple[Path, Path]] = []
-        real_replace = training_storage.replace_retrying
-
-        async def _spy_replace(src: Path, dst: Path, **kwargs):
-            replace_calls.append((src, dst))
-            return await real_replace(src, dst, **kwargs)
-
-        monkeypatch.setattr(training_storage, "replace_retrying", _spy_replace)
-
-        replaced = await copy_single_sample(
-            ds_dir,
-            "run-sync",
-            source_path=v2,
-            step=100,
-            prompt_index=0,
-            source_filename="v2.png",
-            source_mtime_ns=20,
-            existing_rel_path=first.rel_path,
-            base_dir=datasets_root,
-        )
-        assert replaced.rel_path == first.rel_path
-        assert (replaced.width, replaced.height) == (96, 48)
-        assert len(replace_calls) == 1
-
-        # Extension change (.png -> .jpg) writes new file and unlinks old file.
-        changed_ext = await copy_single_sample(
-            ds_dir,
-            "run-sync",
-            source_path=v3,
-            step=100,
-            prompt_index=0,
-            source_filename="v3.jpg",
-            source_mtime_ns=30,
-            existing_rel_path=replaced.rel_path,
-            base_dir=datasets_root,
-        )
-        assert changed_ext.rel_path == ".training_runs/run-sync/samples/step_000000100_000.jpg"
-        assert not (ds_dir / first.rel_path).exists()
-        assert (ds_dir / changed_ext.rel_path).is_file()
-
-        # Propagate FileInUseError and leave no leftover .tmp_* files.
-        async def _locked_replace(*_args, **_kwargs):
-            raise FileInUseError("file locked")
-
-        monkeypatch.setattr(training_storage, "replace_retrying", _locked_replace)
-        with pytest.raises(FileInUseError):
-            await copy_single_sample(
-                ds_dir,
-                "run-sync",
-                source_path=v3,
-                step=100,
-                prompt_index=0,
-                source_filename="v3.jpg",
-                existing_rel_path=changed_ext.rel_path,
-                base_dir=datasets_root,
-            )
-        samples_dir = ds_dir / TRAINING_RUNS_DIR / "run-sync" / "samples"
-        assert [p.name for p in samples_dir.iterdir()] == ["step_000000100_000.jpg"]
-
-    run(scenario())
 
 
 def test_delete_run_files_removes_only_target_and_propagates_file_in_use(tmp_path, monkeypatch):
@@ -893,7 +807,7 @@ def test_stage_sync_samples_cleans_up_tmps_on_partial_failure(tmp_path, monkeypa
 
     src1 = _write_rgb_image(tmp_path / "src" / "a.jpg")
     src2 = _write_rgb_image(tmp_path / "src" / "b.png")
-    real_copy2 = shutil.copy2
+    real_copyfile = shutil.copyfile
     calls = 0
 
     def _fail_second(src, dst):
@@ -901,9 +815,9 @@ def test_stage_sync_samples_cleans_up_tmps_on_partial_failure(tmp_path, monkeypa
         calls += 1
         if calls == 2:
             raise OSError("disk read error on second sample")
-        return real_copy2(src, dst)
+        return real_copyfile(src, dst)
 
-    monkeypatch.setattr(training_storage.shutil, "copy2", _fail_second)
+    monkeypatch.setattr(training_storage.shutil, "copyfile", _fail_second)
     with pytest.raises(OSError, match="disk read error"):
         training_storage.stage_sync_samples(
             ds_dir,
@@ -916,3 +830,76 @@ def test_stage_sync_samples_cleans_up_tmps_on_partial_failure(tmp_path, monkeypa
         )
     assert [p.name for p in samples_dir.iterdir()] == ["step_000000100_000.png"]
     assert existing.read_bytes() == b"original-bytes"
+
+
+def test_copy_and_stage_use_copyfile_so_readonly_sources_remain_deletable(tmp_path):
+    """Finding 22: read-only source files must produce writable copies that delete cleanly."""
+    datasets_root = tmp_path / "datasets"
+    ds_dir = datasets_root / "ds_ro"
+    ds_dir.mkdir(parents=True)
+    src = _write_rgb_image(tmp_path / "readonly_src.png")
+    os.chmod(src, stat.S_IREAD)
+    try:
+        copied = copy_run_samples(
+            ds_dir,
+            "run-ro",
+            [_SampleSpec(src, 100, 0, "readonly_src.png")],
+            base_dir=datasets_root,
+        )
+        dst_file = ds_dir / copied[0].rel_path
+        assert dst_file.is_file()
+        assert bool(dst_file.stat().st_mode & stat.S_IWRITE)
+
+        staged = training_storage.stage_sync_samples(
+            ds_dir,
+            "run-ro",
+            [_SampleSpec(src, 200, 0, "readonly_src.png")],
+            base_dir=datasets_root,
+        )
+        assert staged[0].tmp_path.is_file()
+        assert bool(staged[0].tmp_path.stat().st_mode & stat.S_IWRITE)
+        training_storage.cleanup_staged_paths([staged[0].tmp_path])
+
+        run(delete_run_files(ds_dir, "run-ro", base_dir=datasets_root))
+        assert not (ds_dir / TRAINING_RUNS_DIR / "run-ro").exists()
+    finally:
+        os.chmod(src, stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_stage_delete_run_files_atomic_rename_and_restore_on_lock(tmp_path, monkeypatch):
+    """Finding 21: rename failure leaves all files intact; post-rename lock restores folder."""
+    async def scenario():
+        datasets_root = tmp_path / "datasets"
+        ds_dir = datasets_root / "ds_stage_del"
+        ds_dir.mkdir(parents=True)
+        src1 = _write_rgb_image(tmp_path / "s1.png")
+        src2 = _write_rgb_image(tmp_path / "s2.png")
+        copy_run_samples(
+            ds_dir,
+            "run-lock",
+            [_SampleSpec(src1, 100, 0, "s1.png"), _SampleSpec(src2, 200, 0, "s2.png")],
+            base_dir=datasets_root,
+        )
+        run_dir = ds_dir / TRAINING_RUNS_DIR / "run-lock"
+
+        # 1. Lock during rename_retrying raises FileInUseError with zero files removed.
+        async def _locked_rename(*_args, **_kwargs):
+            raise FileInUseError("locked during rename")
+
+        monkeypatch.setattr(training_storage, "rename_retrying", _locked_rename)
+        with pytest.raises(FileInUseError, match="locked during rename"):
+            await training_storage.stage_delete_run_files(ds_dir, "run-lock", base_dir=datasets_root)
+        assert len(list((run_dir / "samples").iterdir())) == 2
+
+        # 2. Restore rename_retrying; fail unlink inside delete_run_files -> folder renamed back.
+        monkeypatch.undo()
+        async def _locked_unlink(*_args, **_kwargs):
+            raise FileInUseError("locked during unlink")
+
+        monkeypatch.setattr(training_storage, "unlink_retrying", _locked_unlink)
+        with pytest.raises(FileInUseError, match="locked during unlink"):
+            await delete_run_files(ds_dir, "run-lock", base_dir=datasets_root)
+        assert run_dir.is_dir()
+        assert len(list((run_dir / "samples").iterdir())) == 2
+
+    run(scenario())

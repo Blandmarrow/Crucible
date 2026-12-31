@@ -37,21 +37,23 @@ when an image may go, or the first gate that is shut, in the order the user woul
 3. `send_images`: the provider's switch is off (`provider_sends_images`), the same switch
    the caption check reads ([caption-check.md](caption-check.md) § Which providers may
    receive images).
-4. `unchecked` or `failed`: the model has no vision verdict, or failed it
-   (`vision_verdict`, which tells the two apart: `unchecked` auto-probes on first use when
-   Send images and the chat's Images toggle are on — or can be run manually — while `failed`
-   and `capped_by_probe` stay blocked until re-checked or switched).
+4. `unchecked`, `failed`, or `capped_by_probe`: the model has no vision verdict, failed it,
+   or only passed the 256 px fallback (`vision_verdict`, which tells them apart: `unchecked`
+   auto-probes on first use when Send images and the chat's Images toggle are on — or can be
+   run manually — while `failed` and `capped_by_probe` stay blocked until re-checked or
+   switched).
 
 The caps of ruling 8 (updated in Decision 25 Step 4) are the last gate: 8 images per
 message (`MAX_ATTACHED_IMAGES`, [images-chat.md](images-chat.md) § Attachments), and
 `Sizing.max_images_per_reply` shared across `view_images` and `view_training_samples` in one reply (configurable in
 Settings → Analyst, `1`–`10,000`, defaulting to `16` for local/free providers and `8` for
 billed providers; one call may use all images left, while omitting `limit` defaults to
-`min(VIEW_PER_CALL, max_images_per_reply)` = 4 when at least 4 are allowed). The preview
-route returns the gate as `images: {sendable, reason, view_per_call, view_per_reply}` (both
-set to the chat's resolved `max_images_per_reply`), and "What gets sent" shows it under the
-Images box, with a **Check vision** button when the reason is `unchecked` or `failed`; it
-states `view_images`' per-reply cap from `view_per_reply` rather than keeping a copy.
+`min(VIEW_PER_CALL, max_images_per_reply)` = 4 when at least 4 are allowed). The preview route returns the gate as `images: {sendable, reason, view_per_call, view_per_reply}`
+(with `reason` including `"capped_by_probe"`, and both view caps set to the chat's resolved
+`max_images_per_reply`), alongside `tools_probe_held_off` and `vision_probe_held_off` on
+`PreviewOut`, and "What gets sent" shows it under the Images box, with a **Check vision**
+button when the reason is `unchecked`, `failed`, or `capped_by_probe`; it states `view_images`'
+per-reply cap from `view_per_reply` rather than keeping a copy.
 
 **The Images category follows the other categories' rules**: off for a billed provider and
 on for a free one when nothing is saved. Until batch F it was reserved, and the UI left

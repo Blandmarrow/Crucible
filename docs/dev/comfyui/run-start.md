@@ -113,12 +113,12 @@ a tab would skip the routed-page checklist in `docs/dev/panes-routing.md` and `P
   poll alone keys off the list's own last fetch, so a run started or stepped elsewhere —
   another tab or device, the API, another pane — stayed invisible, its TopBar cancel too,
   until the page was reopened (found on the box, 2026-11-07; `runs.spec.ts` "a run started
-  elsewhere shows up on an open Runs page without a reload"). The children keep their own job types, so `TopBar`'s `LIVE_IMAGE_JOB_TYPES` and
+  elsewhere shows up on an open Runs page without a reload"). The children keep their own job types, so `frontend/src/hooks/useTopBarJobEvents.ts`'s `LIVE_IMAGE_JOB_TYPES` and
   `IMAGE_MODIFYING_JOB_TYPES` fire their usual invalidations; `run_handoff` needs no entry.
 - **The TopBar's paused-run chip (`PausedRunsPill`).** `GET /runs/` takes an optional `dataset_id` (omitted: every
   dataset's runs) and an optional `status`. `TopBar` lists `status=paused` under `PAUSED_RUNS_KEY`
   (`["runs","paused-chip"]`, deliberately not under `["runs", datasetId]`), on a 30 s poll and on
-  any job status change; `RunsPage` and `Sidebar` invalidate it when a dataset's paused set changes, since a
+  any job status change; `RunsPage` and `frontend/src/hooks/useSidebarData.ts` (for `Sidebar`) invalidate it when a dataset's paused set changes, since a
   paused run's cancel or async post-job transition emits no job event. When all paused runs belong to one dataset, the chip ("Run paused" / "N runs paused", `title` naming
   the runs) links directly to `/datasets/${id}/runs?tab=comfy` (so clicking from `Runs → Analyst Plans` switches tabs cleanly); when paused runs span two or more datasets, clicking opens `topbar-paused-runs-popover` listing each paused run with its dataset name (from the cached `["datasets"]` query) and navigates + syncs Pane 1 in split view on click. A restart pauses every
   running run, which is what it is for (`runs.spec.ts` "a paused run shows an amber dot").

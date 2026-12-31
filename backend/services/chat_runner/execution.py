@@ -234,6 +234,54 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
     return out
 
 
+async def _rebuild_context_for_run(
+    run: _Run,
+    provider_id: str,
+    model: str,
+    window: int | None,
+    *,
+    allow_tools: bool = True,
+    tools_omitted_reason=None,
+):
+    """Rebuild context, materialize attachments, and refresh the placeholder reply row."""
+    from backend.database import AsyncSessionLocal
+    from backend.models import Chat, OpenAIProvider
+    from backend.schemas.chat import CategoryManifest
+    from backend.services.analyst_context import build_context
+    from backend.services.chat_runner.state import provider_snapshot
+
+    async with AsyncSessionLocal() as s:
+        chat_row = await s.get(Chat, run.chat_id)
+        prov_row = await s.get(OpenAIProvider, provider_id)
+        if chat_row is None or prov_row is None:
+            raise ChatStreamError(
+                "fatal", "The chat or provider was deleted before the reply started.", opened=False,
+            )
+        built = await build_context(
+            s, chat_row, window=window,
+            provider_override=prov_row, model_override=model,
+            exclude_message_id=run.message_id,
+            allow_tools=allow_tools,
+            tools_omitted_reason=tools_omitted_reason,
+        )
+        messages, unread = await analyst_images.materialize(
+            s, [m.model_dump() for m in built.messages], prov_row,
+        )
+        if unread:
+            sent_imgs = [n for n in built.manifest.images_sent if n not in unread]
+            built.manifest.images_sent = sent_imgs
+            built.manifest.categories["images"] = CategoryManifest(
+                sent=bool(sent_imgs), items=len(sent_imgs),
+            )
+        reply_row = await s.get(ChatMessage, run.message_id)
+        if reply_row is not None:
+            reply_row.context_manifest = built.manifest.model_dump()
+            reply_row.findings_summary = built.findings_summary
+            reply_row.image_count = built.image_count
+            await s.commit()
+        return provider_snapshot(prov_row, model), messages, built
+
+
 async def _execute(
     run: _Run, cfg: _Provider, model: str, messages: list[dict], tools: list[dict], privacy: dict[str, bool],
     window: int | None = None, sizing: Sizing | None = None, *, images_ok: bool = False,
@@ -261,6 +309,7 @@ async def _execute(
     gap = False  # the next text starts a new round's: separate it from the last
     wrapup_notified = False
     wrapup_refused = False
+    retried_without_tools = False
     round_leaked = False
     leak_guard: ToolCallLeakFilter | None = None
 
@@ -287,12 +336,7 @@ async def _execute(
         await llm_server.prepare_gpu_for_local_llm(cfg.base_url)
         recheck_round0_budget = False
         if auto_probe is not None:
-            from backend.database import AsyncSessionLocal
-            from backend.models import Chat, OpenAIProvider
-            from backend.schemas.chat import CategoryManifest
             from backend.services import model_probes
-            from backend.services.analyst_context import build_context
-            from backend.services.chat_runner.state import provider_snapshot
 
             need_tools_p, need_vision_p = auto_probe
 
@@ -311,37 +355,14 @@ async def _execute(
                     run.waiting_reason = ""
                     run.emit("waiting_for_slot", {"reason": ""})
 
-            async with AsyncSessionLocal() as s:
-                chat_row = await s.get(Chat, run.chat_id)
-                prov_row = await s.get(OpenAIProvider, cfg.id)
-                if chat_row is None or prov_row is None:
-                    raise ChatStreamError("fatal", "The chat or provider was deleted before the reply started.", opened=False)
-                built = await build_context(
-                    s, chat_row, window=window,
-                    provider_override=prov_row, model_override=model,
-                    exclude_message_id=run.message_id,
-                )
-                messages, unread = await analyst_images.materialize(
-                    s, [m.model_dump() for m in built.messages], prov_row,
-                )
-                if unread:
-                    sent_imgs = [n for n in built.manifest.images_sent if n not in unread]
-                    built.manifest.images_sent = sent_imgs
-                    built.manifest.categories["images"] = CategoryManifest(sent=bool(sent_imgs), items=len(sent_imgs))
-                reply_row = await s.get(ChatMessage, run.message_id)
-                if reply_row is not None:
-                    reply_row.context_manifest = built.manifest.model_dump()
-                    reply_row.findings_summary = built.findings_summary
-                    reply_row.image_count = built.image_count
-                    await s.commit()
-                cfg = provider_snapshot(prov_row, model)
-                tools = built.tools
-                privacy = built.privacy
-                sizing = built.sizing
-                images_ok = built.images_ok
-                has_attributes = built.has_attributes
-                has_training_runs = built.has_training_runs
-                prompt_chars = _request_chars(messages, tools, image_tokens=cfg.image_tokens)
+            cfg, messages, built = await _rebuild_context_for_run(run, cfg.id, model, window)
+            tools = built.tools
+            privacy = built.privacy
+            sizing = built.sizing
+            images_ok = built.images_ok
+            has_attributes = built.has_attributes
+            has_training_runs = built.has_training_runs
+            prompt_chars = _request_chars(messages, tools, image_tokens=cfg.image_tokens)
             # Re-check billed budgets on round 0 after auto-probing unlocked tools/images.
             recheck_round0_budget = True
 
@@ -427,6 +448,34 @@ async def _execute(
                             )
                         finally:
                             await client.close()
+                except ChatStreamError as exc:
+                    if (
+                        exc.kind == "context"
+                        and rnd == 0
+                        and window is None
+                        and tools
+                        and not retried_without_tools
+                        and not run.text.strip()
+                    ):
+                        retried_without_tools = True
+                        logger.info(
+                            "Analyst chat %s: round-0 context overflow with unknown window; retrying once without tools",
+                            run.chat_id,
+                        )
+                        cfg, messages, built = await _rebuild_context_for_run(
+                            run, cfg.id, model, None,
+                            allow_tools=False, tools_omitted_reason="context_window",
+                        )
+                        tools = built.tools
+                        privacy = built.privacy
+                        sizing = built.sizing
+                        images_ok = built.images_ok
+                        has_attributes = built.has_attributes
+                        has_training_runs = built.has_training_runs
+                        max_rounds = sizing.max_tool_rounds
+                        max_images = sizing.max_images_per_reply
+                        continue
+                    raise
                 finally:
                     run.waiting_reason = ""
                 leak_guard.flush()

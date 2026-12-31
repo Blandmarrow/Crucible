@@ -13,6 +13,9 @@ from backend.models import OpenAIProvider
 from backend.schemas.openai_provider import provider_is_billed
 from backend.services import analyst_images, vision_batching
 from backend.services.analyst_context import CHARS_PER_TOKEN
+from backend.services.analyst_context.contracts import (
+    IMAGE_WINDOW_OUTPUT_RESERVE_MAX as IMAGE_WINDOW_OUTPUT_RESERVE_MAX,
+)
 
 # How long the first text may take when a provider has no positive `timeout_s`, and how
 # long the stream may then go quiet by default. Module constants so a test can shorten them.
@@ -60,11 +63,6 @@ DELETING_MSG = "This chat is being deleted."
 # A reply that ended at `finish_reason: "length"` having written less than this share of
 # Max tokens was not stopped by Max tokens: the model's context filled up first.
 MAX_TOKENS_SHARE = 0.95
-
-# Cap the output-token reserve used when sizing remaining `view_images` room:
-# reasoning models often configure `max_tokens` to 16,000+ as a ceiling for occasional
-# long thinking, while `USABLE_WINDOW_SHARE` (0.85) already holds back 15% of the window.
-IMAGE_WINDOW_OUTPUT_RESERVE_MAX = 4_000
 
 # Plan-and-Run async wakeups (M13 Phase 4).
 WAKEUP_WAIT_S = 10.0

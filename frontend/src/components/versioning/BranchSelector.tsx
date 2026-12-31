@@ -3,6 +3,8 @@ import { useQueryClient, useMutation } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { apiErrorDetail } from "../../utils/apiError";
 import { Trash2 } from "lucide-react";
+import { datasetExportsKey } from "../../api/export";
+import { trainingRunsKey } from "../../api/training";
 import { versioningApi } from "../../api/versioning";
 import { useJobSSE } from "../../hooks/useSSE";
 import { useModalBehavior } from "../../hooks/useModalBehavior";
@@ -133,6 +135,11 @@ export default function BranchSelector({ datasetId, branches, activeBranchId, cu
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["branches", datasetId] });
       qc.invalidateQueries({ queryKey: ["dataset", datasetId] });
+      qc.invalidateQueries({ queryKey: ["versions", datasetId] });
+      qc.invalidateQueries({ queryKey: trainingRunsKey(datasetId) });
+      qc.invalidateQueries({ queryKey: datasetExportsKey(datasetId) });
+      qc.invalidateQueries({ queryKey: ["training-run"] });
+      qc.invalidateQueries({ queryKey: ["chat-preview"] });
       toast.success("Branch deleted");
     },
     onError: (err: unknown) => {

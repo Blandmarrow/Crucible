@@ -284,7 +284,7 @@ export default function DatasetsPage() {
         toast.success(
           `Rescan complete — ${added} added, ${captions} caption(s) updated` +
           (r.videos_added ? `, ${r.videos_added} video(s) added` : "") +
-          // Kept in step with GalleryPage's rescan toast: rescan otherwise never
+          // Kept in step with useGalleryIngest's rescan toast: rescan otherwise never
           // touches a file, so a rename has to be reported rather than inferred.
           (r.renamed ? `, ${r.renamed} renamed to avoid a name clash` : "") +
           (missing ? `, ${missing} missing on disk` : "")
@@ -1173,7 +1173,7 @@ export default function DatasetsPage() {
   const allCollapsed = sectionKeys.length > 0 && sectionKeys.every((k) => collapsedCategories.has(k));
 
   // Idle-focus arrow entry: pressing ArrowRight or ArrowDown with nothing specific
-  // focused moves focus onto the first dataset card/row (mirrors GalleryPage).
+  // focused moves focus onto the first dataset card/row (mirrors useGalleryGridNav).
   useEffect(() => {
     const onWindowKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;

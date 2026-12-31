@@ -12,32 +12,16 @@ import type {
 } from "../types";
 import { apiErrorDetail } from "../utils/apiError";
 import {
-  computeMemorizationAlert,
-  formatSyncToast,
-  INITIAL_TRAINING_FILTERS,
-  INITIAL_TRAINING_SELECTION,
-  patchCheckpointNotesInDetail,
-  resolveRunStep,
-  type ImportRunInitialTab,
-  type ImportWarningsNotice,
-  type MemorizationAlertSummary,
-  type RunDetailFetchState,
-  type SyncNotice,
-  type TrainingCompareMode,
-  type TrainingRunsViewMode,
-  type TrainingStatusFilter,
+  computeMemorizationAlert, formatSyncToast, INITIAL_TRAINING_FILTERS, INITIAL_TRAINING_SELECTION,
+  patchCheckpointNotesInDetail, patchRunSummaryInList, resolveRunStep,
+  type ImportRunInitialTab, type ImportWarningsNotice, type RunDetailFetchState,
+  type SyncNotice, type TrainingCompareMode, type TrainingRunsViewMode, type TrainingStatusFilter,
 } from "../utils/trainingSummary";
 
 export type {
-  ImportRunInitialTab,
-  ImportWarningsNotice,
-  MemorizationAlertSummary,
-  RunDetailFetchState,
-  SyncNotice,
-  TrainingCompareMode,
-  TrainingRunsViewMode,
-  TrainingStatusFilter,
-};
+  ImportRunInitialTab, ImportWarningsNotice, MemorizationAlertSummary, RunDetailFetchState,
+  SyncNotice, TrainingCompareMode, TrainingRunsViewMode, TrainingStatusFilter,
+} from "../utils/trainingSummary";
 
 type ActiveModal =
   | { kind: "import"; tab: ImportRunInitialTab }
@@ -201,19 +185,31 @@ export function useTrainingPageState(datasetId: string | undefined) {
     setSelection((s) => ({ ...s, compareAId: compareBId, compareBId: compareAId, stepA: stepB, stepB: stepA }));
   }, [compareAId, compareBId, stepA, stepB]);
 
+  const syncRunCaches = useCallback(
+    (targetDatasetId: string | undefined, updated: TrainingRunDetail) => {
+      qc.setQueryData(trainingRunDetailKey(updated.id), updated);
+      if (targetDatasetId) {
+        qc.setQueryData<TrainingRunSummary[]>(trainingRunsKey(targetDatasetId), (prev) =>
+          patchRunSummaryInList(prev, updated),
+        );
+      }
+      invalidateForDataset(targetDatasetId, updated.id);
+    },
+    [invalidateForDataset, qc],
+  );
+
   const handleSaveNotes = useCallback(async (runId: string, notes: string): Promise<boolean> => {
     const startDatasetId = datasetId;
     try {
       const updated = await trainingApi.updateRun(runId, { notes });
-      qc.setQueryData(trainingRunDetailKey(runId), updated);
-      invalidateForDataset(startDatasetId, runId);
+      syncRunCaches(updated.dataset_id || startDatasetId, updated);
       toast.success("Run notes saved");
       return true;
     } catch (err) {
       toast.error(apiErrorDetail(err, "Failed to save run notes"));
       return false;
     }
-  }, [datasetId, invalidateForDataset, qc]);
+  }, [datasetId, syncRunCaches]);
 
   const handleSaveCheckpointNotes = useCallback(
     async (runId: string, checkpointId: string, notes: string): Promise<boolean> => {
@@ -240,8 +236,7 @@ export function useTrainingPageState(datasetId: string | undefined) {
     setSyncingRunId(runId);
     try {
       const res = await trainingApi.syncRun(runId);
-      qc.setQueryData(trainingRunDetailKey(runId), res.run);
-      invalidateForDataset(startDatasetId, runId);
+      syncRunCaches(res.run.dataset_id || startDatasetId, res.run);
       const toastMsg = formatSyncToast(res.run.name, res.diff);
       if (res.diff.warnings.length > 0) toast(toastMsg, { icon: "⚠️" });
       else toast.success(toastMsg);
@@ -255,7 +250,7 @@ export function useTrainingPageState(datasetId: string | undefined) {
         setSyncingRunId(null);
       }
     }
-  }, [datasetId, invalidateForDataset, qc, syncingRunId]);
+  }, [datasetId, syncRunCaches, syncingRunId]);
 
   const deleteRun = activeModal?.kind === "delete" ? (runById.get(activeModal.runId) ?? null) : null;
 
@@ -320,11 +315,10 @@ export function useTrainingPageState(datasetId: string | undefined) {
 
   const handleRunEdited = useCallback((updated: TrainingRunDetail) => {
     const startDatasetId = updated.dataset_id || datasetId;
-    qc.setQueryData(trainingRunDetailKey(updated.id), updated);
-    invalidateForDataset(startDatasetId, updated.id);
+    syncRunCaches(startDatasetId, updated);
     if (prevDatasetId.current === startDatasetId) setActiveModal(null);
     toast.success(`Updated "${updated.name}"`);
-  }, [datasetId, invalidateForDataset, qc]);
+  }, [datasetId, syncRunCaches]);
 
   const handleClipCheckStarted = useCallback((jobId: string, runName: string) => {
     const startDatasetId = datasetId;

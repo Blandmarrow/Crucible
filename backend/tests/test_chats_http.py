@@ -289,3 +289,84 @@ def test_a_set_saved_before_sources_existed_keeps_its_narrowing():
     assert prov({"captions": False})["prompts"] is False
     assert prov({"captions": False, "prompts": True})["prompts"] is True  # said outright
     assert effective_privacy(row, narrowed)[0]["prompts"] is False
+
+
+def test_model_names_are_stripped_on_write_and_read(fake_llm, tmp_path):
+    """Finding 30: whitespace around model names is stripped in provider/chat schemas and
+    at read time for pre-existing padded DB rows so probe verdicts match."""
+    from backend.models import OpenAIProvider
+    from backend.tests.test_chat_send import _events
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("strip-model")
+            prov = await _provider(env, "local", default_model="  fake-vision  ", send_images=False)
+            assert prov["default_model"] == "fake-vision"
+            patched = (await env.client.patch(
+                f"{API}/providers/{prov['id']}", json={"default_model": "  fake-chat  "},
+            )).json()
+            assert patched["default_model"] == "fake-chat"
+
+            chat = (await env.client.post(
+                f"{API}/datasets/{ds['id']}/chats",
+                json={"provider_id": prov["id"], "model": "  fake-vision  "},
+            )).json()
+            assert chat["model"] == "fake-vision"
+            chat2 = (await env.client.patch(
+                f"{API}/chats/{chat['id']}", json={"model": "  fake-chat  "},
+            )).json()
+            assert chat2["model"] == "fake-chat"
+
+            # Simulate a pre-existing DB row with trailing spaces stored before the fix.
+            async with env.Session() as db:
+                p_row = await db.get(OpenAIProvider, prov["id"])
+                c_row = await db.get(Chat, chat["id"])
+                p_row.default_model = "fake-vision "
+                c_row.model = "fake-vision "
+                await db.commit()
+
+            r1 = await env.client.post(f"{API}/chats/{chat['id']}/messages", json={"content": "hi 1"})
+            assert r1.status_code == 200 and _events(r1.text)[-1][1]["status"] == "complete"
+            before = len(fake_llm.requests)
+            r2 = await env.client.post(f"{API}/chats/{chat['id']}/messages", json={"content": "hi 2"})
+            assert r2.status_code == 200
+            final2 = _events(r2.text)[-1][1]
+            assert final2["status"] == "complete"
+            # Verdict stored under stripped key matched on read: only 1 chat call, tools offered.
+            assert len(fake_llm.requests) - before == 1
+            assert final2["context_manifest"]["tools_offered"]
+
+    run(scenario())
+
+
+def test_preview_context_handles_capped_by_probe_without_500(tmp_path):
+    """Finding 33: `ImagesOut.reason` includes `capped_by_probe` so preview-context returns
+    HTTP 200 instead of a Pydantic 500 when Check vision passed only at 256 px."""
+    from backend.models import OpenAIProvider
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("capped-preview")
+            prov = await _provider(env, "local", default_model="m", max_image_px=1024)
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, prov["id"])
+                row.vision_probe = {
+                    "m": {
+                        "ok": True,
+                        "checked_at": "2026-01-01T00:00:00+00:00",
+                        "detail": "Passed at 256 px",
+                        "probe_px": 256,
+                        "capped_by_probe": True,
+                        "failed_px": 1024,
+                    }
+                }
+                await db.commit()
+            chat = (await env.client.post(
+                f"{API}/datasets/{ds['id']}/chats", json={"provider_id": prov["id"]},
+            )).json()
+            r = await env.client.post(f"{API}/chats/{chat['id']}/preview-context", json={"draft": "hi"})
+            assert r.status_code == 200, r.text
+            imgs = r.json()["images"]
+            assert imgs["sendable"] is False and imgs["reason"] == "capped_by_probe"
+
+    run(scenario())

@@ -50,7 +50,7 @@ edits the plan's blueprint.
   - **On start it seeds `jobStore` with the job's `plan_id`.** The queue's pending event
     carries none, so a job queued behind a long run was invisible to the plan scan
     until `_run` began. A reopened modal then offered *Draft* again, only to get a 409.
-  - TopBar's `comfy_outline` branch toasts the outcome once per job (`outlineTerminalRef`)
+  - `frontend/src/hooks/topBarComfyJobEvents.ts`'s `comfy_outline` branch toasts the outcome once per job (`refs.outlineTerminal`)
     and invalidates the draft.
   - **The draft has its own query, `["comfy","blueprint-draft",planId]`.** The gate
     latches its first value and never refetches into the form, so it cannot show a draft
@@ -122,11 +122,11 @@ edits the plan's blueprint.
   - `RewriteModal` follows `OutlineModal`: defaults from the saved settings, read only;
     its job derived from `jobStore`, seeded with `plan_id` on start. It sends the shown
     estimate's `budget` as `confirm_budget`, and a 409 refetches the estimate.
-  - **TopBar's `comfy_rewrite` branch** refreshes the rows as each batch lands
-    (`rewriteDoneRef`), as the `comfy_prompts` branch does, and the estimate and the
+  - **`frontend/src/hooks/topBarComfyJobEvents.ts`'s `comfy_rewrite` branch** refreshes the rows as each batch lands
+    (`refs.rewriteDone`), as the `comfy_prompts` branch does, and the estimate and the
     preview with them. Both count the rows still waiting, so refreshed only at the end
     they sat on the starting count for the whole run (2026-11-04).
-    - It toasts once per job (`rewriteTerminalRef`), reading `result_data` through
+    - It toasts once per job (`refs.rewriteTerminal`), reading `result_data` through
       `jobsApi.get`, since neither the terminal event nor a reconciled one carries it. It
       then invalidates rows, prompts, the preview and the estimate.
     - **A completed run that stopped early, or left prompts behind, gets a warning

@@ -40,7 +40,7 @@ interface Props {
   /** Whether the card participates in sort-reordering. When false it stays draggable
    *  (so it can be dropped on a subfolder row) but is not itself a drop target. */
   sortable?: boolean;
-  /** Roving-tabindex props supplied by GalleryPage's grid keyboard navigation. */
+  /** Roving-tabindex props supplied by useGalleryGridNav (via GalleryGrid). */
   index?: number;
   isFocusedTile?: boolean;
   onTileFocus?: (index: number) => void;

@@ -5,6 +5,8 @@ import toast from "react-hot-toast";
 import { apiErrorDetail } from "../utils/apiError";
 import { Pin } from "lucide-react";
 import { settingsApi } from "../api/settings";
+import { datasetExportsKey } from "../api/export";
+import { trainingRunsKey } from "../api/training";
 import { versioningApi } from "../api/versioning";
 import { datasetsApi } from "../api/datasets";
 import { usePaneDatasetId } from "../hooks/usePaneDatasetId";
@@ -172,6 +174,12 @@ export default function VersionsPage() {
     mutationFn: (v: Version) => versioningApi.deleteVersion(datasetId!, v.id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["versions", datasetId] });
+      if (datasetId) {
+        qc.invalidateQueries({ queryKey: trainingRunsKey(datasetId) });
+        qc.invalidateQueries({ queryKey: datasetExportsKey(datasetId) });
+      }
+      qc.invalidateQueries({ queryKey: ["training-run"] });
+      qc.invalidateQueries({ queryKey: ["chat-preview"] });
       toast.success("Version deleted");
     },
     onError: (err: unknown) => {

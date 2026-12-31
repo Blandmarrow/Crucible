@@ -89,6 +89,7 @@ class TrainingImportPreviewOut(BaseModel):
     loss_curve: list[dict[str, Any]] | None = None
     loss_summary: dict[str, Any] | None = None
     sidecar_link: SidecarLinkOut | None = None
+    unmatched_sample_filenames: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
 

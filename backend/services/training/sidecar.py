@@ -1,20 +1,25 @@
 """M14-01 `.crucible-export.json` sidecar probing and DB verification.
 
-External trainers (such as AI-Toolkit) record the dataset folder path in their
-config — sometimes with mixed Windows/POSIX slashes. For Kohya and AI-Toolkit
-exports Crucible writes `.crucible-export.json` directly inside the concept
-folder alongside the images, whereas for Plain exports Crucible writes it in
-`output_dir/` one level above `output_dir/images/`. This module probes
-`<folder>/.crucible-export.json` first and then
-`<folder.parent>/.crucible-export.json`, validates schema v1 within a 64 KB cap,
-and verifies every referenced ID against Crucible's live database so dangling
-IDs from deleted datasets, exports, or snapshots are never trusted.
+External trainers (such as AI-Toolkit and Kohya) record the dataset folder path
+in their config — sometimes with mixed Windows/POSIX slashes. This module probes:
+1. `<folder>/.crucible-export.json`
+2. Immediate sorted child directories of `<folder>` matching `^\\d+_.+` (Kohya
+   concept folders under `train_data_dir`), linking only when exactly one valid
+   sidecar is found and stopping without falling through when multiple match
+3. `<folder.parent>/.crucible-export.json`
+
+Validates schema v1 within a 64 KB cap and verifies every referenced ID against
+Crucible's live database so dangling IDs from deleted datasets, exports, or
+snapshots are never trusted.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -25,36 +30,38 @@ from backend.models.chat import ChatImageSet
 from backend.models.dataset import Dataset
 from backend.models.dataset_export import DatasetExport
 from backend.models.versioning import DatasetVersion
-from backend.services.training.types import SidecarLink
+from backend.services.training.types import ParsedRun, SidecarLink
 
 logger = logging.getLogger(__name__)
 
 EXPORT_SIDECAR_FILENAME = ".crucible-export.json"
 EXPORT_SIDECAR_SCHEMA_VERSION = 1
 MAX_SIDECAR_BYTES = 64 * 1024
+_KOHYA_CONCEPT_DIR_RE = re.compile(r"^\d+_.+")
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _resolve_folder_path(dataset_folder_raw: str) -> Path | None:
+    """Normalize mixed slashes for native OS or Windows-style backslash paths."""
+    raw = (dataset_folder_raw or "").strip()
+    if not raw or "\x00" in raw:
+        return None
+    primary = Path(raw)
+    if primary.exists():
+        return primary
+    if "\\" in raw:
+        alt = Path(raw.replace("\\", "/"))
+        if alt.exists():
+            return alt
+    return primary
 
 
 def _normalize_folder_candidates(dataset_folder_raw: str) -> list[Path]:
-    """Normalize mixed slashes and build ordered candidate directories to probe.
-
-    Handles both native OS paths and Windows-style backslashes when tested on
-    POSIX hosts.
-    """
-    raw = (dataset_folder_raw or "").strip()
-    if not raw or "\x00" in raw:
+    """Build ordered `(folder, parent)` candidate directories (legacy helper)."""
+    folder = _resolve_folder_path(dataset_folder_raw)
+    if folder is None:
         return []
-
-    primary = Path(raw)
-    candidates: list[Path] = []
-    if primary.exists():
-        folder = primary
-    elif "\\" in raw:
-        alt = Path(raw.replace("\\", "/"))
-        folder = alt if alt.exists() else primary
-    else:
-        folder = primary
-
-    candidates.append(folder)
+    candidates = [folder]
     parent = folder.parent
     if parent != folder:
         candidates.append(parent)
@@ -77,7 +84,7 @@ def _read_valid_sidecar(sidecar_path: Path) -> dict[str, Any] | None:
             return None
         raw_text = sidecar_path.read_text(encoding="utf-8")
         doc = json.loads(raw_text)
-    except (OSError, ValueError, UnicodeDecodeError) as exc:
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError) as exc:
         logger.debug("Ignoring unreadable export sidecar %s: %s", sidecar_path, exc)
         return None
 
@@ -90,17 +97,100 @@ def _read_valid_sidecar(sidecar_path: Path) -> dict[str, Any] | None:
 
 
 def probe_crucible_sidecar(dataset_folder_raw: str) -> tuple[dict[str, Any] | None, Path | None]:
-    """Probe `<folder>/.crucible-export.json` then `<folder.parent>/.crucible-export.json`.
+    """Probe `<folder>`, immediate Kohya `N_name` children, then `<folder.parent>`.
 
     Returns `(parsed_dict, sidecar_path)` for the first valid schema v1 sidecar
-    found, or `(None, None)` if none exists or none is valid.
+    found, or `(None, None)` if none exists, none is valid, or multiple Kohya
+    concept subdirectories contain valid sidecars.
     """
-    for directory in _normalize_folder_candidates(dataset_folder_raw):
-        candidate = directory / EXPORT_SIDECAR_FILENAME
-        doc = _read_valid_sidecar(candidate)
-        if doc is not None:
-            return (doc, candidate)
+    folder = _resolve_folder_path(dataset_folder_raw)
+    if folder is None:
+        return (None, None)
+
+    direct = folder / EXPORT_SIDECAR_FILENAME
+    doc = _read_valid_sidecar(direct)
+    if doc is not None:
+        return (doc, direct)
+
+    if folder.is_dir():
+        try:
+            children = sorted(folder.iterdir(), key=lambda p: p.name)
+        except OSError:
+            children = []
+        concept_matches: list[tuple[dict[str, Any], Path]] = []
+        for child in children:
+            if not _KOHYA_CONCEPT_DIR_RE.match(child.name) or not child.is_dir():
+                continue
+            candidate = child / EXPORT_SIDECAR_FILENAME
+            child_doc = _read_valid_sidecar(candidate)
+            if child_doc is not None:
+                concept_matches.append((child_doc, candidate))
+        if len(concept_matches) == 1:
+            return concept_matches[0]
+        if len(concept_matches) > 1:
+            return (None, None)
+
+    parent = folder.parent
+    if parent != folder:
+        parent_candidate = parent / EXPORT_SIDECAR_FILENAME
+        parent_doc = _read_valid_sidecar(parent_candidate)
+        if parent_doc is not None:
+            return (parent_doc, parent_candidate)
     return (None, None)
+
+
+def _parse_iso_utc(raw: Any) -> datetime | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def is_sidecar_newer_than_run(
+    sidecar_created_at: datetime | None,
+    earliest_file_mtime_ns: int | None,
+    *,
+    tolerance_ms: int = 50,
+) -> bool:
+    """Return True if the export sidecar post-dates the run's earliest file (+ tolerance)."""
+    if sidecar_created_at is None or earliest_file_mtime_ns is None:
+        return False
+    sidecar_utc = (
+        sidecar_created_at.replace(tzinfo=timezone.utc)
+        if sidecar_created_at.tzinfo is None
+        else sidecar_created_at.astimezone(timezone.utc)
+    )
+    delta = sidecar_utc - _EPOCH_UTC
+    sidecar_ns = (delta.days * 86_400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1_000
+    return sidecar_ns > earliest_file_mtime_ns + tolerance_ms * 1_000_000
+
+
+def sidecar_auto_link_warning(
+    link: SidecarLink | None,
+    earliest_file_mtime_ns: int | None,
+    *,
+    preview: bool,
+) -> str | None:
+    """Return a skip warning when a sidecar should not auto-link, else None."""
+    if link is None:
+        return None
+    action = "import will not auto-link this export" if preview else "skipped auto-linking export"
+    if link.stale:
+        return f"Export sidecar is marked stale; {action}"
+    if is_sidecar_newer_than_run(link.created_at, earliest_file_mtime_ns):
+        return (
+            "Export sidecar was created after this training run's earliest file; "
+            f"{action}"
+        )
+    return None
 
 
 def _opt_str(value: Any) -> str | None:
@@ -143,6 +233,7 @@ async def resolve_sidecar_link(
     export_kind = _opt_str(raw_sidecar.get("export_kind"))
     image_count = _opt_int(raw_sidecar.get("image_count"))
     stale = raw_sidecar.get("stale") is True
+    created_at = _parse_iso_utc(raw_sidecar.get("created_at"))
 
     # 1. Verify DatasetExport (scalar columns only — never hydrate `image_ids`).
     matched_export = False
@@ -232,4 +323,106 @@ async def resolve_sidecar_link(
         matched_export=matched_export,
         matched_dataset=matched_dataset,
         sidecar_path=str(probed_path) if probed_path is not None else None,
+        created_at=created_at,
     )
+
+
+async def probe_sidecar_for_folders(
+    db: AsyncSession,
+    dataset_folders: tuple[str, ...],
+    *,
+    dataset_id: str,
+) -> SidecarLink | None:
+    """Probe candidate dataset folders for `.crucible-export.json` (M14-01)."""
+    if not dataset_folders:
+        return None
+    loop = asyncio.get_running_loop()
+    first_matched: SidecarLink | None = None
+    first_found: SidecarLink | None = None
+
+    for raw_folder in dataset_folders:
+        raw_sidecar, probed_path = await loop.run_in_executor(
+            None, probe_crucible_sidecar, raw_folder
+        )
+        if raw_sidecar is None:
+            continue
+        link = await resolve_sidecar_link(db, raw_sidecar, probed_path)
+        if link is None:
+            continue
+        if link.matched_dataset and link.dataset_id == dataset_id:
+            return link
+        if first_matched is None and (link.matched_export or link.matched_dataset):
+            first_matched = link
+        if first_found is None:
+            first_found = link
+
+    return first_matched or first_found
+
+
+async def resolve_import_links(
+    db: AsyncSession,
+    dataset_id: str,
+    parsed: ParsedRun,
+    *,
+    export_id: str | None,
+    version_id: str | None,
+    version_dirty: bool | None,
+    explicit_export: DatasetExport | None,
+    export_id_explicit: bool = False,
+    version_id_explicit: bool = False,
+    version_dirty_explicit: bool = False,
+) -> tuple[str | None, str | None, bool | None, list[str]]:
+    """Resolve effective `(export_id, version_id, version_dirty, warnings)` for an import."""
+    warnings: list[str] = []
+    if explicit_export is not None:
+        eff_version_id = version_id if version_id_explicit else (
+            version_id if version_id is not None else explicit_export.version_id
+        )
+        if (
+            eff_version_id is not None
+            and explicit_export.version_id is not None
+            and eff_version_id != explicit_export.version_id
+        ):
+            warnings.append(
+                "Selected export belongs to a different snapshot than the selected version_id"
+            )
+            eff_dirty = version_dirty if version_dirty_explicit else None
+        elif version_id_explicit and eff_version_id is None:
+            eff_dirty = version_dirty if version_dirty_explicit else None
+        else:
+            eff_dirty = version_dirty if version_dirty_explicit else (
+                version_dirty if version_dirty is not None else explicit_export.version_dirty
+            )
+        return export_id, eff_version_id, eff_dirty, warnings
+
+    if export_id_explicit and version_id_explicit:
+        return None, version_id, version_dirty, warnings
+
+    link = await probe_sidecar_for_folders(db, parsed.dataset_folders, dataset_id=dataset_id)
+    if link is not None and link.matched_dataset and link.dataset_id == dataset_id:
+        skip_warning = sidecar_auto_link_warning(link, parsed.earliest_file_mtime_ns, preview=False)
+        if skip_warning is not None:
+            if not export_id_explicit:
+                warnings.append(skip_warning)
+        elif version_id is not None and (
+            (link.matched_export and link.version_id != version_id)
+            or (link.version_id is not None and link.version_id != version_id)
+        ):
+            if not export_id_explicit:
+                warnings.append(
+                    "Export sidecar belongs to a different snapshot than the selected version_id; "
+                    "skipped auto-linking export"
+                )
+        else:
+            if not export_id_explicit and link.matched_export and link.export_id is not None:
+                export_id = link.export_id
+            if not version_id_explicit and version_id is None and link.version_id is not None:
+                version_id = link.version_id
+            if (
+                not version_dirty_explicit
+                and version_dirty is None
+                and link.version_dirty is not None
+                and (not version_id_explicit or version_id == link.version_id)
+            ):
+                version_dirty = link.version_dirty
+    return export_id, version_id, version_dirty, warnings

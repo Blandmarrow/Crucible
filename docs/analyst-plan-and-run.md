@@ -10,7 +10,7 @@ For interactive chat setup and model tips, see [Analyst Chat](analyst-chat.md). 
 - **Vision steps**: Plans that include `tag_attributes` or `visual_audit` send dataset images to the model and require all three image gates (matching interactive [image sharing](analyst-context.md#what-gets-sent)):
   1. The chat's **Images** toggle is enabled in **What gets sent**.
   2. The provider's **Allow sending images to this provider** switch is enabled in Settings → [LLM Providers](llm-providers.md#llm-providers).
-  3. The model has passed **Check vision**—or is still unchecked, in which case Crucible runs **Check vision** automatically when the first vision step starts (failed or 256 px-capped models are still blocked).
+  3. The model has passed **Check vision**—or is still unchecked, in which case Crucible runs **Check vision** automatically when the first vision step starts (failed or 256 px-capped models stay blocked; if an automatic check fails or cannot finish, the plan pauses cleanly so you can fix the provider or model and **Resume** or **Retry step**).
 - **Billed provider defaults**: Billed providers share **Numbers** only by default, so turn on **Images** (for vision steps) and **Name and goal** (for attribute axes and quota solving) in **What gets sent** before asking for a plan that uses them.
 - **One active plan per dataset**: Only one plan can run on a dataset at a time (including while a paused plan is still stopping its current batch).
 

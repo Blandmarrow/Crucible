@@ -1,7 +1,9 @@
 import type {
+  TrainingImportPreview,
   TrainingRunDetail,
   TrainingRunStatus,
   TrainingRunSummary,
+  TrainingRunUpdate,
   TrainingSyncDiff,
 } from "../types/training";
 
@@ -94,6 +96,91 @@ export function formatLossSource(source: string | null | undefined): string {
   if (source === "aitoolkit_db") return "loss_log.db";
   if (source === "csv") return "CSV";
   return source;
+}
+
+export interface EditRunFormValues {
+  name: string;
+  status: TrainingRunStatus;
+  parentRunId: string;
+  exportId: string;
+  versionId: string;
+  baseModel: string;
+  baseModelArch: string;
+}
+
+/** Synchronously update a run's summary in the cached runs list (and child `parent_run_name` on rename). */
+export function patchRunSummaryInList(
+  list: TrainingRunSummary[] | undefined,
+  updated: TrainingRunSummary,
+): TrainingRunSummary[] | undefined {
+  if (!list) return list;
+  const prev = list.find((r) => r.id === updated.id);
+  const renamed = Boolean(prev && prev.name !== updated.name);
+  const copy = { ...updated } as Record<string, unknown>;
+  delete copy.raw_config_text;
+  delete copy.checkpoints;
+  delete copy.warnings;
+  const nextSummary = copy as unknown as TrainingRunSummary;
+  return list.map((r) => {
+    if (r.id === updated.id) return nextSummary;
+    if (renamed && r.parent_run_id === updated.id) {
+      return { ...r, parent_run_name: updated.name };
+    }
+    return r;
+  });
+}
+
+/** Diff EditRunModal draft against its mount-time initial snapshot to produce a minimal PATCH body. */
+export function buildTrainingRunUpdatePatch(
+  initial: EditRunFormValues,
+  draft: EditRunFormValues,
+  chosenExport: { version_id: string | null; version_dirty: boolean | null } | null,
+): TrainingRunUpdate {
+  const patch: TrainingRunUpdate = {};
+  const nextName = draft.name.trim();
+  if (nextName !== initial.name.trim()) patch.name = nextName;
+  if (draft.status !== initial.status) patch.status = draft.status;
+  if (draft.parentRunId !== initial.parentRunId) patch.parent_run_id = draft.parentRunId || null;
+  const exportChanged = draft.exportId !== initial.exportId;
+  const versionChanged = draft.versionId !== initial.versionId;
+  if (exportChanged) patch.export_id = draft.exportId || null;
+  if (versionChanged) patch.version_id = draft.versionId || null;
+  if (exportChanged || versionChanged) {
+    patch.version_dirty =
+      chosenExport && (draft.versionId || null) === (chosenExport.version_id ?? null)
+        ? chosenExport.version_dirty
+        : null;
+  }
+  const nextBaseModel = draft.baseModel.trim();
+  if (nextBaseModel !== initial.baseModel.trim()) patch.base_model = nextBaseModel || null;
+  const nextArch = draft.baseModelArch.trim();
+  if (nextArch !== initial.baseModelArch.trim()) patch.base_model_arch = nextArch || null;
+  return patch;
+}
+
+/** Collect up to `max` deduplicated sample filenames (matched + unmatched) for the step-regex tester. */
+export function extractPreviewFilenames(
+  preview: Pick<TrainingImportPreview, "checkpoints" | "unmatched_sample_filenames">,
+  max = 6,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (name: string) => {
+    if (!name || seen.has(name) || out.length >= max) return;
+    seen.add(name);
+    out.push(name);
+  };
+  for (const ck of preview.checkpoints) {
+    for (const s of ck.samples) {
+      push(s.source_filename);
+      if (out.length >= max) return out;
+    }
+  }
+  for (const name of preview.unmatched_sample_filenames ?? []) {
+    push(name);
+    if (out.length >= max) return out;
+  }
+  return out;
 }
 
 /** Synchronously update one checkpoint's saved `notes` inside a cached `TrainingRunDetail`. */

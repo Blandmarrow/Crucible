@@ -38,6 +38,12 @@ from backend.ml import yes_no_logprobs
 from backend.models import OpenAIProvider
 from backend.schemas.openai_provider import LogprobsProbeOut, provider_is_billed, provider_sends_images
 from backend.services import chat_runner, llm_limiter, yes_no_call
+from backend.services.probe_round import (
+    ProbeInconclusive,
+    ProbeInconclusiveHTTP,
+    hold_probe_slot,
+    plain_control_succeeds,
+)
 from backend.services.threshold_service import get_thresholds
 
 logger = logging.getLogger(__name__)
@@ -71,10 +77,6 @@ def _caps(cfg) -> tuple[int, int]:
 _probing: set[tuple[str, str]] = set()
 
 
-class ProbeInconclusive(Exception):
-    """No verdict; nothing is stored. The message is safe to show (scrubbed of the key)."""
-
-
 def _probe_image_url() -> str:
     """A 256x256 white image with a red circle, built in memory (no asset in the repo)."""
     from PIL import Image, ImageDraw
@@ -97,12 +99,12 @@ async def _ask(cfg, model: str, url: str, extra: dict | None, cap: int):
         )
     except yes_no_call.CallFailed as exc:
         if exc.status is not None:
-            raise ProbeInconclusive(f"The call failed (HTTP {exc.status}): {exc}") from exc
+            raise ProbeInconclusive(f"The call failed (HTTP {exc.status}): {exc}", hold_off=False) from exc
         if exc.kind == "unavailable":
-            raise ProbeInconclusive(str(exc)) from exc
-        raise ProbeInconclusive(f"The call failed: {exc}") from exc
+            raise ProbeInconclusive(str(exc), hold_off=False) from exc
+        raise ProbeInconclusive(f"The call failed: {exc}", hold_off=(exc.kind == "timeout")) from exc
     except yes_no_call.NoChoices as exc:
-        raise ProbeInconclusive(str(exc)) from exc
+        raise ProbeInconclusive(str(exc), hold_off=False) from exc
 
 
 def _has_logprobs(choice) -> bool:
@@ -110,7 +112,7 @@ def _has_logprobs(choice) -> bool:
     return bool(getattr(logprobs, "content", None))
 
 
-async def _verdict(cfg, model: str) -> tuple[bool, str, str | None]:
+async def _verdict(cfg, model: str, *, automatic: bool = False) -> tuple[bool, str, str | None]:
     """Run the attempts; (ok, detail, thinking) for a verdict, or `ProbeInconclusive`."""
     off_cap, think_cap = _caps(cfg)
     url = _probe_image_url()
@@ -127,6 +129,11 @@ async def _verdict(cfg, model: str) -> tuple[bool, str, str | None]:
             choice = await _ask(cfg, model, url, None, think_cap)
             result = yes_no_logprobs.read_yes_no(choice)
     except yes_no_call.Rejected as exc:
+        if automatic and not await plain_control_succeeds(cfg, model, label="Logprobs probe control"):
+            raise ProbeInconclusive(
+                f"The server rejected the request, and a plain request also failed: {exc}",
+                hold_off=False,
+            ) from exc
         return False, f"The server rejected the request: {exc}", None
     if result.logodds is not None:
         p_yes = 1 / (1 + math.exp(-result.logodds))
@@ -135,16 +142,22 @@ async def _verdict(cfg, model: str) -> tuple[bool, str, str | None]:
         if think_cap < yes_no_logprobs.CAP_THINKING:
             raise ProbeInconclusive(
                 f"The reply was still cut off after {think_cap} tokens (capped by the provider's Max tokens). "
-                "Raise Max tokens and check again, or use a model that answers without thinking.")
+                "Raise Max tokens and check again, or use a model that answers without thinking.",
+                hold_off=True,
+            )
         raise ProbeInconclusive(
             f"The reply was still cut off after {think_cap} tokens of thinking. "
-            "Check again, or use a model that answers without thinking.")
+            "Check again, or use a model that answers without thinking.",
+            hold_off=True,
+        )
     if not _has_logprobs(choice):
         return False, "The server returned no logprobs.", thinking
     return False, "The model did not answer yes or no.", thinking
 
 
-async def probe(db: AsyncSession, provider_id: str, model: str | None) -> LogprobsProbeOut:
+async def probe(
+    db: AsyncSession, provider_id: str, model: str | None, *, automatic: bool = False,
+) -> LogprobsProbeOut:
     """Probe one model on one provider and store the verdict. Raises HTTPException:
     404 no provider, 422 no model, 409 images switched off, a probe of it already running
     or a billed daily budget that could not cover it, 502 no verdict."""
@@ -188,15 +201,19 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Logpro
         await db.commit()
         await llm_server.prepare_gpu_for_local_llm(cfg.base_url)
         total_s = _probe_total_s(cfg)
-        try:
-            ok, detail, thinking = await asyncio.wait_for(_verdict(cfg, model), total_s)
-        except asyncio.TimeoutError:
-            raise ProbeInconclusive(
-                f"The model took longer than {total_s:g} s. Check again when the server is less busy."
-            ) from None
+        async with hold_probe_slot(cfg):
+            try:
+                ok, detail, thinking = await asyncio.wait_for(
+                    _verdict(cfg, model, automatic=automatic), total_s,
+                )
+            except asyncio.TimeoutError:
+                raise ProbeInconclusive(
+                    f"The model took longer than {total_s:g} s. Check again when the server is less busy.",
+                    hold_off=True,
+                ) from None
     except ProbeInconclusive as exc:
         logger.info("Logprobs probe: provider %s, model %s: no verdict", cfg.id, model)
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise ProbeInconclusiveHTTP(str(exc), hold_off=exc.hold_off) from exc
     finally:
         _probing.discard(key)
 
@@ -205,9 +222,9 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Logpro
     logger.info("Logprobs probe: provider %s, model %s: %s", cfg.id, model, "passed" if ok else "failed")
     row = await db.get(OpenAIProvider, provider_id, populate_existing=True)
     # Store only against the server that was probed: an edit to the address, to whether it
-    # bills, or to the images switch while the probe ran leaves this verdict stale.
-    if row is not None and (row.base_url, provider_is_billed(row), provider_sends_images(row)) == (
-            cfg.base_url, cfg.billed, sends_images):
+    # bills, to the images switch, or to the API key while the probe ran leaves this verdict stale.
+    if row is not None and (row.base_url, provider_is_billed(row), provider_sends_images(row), row.api_key or "") == (
+            cfg.base_url, cfg.billed, sends_images, cfg.api_key):
         probes = dict(row.logprobs_probe or {})  # a copy: an in-place edit is not seen as a change
         probes[model] = entry
         row.logprobs_probe = probes

@@ -26,7 +26,7 @@ Query keys:
 - `["dataset-health", datasetId]`, the report. Every finding is a count over the dataset's
   rows, so any write that changes captions, tags, scores, flags, licences or the image set
   must refresh it. It reaches them four ways: it is in `DATASET_CONTENT_SCOPE` and
-  `PROVENANCE_SCOPE` (`constants/queryKeys.ts`); `TopBar`'s `IMAGE_MODIFYING_JOB_TYPES`
+  `PROVENANCE_SCOPE` (`constants/queryKeys.ts`); `frontend/src/hooks/useTopBarJobEvents.ts`'s `IMAGE_MODIFYING_JOB_TYPES`
   handler invalidates it (`docs/dev/frontend/invalidation.md`); `TagConsolidatePage`'s
   `CACHE_KEYS` lists it; and **every hand-written invalidation of `["tag-stats", id]` is
   followed by one of `["dataset-health", id]`** (`BulkEditForm`, `ImageCard`,

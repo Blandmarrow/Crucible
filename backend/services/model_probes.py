@@ -191,16 +191,16 @@ def _cached_outcome(row: OpenAIProvider, model: str, kind: ProbeKind) -> ProbeOu
 
 
 async def _run_probe_isolated(
-    provider_id: str, model: str, kind: ProbeKind,
+    provider_id: str, model: str, kind: ProbeKind, *, automatic: bool = False,
 ) -> ToolProbeOut | VisionProbeOut | LogprobsProbeOut:
     from backend.database import AsyncSessionLocal
 
     async with AsyncSessionLocal() as s:
         if kind == "tools":
-            return await tool_probe.probe(s, provider_id, model)
+            return await tool_probe.probe(s, provider_id, model, automatic=automatic)
         if kind == "vision":
-            return await vision_probe.probe(s, provider_id, model)
-        return await logprobs_probe.probe(s, provider_id, model)
+            return await vision_probe.probe(s, provider_id, model, automatic=automatic)
+        return await logprobs_probe.probe(s, provider_id, model, automatic=automatic)
 
 
 async def _run_single_probe(
@@ -209,6 +209,7 @@ async def _run_single_probe(
     kind: ProbeKind,
     *,
     manual: bool = False,
+    automatic: bool = False,
     before_wait: Callable[[], Awaitable[None]] | None = None,
 ) -> ToolProbeOut | VisionProbeOut | LogprobsProbeOut:
     """Run one probe, coalescing concurrent callers for the same `(provider_id, model, kind)`
@@ -222,7 +223,7 @@ async def _run_single_probe(
         break
 
     if entry is None or entry.task.done():
-        task = asyncio.create_task(_run_probe_isolated(provider_id, model, kind))
+        task = asyncio.create_task(_run_probe_isolated(provider_id, model, kind, automatic=automatic))
         entry = _InFlightProbe(task=task, waiters=0, manual=manual)
         _in_flight[key] = entry
 
@@ -490,7 +491,7 @@ async def ensure_for_job(
         await broadcaster.emit(job_id, payload)
 
     async def _await_cancellable(kind: ProbeKind):
-        waiter = asyncio.create_task(_run_single_probe(provider_id, model, kind))
+        waiter = asyncio.create_task(_run_single_probe(provider_id, model, kind, automatic=True))
         try:
             while not waiter.done():
                 if job_queue.cancel_requested(job_id):
@@ -577,9 +578,9 @@ async def ensure_for_chat(
 
     async def _safe_run(kind: ProbeKind) -> None:
         try:
-            await _run_single_probe(provider_id, model, kind)
+            await _run_single_probe(provider_id, model, kind, automatic=True)
         except HTTPException as exc:
-            if exc.status_code == 502:
+            if exc.status_code == 502 and getattr(exc, "hold_off", False):
                 _chat_inconclusive.add((provider_id, model, kind))
             logger.info(
                 "Chat auto-probe (%s) inconclusive for provider %s, model %s: %s",

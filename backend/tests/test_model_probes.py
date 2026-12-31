@@ -690,3 +690,194 @@ def test_probe_all_skips_logprobs_on_repeat_clicks_after_stored_vision_fail(fake
                 assert len(fake_llm.requests) == before
 
     run(scenario())
+
+
+# --- Finding 4: bad API key 400 control check & api_key edit clears probes --------------
+
+
+def test_bad_api_key_400_does_not_store_fail_and_key_edit_clears_verdicts(fake_llm, tmp_path):
+    """Finding 4: an automatic probe 400 whose plain control call also fails (e.g. bad key)
+    is inconclusive (not stored as ok=False, not held off); a genuine capability 400 whose
+    plain control passes still stores ok=False; editing api_key clears stored verdicts while
+    keeping Chat.privacy intact."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("bad-key")
+            img = await upload_image(env, ds["id"], name="a.png", data=png_bytes((220, 20, 20)))
+            p = await _create_provider(env, name="gemini-like", max_image_px=512)
+            cid = (await env.client.post(
+                f"{API}/datasets/{ds['id']}/chats", json={"provider_id": p["id"]},
+            )).json()["id"]
+            await env.client.patch(f"{API}/chats/{cid}", json={"privacy": ALL_ON})
+
+            # 1) Bad key returns HTTP 400 for everything (tools + control, vision 512 + 256 + control, chat).
+            bad_key = Reply(status=400, error={"error": {"message": "API key not valid"}})
+            fake_llm.replies.extend([bad_key] * 6)
+            r = await env.client.post(f"{API}/chats/{cid}/messages", json={"content": "hi"})
+            assert r.status_code == 200, r.text
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, p["id"])
+                assert not row.tools_probe
+                assert not row.vision_probe
+            assert not model_probes.is_chat_probe_held_off(p["id"], "fake-vision", "tools")
+            assert not model_probes.is_chat_probe_held_off(p["id"], "fake-vision", "vision")
+
+            # 2) Fix the key (remaining replies empty -> fake_llm succeeds) -> next message probes & passes!
+            fake_llm.replies.clear()
+            r_ok = await env.client.post(f"{API}/chats/{cid}/messages", json={"content": "hi again"})
+            assert r_ok.status_code == 200, r_ok.text
+            assert _events(r_ok.text)[-1][1]["status"] == "complete"
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, p["id"])
+                assert row.tools_probe["fake-vision"]["ok"] is True
+                assert row.vision_probe["fake-vision"]["ok"] is True
+
+            # 3) Editing api_key clears all three probe columns while preserving Chat.privacy.
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, p["id"])
+                row.logprobs_probe = {
+                    "fake-vision": {"ok": True, "checked_at": "2026-01-01T00:00:00+00:00", "detail": "ok", "thinking": "off"}
+                }
+                await db.commit()
+            patch = await env.client.patch(f"{API}/providers/{p['id']}", json={"api_key": "new-key-9999"})
+            assert patch.status_code == 200, patch.text
+            body = patch.json()
+            assert body["tools_probe"] == {} and body["vision_probe"] == {} and body["logprobs_probe"] == {}
+            chat_after = (await env.client.get(f"{API}/chats/{cid}")).json()
+            assert chat_after["privacy"] == ALL_ON
+
+            # 4) Genuine tool 400 (tools rejected, plain control succeeds) DOES store ok=False.
+            p_gen = await _create_provider(env, name="no-tools-400", send_images=False)
+            c_gen = (await env.client.post(
+                f"{API}/datasets/{ds['id']}/chats", json={"provider_id": p_gen["id"]},
+            )).json()["id"]
+            fake_llm.replies.extend([
+                Reply(status=400, error={"error": {"message": "tools are not supported by this model"}}),
+                Reply(text="OK"),  # plain control succeeds
+            ])
+            r_gen = await env.client.post(f"{API}/chats/{c_gen}/messages", json={"content": "hi"})
+            assert r_gen.status_code == 200, r_gen.text
+            async with env.Session() as db:
+                row_gen = await db.get(OpenAIProvider, p_gen["id"])
+                assert row_gen.tools_probe["fake-vision"]["ok"] is False
+
+            # 5) Automatic job logprobs 400 with failing control -> inconclusive, stores nothing.
+            await env.client.put(f"{API}/captions/image/{img['id']}", json={"caption_text": "a red square"})
+            p_lp = await _create_provider(env, name="lp-badkey", max_image_px=256)
+            async with env.Session() as db:
+                row_lp = await db.get(OpenAIProvider, p_lp["id"])
+                row_lp.vision_probe = {
+                    "fake-vision": {"ok": True, "checked_at": "2026-01-01T00:00:00+00:00", "detail": "ok"}
+                }
+                await db.commit()
+            # THINKING_OFF 400, plain logprobs 400, plain control 400.
+            fake_llm.replies.extend([bad_key, bad_key, bad_key])
+            r_cc = await env.client.post(f"{API}/captioning/check", json={
+                "dataset_id": ds["id"], "provider_id": p_lp["id"], "model": "fake-vision",
+            })
+            assert r_cc.status_code == 200, r_cc.text
+            j_cc = await wait_for_job(env, r_cc.json()["job_id"])
+            assert j_cc["status"] == "failed" and "could not finish" in (j_cc.get("error_msg") or "").lower()
+            async with env.Session() as db:
+                row_lp = await db.get(OpenAIProvider, p_lp["id"])
+                assert not row_lp.logprobs_probe
+
+    run(scenario())
+
+
+# --- Finding 5 (Decision C): hold-off only on model-side inconclusive + post-slot timer -
+
+
+def test_transient_probe_errors_do_not_hold_off_and_preview_exposes_holdoff(fake_llm, tmp_path):
+    """Finding 5: 500/429/transient errors never set hold-off, so the next message probes
+    again; cut-off (length) sets hold-off and exposes it on `preview-context`."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("holdoff-transient")
+            p = await _create_provider(env, name="flaky", send_images=True)
+            cid = (await env.client.post(
+                f"{API}/datasets/{ds['id']}/chats", json={"provider_id": p["id"]},
+            )).json()["id"]
+
+            # Turn 1: 500 on tools probe, 429 on vision probe -> neither holds off.
+            fake_llm.replies.extend([
+                Reply(status=500, error={"error": {"message": "server down"}}),
+                Reply(status=429, error={"error": {"message": "rate limited"}}),
+            ])
+            r1 = await env.client.post(f"{API}/chats/{cid}/messages", json={"content": "hi 1"})
+            assert r1.status_code == 200, r1.text
+            assert _events(r1.text)[-1][1]["status"] == "complete"
+            assert not model_probes.is_chat_probe_held_off(p["id"], "fake-vision", "tools")
+            assert not model_probes.is_chat_probe_held_off(p["id"], "fake-vision", "vision")
+            prev1 = (await env.client.post(f"{API}/chats/{cid}/preview-context", json={})).json()
+            assert prev1["tools_probe_held_off"] is False and prev1["vision_probe_held_off"] is False
+
+            # Turn 2: server is back -> probes run automatically and pass!
+            r2 = await env.client.post(f"{API}/chats/{cid}/messages", json={"content": "hi 2"})
+            assert r2.status_code == 200, r2.text
+            assert _events(r2.text)[-1][1]["status"] == "complete"
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, p["id"])
+                assert row.tools_probe["fake-vision"]["ok"] is True
+                assert row.vision_probe["fake-vision"]["ok"] is True
+
+            # Cut-off (length) sets hold-off and preview-context exposes both flags.
+            p2 = await _create_provider(env, name="cutoff", send_images=True)
+            c2 = (await env.client.post(
+                f"{API}/datasets/{ds['id']}/chats", json={"provider_id": p2["id"]},
+            )).json()["id"]
+            fake_llm.replies.extend([
+                Reply(text="", finish_reason="length"),
+                Reply(text="", finish_reason="length"),
+            ])
+            r3 = await env.client.post(f"{API}/chats/{c2}/messages", json={"content": "hi 3"})
+            assert r3.status_code == 200, r3.text
+            prev2 = (await env.client.post(f"{API}/chats/{c2}/preview-context", json={})).json()
+            assert prev2["tools_probe_held_off"] is True and prev2["vision_probe_held_off"] is True
+
+    run(scenario())
+
+
+def test_slot_wait_does_not_eat_probe_total_timeout(fake_llm, tmp_path, monkeypatch):
+    """Finding 5 (Trigger B): waiting for a busy 1-slot server happens before PROBE_TOTAL_S
+    starts, so a short probe deadline never times out while queued behind another request."""
+    from backend.services import llm_limiter, tool_probe
+
+    monkeypatch.setattr(tool_probe, "PROBE_TOTAL_S", 0.25)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("slot-wait")
+            p = await _create_provider(env, name="one-slot", max_concurrent=1, send_images=False)
+            cid = (await env.client.post(
+                f"{API}/datasets/{ds['id']}/chats", json={"provider_id": p["id"]},
+            )).json()["id"]
+
+            holder_ready = asyncio.Event()
+            release_holder = asyncio.Event()
+
+            async def hold_slot():
+                async with llm_limiter.slot(p["id"], 1, base_url=p["base_url"]):
+                    holder_ready.set()
+                    await release_holder.wait()
+
+            holder = asyncio.create_task(hold_slot())
+            await asyncio.wait_for(holder_ready.wait(), timeout=2.0)
+
+            send_task = asyncio.create_task(
+                env.client.post(f"{API}/chats/{cid}/messages", json={"content": "queued"})
+            )
+            # Hold the slot longer than PROBE_TOTAL_S (0.25s).
+            await asyncio.sleep(0.4)
+            release_holder.set()
+            await holder
+
+            resp = await asyncio.wait_for(send_task, timeout=5.0)
+            assert resp.status_code == 200, resp.text
+            assert _events(resp.text)[-1][1]["status"] == "complete"
+            assert not model_probes.is_chat_probe_held_off(p["id"], "fake-vision", "tools")
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, p["id"])
+                assert row.tools_probe["fake-vision"]["ok"] is True
+
+    run(scenario())

@@ -1,4 +1,5 @@
-/* M14 Phase 5c: Training page, runs panel, loss chart, and sample comparison styles.
+/* M14 Phase 5c: Training page, runs panel, and sample comparison styles
+   (loss chart styles live in training-charts.css; diff/culprits/zoom styles in training-inspect.css).
    All colors come from index.css tokens and color-mix() so Dark and Studio Grey Light
    themes stay consistent with zero hardcoded palette colors. */
 
@@ -187,65 +188,6 @@
   display: flex;
   gap: 1px;
   background: var(--line);
-}
-
-/* ── Loss curve panel ── */
-.training-loss-wrap {
-  --training-dot-a: color-mix(in srgb, var(--accent) 56%, var(--bg));
-  --training-dot-b: color-mix(in srgb, var(--info) 58%, var(--bg));
-  --training-sec-a: color-mix(in srgb, var(--accent-2) 38%, var(--fg));
-  --training-sec-b: color-mix(in srgb, var(--info) 40%, var(--fg));
-  position: relative;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-radius: var(--r);
-  padding: 10px 12px 8px;
-}
-:root[data-theme="light"] .training-loss-wrap {
-  --training-dot-a: var(--accent-text-2);
-  --training-dot-b: color-mix(in srgb, var(--info) 45%, var(--fg-strong));
-  --training-sec-a: var(--accent-text-2);
-  --training-sec-b: color-mix(in srgb, var(--info) 55%, var(--surface-2));
-}
-.training-loss-legend {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 6px;
-  font-size: 11.5px;
-}
-.training-loss-swatch {
-  display: inline-block;
-  width: 12px;
-  height: 2.5px;
-  border-radius: 2px;
-  flex-shrink: 0;
-}
-.training-loss-swatch-dashed {
-  display: inline-block;
-  width: 14px;
-  height: 0;
-  border-top: 2px dashed var(--training-sec-a);
-  flex-shrink: 0;
-}
-.training-loss-readout {
-  min-height: 20px;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-  margin-bottom: 4px;
-  font-size: 11px;
-  color: var(--fg-mute);
-}
-.training-loss-svg {
-  width: 100%;
-  height: 196px;
-  display: block;
-  touch-action: none;
-  cursor: crosshair;
 }
 
 /* ── Alert & sync banners ── */

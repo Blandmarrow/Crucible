@@ -1,0 +1,124 @@
+/* M14.1 Batch 1: Training loss curve chart styles, signal controls, and clickable checkpoint markers.
+   Token-only Dark + Studio Grey Light palette (zero hardcoded hex/rgba colors). */
+
+.training-loss-wrap {
+  --training-dot-a: color-mix(in srgb, var(--accent) 56%, var(--bg));
+  --training-dot-b: color-mix(in srgb, var(--info) 58%, var(--bg));
+  --training-sec-a: color-mix(in srgb, var(--accent-2) 38%, var(--fg));
+  --training-sec-b: color-mix(in srgb, var(--info) 40%, var(--fg));
+  --training-lr-a: color-mix(in srgb, var(--accent) 72%, var(--fg-mute));
+  --training-lr-b: color-mix(in srgb, var(--info) 72%, var(--fg-mute));
+  position: relative;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 10px 12px 8px;
+}
+:root[data-theme="light"] .training-loss-wrap {
+  --training-dot-a: var(--accent-text-2);
+  --training-dot-b: color-mix(in srgb, var(--info) 45%, var(--fg-strong));
+  --training-sec-a: var(--accent-text-2);
+  --training-sec-b: color-mix(in srgb, var(--info) 55%, var(--surface-2));
+  --training-lr-a: var(--accent-text);
+  --training-lr-b: var(--info);
+}
+
+.training-loss-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 11.5px;
+}
+
+.training-chart-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin-bottom: 6px;
+}
+
+.training-chart-chip {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  border-radius: 999px;
+}
+.training-chart-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.training-chart-chip:disabled:hover {
+  color: var(--fg-mute);
+  border-color: var(--line-2);
+}
+
+.training-chart-controls .training-seg-sm > button:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.training-clip-caption {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--warn);
+  background: var(--warn-bg);
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+  white-space: nowrap;
+}
+
+.training-loss-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 2.5px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.training-loss-swatch-dashed {
+  display: inline-block;
+  width: 14px;
+  height: 0;
+  border-top: 2px dashed var(--training-sec-a);
+  flex-shrink: 0;
+}
+
+.training-loss-readout {
+  min-height: 20px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--fg-mute);
+}
+
+.training-loss-svg {
+  width: 100%;
+  height: 196px;
+  display: block;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.training-ck-dot-btn {
+  cursor: pointer;
+  outline: none;
+}
+.training-ck-dot-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.training-ck-dot-btn:hover .training-ck-dot-core,
+.training-ck-dot-btn:focus-visible .training-ck-dot-core {
+  stroke: var(--fg);
+  stroke-width: 1.8;
+}

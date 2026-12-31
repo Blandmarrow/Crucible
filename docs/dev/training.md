@@ -35,7 +35,7 @@ archived M14 record lives in `docs/dev/roadmap-archive/m14-lora-training-loop.md
 
 | Editing… | Read |
 |---|---|
-| `frontend/src/types/training.ts`, `frontend/src/api/training.ts`, `frontend/src/utils/` (`trainingFormat.ts`, `trainingSummary.ts`, `trainingChartMath.ts`) | `docs/dev/training/ui.md` § Contracts, API client, and pure helpers |
+| `frontend/src/types/training.ts`, `frontend/src/api/training.ts`, `frontend/src/utils/` (`trainingFormat.ts`, `trainingSummary.ts`, `trainingSampleGroups.ts`, `trainingChartMath.ts`, `trainingChartAxis.ts`, `trainingDiff.ts`, `trainingDiffValues.ts`) | `docs/dev/training/ui.md` § Contracts, API client, and pure helpers |
 | `frontend/src/hooks/` (`useTrainingPageState.ts`, `useTrainingMutations.ts`, `useImportRunForm.ts`) | `docs/dev/training/ui.md` § Page state, import form, and lock safety |
-| `frontend/src/pages/TrainingPage.tsx`, `frontend/src/components/training/`, `frontend/src/components/training/training.css` | `docs/dev/training/ui.md` § Components and styling |
-| `frontend/e2e/training.spec.ts`, `frontend/e2e/training-regressions.spec.ts` | `docs/dev/training/ui.md` § Routing, global invalidation, and E2E |
+| `frontend/src/pages/TrainingPage.tsx`, `frontend/src/components/training/` (`training.css`, `training-charts.css`, `training-inspect.css`) | `docs/dev/training/ui.md` § Components and styling |
+| `frontend/e2e/training.spec.ts`, `frontend/e2e/training-batch1.spec.ts`, `frontend/e2e/training-regressions.spec.ts` | `docs/dev/training/ui.md` § Routing, global invalidation, and E2E |

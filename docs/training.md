@@ -71,12 +71,23 @@ For any run imported from a local folder, click **Sync** to pull in new checkpoi
 
 Use the **`A`** and **`B`** compare pills on any run card or table row to choose runs for side-by-side inspection.
 
+### What Changed (A → B)
+
+When two distinct runs are selected as **A** and **B**, a collapsible **What Changed (A → B)** strip appears between the runs panel and the loss chart:
+
+- Starts collapsed to a one-line summary showing up to four top differences as compact chips (plus **`+N more`** when additional settings differ, **`No differences`** when identical, or **`No differences in the fields shown`** when unshown raw fields differ).
+- Expands to two side-by-side tables — **Hyperparameters** (including nested optimizer/EMA settings, sampling settings, and multi-dataset entries) and **Frozen Dataset Snapshot** (image count, captions, resolution, target resolution, caption token limit, quality scores, and attribute mix) — with a **Show unchanged** toggle to inspect matching fields too.
+
 ### Loss Curve Comparison
 
 The collapsible **Loss Curve Comparison** panel plots primary training loss for **Run A** and (optionally) **Run B** on the same chart:
 
-- Displays summary stats including loss source (**`loss_log.db`** or **`CSV`**), minimum loss (and the step where it occurred), and final loss, with an interactive hover readout showing the exact step and loss values under your pointer.
-- Marks imported checkpoint steps along the curve so you can line up visual sample quality with loss plateaus or overfitting dips.
+- Displays summary stats including loss source (**`loss_log.db`** or **`CSV`**), minimum loss (and the step where it occurred), and final loss, with an interactive hover readout showing exact step, smoothed and raw loss (`ema … (raw …)` when smoothing is active), optional secondary metric, and learning rate.
+- **Smoothing** — Defaults to **EMA 0.85** (bold smoothed curve with the raw curve drawn faintly behind it) when every plotted run has 20 or more points, and falls back to **Raw** below 20 points. Switch between **Raw**, **EMA 0.6**, **EMA 0.85**, and **EMA 0.95** at any time.
+- **Clip spikes (p5–p95)** — Toggle to clamp the primary loss Y-axis to the 5th–95th percentiles (showing a **`Y clipped p5–p95`** caption) so isolated loss spikes do not flatten the rest of the curve. Out-of-range checkpoint markers stay pinned to the plot edge so they remain clickable.
+- **LR overlay** — Toggle **`LR`** (when learning rate is logged) to plot the learning-rate schedule as a dotted line against a right-hand Y-axis.
+- **Steps / Epochs / Samples X-axis** — Switch between training **Steps**, **Epochs**, and **Samples** seen. When epochs are computed from dataset size, repeats, and resolutions rather than logged directly, the chart labels the axis **`Epochs (approx.)`**. Modes that lack required metadata (such as batch size, or computed epochs on multi-dataset runs without logged epochs) stay disabled with an explanatory tooltip.
+- **Clickable checkpoint markers** — Imported checkpoint steps appear as clickable, keyboard-focusable buttons (`Enter` / `Space`) along the curve with an active halo and dashed vertical guide; activating a dot jumps that side's step in **Compare A vs B** directly to that checkpoint.
 - Curves are compacted to at most 160 bucket-averaged points while always preserving the exact first step, last step, and global minimum loss step.
 - Offers an optional checkbox (plus a metric selector when multiple extra metrics exist) to overlay a secondary metric (**`val_loss`** or auxiliary `loss_*` series, dashed) on top of the primary curve when present in `loss_log.db` or CSV.
 
@@ -84,9 +95,10 @@ The collapsible **Loss Curve Comparison** panel plots primary training loss for 
 
 Switch between two views using the segmented toggle:
 
+- **Hot Culprits strip** — Whenever loaded checkpoints contain samples with CLIP cosine **0.85 or higher** (or flagged memorization hits), a collapsible **Hot Culprits** bar appears above the prompt groups showing the culprit count (`8 of N` when more than eight exist) and peak cosine. Expand it to scan up to eight recurring training images and click any card to inspect that training image.
 - **Compare A vs B** — Places Run A and Run B side by side across the full panel width using separate run and step selectors for each side (plus a swap button), aligning samples by prompt index alongside the prompt text (showing both prompts when A and B differ) and seed so you can judge detail, adherence, and drift across two iterations.
 - **Step progression** — Shows a single run's samples advancing step by step across checkpoints, paired with a collapsible vertical **Checkpoint notes** table (with a **Noted only** toggle and filter for long runs) so you can record observations (such as *"best likeness"* or *"overcooked hands"*).
-- **Zoom viewer** — Click any sample in either view to inspect it full-size, step through visible samples with `ArrowLeft` / `ArrowRight` (`Home` / `End` to jump to first or last), and edit that checkpoint's notes right inside the zoom dialog.
+- **Zoom viewer** — Click any sample in either view to inspect it full-size, step through visible samples with `ArrowLeft` / `ArrowRight` (`Home` / `End` to jump to first or last), and edit that checkpoint's notes right inside the zoom dialog. In **Compare A vs B** mode, hold **`Space`** (or press and hold **`Hold Space: Peek`**) to flicker instantly to the paired run's sample for that prompt without losing your place. When a sample has a matched training culprit, toggle **`Compare culprit`** to open an inline 50/50 split beside the nearest training image right inside the dialog.
 
 Both views support **prompt search** and a **Flagged only** toggle to isolate samples that tripped the CLIP memorization threshold.
 

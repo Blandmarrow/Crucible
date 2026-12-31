@@ -268,7 +268,8 @@ test('Preview-first AI-Toolkit import with export sidecar, loss curve, raw confi
     await expect(card.locator('.badge', { hasText: 'Export' })).toBeVisible()
 
     const lossChart = page.getByTestId('training-loss-chart')
-    await expect(lossChart.locator('svg[aria-label="Training loss curve comparison"] polyline')).toHaveCount(1)
+    await expect(lossChart.getByTestId('training-loss-curve-A')).toBeVisible()
+    await expect(lossChart.getByTestId('training-loss-raw-A')).toBeVisible()
 
     await card.getByRole('button', { name: 'Raw Config' }).click()
     const rawDialog = page.getByRole('dialog', { name: `Raw config — ${runName}` })
@@ -506,10 +507,12 @@ test('Two-run A/B comparison, swap, wide-viewport chart hover, differing prompts
     await page.setViewportSize({ width: 1700, height: 1000 })
     await page.goto(`/datasets/${ds.id}/training`)
 
-    // Two loss curves rendered in A vs B chart, and wide-viewport hover crosshair matches cursor.
+    // Two loss curves rendered in A vs B chart (default EMA 0.85 draws raw + smoothed per run),
+    // and wide-viewport hover crosshair matches cursor.
     const svg = page.locator('svg.training-loss-svg')
     await expect(svg).toBeVisible()
-    await expect(svg.locator('polyline')).toHaveCount(2)
+    await expect(svg.locator('polyline[data-testid^="training-loss-curve-"]')).toHaveCount(2)
+    await expect(svg.locator('polyline[data-testid^="training-loss-raw-"]')).toHaveCount(2)
     await svg.scrollIntoViewIfNeeded()
     const box = (await svg.boundingBox())!
     expect(box.width).toBeGreaterThan(1000)
@@ -526,12 +529,12 @@ test('Two-run A/B comparison, swap, wide-viewport chart hover, differing prompts
     await lossPanel.locator('input[type="checkbox"]').check()
     await expect(svg.getByTestId('training-loss-secondary-A')).toBeVisible()
     await expect(svg.getByTestId('training-loss-secondary-B')).toBeVisible()
-    await expect(svg.locator('polyline')).toHaveCount(4)
+    await expect(svg.locator('polyline')).toHaveCount(6)
     await secSelect.selectOption('loss_preservation')
     await expect(svg.getByTestId('training-loss-secondary-A')).toBeVisible()
 
     // Checkpoint dots use distinct darker fill token rather than matching the bright curve line.
-    const ckDot = svg.getByTestId('training-loss-ck-A-1000')
+    const ckDot = svg.getByTestId('training-loss-ck-A-1000').locator('circle.training-ck-dot-core')
     await expect(ckDot).toHaveAttribute('fill', 'var(--training-dot-a)')
 
     // Compare A vs B sample images expand to use available column width past the old 340px cap.

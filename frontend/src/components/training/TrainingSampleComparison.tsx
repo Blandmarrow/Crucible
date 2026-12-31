@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { ArrowLeftRight, AlertTriangle, Search } from "lucide-react";
 import type { RunDetailFetchState } from "../../hooks/useTrainingPageState";
 import type {
@@ -7,9 +7,15 @@ import type {
   TrainingSample,
 } from "../../types/training";
 import { apiErrorDetail } from "../../utils/apiError";
-import { buildPromptComparisonRows } from "../../utils/trainingFormat";
+import { aggregateHotCulprits } from "../../utils/trainingDiff";
+import {
+  buildPromptComparisonRows,
+  buildStepPromptGroups,
+  buildZoomSampleItems,
+} from "../../utils/trainingSampleGroups";
 import CheckpointNotesPanel from "./CheckpointNotesPanel";
-import { SampleZoomModal, type ZoomSampleItem } from "./SampleZoomModal";
+import HotCulpritsStrip from "./HotCulpritsStrip";
+import { SampleZoomModal } from "./SampleZoomModal";
 import { PromptGroupCard, SampleCard } from "./TrainingSampleCard";
 
 export type TrainingCompareMode = "compare" | "steps";
@@ -125,72 +131,52 @@ export default function TrainingSampleComparison(p: Props) {
     [ckA, ckB, p.flaggedOnly, searchLower],
   );
 
-  const stepGroups = useMemo(() => {
-    const map = new Map<number, { promptIndex: number; promptText: string; seed: number | null; items: { step: number; sample: TrainingSample }[] }>();
-    for (const ck of p.stepDetail?.checkpoints ?? []) {
-      for (const sample of ck.samples) {
-        if (p.flaggedOnly && !sample.nn_flagged) continue;
-        const entry = map.get(sample.prompt_index) ?? { promptIndex: sample.prompt_index, promptText: sample.prompt_text, seed: sample.seed, items: [] };
-        if (!entry.promptText && sample.prompt_text) entry.promptText = sample.prompt_text;
-        if (entry.seed == null && sample.seed != null) entry.seed = sample.seed;
-        entry.items.push({ step: ck.step, sample });
-        map.set(sample.prompt_index, entry);
-      }
-    }
-    return [...map.values()]
-      .sort((a, b) => a.promptIndex - b.promptIndex)
-      .filter((g) => !searchLower || `${g.promptText} prompt #${g.promptIndex}`.toLowerCase().includes(searchLower));
-  }, [p.stepDetail, p.flaggedOnly, searchLower]);
+  const stepGroups = useMemo(
+    () => buildStepPromptGroups(p.stepDetail?.checkpoints ?? [], p.flaggedOnly, searchLower),
+    [p.stepDetail, p.flaggedOnly, searchLower],
+  );
 
-  const zoomItems = useMemo<ZoomSampleItem[]>(() => {
-    const items: ZoomSampleItem[] = [];
+  const hotCulprits = useMemo(() => {
     if (p.compareMode === "compare") {
-      const nameA = p.runA?.name ?? "Run A";
-      const nameB = p.runB?.name ?? "Run B";
-      for (const row of comparisonRows) {
-        if (row.sampleA) {
-          items.push({
-            key: `A:${row.sampleA.id}`,
-            sample: row.sampleA,
-            checkpoint: ckA,
-            label: `A · ${nameA} @${row.sampleA.step} — #${row.sampleA.prompt_index}`,
-          });
-        }
-        if (row.sampleB) {
-          items.push({
-            key: `B:${row.sampleB.id}`,
-            sample: row.sampleB,
-            checkpoint: ckB,
-            label: `B · ${nameB} @${row.sampleB.step} — #${row.sampleB.prompt_index}`,
-          });
-        }
+      const entries: { detail: TrainingRunDetail | null; runId: string; runName: string }[] = [];
+      if (p.runA) entries.push({ detail: p.detailA, runId: p.runA.id, runName: p.runA.name });
+      if (p.runB && p.runB.id !== p.runA?.id) {
+        entries.push({ detail: p.detailB, runId: p.runB.id, runName: p.runB.name });
       }
-    } else {
-      const runName = p.stepRun?.name ?? "Run";
-      const ckById = new Map((p.stepDetail?.checkpoints ?? []).map((ck) => [ck.id, ck]));
-      for (const g of stepGroups) {
-        for (const { sample } of g.items) {
-          items.push({
-            key: `step:${sample.id}`,
-            sample,
-            checkpoint: ckById.get(sample.checkpoint_id) ?? null,
-            label: `${runName} @${sample.step} — #${sample.prompt_index}`,
-          });
-        }
-      }
+      return aggregateHotCulprits(entries, p.deletingRunId);
     }
-    return items;
-  }, [
-    p.compareMode,
-    p.runA?.name,
-    p.runB?.name,
-    p.stepRun?.name,
-    p.stepDetail?.checkpoints,
-    ckA,
-    ckB,
-    comparisonRows,
-    stepGroups,
-  ]);
+    if (!p.stepRun) return [];
+    return aggregateHotCulprits(
+      [{ detail: p.stepDetail, runId: p.stepRun.id, runName: p.stepRun.name }],
+      p.deletingRunId,
+    );
+  }, [p.compareMode, p.runA, p.detailA, p.runB, p.detailB, p.stepRun, p.stepDetail, p.deletingRunId]);
+
+  const zoomItems = useMemo(
+    () =>
+      buildZoomSampleItems({
+        mode: p.compareMode,
+        runAName: p.runA?.name,
+        runBName: p.runB?.name,
+        ckA,
+        ckB,
+        comparisonRows,
+        stepRunName: p.stepRun?.name,
+        stepCheckpoints: p.stepDetail?.checkpoints,
+        stepGroups,
+      }),
+    [
+      p.compareMode,
+      p.runA?.name,
+      p.runB?.name,
+      p.stepRun?.name,
+      p.stepDetail?.checkpoints,
+      ckA,
+      ckB,
+      comparisonRows,
+      stepGroups,
+    ],
+  );
 
   const zoomIndex = zoomKey ? zoomItems.findIndex((item) => item.key === zoomKey) : -1;
   const activeZoom = zoomIndex >= 0 ? zoomItems[zoomIndex] : null;
@@ -204,12 +190,10 @@ export default function TrainingSampleComparison(p: Props) {
     setPinnedSteps(null);
   };
 
-  useEffect(() => {
-    if (zoomKey !== null && zoomIndex === -1) {
-      setZoomKey(null);
-      setPinnedSteps(null);
-    }
-  }, [zoomKey, zoomIndex]);
+  if (zoomKey !== null && zoomIndex === -1) {
+    setZoomKey(null);
+    setPinnedSteps(null);
+  }
 
   const compareNotesOnly = (!p.runA || p.runA.status === "notes_only") && (!p.runB || p.runB.status === "notes_only");
   const compareErrorState =
@@ -261,35 +245,40 @@ export default function TrainingSampleComparison(p: Props) {
               <DetailErrorNote error={compareErrorState.error} onRetry={compareErrorState.refetch} />
             ) : compareLoading ? (
               <EmptyNote text="Loading run details…" />
-            ) : comparisonRows.length === 0 ? (
-              <EmptyNote text={filterEmptyMsg} />
             ) : (
-              <div className="flex flex-col gap-4">
-                {comparisonRows.map((row) => (
-                  <PromptGroupCard
-                    key={row.promptIndex}
-                    index={row.promptIndex}
-                    text={row.promptText}
-                    seed={row.seed}
-                    promptsDiffer={row.promptsDiffer}
-                  >
-                    <div className="training-sample-grid">
-                      <SampleCard
-                        sample={row.sampleA} badgeText={`A${effectiveStepA != null ? ` @${effectiveStepA}` : ""}`}
-                        promptCaption={row.promptsDiffer ? row.promptTextA : undefined}
-                        deleting={isDeleting(row.sampleA)} onInspectCulprit={p.onInspectCulprit}
-                        onZoom={(s) => openCompareZoom(`A:${s.id}`)}
-                      />
-                      <SampleCard
-                        sample={row.sampleB} badgeText={`B${effectiveStepB != null ? ` @${effectiveStepB}` : ""}`}
-                        promptCaption={row.promptsDiffer ? row.promptTextB : undefined}
-                        deleting={isDeleting(row.sampleB)} onInspectCulprit={p.onInspectCulprit}
-                        onZoom={(s) => openCompareZoom(`B:${s.id}`)}
-                      />
-                    </div>
-                  </PromptGroupCard>
-                ))}
-              </div>
+              <>
+                <HotCulpritsStrip culprits={hotCulprits} onInspectCulprit={p.onInspectCulprit} />
+                {comparisonRows.length === 0 ? (
+                  <EmptyNote text={filterEmptyMsg} />
+                ) : (
+                  <div className="flex flex-col gap-4">
+                    {comparisonRows.map((row) => (
+                      <PromptGroupCard
+                        key={row.promptIndex}
+                        index={row.promptIndex}
+                        text={row.promptText}
+                        seed={row.seed}
+                        promptsDiffer={row.promptsDiffer}
+                      >
+                        <div className="training-sample-grid">
+                          <SampleCard
+                            sample={row.sampleA} badgeText={`A${effectiveStepA != null ? ` @${effectiveStepA}` : ""}`}
+                            promptCaption={row.promptsDiffer ? row.promptTextA : undefined}
+                            deleting={isDeleting(row.sampleA)} onInspectCulprit={p.onInspectCulprit}
+                            onZoom={(s) => openCompareZoom(`A:${s.id}`)}
+                          />
+                          <SampleCard
+                            sample={row.sampleB} badgeText={`B${effectiveStepB != null ? ` @${effectiveStepB}` : ""}`}
+                            promptCaption={row.promptsDiffer ? row.promptTextB : undefined}
+                            deleting={isDeleting(row.sampleB)} onInspectCulprit={p.onInspectCulprit}
+                            onZoom={(s) => openCompareZoom(`B:${s.id}`)}
+                          />
+                        </div>
+                      </PromptGroupCard>
+                    ))}
+                  </div>
+                )}
+              </>
             )}
           </>
         ) : (
@@ -316,6 +305,7 @@ export default function TrainingSampleComparison(p: Props) {
                   checkpoints={p.stepDetail.checkpoints}
                   onSave={p.onSaveCheckpointNotes}
                 />
+                <HotCulpritsStrip culprits={hotCulprits} onInspectCulprit={p.onInspectCulprit} />
                 {stepGroups.length === 0 ? (
                   <EmptyNote text={filterEmptyMsg} />
                 ) : (
@@ -346,6 +336,10 @@ export default function TrainingSampleComparison(p: Props) {
           sample={activeZoom.sample}
           checkpoint={activeZoom.checkpoint}
           label={activeZoom.label}
+          badge={activeZoom.badge}
+          pairedSample={activeZoom.pairedSample}
+          pairedBadge={activeZoom.pairedBadge}
+          pairedDeleting={isDeleting(activeZoom.pairedSample ?? null)}
           deleting={isDeleting(activeZoom.sample)}
           index={zoomIndex}
           total={zoomItems.length}

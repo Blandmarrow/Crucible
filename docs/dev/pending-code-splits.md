@@ -47,7 +47,7 @@ Agreed workflow for executing queued splits safely across sessions (Batch 1 on `
      - Retire (or update) the file's entry under `## Queue`, and run `python scripts/check_docs.py`.
 - **End-of-branch verification (before merging to `main`):**
   - Run the full `qa-smoke` suite (full backend `pytest`, `npm run build`, `npm run typecheck:e2e`, `npm run lint`, and full Playwright E2E suite).
-  - Run `python scripts/check_code_health.py --fail-on-shrink --check-baseline-diff main` and `python scripts/check_docs.py`.
+  - Run `python scripts/check_code_health.py --fail-on-shrink`, then separately `python scripts/check_code_health.py --check-baseline-diff main` (each mode exits on its own), and `python scripts/check_docs.py`.
   - Optionally do a quick live-browser visual check on the Gallery page for layout and styling sign-off before merging.
 
 ## Queue

@@ -81,9 +81,10 @@ Zero feature or API changes; brings all crowded backend and frontend training fi
   - `frontend/src/hooks/` — extract run/checkpoint mutations, `syncingRunId`/`deletingRunId`,
     `waitTwoFrames()` PM-021 delete flow, and cache invalidation out of
     `useTrainingPageState.ts` (343 → ~210 SLOC) into new `useTrainingMutations.ts`.
-  - `frontend/src/components/training/` — extract `TrainingRunCard.tsx` and
-    `TrainingRunsTable.tsx` out of `TrainingRunsPanel.tsx` (347 → ~175 SLOC); extract
-    `SampleZoomModal.tsx` out of `TrainingSampleCard.tsx` (329 → ~160 SLOC).
+  - `frontend/src/components/training/` — extract `TrainingRunCard.tsx`,
+    `TrainingRunsTable.tsx`, and `TrainingRunBadges.tsx` out of `TrainingRunsPanel.tsx`
+    (347 → 134 SLOC); extract `SampleZoomModal.tsx` out of `TrainingSampleCard.tsx`
+    (329 → 129 SLOC).
 - **Batch 0 gate:** `pytest backend/tests/ -q -n auto`, `scripts/check_code_health.py`,
   `npm run build`, `npm run typecheck:e2e`, and Playwright `training.spec.ts` +
   `training-regressions.spec.ts`.
@@ -93,6 +94,23 @@ Zero feature or API changes; brings all crowded backend and frontend training fi
 ### Batch 1 — Surface existing data & inspection UX (frontend only, zero migration)
 
 All required fields already exist in `TrainingRunSummaryOut` and `TrainingRunDetailOut`.
+
+- **Step 0 — Pre-split seam for `TrainingSampleComparison.tsx` (338/350 SLOC) & `trainingFormat.ts` (295 SLOC):**
+  - Extract the `stepGroups` and `zoomItems` builders out of `TrainingSampleComparison.tsx`
+    alongside `buildPromptComparisonRows` and `formatSampleMetaLine` from `trainingFormat.ts`
+    into a new pure helper `trainingSampleGroups.ts` under `frontend/src/utils/` (~55 SLOC out
+    of the component, ~50 SLOC out of `trainingFormat.ts`).
+  - Move the `ZoomSampleItem` interface out of `SampleZoomModal.tsx` into
+    `trainingSampleGroups.ts` (re-imported by `SampleZoomModal.tsx`) so `utils/` never imports
+    from `components/` (`frontend-utils-api-no-ui` rule). Confirm no backend test reads these
+    paths before moving, and verify T1-4's strip and T1-5's paired-sample peek fit cleanly on
+    the extracted builders.
+- **Pre-existing bug fix (Batch 0 review Finding 5 — stale `modelFilter`):**
+  - In `TrainingRunsPanel.tsx`, clamp `modelFilter` to
+    `models.includes(props.modelFilter) ? props.modelFilter : "all"` for both `filteredRuns`
+    and the `<select value>` so deleting, editing, or syncing away the only run of a filtered
+    model never leaves the list empty while the dropdown displays `"All models"`. Write a
+    failing regression test first in `frontend/e2e/training-regressions.spec.ts`.
 
 - **T1-1 — Collapsible "What Changed (A → B)" diff strip:**
   - New pure helper `trainingDiff.ts` under `frontend/src/utils/` (`buildRunComparisonDiff`,
@@ -185,15 +203,32 @@ their matching UI controls.
     `timestep/*`, `t_bucket_*`, with deterministic `MAX_EXTRA_METRIC_KEYS = 16` priority-tier
     cap + truncation warning.
   - **Frontend:** Exclude reserved keys (`loss_std`, `elapsed_sec`) in
-    `findSecondaryMetricKeys`; auto-route divergent-scale metrics (e.g. `grad_norm`) to Right
-    Y-axis. When both `LR` and a divergent secondary metric are ON, secondary owns Right
-    Y-axis ticks while `LR` renders normalized as `LR (scaled)` with exact `lr` in hover
-    readout.
+    `findSecondaryMetricKeys` and match `val_loss` / `loss_*` / widened metric prefixes
+    case-insensitively (Batch 0 review Finding 3 — stored uppercase CSV keys such as
+    `Val_Loss` or `Loss_Normal` currently never appear in the chart's metric picker);
+    auto-route divergent-scale metrics (e.g. `grad_norm`) to Right Y-axis. When both `LR` and
+    a divergent secondary metric are ON, secondary owns Right Y-axis ticks while `LR` renders
+    normalized as `LR (scaled)` with exact `lr` in hover readout.
+  - **Pre-existing parser fix (Batch 0 review Finding 2 — validation-only CSV rows):** In
+    `parse_loss_csv`, when a row has a blank primary loss cell but carries extra metrics (e.g.
+    `val_loss` logged on its own row), attach those extra metrics to the point of the same step
+    whenever a training-loss row for that step exists (in either row order). When no primary
+    loss row exists for that step, omit it, count it separately, and warn
+    `"N row(s) had no primary loss"` instead of `"malformed"`. Check `parse_aitoolkit_loss_db`
+    for the same extra-only-step skip rule. Write failing tests first in
+    `backend/tests/test_training_importers_edge_cases.py` (for Findings 2 & 3) plus a browser
+    check that uppercase extra keys surface in the metric picker.
 - **T2-4 — Opt-in Auto-sync polling (60s):**
   - New `useTrainingAutoSync.ts` under `frontend/src/hooks/`: `Auto-sync (60s)` chip in
     `TrainingRunsPanel.tsx` header visible only when a run is `running` with `source_dir`.
     Default OFF, resets on dataset switch, pauses on `visibilitychange === "hidden"`, skips
     ticks while syncing/deleting/modal open, and syncs running runs sequentially.
+  - **Pre-existing sync-flag fix (Batch 0 review Finding 4):** In `useTrainingMutations.ts`
+    `handleSyncRun` `finally`, clear only the owning run
+    (`setSyncingRunId((cur) => (cur === runId ? null : cur))`), and track in-flight sync run
+    IDs so a dataset switch away and back cannot lose a still-running Sync or let an earlier
+    Sync clear a newer Sync's `"Syncing…"` flag. Write a failing regression test first in
+    `frontend/e2e/training-regressions.spec.ts`.
 - **Batch 2 gate:** New torch-free tests `test_training_loss_telemetry.py` and
   `test_training_verdicts_and_sync.py` under `backend/tests/`, `scripts/check_migrations.py`,
   `ruff check backend`, `scripts/check_code_health.py`, frontend build + E2E.

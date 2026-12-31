@@ -15,7 +15,7 @@ archived M14 record lives in `docs/dev/roadmap-archive/m14-lora-training-loop.md
 | [ingestion.md](training/ingestion.md) | SQLite schema & migration (`f9a3c1d7e2b4`), `AIToolkitImporter`, `GenericFolderImporter`, config sanitization, `loss_log.db`/CSV loss parsing, M14-01 sidecar provenance probe, and the ten `/api/v1` HTTP routes |
 | [storage.md](training/storage.md) | `.training_runs/` sample storage & path containment, atomic stage-rename delete (PM-021), frozen dataset summaries, write-lock-safe idempotent Sync / Refresh, and the M14-02 CLIP memorization check |
 | [analyst.md](training/analyst.md) | Phase 5b Analyst training tools (`list_training_runs`, `compare_training_runs`, `view_training_samples`, `get_guide("training")`), hyperparameter privacy partitioning, list packing, and sample contact sheets |
-| [ui.md](training/ui.md) | Phase 5c `TrainingPage` architecture, hooks (`useTrainingPageState`, `useImportRunForm`), modular panels & modals, note-loss and zoom-stability guards, versioning cache invalidation, shell routing, and E2E suites |
+| [ui.md](training/ui.md) | Phase 5c `TrainingPage` architecture, hooks (`useTrainingPageState`, `useTrainingMutations`, `useImportRunForm`), modular panels & modals, note-loss and zoom-stability guards, versioning cache invalidation, shell routing, and E2E suites |
 
 ## Where things live
 
@@ -24,18 +24,18 @@ archived M14 record lives in `docs/dev/roadmap-archive/m14-lora-training-loop.md
 | Editing… | Read |
 |---|---|
 | `backend/models/training.py`, `backend/alembic/versions/f9a3c1d7e2b4_add_training_runs.py` | `docs/dev/training/ingestion.md` § Data model and migration; + `docs/dev/database.md` |
-| `backend/services/training/` (`types.py`, `importers.py`, `aitoolkit_importer.py`, `generic_importer.py`, `sanitize.py`, `loss_parser.py`) | `docs/dev/training/ingestion.md` § Trainer importers and loss parsing |
+| `backend/services/training/` (`types.py`, `importers.py`, `aitoolkit_importer.py`, `generic_importer.py`, `sanitize.py`, `loss_parser.py`, `loss_stats.py`) | `docs/dev/training/ingestion.md` § Trainer importers and loss parsing |
 | `backend/services/training/sidecar.py` | `docs/dev/training/ingestion.md` § Export sidecar provenance probe (M14-01); + `docs/dev/export.md` |
 | `backend/routers/training.py`, `backend/schemas/training.py`, `backend/services/training/service.py` | `docs/dev/training/ingestion.md` § HTTP routes and tests; + `docs/dev/training/storage.md` for `delete_run` staging |
 | `backend/services/training/` (`storage.py`, `summary.py`, `sync.py`, `queries.py`) | `docs/dev/training/storage.md` |
-| `backend/services/training/memorization.py` | `docs/dev/training/storage.md` § CLIP memorization check (M14-02); + `docs/dev/models/lifecycle.md` |
-| `backend/services/analyst_tools/` (`training.py`, `training_format.py`, `training_hyperparams.py`) | `docs/dev/training/analyst.md`; + `docs/dev/analyst/tool-registry.md` |
+| `backend/services/training/` (`memorization.py`, `trajectories.py`) | `docs/dev/training/storage.md` § CLIP memorization check (M14-02); + `docs/dev/models/lifecycle.md` |
+| `backend/services/analyst_tools/` (`training.py`, `training_format.py`, `training_hyperparams.py`, `training_samples.py`) | `docs/dev/training/analyst.md`; + `docs/dev/analyst/tool-registry.md` |
 
 ### Frontend
 
 | Editing… | Read |
 |---|---|
-| `frontend/src/types/training.ts`, `frontend/src/api/training.ts`, `frontend/src/utils/` (`trainingFormat.ts`, `trainingSummary.ts`) | `docs/dev/training/ui.md` § Contracts, API client, and pure helpers |
-| `frontend/src/hooks/` (`useTrainingPageState.ts`, `useImportRunForm.ts`) | `docs/dev/training/ui.md` § Page state, import form, and lock safety |
+| `frontend/src/types/training.ts`, `frontend/src/api/training.ts`, `frontend/src/utils/` (`trainingFormat.ts`, `trainingSummary.ts`, `trainingChartMath.ts`) | `docs/dev/training/ui.md` § Contracts, API client, and pure helpers |
+| `frontend/src/hooks/` (`useTrainingPageState.ts`, `useTrainingMutations.ts`, `useImportRunForm.ts`) | `docs/dev/training/ui.md` § Page state, import form, and lock safety |
 | `frontend/src/pages/TrainingPage.tsx`, `frontend/src/components/training/`, `frontend/src/components/training/training.css` | `docs/dev/training/ui.md` § Components and styling |
 | `frontend/e2e/training.spec.ts`, `frontend/e2e/training-regressions.spec.ts` | `docs/dev/training/ui.md` § Routing, global invalidation, and E2E |

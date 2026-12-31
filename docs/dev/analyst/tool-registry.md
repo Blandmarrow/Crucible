@@ -18,7 +18,7 @@ offers the tools and calls them is [tool-loop.md](tool-loop.md).
   dataset data into text an LLM sees.
 - `backend/services/analyst_tools/` (`__init__.py` facade, `contracts.py`, `schemas.py`
   for `TOOLS`, `dispatch.py` for `offered`, `tool_specs`, and `run_tool`, plus `training.py`,
-  `training_format.py`, and `training_hyperparams.py` for M14 Phase 5b training tools). Per-tool
+  `training_format.py`, `training_hyperparams.py`, and `training_samples.py` for M14 Phase 5b training tools). Per-tool
   handlers, `ToolFilter`, and `backend/services/analyst_breakdown.py`
   are documented in [tool-catalog.md](tool-catalog.md); `search_visual`,
   `find_near_duplicates`, `make_set`, and `solve_quota` are documented in [tool-sets.md](tool-sets.md).

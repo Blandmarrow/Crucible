@@ -17,7 +17,7 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
   `resolve_filter`, `stratified_page`), `sampling.py` (`_sample_page`, `sample_captions`,
   `count_images`, `view_images`), `image_browse.py` (`get_image`, `list_images`),
   `stats.py` (`list_snapshots`, `get_finding`, `tag_stats`, `compare_snapshot`,
-  `source_stats`, `breakdown`), `training.py` + `training_format.py` + `training_hyperparams.py` ([training/analyst.md](../training/analyst.md)),
+  `source_stats`, `breakdown`), `training.py` + `training_format.py` + `training_hyperparams.py` + `training_samples.py` ([training/analyst.md](../training/analyst.md)),
   and `planning.py` (`get_guide`, `search_docs`, `read_doc`)
   (fixed-set tools `search_visual`, `find_near_duplicates`, `make_set`, and `solve_quota`
   are in [tool-sets.md](tool-sets.md)).

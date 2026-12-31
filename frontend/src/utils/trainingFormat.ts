@@ -339,3 +339,13 @@ export function buildPromptComparisonRows(
       };
     });
 }
+
+export function formatSampleMetaLine(s: TrainingSample, includeCosine = false): string {
+  return [
+    s.seed != null ? `seed ${s.seed}` : "no seed",
+    s.width && s.height ? `${s.width}×${s.height}` : null,
+    includeCosine ? (s.nn_cosine != null ? `cos ${s.nn_cosine.toFixed(3)}` : "unchecked") : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}

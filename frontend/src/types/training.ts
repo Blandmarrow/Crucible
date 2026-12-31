@@ -1,7 +1,7 @@
 /**
  * TypeScript mirrors of `backend/schemas/training.py` plus typed shapes for
  * frozen dataset summaries (`backend/services/training/summary.py`) and
- * downsampled loss series (`backend/services/training/loss_parser.py`).
+ * downsampled loss series (`backend/services/training/loss_stats.py`).
  */
 
 export type TrainerId = "aitoolkit" | "generic";

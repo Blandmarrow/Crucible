@@ -1,4 +1,4 @@
-/* M14.1 Batch 1: Training loss curve chart styles, signal controls, and clickable checkpoint markers.
+/* M14.1 Batch 1 & 2: Training loss curve chart styles, signal controls, ±σ bands, and verdict markers.
    Token-only Dark + Studio Grey Light palette (zero hardcoded hex/rgba colors). */
 
 .training-loss-wrap {
@@ -8,6 +8,8 @@
   --training-sec-b: color-mix(in srgb, var(--info) 40%, var(--fg));
   --training-lr-a: color-mix(in srgb, var(--accent) 72%, var(--fg-mute));
   --training-lr-b: color-mix(in srgb, var(--info) 72%, var(--fg-mute));
+  --training-band-a: color-mix(in srgb, var(--accent) 20%, transparent);
+  --training-band-b: color-mix(in srgb, var(--info) 22%, transparent);
   position: relative;
   background: var(--surface-2);
   border: 1px solid var(--line);
@@ -21,6 +23,8 @@
   --training-sec-b: color-mix(in srgb, var(--info) 55%, var(--surface-2));
   --training-lr-a: var(--accent-text);
   --training-lr-b: var(--info);
+  --training-band-a: color-mix(in srgb, var(--accent-text) 18%, transparent);
+  --training-band-b: color-mix(in srgb, var(--info) 20%, transparent);
 }
 
 .training-loss-legend {
@@ -74,6 +78,19 @@
   white-space: nowrap;
 }
 
+.training-lr-scaled-caption {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--fg-mute);
+  background: var(--surface-3);
+  border: 1px solid var(--line-2);
+  white-space: nowrap;
+}
+
 .training-loss-swatch {
   display: inline-block;
   width: 12px;
@@ -121,4 +138,9 @@
 .training-ck-dot-btn:focus-visible .training-ck-dot-core {
   stroke: var(--fg);
   stroke-width: 1.8;
+}
+.training-ck-dot-btn:hover .training-ck-dot-ring,
+.training-ck-dot-btn:focus-visible .training-ck-dot-ring {
+  stroke: var(--info);
+  stroke-width: 2.7;
 }

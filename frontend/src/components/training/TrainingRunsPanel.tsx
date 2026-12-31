@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { ChevronDown, ChevronRight, Search } from "lucide-react";
+import { ChevronDown, ChevronRight, RefreshCw, Search } from "lucide-react";
 import type { TrainingRunDetail, TrainingRunStatus, TrainingRunSummary } from "../../types/training";
 import {
   matchesTrainingRunQuery,
@@ -28,7 +28,11 @@ export interface TrainingRunsPanelProps {
   statusFilter: TrainingStatusFilter;
   onStatusFilterChange: (v: TrainingStatusFilter) => void;
   syncingRunId: string | null;
+  autoSyncEnabled: boolean;
+  canAutoSync: boolean;
+  onToggleAutoSync: () => void;
   onSelectCompare: (slot: "A" | "B", runId: string) => void;
+  onJumpToCheckpoint: (runId: string, step: number) => void;
   onSaveNotes: (runId: string, notes: string) => Promise<boolean>;
   onSyncRun: (runId: string) => void;
   onOpenRawConfig: (runId: string) => void;
@@ -72,12 +76,25 @@ export default function TrainingRunsPanel(props: TrainingRunsPanelProps) {
   return (
     <section className="panel" data-testid="training-runs-panel">
       <div className="panel-h justify-between flex-wrap gap-2.5">
-        <div className="row-flex">
+        <div className="row-flex gap-2">
           <button type="button" className="training-panel-toggle" aria-expanded={props.open} onClick={props.onToggleOpen}>
             {props.open ? <ChevronDown className="w-3.5 h-3.5 text-fg-dim" /> : <ChevronRight className="w-3.5 h-3.5 text-fg-dim" />}
             <h3>Training Runs ({props.runs.length})</h3>
           </button>
           {filteredRuns.length !== props.runs.length && <span className="badge info">Showing {filteredRuns.length}</span>}
+          {props.canAutoSync && (
+            <button
+              type="button"
+              className={props.autoSyncEnabled ? "chip on training-autosync-chip" : "chip training-autosync-chip"}
+              data-testid="training-autosync-toggle"
+              aria-pressed={props.autoSyncEnabled}
+              title="Automatically sync running training runs every 60s (pauses when tab is hidden or a dialog is open)"
+              onClick={props.onToggleAutoSync}
+            >
+              <RefreshCw size={11} aria-hidden="true" />
+              Auto-sync (60s)
+            </button>
+          )}
         </div>
         {props.open && (
           <div className="row-flex gap-1.5">
@@ -117,6 +134,7 @@ export default function TrainingRunsPanel(props: TrainingRunsPanelProps) {
                 compareBId={props.compareBId}
                 syncingRunId={props.syncingRunId}
                 onSelectCompare={props.onSelectCompare}
+                onJumpToCheckpoint={props.onJumpToCheckpoint}
                 onSaveNotes={props.onSaveNotes}
                 onSyncRun={props.onSyncRun}
                 onOpenRawConfig={props.onOpenRawConfig}
@@ -135,6 +153,7 @@ export default function TrainingRunsPanel(props: TrainingRunsPanelProps) {
           compareBId={props.compareBId}
           syncingRunId={props.syncingRunId}
           onSelectCompare={props.onSelectCompare}
+          onJumpToCheckpoint={props.onJumpToCheckpoint}
           onSyncRun={props.onSyncRun}
           onOpenRawConfig={props.onOpenRawConfig}
           onOpenClipCheck={props.onOpenClipCheck}

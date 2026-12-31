@@ -29,6 +29,7 @@ from backend.models import (
     TrainingRun,
     TrainingSample,
 )
+from backend.models.training import TRAINING_CHECKPOINT_VERDICTS
 from backend.services.training import storage
 from backend.services.training.importers import get_importer
 from backend.services.training.loss_parser import (
@@ -550,18 +551,25 @@ async def update_run(db: AsyncSession, run_id: str, updates: dict[str, Any]) -> 
 
 
 async def update_checkpoint(
-    db: AsyncSession, run_id: str, checkpoint_id: str, *, notes: str
+    db: AsyncSession, run_id: str, checkpoint_id: str, updates: dict[str, Any]
 ) -> dict[str, Any]:
-    """Update notes on one `TrainingCheckpoint` and return its serialized view."""
+    """Partially update notes and/or verdict on one `TrainingCheckpoint`."""
     ckpt = await db.get(TrainingCheckpoint, checkpoint_id)
     if ckpt is None or ckpt.run_id != run_id:
         raise TrainingNotFoundError("Training checkpoint not found")
-    ckpt.notes = notes or ""
-    run_row = await db.get(TrainingRun, run_id)
-    if run_row is not None:
-        run_row.updated_at = utcnow()
-    await db.commit()
-    await db.refresh(ckpt)
+    if "notes" in updates:
+        ckpt.notes = updates["notes"] or ""
+    if "verdict" in updates:
+        verdict = updates["verdict"]
+        if verdict is not None and verdict not in TRAINING_CHECKPOINT_VERDICTS:
+            raise TrainingValidationError(f"Invalid checkpoint verdict {verdict!r}")
+        ckpt.verdict = verdict
+    if "notes" in updates or "verdict" in updates:
+        run_row = await db.get(TrainingRun, run_id)
+        if run_row is not None:
+            run_row.updated_at = utcnow()
+        await db.commit()
+        await db.refresh(ckpt)
     samples = (await db.execute(
         select(TrainingSample).where(TrainingSample.checkpoint_id == ckpt.id).order_by(TrainingSample.prompt_index.asc())
     )).scalars().all()

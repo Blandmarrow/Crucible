@@ -13,6 +13,12 @@ export type TrainingRunStatus =
   | "failed"
   | "notes_only";
 
+export type CheckpointVerdict =
+  | "sweet_spot"
+  | "underfit"
+  | "overcooked"
+  | "artifacted";
+
 export interface TrainingDatasetSummaryResolution {
   min_short_side: number | null;
   median_short_side: number | null;
@@ -70,6 +76,8 @@ export interface TrainingLossPoint {
   loss: number;
   lr?: number;
   epoch?: number;
+  loss_std?: number;
+  elapsed_sec?: number;
   /** Extra numeric loss series keys (e.g. `val_loss`, `loss_normal`). */
   [metricKey: string]: number | undefined;
 }
@@ -77,9 +85,16 @@ export interface TrainingLossPoint {
 export interface TrainingLossSummary {
   source: "aitoolkit_db" | "csv" | string;
   total_steps: number;
+  first_step?: number | null;
+  last_step?: number | null;
   min_loss: number | null;
   min_loss_step: number | null;
   final_loss: number | null;
+  elapsed_sec?: number | null;
+  sec_per_step_median?: number | null;
+  sec_per_step_recent?: number | null;
+  started_at_unix?: number | null;
+  last_step_at_unix?: number | null;
   metric_keys: string[];
 }
 
@@ -190,7 +205,8 @@ export interface TrainingRunUpdate {
 }
 
 export interface TrainingCheckpointUpdate {
-  notes: string;
+  notes?: string;
+  verdict?: CheckpointVerdict | null;
 }
 
 export interface MemorizationCheckRequest {
@@ -232,6 +248,7 @@ export interface TrainingCheckpoint {
   lr: number | null;
   metrics_json: Record<string, unknown> | null;
   notes: string;
+  verdict: CheckpointVerdict | null;
   created_at: string;
   samples: TrainingSample[];
 }
@@ -268,6 +285,8 @@ export interface TrainingRunSummary {
   checkpoint_count: number;
   sample_count: number;
   unchecked_sample_count: number;
+  best_checkpoint_step: number | null;
+  sweet_spot_steps: number[];
 }
 
 export interface TrainingRunDetail extends TrainingRunSummary {

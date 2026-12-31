@@ -2,9 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { trainingSampleFileUrl } from "../../api/training";
 import { useModalBehavior } from "../../hooks/useModalBehavior";
-import type { TrainingCheckpoint, TrainingSample } from "../../types/training";
+import type {
+  CheckpointVerdict,
+  TrainingCheckpoint,
+  TrainingSample,
+} from "../../types/training";
 import { isTextEntryTarget } from "../../utils/keyboard";
 import { formatSampleMetaLine } from "../../utils/trainingSampleGroups";
+import CheckpointVerdictPills from "./CheckpointVerdictPills";
 import InlineNoteEditor, { type InlineNoteEditorHandle } from "./InlineNoteEditor";
 import SampleZoomStage from "./SampleZoomStage";
 
@@ -24,6 +29,11 @@ interface SampleZoomModalProps {
   total: number;
   onNavigate: (index: number) => void;
   onSaveCheckpointNotes: (runId: string, checkpointId: string, notes: string) => Promise<boolean>;
+  onUpdateCheckpointVerdict: (
+    runId: string,
+    checkpointId: string,
+    verdict: CheckpointVerdict | null,
+  ) => Promise<boolean>;
   onClose: () => void;
   onInspectCulprit: (imageId: string) => void;
 }
@@ -275,13 +285,24 @@ export function SampleZoomModal(p: SampleZoomModalProps) {
         </div>
 
         {p.checkpoint && (
-          <div className="mt-3 pt-3 border-t border-line flex flex-col gap-1.5">
+          <div className="mt-3 pt-3 border-t border-line flex flex-col gap-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-fg-mute">
-              <span className="font-medium text-fg">
-                Checkpoint <span className="font-mono">@{p.checkpoint.step.toLocaleString()}</span> notes
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-fg">
+                  Checkpoint <span className="font-mono">@{p.checkpoint.step.toLocaleString()}</span>
+                </span>
+                <CheckpointVerdictPills
+                  verdict={p.checkpoint.verdict}
+                  step={p.checkpoint.step}
+                  testIdPrefix="sample-zoom-verdict"
+                  onChange={(next) => {
+                    void p.onUpdateCheckpointVerdict(p.checkpoint!.run_id, p.checkpoint!.id, next);
+                  }}
+                  onPointerSelect={() => panelProps.ref.current?.focus()}
+                />
+              </div>
               {ckMeta && (
-                <span className="font-mono training-tnum text-[11px] truncate max-w-[60%]" title={ckMeta}>
+                <span className="font-mono training-tnum text-[11px] truncate max-w-[45%]" title={ckMeta}>
                   {ckMeta}
                 </span>
               )}

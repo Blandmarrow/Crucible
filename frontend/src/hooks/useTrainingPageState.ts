@@ -15,6 +15,7 @@ import {
   type ImportRunInitialTab, type ImportWarningsNotice, type RunDetailFetchState,
   type SyncNotice, type TrainingCompareMode, type TrainingRunsViewMode, type TrainingStatusFilter,
 } from "../utils/trainingSummary";
+import { useTrainingAutoSync } from "./useTrainingAutoSync";
 import { useTrainingMutations } from "./useTrainingMutations";
 
 export type {
@@ -87,6 +88,7 @@ export function useTrainingPageState(datasetId: string | undefined) {
     invalidateForDataset,
     handleSaveNotes,
     handleSaveCheckpointNotes,
+    handleUpdateCheckpointVerdict,
     handleSyncRun,
     handleConfirmDelete,
     handleImported,
@@ -111,7 +113,7 @@ export function useTrainingPageState(datasetId: string | undefined) {
     prevDatasetId.current = datasetId;
     setFilters(INITIAL_TRAINING_FILTERS);
     setSelection(INITIAL_TRAINING_SELECTION);
-    resetMutationState();
+    resetMutationState(datasetId);
     setSyncNotice(null);
     setImportWarnings(null);
     setActiveModal(null);
@@ -190,6 +192,16 @@ export function useTrainingPageState(datasetId: string | undefined) {
 
   const memorizationAlert = useMemo(() => computeMemorizationAlert(runs, detailById), [runs, detailById]);
 
+  const { autoSyncEnabled, canAutoSync, toggleAutoSync } = useTrainingAutoSync({
+    datasetId,
+    runs,
+    syncingRunId,
+    deletingRunId,
+    hasActiveModal: activeModal !== null,
+    hasActiveClipJob: activeClipJob !== null,
+    onSyncRun: handleSyncRun,
+  });
+
   const onSelectRunA = useCallback((id: string) => setSelection((s) => ({ ...s, compareAId: id, stepA: null })), []);
   const onSelectRunB = useCallback((id: string) => setSelection((s) => ({ ...s, compareBId: id, stepB: null })), []);
   const onSelectCompare = useCallback(
@@ -200,6 +212,26 @@ export function useTrainingPageState(datasetId: string | undefined) {
     setSelection((s) => (slot === "A" ? { ...s, stepA: step } : { ...s, stepB: step }));
     setCompareMode("compare");
   }, []);
+  const onJumpToCheckpoint = useCallback(
+    (runId: string, step: number) => {
+      setSelection((s) => {
+        const curA = s.compareAId && runById.has(s.compareAId) ? s.compareAId : defaultAId;
+        const curB = s.compareBId && runById.has(s.compareBId) ? s.compareBId : defaultBId;
+        if (runId === curA && runId === curB) {
+          return { ...s, compareAId: runId, compareBId: runId, stepA: step, stepB: step, stepRunId: runId };
+        }
+        if (runId === curA) return { ...s, compareAId: runId, stepA: step, stepRunId: runId };
+        if (runId === curB) return { ...s, compareBId: runId, stepB: step, stepRunId: runId };
+        return { ...s, compareAId: runId, stepA: step, stepRunId: runId };
+      });
+      setCompareMode("compare");
+      const target = document.querySelector('[data-testid="training-sample-comparison"]');
+      if (target && typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    },
+    [defaultAId, defaultBId, runById],
+  );
   const onSwapRuns = useCallback(() => {
     setSelection((s) => ({ ...s, compareAId: compareBId, compareBId: compareAId, stepA: stepB, stepB: stepA }));
   }, [compareAId, compareBId, stepA, stepB]);
@@ -232,7 +264,8 @@ export function useTrainingPageState(datasetId: string | undefined) {
       search: filters.search, onSearchChange: (search: string) => setFilters((f) => ({ ...f, search })),
       modelFilter: filters.modelFilter, onModelFilterChange: (modelFilter: string) => setFilters((f) => ({ ...f, modelFilter })),
       statusFilter: filters.statusFilter, onStatusFilterChange: (statusFilter: TrainingStatusFilter) => setFilters((f) => ({ ...f, statusFilter })),
-      syncingRunId, onSelectCompare, onSaveNotes: handleSaveNotes, onSyncRun: handleSyncRun,
+      syncingRunId, autoSyncEnabled, canAutoSync, onToggleAutoSync: toggleAutoSync,
+      onSelectCompare, onJumpToCheckpoint, onSaveNotes: handleSaveNotes, onSyncRun: handleSyncRun,
       onOpenRawConfig: openModal("rawConfig"), onOpenClipCheck: openClipCheck,
       onOpenEdit: openModal("edit"), onOpenDelete: openModal("delete"),
     },
@@ -248,6 +281,7 @@ export function useTrainingPageState(datasetId: string | undefined) {
       promptSearch: filters.promptSearch, onPromptSearchChange: (promptSearch: string) => setFilters((f) => ({ ...f, promptSearch })),
       flaggedOnly: filters.flaggedOnly, onFlaggedOnlyChange: setFlaggedOnly,
       deletingRunId, onSaveCheckpointNotes: handleSaveCheckpointNotes,
+      onUpdateCheckpointVerdict: handleUpdateCheckpointVerdict,
     },
   };
 }

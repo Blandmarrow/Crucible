@@ -18,14 +18,17 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
 
 ## Next session (updated 2026-12-31)
 
-1. **Cut `v1.11.0` (optional before starting M14.1 Batch 2):** PR #339 (`fix/pre-v1.11.0-review`)
-   is merged on `main`; cut `v1.11.0` via the `release` skill whenever ready.
-2. **Start M14.1 Batch 2 (verdicts, live pace/ETA & loss telemetry):** Batch 1 is ready on
-   `feat/m14-1-batch1-training-ui` (PR #341). Execute
-   [training-m14-1-plan/README.md](training-m14-1-plan/README.md#batch-2--checkpoint-verdicts-live-paceeta--loss-telemetry)
-   starting with its Step 0 pre-split check and Batch 0 review findings 2, 3, and 4.
-3. **Finish M14.1 Batch 3 (Sync merge fix, CLIP & Aesthetic trajectories, mode collapse & Analyst):**
-   Follow the remaining batch in **Now** below and archive the transient plan folder once shipped.
+1. **Review & merge M14.1 Batch 2 (`feat/m14-1-batch2-verdicts-telemetry`):** Batch 2
+   (checkpoint verdicts + batched `best_checkpoint_step`, `wall_time` pace/progress/ETA,
+   uniform bucket `loss_std` + `±σ band`, widened metrics + Right Y-axis/`LR (scaled)`,
+   opt-in 60s Auto-sync, and Batch 0 review fixes 2–4) is ready for PR review and merge.
+2. **Cut `v1.11.0` (optional):** Cut `v1.11.0` via the `release` skill whenever ready.
+3. **Split `docs/training.md` & start M14.1 Batch 3 (Sync merge fix, CLIP & Aesthetic
+   trajectories, mode collapse & Analyst):** Execute the queued `docs/training.md` split
+   recorded in `docs/dev/pending-splits.md` before appending Batch 3 user docs, then
+   implement
+   [training-m14-1-plan/README.md](training-m14-1-plan/README.md#batch-3--sync-merge-fix-clip--aesthetic-v25--laion-trajectories-mode-collapse--analyst)
+   and archive the transient plan folder once shipped.
 
 Earlier handoffs: [roadmap-archive/handoff-2026-12-31.md](roadmap-archive/handoff-2026-12-31.md),
 [roadmap-archive/handoff-2026-12-30.md](roadmap-archive/handoff-2026-12-30.md),
@@ -48,10 +51,10 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-31.md](roadmap-archive/handof
   strip, T1-2 clickable chart dots ↔ sample linking, T1-3 EMA (`0.85` default) / spike clip /
   LR / X-axis controls, T1-4 Hot Culprits strip, T1-5 Hold-Space A/B flicker & 50/50 culprit
   split ([details](training-m14-1-plan/README.md#batch-1--surface-existing-data--inspection-ux-frontend-only-zero-migration)).
-- [ ] **Batch 2 — Verdicts, live pace/ETA & loss telemetry:** T4-2 1-column `verdict`
-  migration + batched `best_checkpoint_step` + verdict pills/chart markers, T2-1 `wall_time`
+- [x] **Batch 2 — Verdicts, live pace/ETA & loss telemetry (`feat/m14-1-batch2-verdicts-telemetry`, ready for review/merge):** T4-2 1-column `verdict`
+  migration (`a4d7e2b9c5f1`) + batched `best_checkpoint_step` + verdict pills/chart markers, T2-1 `wall_time`
   pause-clamped pace/progress/ETA, T2-2 uniform bucket `loss_std` (fixing single-step
-  min-pinning), T2-3 widened extra metrics + auto right Y-axis, T2-4 opt-in 60s Auto-sync
+  min-pinning) + `±σ band`, T2-3 widened extra metrics + auto right Y-axis (`LR (scaled)`), T2-4 opt-in 60s Auto-sync
   ([details](training-m14-1-plan/README.md#batch-2--checkpoint-verdicts-live-paceeta--loss-telemetry)).
 - [ ] **Batch 3 — Sync merge fix, CLIP & Aesthetic (V2.5 + LAION) trajectories, mode collapse
   & Analyst:** Two-pass immutable `sync.py` `metrics_json` merge/invalidation, pure-NumPy

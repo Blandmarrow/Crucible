@@ -624,20 +624,20 @@ test('Two-run A/B comparison, swap, wide-viewport chart hover, differing prompts
     expect((await backdropNotePatch).status()).toBe(200)
     await expect(stepZoomDialog).toHaveCount(0)
 
-    // Collapsible Checkpoint notes table reflects both saved notes, supports "Noted only" + collapse,
+    // Collapsible Checkpoint notes & verdicts table reflects both saved notes, supports "Noted / rated" + collapse,
     // and resets active filters when switching to another run.
     const notesPanel = cmp.getByTestId('checkpoint-notes-panel')
-    await expect(notesPanel).toContainText('2 noted / 2')
+    await expect(notesPanel).toContainText('2 noted/rated / 2')
     await expect(notesPanel.getByTestId('checkpoint-note-1000')).toHaveValue(zoomNoteText)
     await expect(notesPanel.getByTestId('checkpoint-note-2000')).toHaveValue(backdropNoteText)
-    await notesPanel.getByRole('button', { name: /Noted only/ }).click()
-    await expect(notesPanel.getByRole('button', { name: /Noted only/ })).toHaveAttribute('aria-pressed', 'true')
-    // Switch step progression run -> Noted only resets so the new run's unnoted checkpoints stay visible.
+    await notesPanel.getByRole('button', { name: /Noted \/ rated/ }).click()
+    await expect(notesPanel.getByRole('button', { name: /Noted \/ rated/ })).toHaveAttribute('aria-pressed', 'true')
+    // Switch step progression run -> Noted / rated resets so the new run's unnoted checkpoints stay visible.
     const stepRunSelect = cmp.getByLabel('Step progression run')
     const currentStepRun = await stepRunSelect.inputValue()
     const otherStepRun = currentStepRun === beforeA ? beforeB : beforeA
     await stepRunSelect.selectOption(otherStepRun)
-    await expect(notesPanel.getByRole('button', { name: /Noted only/ })).toHaveAttribute('aria-pressed', 'false')
+    await expect(notesPanel.getByRole('button', { name: /Noted \/ rated/ })).toHaveAttribute('aria-pressed', 'false')
     await expect(notesPanel.getByTestId('checkpoint-note-1000')).toBeVisible()
     await notesPanel.getByRole('button', { name: /Checkpoint notes/ }).click()
     await expect(notesPanel.getByTestId('checkpoint-note-1000')).toHaveCount(0)

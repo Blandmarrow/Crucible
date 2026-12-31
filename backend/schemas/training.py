@@ -15,6 +15,7 @@ from backend.services.training.types import DEFAULT_MEMORIZATION_THRESHOLD
 
 TrainerLiteral = Literal["aitoolkit", "generic"]
 RunStatusLiteral = Literal["running", "completed", "stopped", "failed", "notes_only"]
+CheckpointVerdict = Literal["sweet_spot", "underfit", "overcooked", "artifacted"]
 
 
 class TrainingImportPreviewRequest(BaseModel):
@@ -140,9 +141,10 @@ class TrainingRunUpdate(BaseModel):
 
 
 class TrainingCheckpointUpdate(BaseModel):
-    """Update payload for one training checkpoint's notes."""
+    """Partial update payload for one training checkpoint's notes and/or verdict."""
 
-    notes: str = ""
+    notes: str | None = None
+    verdict: CheckpointVerdict | None = None
 
 
 class MemorizationCheckRequest(BaseModel):
@@ -196,6 +198,7 @@ class TrainingCheckpointOut(BaseModel):
     lr: float | None = None
     metrics_json: dict[str, Any] | None = None
     notes: str = ""
+    verdict: CheckpointVerdict | None = None
     created_at: UtcDatetime
     samples: list[TrainingSampleOut] = Field(default_factory=list)
 
@@ -236,6 +239,8 @@ class TrainingRunSummaryOut(BaseModel):
     checkpoint_count: int = 0
     sample_count: int = 0
     unchecked_sample_count: int = 0
+    best_checkpoint_step: int | None = None
+    sweet_spot_steps: list[int] = Field(default_factory=list)
 
 
 class TrainingRunDetailOut(TrainingRunSummaryOut):

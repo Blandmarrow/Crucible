@@ -38,6 +38,7 @@ from backend.database import Base, utcnow
 
 TRAINING_TRAINERS = ("aitoolkit", "generic")
 TRAINING_RUN_STATUSES = ("running", "completed", "stopped", "failed", "notes_only")
+TRAINING_CHECKPOINT_VERDICTS = ("sweet_spot", "underfit", "overcooked", "artifacted")
 MEMORIZATION_CORPUS_SOURCES = ("export", "version", "live")
 
 
@@ -134,6 +135,7 @@ class TrainingCheckpoint(Base):
         JSON(none_as_null=True), nullable=True
     )
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    verdict: Mapped[str | None] = mapped_column(String(24), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
     __table_args__ = (

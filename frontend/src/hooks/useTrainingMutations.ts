@@ -1,9 +1,21 @@
-import { useCallback, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
+import {
+  useCallback,
+  useRef,
+  useState,
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { trainingApi, trainingRunDetailKey, trainingRunsKey } from "../api/training";
 import { useJobStore } from "../store/jobStore";
-import type { TrainingRunDetail, TrainingRunSummary } from "../types";
+import type {
+  CheckpointVerdict,
+  TrainingRunDetail,
+  TrainingRunSummary,
+  TrainingSyncResponse,
+} from "../types";
 import { apiErrorDetail } from "../utils/apiError";
 import {
   formatSyncToast,
@@ -13,6 +25,11 @@ import {
   type ImportWarningsNotice,
   type SyncNotice,
 } from "../utils/trainingSummary";
+import {
+  patchCheckpointVerdictInDetail,
+  patchRunSweetSpotInList,
+  type SweetSpotSummary,
+} from "../utils/trainingVerdicts";
 
 export type TrainingSelectionState = typeof INITIAL_TRAINING_SELECTION;
 
@@ -46,12 +63,26 @@ export function useTrainingMutations({
   const [syncingRunId, setSyncingRunId] = useState<string | null>(null);
   const [deletingRunId, setDeletingRunId] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  // Maps in-flight `runId -> datasetId` so rapid clicks / Auto-sync cannot overlap
+  // and switching datasets away and back restores the active dataset's syncing state.
+  const inFlightSyncsRef = useRef<Map<string, string>>(new Map());
 
-  const resetMutationState = useCallback(() => {
-    setSyncingRunId(null);
-    setDeletingRunId(null);
-    setDeleteBusy(false);
+  const findInFlightForDataset = useCallback((targetDatasetId: string | undefined): string | null => {
+    if (!targetDatasetId) return null;
+    for (const [rId, dId] of inFlightSyncsRef.current.entries()) {
+      if (dId === targetDatasetId) return rId;
+    }
+    return null;
   }, []);
+
+  const resetMutationState = useCallback(
+    (nextDatasetId?: string) => {
+      setSyncingRunId(findInFlightForDataset(nextDatasetId));
+      setDeletingRunId(null);
+      setDeleteBusy(false);
+    },
+    [findInFlightForDataset],
+  );
 
   const invalidateForDataset = useCallback(
     (targetDatasetId: string | undefined, runId?: string, includeAllDetails = false) => {
@@ -108,27 +139,93 @@ export function useTrainingMutations({
     [qc],
   );
 
-  const handleSyncRun = useCallback(async (runId: string) => {
-    if (syncingRunId) return;
-    const startDatasetId = datasetId;
-    setSyncingRunId(runId);
-    try {
-      const res = await trainingApi.syncRun(runId);
-      syncRunCaches(res.run.dataset_id || startDatasetId, res.run);
-      const toastMsg = formatSyncToast(res.run.name, res.diff);
-      if (res.diff.warnings.length > 0) toast(toastMsg, { icon: "⚠️" });
-      else toast.success(toastMsg);
-      if (activeDatasetIdRef.current === startDatasetId) {
-        setSyncNotice({ runId, runName: res.run.name, diff: res.diff });
+  const handleUpdateCheckpointVerdict = useCallback(
+    async (
+      runId: string,
+      checkpointId: string,
+      verdict: CheckpointVerdict | null,
+    ): Promise<boolean> => {
+      const startDatasetId = datasetId;
+      try {
+        const updated = await trainingApi.updateCheckpoint(runId, checkpointId, { verdict });
+        let nextSummary: SweetSpotSummary | null = null;
+        let resolvedDatasetId = startDatasetId;
+        qc.setQueryData<TrainingRunDetail>(trainingRunDetailKey(runId), (prev) => {
+          const next = patchCheckpointVerdictInDetail(prev, checkpointId, updated.verdict);
+          if (next) {
+            resolvedDatasetId = next.dataset_id || resolvedDatasetId;
+            nextSummary = {
+              sweet_spot_steps: next.sweet_spot_steps,
+              best_checkpoint_step: next.best_checkpoint_step,
+            };
+          }
+          return next;
+        });
+        if (resolvedDatasetId && nextSummary) {
+          qc.setQueryData<TrainingRunSummary[]>(trainingRunsKey(resolvedDatasetId), (prev) =>
+            patchRunSweetSpotInList(prev, runId, nextSummary!),
+          );
+        }
+        invalidateForDataset(resolvedDatasetId, runId);
+        return true;
+      } catch (err) {
+        toast.error(apiErrorDetail(err, "Failed to update checkpoint verdict"));
+        return false;
       }
-    } catch (err) {
-      toast.error(apiErrorDetail(err, "Failed to sync training run"));
-    } finally {
-      if (activeDatasetIdRef.current === startDatasetId) {
-        setSyncingRunId(null);
+    },
+    [datasetId, invalidateForDataset, qc],
+  );
+
+  const handleSyncRun = useCallback(
+    async (
+      runId: string,
+      opts?: { silent?: boolean },
+    ): Promise<TrainingSyncResponse | null> => {
+      const startDatasetId = datasetId;
+      if (!startDatasetId) return null;
+      if (
+        inFlightSyncsRef.current.has(runId) ||
+        findInFlightForDataset(startDatasetId) !== null
+      ) {
+        return null;
       }
-    }
-  }, [activeDatasetIdRef, datasetId, setSyncNotice, syncRunCaches, syncingRunId]);
+      inFlightSyncsRef.current.set(runId, startDatasetId);
+      setSyncingRunId(runId);
+      try {
+        const res = await trainingApi.syncRun(runId);
+        syncRunCaches(res.run.dataset_id || startDatasetId, res.run);
+        const hasChanges =
+          res.diff.checkpoints_added > 0 ||
+          res.diff.checkpoints_updated > 0 ||
+          res.diff.samples_added > 0 ||
+          res.diff.samples_updated > 0 ||
+          Boolean(res.diff.loss_updated);
+        const hasWarnings = res.diff.warnings.length > 0;
+        if (!opts?.silent || hasChanges || hasWarnings) {
+          const toastMsg = formatSyncToast(res.run.name, res.diff);
+          if (hasWarnings) toast(toastMsg, { icon: "⚠️" });
+          else toast.success(toastMsg);
+          if (activeDatasetIdRef.current === startDatasetId) {
+            setSyncNotice({ runId, runName: res.run.name, diff: res.diff });
+          }
+        }
+        return res;
+      } catch (err) {
+        toast.error(
+          apiErrorDetail(err, "Failed to sync training run"),
+          opts?.silent ? { id: `training-sync-err-${runId}` } : undefined,
+        );
+        return null;
+      } finally {
+        inFlightSyncsRef.current.delete(runId);
+        if (activeDatasetIdRef.current === startDatasetId) {
+          const nextInFlight = findInFlightForDataset(startDatasetId);
+          setSyncingRunId((cur) => (cur === runId ? nextInFlight : cur));
+        }
+      }
+    },
+    [activeDatasetIdRef, datasetId, findInFlightForDataset, setSyncNotice, syncRunCaches],
+  );
 
   // PM-021-safe delete: unmount all <img> tags for the deleted run across two RAF
   // ticks so Windows releases file handles before DELETE unlinks sample images.
@@ -218,6 +315,7 @@ export function useTrainingMutations({
     syncRunCaches,
     handleSaveNotes,
     handleSaveCheckpointNotes,
+    handleUpdateCheckpointVerdict,
     handleSyncRun,
     handleConfirmDelete,
     handleImported,

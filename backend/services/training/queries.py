@@ -25,7 +25,7 @@ _SAMPLE_OUT_FIELDS = (
 )
 _CKPT_OUT_FIELDS = (
     "id", "run_id", "step", "epoch", "filename", "loss_mean", "lr",
-    "metrics_json", "notes", "created_at",
+    "metrics_json", "notes", "verdict", "created_at",
 )
 _RUN_OUT_FIELDS = (
     "id", "dataset_id", "parent_run_id", "version_id", "version_dirty",
@@ -54,6 +54,8 @@ def serialize_run_summary(
     unchecked_sample_count: int = 0,
     version_name: str | None,
     parent_run_name: str | None,
+    best_checkpoint_step: int | None = None,
+    sweet_spot_steps: list[int] | None = None,
 ) -> dict[str, Any]:
     return {
         **{k: getattr(run, k) for k in _RUN_OUT_FIELDS},
@@ -64,6 +66,8 @@ def serialize_run_summary(
         "checkpoint_count": checkpoint_count,
         "sample_count": sample_count,
         "unchecked_sample_count": unchecked_sample_count,
+        "best_checkpoint_step": best_checkpoint_step,
+        "sweet_spot_steps": list(sweet_spot_steps) if sweet_spot_steps else [],
     }
 
 
@@ -107,6 +111,17 @@ async def list_runs(db: AsyncSession, dataset_id: str) -> list[dict[str, Any]]:
     )).all()
     sample_counts = {rid: int(cnt) for rid, cnt, _ in sample_rows}
     unchecked_counts = {rid: int(unc or 0) for rid, _, unc in sample_rows}
+    sweet_spot_rows = (await db.execute(
+        select(TrainingCheckpoint.run_id, TrainingCheckpoint.step)
+        .where(
+            TrainingCheckpoint.run_id.in_(run_ids),
+            TrainingCheckpoint.verdict == "sweet_spot",
+        )
+        .order_by(TrainingCheckpoint.step.asc())
+    )).all()
+    sweet_spots_by_run: dict[str, list[int]] = {}
+    for rid, step in sweet_spot_rows:
+        sweet_spots_by_run.setdefault(rid, []).append(int(step))
     version_names, parent_names = await load_link_names(
         db,
         list({r.version_id for r in runs if r.version_id is not None}),
@@ -120,6 +135,8 @@ async def list_runs(db: AsyncSession, dataset_id: str) -> list[dict[str, Any]]:
             unchecked_sample_count=unchecked_counts.get(r.id, 0),
             version_name=version_names.get(r.version_id) if r.version_id else None,
             parent_run_name=parent_names.get(r.parent_run_id) if r.parent_run_id else None,
+            best_checkpoint_step=(sweet_spots_by_run[r.id][0] if r.id in sweet_spots_by_run else None),
+            sweet_spot_steps=sweet_spots_by_run.get(r.id, []),
         )
         for r in runs
     ]
@@ -155,11 +172,14 @@ async def get_run_detail(
     for s in samples:
         samples_by_ckpt.setdefault(s.checkpoint_id, []).append(serialize_sample(s))
 
+    sweet_spot_steps = [int(c.step) for c in ckpts if c.verdict == "sweet_spot"]
     summary = serialize_run_summary(
         run_row, checkpoint_count=len(ckpts), sample_count=len(samples),
         unchecked_sample_count=sum(1 for s in samples if s.nn_cosine is None),
         version_name=version_names.get(run_row.version_id) if run_row.version_id else None,
         parent_run_name=parent_names.get(run_row.parent_run_id) if run_row.parent_run_id else None,
+        best_checkpoint_step=(sweet_spot_steps[0] if sweet_spot_steps else None),
+        sweet_spot_steps=sweet_spot_steps,
     )
     summary["raw_config_text"] = run_row.raw_config_text if include_raw_config else None
     summary["checkpoints"] = [serialize_checkpoint(c, samples_by_ckpt.get(c.id, [])) for c in ckpts]

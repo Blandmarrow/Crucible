@@ -3,17 +3,25 @@
 from __future__ import annotations
 
 import bisect
-from collections.abc import Sequence
+import math
+import statistics
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from backend.services.training.types import (
     CHECKPOINT_LOSS_WINDOW,
     LOSS_CURVE_MAX_POINTS,
+    PAUSE_GAP_CAP_SEC,
     LossPoint,
     LossSeries,
 )
 
-_RESERVED_CURVE_KEYS = frozenset({"step", "loss", "lr", "epoch"})
+_RESERVED_CURVE_KEYS = frozenset({"step", "loss", "lr", "epoch", "loss_std", "elapsed_sec"})
+
+# UTC unix timestamp bounds [2000-01-01T00:00:00Z, 2100-01-01T00:00:00Z].
+_UNIX_EPOCH_MIN = 946684800.0
+_UNIX_EPOCH_MAX = 4102444800.0
+_RECENT_PACE_WINDOW = 50
 
 __all__ = [
     "_RESERVED_CURVE_KEYS",
@@ -33,9 +41,53 @@ def _normalize_curve_extra_key(key: str) -> str:
     return key.replace("/", "_")
 
 
-def _point_to_curve_dict(point: LossPoint) -> dict[str, Any]:
+def _is_valid_wall_time(wt: float | None) -> bool:
+    return wt is not None and not isinstance(wt, bool) and math.isfinite(wt)
+
+
+def _compute_wall_time_telemetry(
+    ordered: Sequence[LossPoint],
+) -> tuple[dict[int, float], list[float], bool]:
+    """Compute pause-clamped cumulative `elapsed_sec` per step and non-pause step rates."""
+    elapsed_by_step: dict[int, float] = {}
+    rates: list[float] = []
+    has_positive_delta = False
+    cumulative = 0.0
+    prev_step: int | None = None
+    prev_wt: float | None = None
+
+    for p in ordered:
+        wt = p.wall_time
+        if not _is_valid_wall_time(wt):
+            continue
+        assert wt is not None
+        if prev_step is None or prev_wt is None:
+            elapsed_by_step[p.step] = 0.0
+            prev_step = p.step
+            prev_wt = wt
+            continue
+        dstep = p.step - prev_step
+        dt = wt - prev_wt
+        if dstep > 0 and dt > 0:
+            has_positive_delta = True
+            cumulative += min(dt, PAUSE_GAP_CAP_SEC)
+            if dt <= PAUSE_GAP_CAP_SEC:
+                rates.append(dt / dstep)
+        elapsed_by_step[p.step] = cumulative
+        prev_step = p.step
+        prev_wt = wt
+
+    return elapsed_by_step, rates, has_positive_delta
+
+
+def _point_to_curve_dict(
+    point: LossPoint,
+    elapsed_sec: float | None = None,
+) -> dict[str, Any]:
     """Serialize one `LossPoint` into the JSON dict shape used by `loss_curve_json`."""
     out: dict[str, Any] = {"step": point.step, "loss": point.loss}
+    if elapsed_sec is not None:
+        out["elapsed_sec"] = elapsed_sec
     if point.lr is not None:
         out["lr"] = point.lr
     if point.epoch is not None:
@@ -48,14 +100,24 @@ def _point_to_curve_dict(point: LossPoint) -> dict[str, Any]:
     return out
 
 
-def _bucket_average(bucket: Sequence[LossPoint]) -> dict[str, Any]:
+def _bucket_average(
+    bucket: Sequence[LossPoint],
+    elapsed_by_step: Mapping[int, float] | None = None,
+) -> dict[str, Any]:
     """Aggregate one contiguous slice of `LossPoint`s into a single curve point."""
     n = len(bucket)
     mid_step = bucket[n // 2].step
+    mean_loss = sum(p.loss for p in bucket) / n
     out: dict[str, Any] = {
         "step": mid_step,
-        "loss": sum(p.loss for p in bucket) / n,
+        "loss": mean_loss,
     }
+    if n >= 2:
+        out["loss_std"] = math.sqrt(sum((p.loss - mean_loss) ** 2 for p in bucket) / n)
+    if elapsed_by_step is not None:
+        elapseds = [elapsed_by_step[p.step] for p in bucket if p.step in elapsed_by_step]
+        if elapseds:
+            out["elapsed_sec"] = sum(elapseds) / len(elapseds)
     lrs = [p.lr for p in bucket if p.lr is not None]
     if lrs:
         out["lr"] = sum(lrs) / len(lrs)
@@ -75,20 +137,30 @@ def _bucket_average(bucket: Sequence[LossPoint]) -> dict[str, Any]:
     return out
 
 
-def _bucket_slice(segment: Sequence[LossPoint], count: int) -> list[dict[str, Any]]:
+def _bucket_slice(
+    segment: Sequence[LossPoint],
+    count: int,
+    elapsed_by_step: Mapping[int, float] | None = None,
+) -> list[dict[str, Any]]:
     """Split `segment` into up to `count` evenly sized contiguous buckets."""
     n = len(segment)
     if n == 0 or count <= 0:
         return []
     if n <= count:
-        return [_point_to_curve_dict(p) for p in segment]
+        return [
+            _point_to_curve_dict(
+                p,
+                elapsed_sec=elapsed_by_step.get(p.step) if elapsed_by_step is not None else None,
+            )
+            for p in segment
+        ]
 
     result: list[dict[str, Any]] = []
     for i in range(count):
         start = (i * n) // count
         end = ((i + 1) * n) // count
         if end > start:
-            result.append(_bucket_average(segment[start:end]))
+            result.append(_bucket_average(segment[start:end], elapsed_by_step=elapsed_by_step))
     return result
 
 
@@ -98,52 +170,35 @@ def downsample_loss_curve(
 ) -> list[dict[str, Any]]:
     """Downsample a loss series to at most `max_points` bucket-averaged dicts.
 
-    Always preserves the exact first step, exact last step, and exact global
-    minimum loss step while keeping output steps monotonically ordered.
+    Preserves the exact first step and exact last step while partitioning
+    interior points into uniform buckets with population `loss_std` on
+    multi-point buckets, keeping output steps monotonically ordered.
     """
     if not points or max_points <= 0:
         return []
 
     ordered = sorted(points, key=lambda p: p.step)
+    elapsed_map, _, has_positive_delta = _compute_wall_time_telemetry(ordered)
+    elapsed_lookup = elapsed_map if has_positive_delta else None
+
+    def _pt(point: LossPoint) -> dict[str, Any]:
+        return _point_to_curve_dict(
+            point,
+            elapsed_sec=elapsed_lookup.get(point.step) if elapsed_lookup is not None else None,
+        )
+
     n = len(ordered)
     if n <= max_points:
-        return [_point_to_curve_dict(p) for p in ordered]
+        return [_pt(p) for p in ordered]
     if max_points == 1:
-        return [_point_to_curve_dict(ordered[0])]
+        return [_pt(ordered[0])]
     if max_points == 2:
-        return [_point_to_curve_dict(ordered[0]), _point_to_curve_dict(ordered[-1])]
-
-    min_idx = min(range(n), key=lambda i: ordered[i].loss)
-    if min_idx == 0 or min_idx == n - 1:
-        interior = ordered[1:-1]
-        return [
-            _point_to_curve_dict(ordered[0]),
-            *_bucket_slice(interior, max_points - 2),
-            _point_to_curve_dict(ordered[-1]),
-        ]
-
-    left = ordered[1:min_idx]
-    right = ordered[min_idx + 1 : -1]
-    budget = max_points - 3
-    total_interior = len(left) + len(right)
-    if total_interior == 0 or budget <= 0:
-        left_budget, right_budget = 0, 0
-    elif not left:
-        left_budget, right_budget = 0, budget
-    elif not right:
-        left_budget, right_budget = budget, 0
-    else:
-        left_budget = round(budget * len(left) / total_interior)
-        if budget >= 2:
-            left_budget = max(1, min(budget - 1, left_budget))
-        right_budget = budget - left_budget
+        return [_pt(ordered[0]), _pt(ordered[-1])]
 
     return [
-        _point_to_curve_dict(ordered[0]),
-        *_bucket_slice(left, left_budget),
-        _point_to_curve_dict(ordered[min_idx]),
-        *_bucket_slice(right, right_budget),
-        _point_to_curve_dict(ordered[-1]),
+        _pt(ordered[0]),
+        *_bucket_slice(ordered[1:-1], max_points - 2, elapsed_by_step=elapsed_lookup),
+        _pt(ordered[-1]),
     ]
 
 
@@ -161,14 +216,37 @@ def summarize_loss_series(series: LossSeries) -> dict[str, Any]:
 
     ordered = sorted(series.points, key=lambda p: p.step)
     min_pt = min(ordered, key=lambda p: p.loss)
-    return {
+    summary: dict[str, Any] = {
         "source": series.source,
         "total_steps": len(ordered),
+        "first_step": ordered[0].step,
+        "last_step": ordered[-1].step,
         "min_loss": min_pt.loss,
         "min_loss_step": min_pt.step,
         "final_loss": ordered[-1].loss,
         "metric_keys": list(series.metric_keys),
     }
+
+    elapsed_map, rates, has_positive_delta = _compute_wall_time_telemetry(ordered)
+    if has_positive_delta:
+        timed_steps = [p.step for p in ordered if p.step in elapsed_map]
+        if timed_steps:
+            summary["elapsed_sec"] = elapsed_map[timed_steps[-1]]
+        if rates:
+            summary["sec_per_step_median"] = statistics.median(rates)
+            summary["sec_per_step_recent"] = statistics.median(rates[-_RECENT_PACE_WINDOW:])
+
+    timed_wts = [p.wall_time for p in ordered if _is_valid_wall_time(p.wall_time)]
+    if timed_wts:
+        first_wt = timed_wts[0]
+        last_wt = timed_wts[-1]
+        assert first_wt is not None and last_wt is not None
+        if _UNIX_EPOCH_MIN <= first_wt <= _UNIX_EPOCH_MAX:
+            summary["started_at_unix"] = first_wt
+        if _UNIX_EPOCH_MIN <= last_wt <= _UNIX_EPOCH_MAX:
+            summary["last_step_at_unix"] = last_wt
+
+    return summary
 
 
 def checkpoint_loss_stats(

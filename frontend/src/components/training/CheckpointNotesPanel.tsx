@@ -1,26 +1,44 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Search } from "lucide-react";
-import type { TrainingCheckpoint } from "../../types/training";
+import type { CheckpointVerdict, TrainingCheckpoint } from "../../types/training";
+import { getVerdictLabel } from "../../utils/trainingVerdicts";
+import CheckpointVerdictPills from "./CheckpointVerdictPills";
 import InlineNoteEditor from "./InlineNoteEditor";
 
 interface Props {
   runId: string;
   checkpoints: TrainingCheckpoint[];
+  activeSteps?: number[];
   onSave: (runId: string, checkpointId: string, notes: string) => Promise<boolean>;
+  onUpdateVerdict: (
+    runId: string,
+    checkpointId: string,
+    verdict: CheckpointVerdict | null,
+  ) => Promise<boolean>;
 }
 
-export default function CheckpointNotesPanel({ runId, checkpoints, onSave }: Props) {
+export default function CheckpointNotesPanel({
+  runId,
+  checkpoints,
+  activeSteps,
+  onSave,
+  onUpdateVerdict,
+}: Props) {
   const [open, setOpen] = useState(true);
-  const [notedOnly, setNotedOnly] = useState(false);
+  const [prevRunId, setPrevRunId] = useState(runId);
+  const [notedOrRatedOnly, setNotedOrRatedOnly] = useState(false);
   const [query, setQuery] = useState("");
 
-  useEffect(() => {
-    setNotedOnly(false);
+  if (runId !== prevRunId) {
+    setPrevRunId(runId);
+    setNotedOrRatedOnly(false);
     setQuery("");
-  }, [runId]);
+  }
 
-  const notedCount = useMemo(
-    () => checkpoints.filter((ck) => ck.notes.trim().length > 0).length,
+  const activeStepSet = useMemo(() => new Set(activeSteps ?? []), [activeSteps]);
+
+  const notedOrRatedCount = useMemo(
+    () => checkpoints.filter((ck) => ck.notes.trim().length > 0 || ck.verdict != null).length,
     [checkpoints],
   );
   const hasEpoch = useMemo(() => checkpoints.some((ck) => ck.epoch != null), [checkpoints]);
@@ -30,22 +48,23 @@ export default function CheckpointNotesPanel({ runId, checkpoints, onSave }: Pro
   const visibleCheckpoints = useMemo(
     () =>
       checkpoints.filter((ck) => {
-        if (notedOnly && !ck.notes.trim()) return false;
+        if (notedOrRatedOnly && !ck.notes.trim() && ck.verdict == null) return false;
         if (!queryLower) return true;
-        const haystack = `@${ck.step} ${ck.step} ${ck.filename ?? ""} ${ck.notes}`.toLowerCase();
+        const verdictLabel = getVerdictLabel(ck.verdict) ?? "";
+        const haystack = `@${ck.step} ${ck.step} ${ck.filename ?? ""} ${ck.verdict ?? ""} ${verdictLabel} ${ck.notes}`.toLowerCase();
         return haystack.includes(queryLower);
       }),
-    [checkpoints, notedOnly, queryLower],
+    [checkpoints, notedOrRatedOnly, queryLower],
   );
 
   const countText =
-    notedCount > 0
-      ? `${notedCount} noted / ${checkpoints.length}`
+    notedOrRatedCount > 0
+      ? `${notedOrRatedCount} noted/rated / ${checkpoints.length}`
       : `${checkpoints.length} ${checkpoints.length === 1 ? "checkpoint" : "checkpoints"}`;
 
   return (
     <div
-      className="rounded-lg border border-line bg-surface-2 overflow-hidden"
+      className="training-ck-notes-panel rounded-lg border border-line bg-surface-2 overflow-hidden"
       data-testid="checkpoint-notes-panel"
     >
       <div
@@ -64,7 +83,7 @@ export default function CheckpointNotesPanel({ runId, checkpoints, onSave }: Pro
           ) : (
             <ChevronRight size={14} className="text-fg-dim" />
           )}
-          <span>Checkpoint notes</span>
+          <span>Checkpoint notes &amp; verdicts</span>
           <span className="font-mono font-normal text-[11px] text-fg-mute">{countText}</span>
         </button>
 
@@ -75,8 +94,8 @@ export default function CheckpointNotesPanel({ runId, checkpoints, onSave }: Pro
                 <Search size={12} className="absolute left-2 text-fg-dim pointer-events-none" />
                 <input
                   type="search"
-                  className="input training-search-input pl-6 w-40"
-                  placeholder="Filter step or note…"
+                  className="input training-search-input pl-6 w-44"
+                  placeholder="Filter step, verdict, note…"
                   aria-label="Filter checkpoint notes"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
@@ -85,11 +104,11 @@ export default function CheckpointNotesPanel({ runId, checkpoints, onSave }: Pro
             )}
             <button
               type="button"
-              className={notedOnly ? "chip on" : "chip"}
-              aria-pressed={notedOnly}
-              onClick={() => setNotedOnly((v) => !v)}
+              className={notedOrRatedOnly ? "chip on" : "chip"}
+              aria-pressed={notedOrRatedOnly}
+              onClick={() => setNotedOrRatedOnly((v) => !v)}
             >
-              Noted only{notedCount > 0 ? ` (${notedCount})` : ""}
+              Noted / rated{notedOrRatedCount > 0 ? ` (${notedOrRatedCount})` : ""}
             </button>
           </div>
         )}
@@ -100,16 +119,16 @@ export default function CheckpointNotesPanel({ runId, checkpoints, onSave }: Pro
           {visibleCheckpoints.length === 0 ? (
             <div className="py-5 px-3 text-center text-xs text-fg-mute flex items-center justify-center gap-2 flex-wrap">
               <span>
-                {notedOnly && !queryLower
-                  ? "No checkpoints have notes yet."
+                {notedOrRatedOnly && !queryLower
+                  ? "No checkpoints have notes or verdicts yet."
                   : "No checkpoints match the current filter."}
               </span>
-              {(notedOnly || query.length > 0) && (
+              {(notedOrRatedOnly || query.length > 0) && (
                 <button
                   type="button"
                   className="link-btn"
                   onClick={() => {
-                    setNotedOnly(false);
+                    setNotedOrRatedOnly(false);
                     setQuery("");
                   }}
                 >
@@ -124,37 +143,58 @@ export default function CheckpointNotesPanel({ runId, checkpoints, onSave }: Pro
                   <th className="w-24">Step</th>
                   {hasEpoch && <th className="w-16">Epoch</th>}
                   {hasLoss && <th className="w-24">Loss</th>}
+                  <th>Verdict</th>
                   <th>Note</th>
                 </tr>
               </thead>
               <tbody>
-                {visibleCheckpoints.map((ck) => (
-                  <tr key={ck.id}>
-                    <td className="font-mono font-semibold text-fg whitespace-nowrap" title={ck.filename ?? undefined}>
-                      @{ck.step.toLocaleString()}
-                    </td>
-                    {hasEpoch && (
-                      <td className="font-mono training-tnum text-fg-mute whitespace-nowrap">
-                        {ck.epoch != null ? ck.epoch : "—"}
+                {visibleCheckpoints.map((ck) => {
+                  const isActive = activeStepSet.has(ck.step);
+                  return (
+                    <tr
+                      key={ck.id}
+                      className={isActive ? "is-active-step" : undefined}
+                      data-active-step={isActive ? "true" : undefined}
+                    >
+                      <td
+                        className="font-mono font-semibold text-fg whitespace-nowrap"
+                        title={ck.filename ?? undefined}
+                      >
+                        @{ck.step.toLocaleString()}
                       </td>
-                    )}
-                    {hasLoss && (
-                      <td className="font-mono training-tnum text-fg-mute whitespace-nowrap">
-                        {ck.loss_mean != null ? ck.loss_mean.toFixed(4) : "—"}
+                      {hasEpoch && (
+                        <td className="font-mono training-tnum text-fg-mute whitespace-nowrap">
+                          {ck.epoch != null ? ck.epoch : "—"}
+                        </td>
+                      )}
+                      {hasLoss && (
+                        <td className="font-mono training-tnum text-fg-mute whitespace-nowrap">
+                          {ck.loss_mean != null ? ck.loss_mean.toFixed(4) : "—"}
+                        </td>
+                      )}
+                      <td className="whitespace-nowrap">
+                        <CheckpointVerdictPills
+                          verdict={ck.verdict}
+                          step={ck.step}
+                          testIdPrefix={`checkpoint-verdict-${ck.step}`}
+                          onChange={(next) => {
+                            void onUpdateVerdict(runId, ck.id, next);
+                          }}
+                        />
                       </td>
-                    )}
-                    <td className="w-full">
-                      <InlineNoteEditor
-                        className="training-ck-note-input text-xs"
-                        testId={`checkpoint-note-${ck.step}`}
-                        ariaLabel={`Notes for step ${ck.step}`}
-                        placeholder="Checkpoint notes…"
-                        notes={ck.notes}
-                        onSave={(val) => onSave(runId, ck.id, val)}
-                      />
-                    </td>
-                  </tr>
-                ))}
+                      <td className="w-full">
+                        <InlineNoteEditor
+                          className="training-ck-note-input text-xs"
+                          testId={`checkpoint-note-${ck.step}`}
+                          ariaLabel={`Notes for step ${ck.step}`}
+                          placeholder="Checkpoint notes…"
+                          notes={ck.notes}
+                          onSave={(val) => onSave(runId, ck.id, val)}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}

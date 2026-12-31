@@ -6,13 +6,16 @@ own Undo (ruling 16). The record is docs/dev/analyst/look-for.md § The chat act
 
 The run asks the fake LLM for real; it answers a logprobs request "yes".
 """
+import asyncio
+
 from sqlalchemy import select
 
-from backend.models import BackgroundJob, ChatRef, LookForResult, LookForRun
+from backend.models import BackgroundJob, ChatRef, LookForResult, LookForRun, OpenAIProvider
 from backend.services import analyst_actions, analyst_refs
 from backend.tests.conftest import API, api_env, run, wait_for_job
+from backend.tests.fake_llm import YES_LOGPROBS, Reply
 from backend.tests.test_caption_check_options import _probe
-from backend.tests.test_chat_actions import _action, _confirm, _preview
+from backend.tests.test_chat_actions import _action, _confirm, _hold_worker, _preview
 from backend.tests.test_chat_file_actions import _propose, _upload
 from backend.tests.test_chat_send import _send, _setup
 
@@ -108,19 +111,18 @@ def test_no_provider_that_can_look_is_a_refusal(fake_llm, tmp_path):
         async with api_env(tmp_path) as env:
             _ds, prov, chat_id = await _setup(env)
             (a,) = await _propose(env, fake_llm, chat_id, 'look_for "a sword" all')
+            # _setup seeds vision_probe ok=False for fake-chat, so no eligible model exists.
             p = await _preview(env, chat_id, a["id"])
             assert p["choices"] == []
             (refusal,) = p["refusals"]
             assert refusal.startswith("No provider can look at images yet")
-            # The local provider already sends images: the card names the logprobs check
-            # it is missing, never a Send images switch that is already on.
-            assert "no model has passed Check logprobs" in refusal and prov["name"] in refusal
+            assert prov["name"] in refusal
             assert "Send images" not in refusal
 
-            # A model that failed the check is counted, so the user knows one was tried.
+            # A failed logprobs check also refuses cleanly.
             await _probe(env, prov["id"], {MODEL: (False, "off")})
             (refusal,) = (await _preview(env, chat_id, a["id"]))["refusals"]
-            assert refusal.endswith("(1 model tried it and failed.)")
+            assert refusal.startswith("No provider can look at images yet") and prov["name"] in refusal
 
     run(scenario())
 
@@ -277,5 +279,114 @@ def test_the_context_numbers_no_answers_and_preview_peeks_both(fake_llm, tmp_pat
             sys_no = prev_no_only.json()["messages"][0]["content"]
             assert "Its yeses:" not in sys_no
             assert "Its noes: [[filter:2]]." in sys_no
+
+    run(scenario())
+
+
+def test_confirmed_look_for_on_unchecked_model_runs_after_concurrent_probe_passes(fake_llm, tmp_path):
+    """Finding 6: confirming a look_for card on an unchecked model while a concurrent job
+    probes that model succeeds once the probe passes instead of tripping option drift."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, prov, chat_id = await _setup(env, seed_probes=False)
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, prov["id"])
+                entry = {"ok": False, "checked_at": "2026-01-01T00:00:00+00:00", "detail": "test setup"}
+                row.tools_probe = {MODEL: dict(entry)}
+                row.vision_probe = {MODEL: {**entry, "ok": True}}
+                await db.commit()
+            img = (await env.client.get(f"{API}/images/", params={"dataset_id": ds["id"]})).json()[0]
+            await env.client.put(f"{API}/captions/image/{img['id']}", json={"caption_text": "a red square"})
+
+            (a,) = await _propose(env, fake_llm, chat_id, 'look_for "a red cape" all')
+            pv = await _preview(env, chat_id, a["id"])
+            assert "Checks vision and logprobs automatically on start." in pv["choices"][0]["options"][0]["note"]
+
+            ent, gate = asyncio.Event(), asyncio.Event()
+            fake_llm.replies.append(Reply(text="yes", logprobs=YES_LOGPROBS, on_enter=ent, gate=gate))
+            r_check = await env.client.post(f"{API}/captioning/check", json={
+                "dataset_id": ds["id"], "provider_id": prov["id"], "model": MODEL,
+            })
+            assert r_check.status_code == 200, r_check.text
+            await asyncio.wait_for(ent.wait(), 5)
+
+            r_conf = await _confirm(env, chat_id, a["id"], pv["count"], detail=pv["detail"])
+            assert r_conf.status_code == 200, r_conf.text
+            gate.set()
+
+            j_check = await wait_for_job(env, r_check.json()["job_id"])
+            assert j_check["status"] == "completed", j_check
+            j_action = await wait_for_job(env, r_conf.json()["job_id"])
+            assert j_action["status"] == "completed", j_action
+            action_row = await _action(env, a["id"])
+            assert action_row.status == "done", (action_row.status, action_row.error)
+            j_lf = await wait_for_job(env, action_row.result["look_for_job_id"])
+            assert j_lf["status"] == "completed", j_lf
+            async with env.Session() as db:
+                answers = (await db.execute(select(LookForResult.answer).where(
+                    LookForResult.run_id == action_row.result["look_for_run_id"]))).scalars().all()
+            assert answers == ["yes"]
+
+    run(scenario())
+
+
+def test_confirmed_look_for_on_unchecked_model_fails_when_probe_fails_or_caps(fake_llm, tmp_path):
+    """An unchecked model confirmed on a look_for card must still fail cleanly with nothing
+    asked if a probe fails or caps that model before the action executes."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, prov, chat_id = await _setup(env)
+            # Propose both cards while `_setup`'s seeded probes keep chat from auto-probing.
+            a_fail, a_cap = await _propose(
+                env, fake_llm, chat_id,
+                'look_for "a red cape" all',
+                'look_for "a blue hat" all',
+            )
+
+            # Clear vision & logprobs so `MODEL` is unchecked before preview.
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, prov["id"])
+                row.vision_probe = {}
+                row.logprobs_probe = {}
+                await db.commit()
+
+            # Case 1: picked unchecked model fails logprobs before execution.
+            pv_fail = await _preview(env, chat_id, a_fail["id"])
+            gate = await _hold_worker(env)
+            r1 = await _confirm(env, chat_id, a_fail["id"], pv_fail["count"], detail=pv_fail["detail"])
+            assert r1.status_code == 200, r1.text
+            await _probe(env, prov["id"], {MODEL: (False, None)}, vision=False)
+            gate.set()
+            assert (await wait_for_job(env, r1.json()["job_id"]))["status"] == "failed"
+            row1 = await _action(env, a_fail["id"])
+            assert row1.status == "failed" and "Nothing was asked" in row1.error
+
+            # Reset to unchecked for Case 2: picked unchecked model gets capped at current max_image_px.
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, prov["id"])
+                row.logprobs_probe = {}
+                row.vision_probe = {}
+                await db.commit()
+            pv_cap = await _preview(env, chat_id, a_cap["id"])
+            gate2 = await _hold_worker(env)
+            r2 = await _confirm(env, chat_id, a_cap["id"], pv_cap["count"], detail=pv_cap["detail"])
+            assert r2.status_code == 200, r2.text
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, prov["id"])
+                row.vision_probe = {
+                    MODEL: {
+                        "ok": True, "checked_at": "2026-01-01T00:00:00+00:00", "detail": "256px only",
+                        "capped_by_probe": True, "failed_px": 1024, "probe_px": 256,
+                    }
+                }
+                await db.commit()
+            gate2.set()
+            assert (await wait_for_job(env, r2.json()["job_id"]))["status"] == "failed"
+            row2 = await _action(env, a_cap["id"])
+            assert row2.status == "failed" and "Nothing was asked" in row2.error
+
+            async with env.Session() as db:
+                runs = (await db.execute(select(LookForRun))).scalars().all()
+            assert runs == []
 
     run(scenario())

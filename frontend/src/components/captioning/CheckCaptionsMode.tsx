@@ -6,7 +6,7 @@ import { jobsApi } from "../../api/jobs";
 import { useJobSSE } from "../../hooks/useSSE";
 import { usePaneNavigate } from "../../hooks/usePaneNavigate";
 import { useJobStore } from "../../store/jobStore";
-import { missingChecksMessage, useCheckChoice } from "../../hooks/useCheckChoice";
+import { autoCheckNotice, missingChecksMessage, useCheckChoice } from "../../hooks/useCheckChoice";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { apiErrorDetail } from "../../utils/apiError";
 import { encodeFilterLink } from "../../utils/filterLink";
@@ -52,9 +52,10 @@ export interface SharedFilters {
 /** The Captioning page's Check mode (M12 5b-3, laid out by the review pass's step 4): ask
  *  a vision model whether each caption describes its image, through
  *  `POST /captioning/check`. Only providers with Send images on are offered
- *  (`GET /captioning/check/options`), and a model must pass the logprobs check, run here or
- *  in Settings, before Start is enabled. The "Which images" filters are the page's, shared
- *  with Write mode. See docs/dev/analyst/caption-check-panel.md § The panel. */
+ *  (`GET /captioning/check/options`), and Start accepts unchecked models (auto-probing
+ *  logprobs and vision at job start), blocking only a stored failure or cap. The "Which
+ *  images" filters are the page's, shared with Write mode. See
+ *  docs/dev/analyst/caption-check-panel.md § The panel. */
 export default function CheckCaptionsMode({ datasetId, selectedIds, filters, fold }: {
   datasetId: string;
   /** The gallery selection, already narrowed to this dataset. */
@@ -64,7 +65,7 @@ export default function CheckCaptionsMode({ datasetId, selectedIds, filters, fol
 }) {
   const { go } = usePaneNavigate();
   const checkChoice = useCheckChoice();
-  const { options, providers, provider, model, ready } = checkChoice;
+  const { options, providers, provider, model, canRun } = checkChoice;
   const [scope, setScopeState] = useState<CheckScope>(loadCheckScope);
   const setScope = (s: CheckScope) => {
     setScopeState(s);
@@ -215,8 +216,9 @@ export default function CheckCaptionsMode({ datasetId, selectedIds, filters, fol
   const noProvider = !!options && providers.length === 0;
   const startBlocked = noProvider ? "No provider can receive images."
     : !model ? "Pick a model first."
-    : !ready ? missingChecksMessage(checkChoice, "run")
+    : !canRun ? missingChecksMessage(checkChoice, "run")
     : scopeBlocked;
+  const autoNotice = !startBlocked ? autoCheckNotice(checkChoice) : null;
   const scopeLabel = scopeOptions.find((o) => o.key === scope)!.label;
 
   return (
@@ -328,6 +330,9 @@ export default function CheckCaptionsMode({ datasetId, selectedIds, filters, fol
           {startBlocked && startBlocked !== scopeBlocked && (
             <span style={{ fontSize: 12, color: "var(--fg-mute)" }} data-testid="check-start-blocked">{startBlocked}</span>
           )}
+          {autoNotice && (
+            <span style={{ fontSize: 12, color: "var(--fg-dim)" }} data-testid="check-auto-probe-note">{autoNotice}</span>
+          )}
         </div>
 
         {effectiveJobId && (
@@ -340,6 +345,9 @@ export default function CheckCaptionsMode({ datasetId, selectedIds, filters, fol
               </span>
             </div>
             <span className="mono">{progress?.done ?? 0}/{progress?.total ?? 0}{timeLeftText ? ` · ${timeLeftText} left` : ""}</span>
+            {active && (progress?.done ?? 0) === 0 && progress?.message && (
+              <span style={{ fontSize: 12, color: "var(--fg-dim)" }}>{progress.message}</span>
+            )}
             <div style={{ height: 5, background: "var(--surface-3)", borderRadius: 3, overflow: "hidden" }}>
               {/* From the counts: the terminal event does not repeat `percent`. */}
               <div style={{ height: "100%", width: `${progress?.total ? Math.round(100 * (progress.done ?? 0) / progress.total) : 0}%`, background: "linear-gradient(90deg, var(--accent-2), var(--accent))", transition: "width .4s" }} />

@@ -29,11 +29,7 @@ import { useDebouncedValue } from "../hooks/useDebouncedValue";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import DirPickerModal from "../components/common/DirPickerModal";
 import ModelPicker from "../components/providers/ModelPicker";
-import LogprobsCheck from "../components/providers/LogprobsCheck";
-import ToolCheck from "../components/providers/ToolCheck";
-import VisionCheck from "../components/providers/VisionCheck";
-import OtherModelsChecked from "../components/providers/OtherModelsChecked";
-import { LOGPROBS_VERDICT, TOOL_VERDICT, VISION_VERDICT } from "../components/providers/probeVerdicts";
+import ProviderCapabilities from "../components/providers/ProviderCapabilities";
 import LabelsPanel from "../components/settings/LabelsPanel";
 import HelpTip from "../components/common/HelpTip";
 import PageGuide from "../components/common/PageGuide";
@@ -1455,28 +1451,7 @@ export default function SettingsPage() {
                   )}
                   {/* Each check is for the default model; a chat or the Captioning page may
                       have checked others, which the line under it lists. */}
-                  {p.default_model && (
-                    <div style={{ marginTop: 6 }} data-testid={`provider-tools-${p.id}`}>
-                      <ToolCheck providerId={p.id} model={p.default_model} verdict={p.tools_probe?.[p.default_model]} />
-                    </div>
-                  )}
-                  <OtherModelsChecked probes={p.tools_probe} exclude={p.default_model} {...TOOL_VERDICT} testId={`provider-tools-others-${p.id}`} />
-                  {p.sends_images && p.default_model && (
-                    <div style={{ marginTop: 6 }} data-testid={`provider-logprobs-${p.id}`}>
-                      <LogprobsCheck providerId={p.id} model={p.default_model} verdict={p.logprobs_probe[p.default_model]} />
-                    </div>
-                  )}
-                  {p.sends_images && (
-                    <OtherModelsChecked probes={p.logprobs_probe} exclude={p.default_model} {...LOGPROBS_VERDICT} testId={`provider-logprobs-others-${p.id}`} />
-                  )}
-                  {p.sends_images && p.default_model && (
-                    <div style={{ marginTop: 6 }} data-testid={`provider-vision-${p.id}`}>
-                      <VisionCheck providerId={p.id} model={p.default_model} verdict={p.vision_probe?.[p.default_model]} maxImagePx={p.max_image_px} />
-                    </div>
-                  )}
-                  {p.sends_images && (
-                    <OtherModelsChecked probes={p.vision_probe} exclude={p.default_model} {...VISION_VERDICT} testId={`provider-vision-others-${p.id}`} />
-                  )}
+                  <ProviderCapabilities provider={p} />
                 </div>
                 <button className="btn ghost sm" onClick={() => openEditProvider(p)}>Edit</button>
                 <button className="btn ghost sm" style={{ color: "var(--bad)" }} onClick={() => setDeletingProvider(p)}>Delete</button>

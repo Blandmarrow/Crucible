@@ -238,6 +238,7 @@ async def _execute(
     run: _Run, cfg: _Provider, model: str, messages: list[dict], tools: list[dict], privacy: dict[str, bool],
     window: int | None = None, sizing: Sizing | None = None, *, images_ok: bool = False,
     has_attributes: bool = False, has_training_runs: bool = False,
+    auto_probe: tuple[bool, bool] | None = None,
 ) -> None:
     """`window` is the model's context size when known, for the wording of a reply that
     outgrew it (`overflow_detail`, `length_ending`). `sizing` is what `build_context`
@@ -284,6 +285,66 @@ async def _execute(
     flusher = asyncio.create_task(_flush_loop(run))
     try:
         await llm_server.prepare_gpu_for_local_llm(cfg.base_url)
+        recheck_round0_budget = False
+        if auto_probe is not None:
+            from backend.database import AsyncSessionLocal
+            from backend.models import Chat, OpenAIProvider
+            from backend.schemas.chat import CategoryManifest
+            from backend.services import model_probes
+            from backend.services.analyst_context import build_context
+            from backend.services.chat_runner.state import provider_snapshot
+
+            need_tools_p, need_vision_p = auto_probe
+
+            def _on_probe_status(msg: str) -> None:
+                run.waiting_reason = msg
+                run.emit("waiting_for_slot", {"reason": msg})
+
+            try:
+                await model_probes.ensure_for_chat(
+                    cfg.id, model,
+                    need_tools=need_tools_p, need_vision=need_vision_p,
+                    on_status=_on_probe_status,
+                )
+            finally:
+                if run.waiting_reason:
+                    run.waiting_reason = ""
+                    run.emit("waiting_for_slot", {"reason": ""})
+
+            async with AsyncSessionLocal() as s:
+                chat_row = await s.get(Chat, run.chat_id)
+                prov_row = await s.get(OpenAIProvider, cfg.id)
+                if chat_row is None or prov_row is None:
+                    raise ChatStreamError("fatal", "The chat or provider was deleted before the reply started.", opened=False)
+                built = await build_context(
+                    s, chat_row, window=window,
+                    provider_override=prov_row, model_override=model,
+                    exclude_message_id=run.message_id,
+                )
+                messages, unread = await analyst_images.materialize(
+                    s, [m.model_dump() for m in built.messages], prov_row,
+                )
+                if unread:
+                    sent_imgs = [n for n in built.manifest.images_sent if n not in unread]
+                    built.manifest.images_sent = sent_imgs
+                    built.manifest.categories["images"] = CategoryManifest(sent=bool(sent_imgs), items=len(sent_imgs))
+                reply_row = await s.get(ChatMessage, run.message_id)
+                if reply_row is not None:
+                    reply_row.context_manifest = built.manifest.model_dump()
+                    reply_row.findings_summary = built.findings_summary
+                    reply_row.image_count = built.image_count
+                    await s.commit()
+                cfg = provider_snapshot(prov_row, model)
+                tools = built.tools
+                privacy = built.privacy
+                sizing = built.sizing
+                images_ok = built.images_ok
+                has_attributes = built.has_attributes
+                has_training_runs = built.has_training_runs
+                prompt_chars = _request_chars(messages, tools, image_tokens=cfg.image_tokens)
+            # Re-check billed budgets on round 0 after auto-probing unlocked tools/images.
+            recheck_round0_budget = True
+
         max_rounds = sizing.max_tool_rounds
         max_images = sizing.max_images_per_reply
         async with llm_limiter.interactive_turn(cfg.id, cfg.base_url, size=cfg.max_concurrent):
@@ -301,7 +362,8 @@ async def _execute(
                     wrapup_notified = True
                     prompt_chars = _request_chars(messages, tools, image_tokens=cfg.image_tokens)
                     prompt_tokens = _effective_prompt_tokens(prompt_chars, last_actual_in, last_prompt_chars)
-                if rnd:
+                if rnd or recheck_round0_budget:
+                    recheck_round0_budget = False
                     stop = await _budget_stop(run, cfg, prompt_chars, prompt_tokens=prompt_tokens)
                     if stop is not None:
                         error_kind, detail = "budget", stop

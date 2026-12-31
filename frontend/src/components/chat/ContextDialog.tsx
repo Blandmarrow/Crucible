@@ -186,8 +186,10 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
                 </>
               )}
             </>
+          ) : provider && model && provider.tools_probe?.[model]?.ok === false ? (
+            "No tools enabled. This model failed the tool check below."
           ) : (
-            "No tools enabled. This model has not passed the tool check below."
+            "No tools enabled yet. Tool support will check automatically on your next message, or run Check tool support below."
           )}
         </p>
       )}

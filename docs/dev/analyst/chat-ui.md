@@ -48,8 +48,9 @@ Query keys, from `api/chats.ts`:
 - `actionPreviewKey(chatId, actionId)`, `["chat-action-preview", chatId, id]`: a pending action
   card's preview. TopBar invalidates the `["chat-action-preview"]` prefix whenever any job ends:
   [action-card.md](action-card.md) § The card. So do a Check logprobs verdict
-  (`LogprobsCheck`) and a provider saved in Settings, since either can lift or add a check
-  or look-for card's refusal, and neither is a job.
+  (`LogprobsCheck`), **Check all** (`ProviderCapabilities`), `probe_seq` Step-0 progress events
+  (`useTopBarJobEvents.ts`), and a provider saved in Settings, since any of them can lift or
+  add a check or look-for card's refusal without waiting for a job to end.
 - `planKey(chatId, planId)`, `["plan", chatId, planId]` (and `plansKey(chatId)` / `visualAuditKey(datasetId, auditRunId)` from `api/plans.ts`):
   live enriched plan state (`tokens_used`, `tier1_setting_enabled`, `drift_warnings`,
   `wakeup_pending`, and server-authored step `details`) polled every 1.5 s by `PlanCard`

@@ -186,14 +186,14 @@ def test_eligibility_uses_vision_probe_not_logprobs(fake_llm, tmp_path):
             assert est.json()["resolved_batch_mode"] == "1x1"
             assert est.json()["images_to_tag"] == 1
 
-            # Provider with unchecked vision -> 409.
+            # Provider with unchecked vision -> allowed with conservative 1x1 fallback estimate.
             _, prov_unchecked, _, _ = await _setup_dataset_and_provider(
                 env, n_images=1, vision_ok=None, tag="unchecked"
             )
             r_un = await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs/estimate", json={
                 "provider_id": prov_unchecked, "model": "fake-vision",
             })
-            assert r_un.status_code == 409 and "vision check" in r_un.json()["detail"]
+            assert r_un.status_code == 200 and r_un.json()["needs_vision_probe"] is True
 
             # Provider with failed vision -> 409.
             _, prov_fail, _, _ = await _setup_dataset_and_provider(
@@ -1427,5 +1427,32 @@ def test_resume_estimate_calibration_promote_and_rubric_drift_409(fake_llm, tmp_
             drift_r = await env.client.post(f"{API}/datasets/{ds_id}/attributes/tag-runs/{run_id}/resume-estimate")
             assert drift_r.status_code == 409
             assert "subject_type" in drift_r.json()["detail"]
+
+    run(scenario())
+
+
+def test_tag_options_route_serializes_vision_status_and_cap_fields(tmp_path):
+    """Route-level regression (Finding 2): `GET /attributes/tag-options` preserves
+    `vision_status`, `capped_by_probe`, and `failed_px` for all four model states."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id = (await env.client.post(f"{API}/datasets/", json={"name": "ds-tag-opts"})).json()["id"]
+            base = {"base_url": "http://localhost:9/v1", "send_images": True}
+            p_un = (await env.client.post(f"{API}/providers/", json={**base, "name": "to-un", "default_model": "m-un"})).json()
+            p_mix = (await env.client.post(f"{API}/providers/", json={**base, "name": "to-mix", "default_model": "m-ok", "max_image_px": 1024})).json()
+            ts = "2026-12-31T00:00:00+00:00"
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, p_mix["id"])
+                row.vision_probe = {
+                    "m-ok": {"ok": True, "checked_at": ts, "detail": "ok", "image_tokens": 258, "image_tokens_512": 258, "max_image_px": 1024, "vision_regime": "low_ceiling", "recommended_batch_mode": "1x1"},
+                    "m-cap": {"ok": True, "checked_at": ts, "detail": "256 px only", "image_tokens": None, "max_image_px": None, "probe_px": 256, "capped_by_probe": True, "failed_px": 1024},
+                    "m-fail": {"ok": False, "checked_at": ts, "detail": "failed"},
+                }
+                await db.commit()
+            resp = await env.client.get(f"{API}/datasets/{ds_id}/attributes/tag-options")
+            assert resp.status_code == 200, resp.text
+            by_id = {p["id"]: {m["model"]: m for m in p["models"]} for p in resp.json()["providers"]}
+            got = {k: (m["ok"], m["vision_status"], m["capped_by_probe"], m["failed_px"]) for p in (p_un["id"], p_mix["id"]) for k, m in by_id[p].items()}
+            assert got == {"m-un": (False, "unchecked", False, None), "m-ok": (True, "passed", False, None), "m-cap": (False, "capped", True, 1024), "m-fail": (False, "failed", False, None)}
 
     run(scenario())

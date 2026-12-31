@@ -1,4 +1,7 @@
 import client from "./client";
+import type { TagOptionModel, TagOptionProvider, TagOptionsOut } from "../types/attributes";
+
+export type { TagOptionModel, TagOptionProvider, TagOptionsOut };
 
 export interface AttributeValueDef {
   key: string;
@@ -66,36 +69,6 @@ export interface AttrFilterClause {
 export type BatchMode = "auto" | "1x1" | "multi_part" | "sheet_2x2" | "sheet_3x3";
 export type TagRunMode = "calibration" | "full";
 
-export interface TagOptionModel {
-  model: string;
-  ok: boolean;
-  checked_at: string;
-  detail: string;
-  image_tokens?: number | null;
-  image_tokens_512?: number | null;
-  max_image_px?: number | null;
-  vision_regime?: string | null;
-  recommended_batch_mode?: string | null;
-}
-
-export interface TagOptionProvider {
-  id: string;
-  name: string;
-  host: string;
-  default_model: string;
-  is_remote: boolean;
-  is_billed: boolean;
-  max_image_px: number;
-  max_concurrent: number;
-  warning?: string | null;
-  models: TagOptionModel[];
-}
-
-export interface TagOptionsOut {
-  providers: TagOptionProvider[];
-  images_off: number;
-}
-
 export interface AttributeTagEstimateRequest {
   provider_id: string;
   model: string;
@@ -126,6 +99,7 @@ export interface AttributeTagEstimateOut {
   sheet_px?: number;
   vision_regime?: string | null;
   recommended_batch_mode?: string | null;
+  needs_vision_probe?: boolean;
   total_in_scope: number;
   images_to_tag: number;
   images_already_fresh: number;

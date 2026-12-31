@@ -55,8 +55,9 @@ estimate is a count before the start and a time left while running.
   and the two entry points below. Any model of a listed provider can be typed into
   `ModelPicker`, and the passed ones show as buttons. `LogprobsCheck` and `VisionCheck` (wrappers over the
   shared `ProbeCheck`, as `ToolCheck` is, [images.md](images.md) § The
-  vision check) check the model; Start is disabled until both passed (and vision is not
-  `capped_by_probe`). The last provider and
+  vision check) check the model; Start is disabled only for a stored failure or 256 px cap
+  (`canRun` in `useCheckChoice`, while `ready` marks models that already passed both checks
+  and `autoCheckNotice` notes that an unchecked model will auto-probe at Step 0). The last provider and
   model are `CAPTION_CHECK_CHOICE_KEY` in this browser, owned by the hook; a remembered
   provider no longer listed falls to the first, and `remembered` says whether the choice was
   saved rather than fallen back to. Every instance reloads the key when another saves it (a
@@ -71,7 +72,8 @@ estimate is a count before the start and a time left while running.
   its job with `useJobSSE`. At the job's end it reads the row once to toast a failure (a
   failed job, or the one image failing inside a completed one) and lets the job id go: kept,
   it would read as running again once `jobStore` drops the finished job after five minutes. It is disabled while the caption draft is unsaved, since the job
-  reads the saved caption, and with no remembered, passed model (or on a 409) it opens the
+  reads the saved caption, and with no remembered runnable model (`!remembered || !canRun`,
+  or on a 409) it opens the
   Captioning page instead of guessing a provider to send the image to. It sets
   `CAPTIONING_MODE_KEY` to `check` first, so the page opens in Check mode; a pane has no
   URL to carry the mode in.

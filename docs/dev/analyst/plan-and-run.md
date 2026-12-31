@@ -155,6 +155,13 @@ hold.
   when the scope spec has no filter keys beyond `image_set` and `image_set_part`.
 - **Background step chaining:** `ensure_scores`, `tag_attributes`, and `visual_audit` tag
   their `BackgroundJob.config` with `analyst_plan_id` and `analyst_plan_step_id`. When a
+  visual audit starts on an unchecked model with `batch_mode="auto"`, `visual_audit_service.start_run`
+  stores `batch_mode="auto"` until Step 0 finishes probing and resolves the concrete arm.
+  During Step-0 vision auto-probing (`model_probes.ensure_vision_run_step0`), inconclusive
+  probe errors (`JobProbeIssue(kind="inconclusive")`, such as transient 502 / GPU-busy /
+  budget 409) settle `AttributeTagRun` and `VisualAuditRun` as `paused_error` (so resuming
+  the plan continues the same run without starting over), while definitive failures or 256 px
+  caps settle them as `failed`. When a
   job ends (or a queued job is cancelled via `DELETE /jobs/{id}`), `job_queue` settles the
   leaf run table first and then calls `analyst_plan_service.advance_plan(plan_id, job.id)`
   under `_plan_lock(plan_id)` via the shared `_settle_finished_step_job` helper.
@@ -213,7 +220,9 @@ hold.
   per newly `done` step regardless of plan status, and omits `image_set_part` when exporting
   a `make_set` set (`entry.part === null`).
 - **Drift checks and cap controls on resume:** `compute_plan_drift(..., exclude_step_ids=...)`
-  refuses resume with HTTP 409 if the provider/model lost vision eligibility, chat privacy
+  refuses resume with HTTP 409 if the provider/model hit a hard vision blocker
+  (`attribute_tagger.hard_eligibility_error`: Send images off, stored vision failure, or
+  256 px cap — an unchecked model is **not** drift and will auto-probe at Step 0), chat privacy
   dropped a required category (including `"images"` for vision steps), axis rubrics changed
   (outside `promote_calibration=True`), or Tier 1 auto-execution was turned off in Settings
   while remaining Tier 1 steps exist (`resume_plan(..., skip_failed_step=True)` passes the

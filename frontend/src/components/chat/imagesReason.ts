@@ -7,7 +7,7 @@ export function imagesReasonWords(images: ContextPreview["images"]): string | nu
   switch (images.reason) {
     case "privacy": return "Images is off";
     case "send_images": return "this provider's Send images is off (Settings → LLM Providers)";
-    case "unchecked": return "this model has not passed the vision check";
+    case "unchecked": return "vision has not been checked yet (will check automatically on send)";
     case "failed": return "this model failed the vision check";
     default: return "the chat has no provider";
   }

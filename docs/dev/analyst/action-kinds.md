@@ -149,16 +149,20 @@ its outcome, is [caption-check-job.md](caption-check-job.md) § The job. The
 non-finding scopes `_check_scope_data` narrows the scope through
 `caption_match_clause("needs_check")` (leaving out uncaptioned images and current verdicts,
 noting their counts on the card) and `_check_preview_filter` adds
-`caption_match: "needs_check"` to "Show images" when not already set. `_check_execute` compares `options_key` against `confirmed["options_key"]`, while `_attempt`
-verifies `scope_key` on non-finding scopes (`pin_finding=False`, so finding cards act on what
-matches when the job starts).
+`caption_match: "needs_check"` to "Show images" when not already set. `_check_execute` validates the picked model against `confirmed["option_pins"]` via
+`_validate_confirmed_pick`, while confirm checks `options_key` and `_attempt` verifies
+`scope_key` on non-finding scopes (`pin_finding=False`, so finding cards act on what matches
+when the job starts).
 
-- **The model is a choice from `caption_check.check_options`**, the panel's own list, cut to
-  the models whose logprobs **and** vision probes passed (and not `capped_by_probe`): one option per provider and model, its value
-  `{provider id}:{model}`, an opaque key looked up whole. Each
+- **The model is a choice from `caption_check.check_options`** (`_check_options`), the panel's
+  own list: verified models whose logprobs **and** vision probes passed (and not
+  `capped_by_probe`) are offered first, and when none is verified yet, unchecked non-failed
+  models on Send-images providers are offered instead (auto-probed at Step 0): one option per
+  provider and model, its value `{provider id}:{model}`, an opaque key looked up whole. Each
   option's `note` names the configuration its verdicts will carry (`config_label`: model,
-  thinking, image side), whether it is the measured one, and how many current verdicts it
-  made; its `warning` is the provider's (`caption_setup.provider_warning`, as the panel's).
+  thinking, image side), notes automatic probing when `needs_probe`, whether it is the measured
+  one, and how many current verdicts it made; its `warning` is the provider's
+  (`caption_setup.provider_warning`, as the panel's).
 - **The card starts on the configuration most of the dataset's current verdicts came from**
   (the user's ruling 15 of 2026-12-08), so the new verdicts and their log-odds compare with
   the old ones; when that one is not offered, on the measured one (`is_measured`); else on
@@ -169,19 +173,25 @@ matches when the job starts).
   the local, unpaid one**, never on a paid one because its name sorts first (the Opus
   review's finding). The choice's `note` gives the split when two models made verdicts,
   or says the most-used one is not offered now.
-- **`detail` pins every option's state**: a fingerprint of each option's provider, host,
-  remoteness, billing, image side, model and probed thinking mode, as `providers_key` pins
-  the caption card's. A switch turned off, a probe cleared or re-run in another mode, a new
-  URL or billing makes confirm a 409, and after confirm fails the action with nothing
-  checked. `start_caption_check` checks the switch and the probe again on its own, so an
-  edit the fingerprint misses still cannot send an image.
+- **`detail` pins `options_key` and per-option `option_pins`**: `options_key` fingerprints
+  every option's provider, host, remoteness, billing, image side, model, thinking mode, and
+  probe states, so a change before confirm is a 409. After confirm, `_validate_confirmed_pick`
+  (shared with `look_for`) reads `_check_options(db, include_all=True)` (keeping a picked
+  unchecked model offered even if another model became verified meanwhile) and checks only the
+  picked model's `option_pins` entry: provider settings (`provider_pin`) must match, an
+  already-verified pick (`was_verified=True`) must keep its probe state and `thinking` mode,
+  while an unchecked pick (`was_verified=False`) may stay unchecked or finish passing before
+  execution (failing only if it became failed/capped or provider settings changed).
+  `start_caption_check` checks the switch and hard blockers again on its own, so an edit the
+  fingerprint misses still cannot send an image.
 - **Nothing eligible is a refusal** that names the step actually missing
   (`_no_check_option_refusal`, shared with look-for's card): with no provider sending
   images, where to turn Send images on and the count of providers whose switch is off;
-  with one or more sending, that no model has passed both the logprobs and vision checks,
-  the providers to run them on, and how many models failed. A local provider sends images by default, so
-  naming the switch there sent the user to a box already ticked. The choice is then left
-  out, so confirm answers with the refusal rather than a 422 for a missing pick.
+  with one or more sending, that no eligible model is configured on those providers (every
+  checked model failed/capped or no default model is set) and where to configure or re-check
+  one in Settings → LLM Providers. A local provider sends images by default, so naming the
+  switch there sent the user to a box already ticked. The choice is then left out, so confirm
+  answers with the refusal rather than a 422 for a missing pick.
 - **The finished card gives the "no" count** (ruling 16), read from the check job's row:
   "Check finished. 3 of 40 captions may not match." (`ActionList.tsx`'s `CHECKING` words),
   in warning colour, and the images edited while their question was out, which were left

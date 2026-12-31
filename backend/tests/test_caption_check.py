@@ -330,14 +330,17 @@ def test_a_provider_not_set_up_for_checks_is_refused_at_start(fake_llm, tmp_path
             off = await _provider(env, send_images=False, name="off")
             r = await _start(env, ds, off)
             assert r.status_code == 409 and "Send images" in r.json()["detail"]
-            unprobed = await _provider(env, probe=None, name="unprobed")
-            r = await _start(env, ds, unprobed)
-            assert r.status_code == 409 and "logprobs" in r.json()["detail"]
             failed = await _provider(env, name="failed")
             await _set_probe(env, failed, ok=False)
             assert (await _start(env, ds, failed)).status_code == 409
             assert (await _start(env, ds, "no-such-provider")).status_code == 404
             assert _chat(fake_llm) == []
+            # Unprobed model is accepted at start and auto-probed at Step 0.
+            unprobed = await _provider(env, probe=None, name="unprobed")
+            r = await _start(env, ds, unprobed)
+            assert r.status_code == 200 and r.json()["job_id"] is not None
+            job = await wait_for_job(env, r.json()["job_id"])
+            assert job["status"] == "completed"
     run(scenario())
 
 

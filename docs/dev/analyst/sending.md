@@ -35,12 +35,20 @@ run as this file describes; the loop between them is [tool-loop.md](tool-loop.md
    (§ Cancel, delete and shutdown).
 2. **Both rows before the call.** The window is detected first, as the preview detects it,
    since it sizes the history and tool results ([chat-history.md](chat-history.md) § Sizing to the window).
-   The user's message is stored, and the chat gets its title from it if it had none. Then
-   `build_context` runs with that window, and the assistant row is stored with
-   `status="partial"`, the reply's `model`, its `context_manifest`, and the
-   `findings_summary`/`image_count` that the next reply's delta reads. The context is
-   built after the user row is stored, so it is in the history; the preview passes it as
-   the draft instead.
+   The user's message is stored, and the chat gets its title from it if it had none. When no
+   auto-probe is needed, `build_context` runs with that window and `analyst_images.materialize`
+   encodes attached images before the assistant row is stored with `status="partial"`, the
+   reply's `model`, its `context_manifest`, and the `findings_summary`/`image_count` that the
+   next reply's delta reads (the user row is already committed, so it is in history; the
+   preview passes it as `draft`). When `model_probes.chat_probes_needed` needs a tools and/or
+   vision probe, `_begin` seeds the reply row with `preview`'s manifest (so a cancel during
+   probing never leaves a NULL manifest) and defers final
+   `build_context(..., exclude_message_id=run.message_id)` and `materialize` into `_execute`
+   right after `model_probes.ensure_for_chat`, updating the reply row's manifest and
+   re-checking round-0 billed budgets afterwards. An inconclusive (`HTTP 502`) chat auto-probe
+   is recorded in memory (`model_probes._chat_inconclusive`) per `(provider_id, model, kind)`
+   so subsequent messages skip re-probing and proceed without that capability until the
+   provider is edited/deleted, a manual check / **Check all** runs, or the server restarts.
 3. **A background task owns the call**, kept in `_runs` by message id. The request
    handler only listens, so closing the tab or dropping the connection leaves the reply to
    finish. The task evicts idle PyTorch models for local servers when GPU handoff is on
@@ -140,9 +148,11 @@ cannot send a body:
 - `start`: `chat_id`, `message_id`, `user_message_id`, `content`, the text so far,
   `tool_calls`, the stored tool calls so far, and `waiting_reason`, the active queue-wait
   message (if currently queued behind another request on reload).
-- `waiting_for_slot`: `reason`, emitted after 500 ms if the reply is queued behind another
-  request on the same provider/server, and emitted again with `reason: ""` as soon as the
-  slot is acquired to clear the notice.
+- `waiting_for_slot`: `reason`, emitted during turn-start auto-probing (`"Checking tool
+  support…"`, `"Checking vision support…"`, or `"Checking tool and vision support…"`), or
+  after 500 ms if the reply is queued behind another request on the same provider/server, and
+  emitted again with `reason: ""` as soon as probing finishes or the slot is acquired to clear
+  the notice.
 - `delta`: `text`, one piece.
 - `tool_call` and `tool_result`: a reply that uses tools ([tool-loop.md](tool-loop.md)
   § Events).

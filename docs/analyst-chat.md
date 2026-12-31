@@ -34,11 +34,11 @@ Click **What gets sent** at the top of a chat to inspect the exact payload for y
 
 ## Choosing a model
 
-Any OpenAI-compatible chat model—local or hosted—can be used with Analyst Chat. Models vary in how reliably they call tools, emit suggestion cards, and inspect images, so use Crucible's built-in **Check tool support** and **Check vision** buttons to test whichever model you already run. Local models down to 12B have been tested; smaller models may still work for basic chat, but have not been tested across the full feature set.
+Any OpenAI-compatible chat model—local or hosted—can be used with Analyst Chat. Models vary in how reliably they call tools, emit suggestion cards, and inspect images; Crucible runs **Check tool support** (and **Check vision** when image sharing is enabled) automatically on your first message, or you can run them beforehand in Settings or **What gets sent**. Local models down to 12B have been tested; smaller models may still work for basic chat, but have not been tested across the full feature set.
 
 Setup tips that apply to any model:
 
-- **Tool support**: Labeling images from a filter or custom selection requires [tools](analyst-tools.md), which Crucible enables after the model passes **Check tool support**. Without tools, the analyst can only label images belonging to a Health finding.
+- **Tool support**: Labeling images from a filter or custom selection requires [tools](analyst-tools.md), which Crucible checks automatically on your first message (or beforehand via **Check tool support**). Without tools, the analyst can only label images belonging to a Health finding.
 - **Local context window**: Load local models with at least a **32,000-token** context window. Up to **64,000** preserves more history in long chats—only go that high if it fits inside your GPU's VRAM, since spilling to system RAM slows every reply drastically.
 - **Max tokens for reasoning models**: Models that reason before answering spend thinking tokens out of **Max tokens**. Set a generous limit (16,000 works well for reasoning models).
 - **Unexpected or missing cards**: A model may occasionally propose an action you did not ask for—because nothing runs until you click **Confirm**, simply click **Reject** and continue. Conversely, if a model describes an action or asks *"Would you like me to…?"* instead of showing a card, reply yes to trigger it.
@@ -69,7 +69,7 @@ Images are transmitted (whether attached, fetched with `view_images` or `view_tr
 
 1. The chat's **Images** toggle is enabled in **What gets sent**.
 2. The provider's **Allow sending images to this provider** option is enabled.
-3. The model has passed **Check vision**.
+3. The model has passed **Check vision** (if unchecked, Crucible checks it automatically on your first message when conditions 1 and 2 are on).
 
 If any condition is off, the message box explains why. The analyst still receives the image numbers so it can look up non-visual metadata or suggest labels.
 

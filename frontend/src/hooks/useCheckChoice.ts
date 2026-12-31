@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { captioningApi, type CheckModel, type CheckOptions, type CheckProvider } from "../api/captioning";
 import type { VisionProbe } from "../api/providers";
+import { clampProbePx } from "../components/providers/probeVerdicts";
 import { CAPTION_CHECK_CHOICE_KEY } from "../constants/storage";
 import { loadPersisted, savePersisted } from "../utils/persistentState";
 
@@ -18,12 +19,26 @@ export function startModel(p: CheckProvider): string {
   );
 }
 
-/** Consistent wording for which check(s) still need to pass before running. */
+/** Consistent wording for hard-blocked check(s) (failed or capped) that prevent starting. */
 export function missingChecksMessage(
-  choice: Pick<CheckChoiceState, "logprobsOk" | "visionOk">,
+  choice: Pick<CheckChoiceState, "logprobsOk" | "visionOk" | "logprobsFailed" | "visionFailed" | "visionCapped">,
   form: "run" | "banner",
 ): string {
+  if (choice.visionCapped) {
+    return form === "banner"
+      ? "This model only passed the vision check at 256 px. Lower Max image size in Settings → LLM Providers, or press Change to pick another model."
+      : "This model only passed the vision check at 256 px. Lower Max image size in Settings → LLM Providers and check again.";
+  }
   if (form === "banner") {
+    if (choice.logprobsFailed && choice.visionFailed) {
+      return "This model failed the logprobs and vision checks. Press Change to re-check or pick another model.";
+    }
+    if (choice.logprobsFailed) {
+      return "This model failed the logprobs check. Press Change to re-check or pick another model.";
+    }
+    if (choice.visionFailed) {
+      return "This model failed the vision check. Press Change to re-check or pick another model.";
+    }
     if (!choice.logprobsOk && !choice.visionOk) {
       return "This model has not passed the logprobs and vision checks. Press Change to run them.";
     }
@@ -32,6 +47,15 @@ export function missingChecksMessage(
     }
     return "This model has not passed the vision check. Press Change to run it.";
   }
+  if (choice.logprobsFailed && choice.visionFailed) {
+    return "This model failed Check logprobs and Check vision. Pick another model or re-check it.";
+  }
+  if (choice.logprobsFailed) {
+    return "This model failed Check logprobs. Pick another model or re-check it.";
+  }
+  if (choice.visionFailed) {
+    return "This model failed Check vision. Pick another model or re-check it.";
+  }
   if (!choice.logprobsOk && !choice.visionOk) {
     return "Run Check logprobs and Check vision for this model first.";
   }
@@ -39,6 +63,20 @@ export function missingChecksMessage(
     return "Run Check logprobs for this model first.";
   }
   return "Run Check vision for this model first.";
+}
+
+/** Calm note shown when an unchecked model can start and will auto-probe at job Step 0. */
+export function autoCheckNotice(
+  choice: Pick<CheckChoiceState, "canRun" | "ready" | "logprobsOk" | "visionOk">,
+): string | null {
+  if (!choice.canRun || choice.ready) return null;
+  if (!choice.logprobsOk && !choice.visionOk) {
+    return "Will check vision and logprobs automatically before starting.";
+  }
+  if (!choice.logprobsOk) {
+    return "Will check logprobs automatically before starting.";
+  }
+  return "Will check vision automatically before starting.";
 }
 
 /** Fired on `window` when one instance saves a pick, so the others load it. */
@@ -64,8 +102,14 @@ export interface CheckChoiceState {
   visionVerdict: VisionProbe | undefined;
   logprobsOk: boolean;
   visionOk: boolean;
+  logprobsFailed: boolean;
+  visionFailed: boolean;
+  visionCapped: boolean;
   /** A provider and model are chosen and the model passed both logprobs and vision checks. */
   ready: boolean;
+  /** A provider and model are chosen with no stored failure or resolution cap (unchecked
+   *  models can start and will auto-probe at job Step 0). */
+  canRun: boolean;
   /** True when a choice was saved in this browser and still names an eligible provider. */
   remembered: boolean;
   choose: (next: CheckChoice) => void;
@@ -115,11 +159,22 @@ export function useCheckChoice(): CheckChoiceState {
   const model = modelInput.trim();
   const verdict = provider?.models.find((m) => m.model === model);
   const visionVerdict = model ? provider?.vision_probe?.[model] : undefined;
+  const visionCapped = Boolean(
+    provider
+    && visionVerdict?.ok === true
+    && visionVerdict.capped_by_probe === true
+    && visionVerdict.failed_px != null
+    && visionVerdict.failed_px === clampProbePx(provider.max_image_px),
+  );
   const logprobsOk = verdict?.ok === true;
-  const visionOk = visionVerdict?.ok === true || verdict?.vision_ok === true;
+  const logprobsFailed = verdict?.ok === false;
+  const visionOk = !visionCapped && (visionVerdict?.ok === true || verdict?.vision_ok === true);
+  const visionFailed = !visionCapped && (visionVerdict?.ok === false || (visionVerdict === undefined && verdict?.vision_ok === false));
   const ready = !!provider && !!model && logprobsOk && visionOk;
+  const canRun = !!provider && !!model && !logprobsFailed && !visionFailed && !visionCapped;
   return {
-    options, providers, provider, modelInput, model, verdict, visionVerdict, logprobsOk, visionOk, ready,
+    options, providers, provider, modelInput, model, verdict, visionVerdict,
+    logprobsOk, visionOk, logprobsFailed, visionFailed, visionCapped, ready, canRun,
     remembered: !!rememberedProvider && !!choice.model, choose, pickProvider,
   };
 }

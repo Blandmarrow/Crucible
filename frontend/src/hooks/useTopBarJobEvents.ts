@@ -44,6 +44,7 @@ export function useTopBarJobEvents(jobs: Map<string, JobProgress>) {
   // TopBar is always mounted, making it the right place for this side effect.
   const processedJobsRef = useRef<Set<string>>(new Set());
   const captionDoneRef = useRef<Map<string, number>>(new Map());
+  const probeSeqRef = useRef<Map<string, number>>(new Map());
   const comfyRefs = useRef<ComfyQueueJobRefs>(createComfyQueueJobRefs());
   // The live branch's per-dataset refetches, at most one per 2 s (M9 stage 11).
   const liveRefetch = useMemo(() => createThrottledInvalidator(qc), [qc]);
@@ -69,6 +70,7 @@ export function useTopBarJobEvents(jobs: Map<string, JobProgress>) {
       ) {
         processedJobsRef.current.add(jobId);
         captionDoneRef.current.delete(jobId);
+        probeSeqRef.current.delete(jobId);
         // A stale thumbnail is the one outcome of these four jobs that leaves no
         // trace in the UI: the image is correct and committed, but the gallery
         // keeps drawing the old tile. Read after the `processedJobsRef` add, so
@@ -241,6 +243,18 @@ export function useTopBarJobEvents(jobs: Map<string, JobProgress>) {
             toast("Re-flag cancelled — already-updated images were kept", { id: toastId });
           }
         }
+        // Step-0 auto-probes on vision/logprobs jobs store fresh provider verdicts.
+        if (
+          progress.job_type === "caption_check" ||
+          progress.job_type === "look_for" ||
+          progress.job_type === "attribute_tag" ||
+          progress.job_type === "visual_audit"
+        ) {
+          qc.invalidateQueries({ queryKey: ["providers"] });
+          qc.invalidateQueries({ queryKey: ["caption-check-options"] });
+          qc.invalidateQueries({ queryKey: ["attributes"] });
+          qc.invalidateQueries({ queryKey: ["chat-preview"] });
+        }
         if (DATASET_MODIFYING_JOB_TYPES.has(progress.job_type)) {
           qc.invalidateQueries({ queryKey: ["datasets"] });
         }
@@ -334,6 +348,15 @@ export function useTopBarJobEvents(jobs: Map<string, JobProgress>) {
             qc.invalidateQueries({ queryKey: ["video-frames"] });
           }
         }
+      }
+      const probeSeq = progress.probe_seq ?? 0;
+      if (progress.status === "running" && probeSeq > (probeSeqRef.current.get(jobId) ?? 0)) {
+        probeSeqRef.current.set(jobId, probeSeq);
+        qc.invalidateQueries({ queryKey: ["providers"] });
+        qc.invalidateQueries({ queryKey: ["caption-check-options"] });
+        qc.invalidateQueries({ queryKey: ["attributes"] });
+        qc.invalidateQueries({ queryKey: ["chat-preview"] });
+        qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
       }
       // Live gallery updates while a captioning or ComfyUI-generate job runs — the
       // gallery would otherwise not refresh until the job completes (#39).

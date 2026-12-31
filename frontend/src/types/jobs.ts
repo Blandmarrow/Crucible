@@ -37,6 +37,8 @@ export interface JobProgress {
   current_item?: string;
   message?: string;
   image_id?: string;
+  /** Monotonic counter bumped by vision/logprobs jobs after Step-0 auto-probing updates provider verdicts. */
+  probe_seq?: number;
   /** comfy_prompts: the plan rows are being written into. Emitters pass extra keys
    *  through the raw dict; jobStore merges by job id, so these survive onto the
    *  worker's terminal event, which carries neither. */

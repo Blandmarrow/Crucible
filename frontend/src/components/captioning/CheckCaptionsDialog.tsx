@@ -3,7 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { ScanEye } from "lucide-react";
 import toast from "react-hot-toast";
 import { captioningApi } from "../../api/captioning";
-import { missingChecksMessage, useCheckChoice } from "../../hooks/useCheckChoice";
+import { autoCheckNotice, missingChecksMessage, useCheckChoice } from "../../hooks/useCheckChoice";
 import { apiErrorDetail } from "../../utils/apiError";
 import ModalShell from "../common/ModalShell";
 import CheckModelPicker from "./CheckModelPicker";
@@ -24,7 +24,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
  *  whether each selected caption matches its image. See docs/dev/analyst/caption-check-panel.md. */
 export default function CheckCaptionsDialog({ datasetId, imageIds, overlayClassName, datasetBreakdown, onClose }: Props) {
   const choice = useCheckChoice();
-  const { options, providers, provider, model, ready } = choice;
+  const { options, providers, provider, model, canRun } = choice;
   const [changing, setChanging] = useState(false);
   const [again, setAgain] = useState(false);
 
@@ -55,7 +55,8 @@ export default function CheckCaptionsDialog({ datasetId, imageIds, overlayClassN
   });
 
   const noProvider = !!options && providers.length === 0;
-  const canStart = ready && !!preview && willAsk > 0 && !start.isPending;
+  const canStart = canRun && !!preview && willAsk > 0 && !start.isPending;
+  const autoNotice = autoCheckNotice(choice);
 
   return (
     <ModalShell
@@ -93,9 +94,14 @@ export default function CheckCaptionsDialog({ datasetId, imageIds, overlayClassN
               Sending images at {provider.side} px
             </p>
           )}
-          {provider && !ready && model && !changing && (
+          {provider && !canRun && model && !changing && (
             <p style={{ margin: 0, color: "var(--warn)" }}>
               {missingChecksMessage(choice, "banner")}
+            </p>
+          )}
+          {provider && autoNotice && model && !changing && (
+            <p className="text-xs text-fg-dim" style={{ margin: 0 }}>
+              {autoNotice}
             </p>
           )}
           {changing && (
@@ -133,7 +139,7 @@ export default function CheckCaptionsDialog({ datasetId, imageIds, overlayClassN
       <div className="flex justify-end gap-2">
         <button className="btn-secondary" onClick={onClose}>Cancel</button>
         <button className="btn-primary" disabled={!canStart} onClick={() => start.mutate()} data-testid="check-dialog-start"
-          title={!ready && model ? missingChecksMessage(choice, "run") : undefined}>
+          title={!canRun && model ? missingChecksMessage(choice, "run") : undefined}>
           {start.isPending ? "Starting…" : `Check ${plural(willAsk, "caption")}`}
         </button>
       </div>

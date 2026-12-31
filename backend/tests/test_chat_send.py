@@ -9,7 +9,7 @@ import logging
 import pytest
 from sqlalchemy import select
 
-from backend.models import ChatMessage, Image, LlmUsage
+from backend.models import ChatMessage, Image, LlmUsage, OpenAIProvider
 from backend.services import chat_runner, llm_limiter
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image, wait_for_job
 from backend.tests.fake_llm import FAKE_REPLY, LENGTH_TEXT, Reply
@@ -33,7 +33,7 @@ def _events(body: str) -> list[tuple[str, dict]]:
 
 
 async def _setup(env, *, billed: bool | None = None, max_tokens: int = 256, max_concurrent: int = 1,
-                 default_model: str = "fake-chat", model: str = "") -> tuple[dict, dict, str]:
+                 default_model: str = "fake-chat", model: str = "", seed_probes: bool = True) -> tuple[dict, dict, str]:
     """A dataset with one uncaptioned image, a provider, and a chat on it."""
     ds = await env.create_dataset("send")
     await upload_image(env, ds["id"], name="a.png", data=png_bytes((120, 30, 30)))
@@ -44,6 +44,16 @@ async def _setup(env, *, billed: bool | None = None, max_tokens: int = 256, max_
     r = await env.client.post(f"{API}/providers/", json=body)
     assert r.status_code == 201, r.text
     prov = r.json()
+    if seed_probes:
+        eff_model = model or default_model
+        if eff_model:
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, prov["id"])
+                assert row is not None
+                entry = {"ok": False, "checked_at": "2026-01-01T00:00:00+00:00", "detail": "test setup"}
+                row.tools_probe = {eff_model: dict(entry)}
+                row.vision_probe = {eff_model: dict(entry)}
+                await db.commit()
     r = await env.client.post(f"{API}/datasets/{ds['id']}/chats", json={"provider_id": prov["id"], "model": model})
     return ds, prov, r.json()["id"]
 
@@ -281,6 +291,11 @@ def test_budgets_refuse_count_failures_and_skip_free_providers(fake_llm, tmp_pat
                 "name": "paid", "base_url": "http://localhost:9/v1", "default_model": "fake-chat",
                 "max_tokens": 5000, "billed": True,
             })).json()
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, paid["id"])
+                assert row is not None
+                row.tools_probe = {"fake-chat": {"ok": False, "checked_at": "2026-01-01T00:00:00+00:00", "detail": "test setup"}}
+                await db.commit()
             chat = (await env.client.post(f"{API}/datasets/{ds2['id']}/chats", json={"provider_id": paid["id"]})).json()
             r, _ = await _send(env, chat["id"], "Hi")
             assert r.status_code == 409
@@ -620,6 +635,11 @@ def test_a_billed_request_cut_short_before_any_answer_is_recorded(tmp_path, monk
             paid = (await env.client.post(f"{API}/providers/", json={
                 "name": "paid", "base_url": "http://localhost:9/v1", "default_model": "m", "billed": True,
             })).json()
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, paid["id"])
+                assert row is not None
+                row.tools_probe = {"m": {"ok": False, "checked_at": "2026-01-01T00:00:00+00:00", "detail": "test setup"}}
+                await db.commit()
             chat = (await env.client.post(f"{API}/datasets/{ds2['id']}/chats", json={"provider_id": paid["id"]})).json()
             _r, events = await _send(env, chat["id"], "Hi")
             assert events[-1][1]["error_kind"] == "timeout"

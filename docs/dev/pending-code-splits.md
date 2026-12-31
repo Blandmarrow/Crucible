@@ -52,4 +52,42 @@ Agreed workflow for executing queued splits safely across sessions (Batch 1 on `
 
 ## Queue
 
-*(Empty — Pre-M14 Batch 2 complete on `refactor/pre-m14-code-splits-2`. Add new entries here in alphabetical order by repo-relative path when a hotfix uses `+25` headroom or a new split seam is identified.)*
+## backend/services/visual_audit_service.py
+
+- **Added:** 2026-12-31 (SLOC: 1690, legacy ceiling: 1674, cap: 600)
+- **Priority:** next-touch
+- **Extracts:** `_CallOutcome`, `_AuditCaller`, `_extract_error_detail`, `_encode_image_for_audit`, `_run_audit_job`, and `_execute_audit_waves` (LLM invocation, PNG/JPEG fallback, structured parse/retry, and concurrent wave loop)
+- **Proposed target:** backend/services/visual_audit_runner.py (with resolution/estimation helpers `resolve_audit_batch_mode`, `resolve_audit_sizing`, `_estimate_tokens_for_audit`, `estimate_audit_run` optionally in backend/services/visual_audit_sizing.py if needed to stay under 600 SLOC)
+- **Why this seam:** run CRUD, result listing, verdict overrides, and settlement share no mutable call/retry state with the `_AuditCaller` + `_execute_audit_waves` execution loop (~1,020 lines)
+- **Watch for:** `backend/tests/test_visual_audit.py` and `backend/tests/test_analyst_plans.py` import/patch helpers on `visual_audit_service` (e.g. `job_queue`, `make_client`, `model_probes`); keep thin re-exports or update patch targets, and keep zero `backend.routers` imports (`test_router_import_guard.py`)
+- **Test command:** `pytest backend/tests/test_visual_audit.py backend/tests/test_analyst_plans.py backend/tests/test_model_probes.py -q`
+
+## backend/tests/test_attribute_tagger.py
+
+- **Added:** 2026-12-31 (SLOC: 1158, legacy ceiling: 1136, cap: 600)
+- **Priority:** next-touch
+- **Extracts:** resume/retry, rubric-drift, untried-before-failed ordering, `resume-estimate`, shutdown reconciliation, and `/tag-options` route serialization tests (`test_retry_old_calibration_job_refused_after_calibration_ready_or_full` through `test_tag_options_route_serializes_vision_status_and_cap_fields`)
+- **Proposed target:** backend/tests/test_attribute_tagger_resume.py
+- **Why this seam:** core tagging/calibration/batching tests (first half) and resume/estimate/options lifecycle tests (second half) share only `_png_bytes` and `_setup_dataset_and_provider`, which can live in a small shared helper or stay duplicated as minimal fixtures
+- **Watch for:** keep `api_env` / `fake_llm` fixture usage unchanged and verify both files pass independently and under `-n auto`
+- **Test command:** `pytest backend/tests/test_attribute_tagger.py -q`
+
+## backend/tests/test_chat_tools.py
+
+- **Added:** 2026-12-31 (SLOC: 1280, legacy ceiling: 1274, cap: 600)
+- **Priority:** next-touch
+- **Extracts:** vision-window budgeting, measured `image_tokens`, and Round 2+ `tokens_in` safety-net tests (`_setup_vision_many`, `_send_images`, `test_viewing_past_eight_images_trims_later_tool_text_to_fit_window` through `test_small_window_server_overshoot_keeps_tool_floor_until_window_full`)
+- **Proposed target:** backend/tests/test_chat_tools_vision_budget.py
+- **Why this seam:** those ~680 lines test context-window / image-token accounting with their own `_setup_vision_many` / `_send_images` helpers, cleanly separate from core tool-loop round-trip, leak-guard, and privacy tests
+- **Watch for:** shared `_call`, `_setup`, `_chat_requests`, `_offered`, `_rows` helpers — move or copy minimal helpers so both test modules run standalone
+- **Test command:** `pytest backend/tests/test_chat_tools.py -q`
+
+## frontend/src/components/health/BatchTaggerModal.tsx
+
+- **Added:** 2026-12-31 (SLOC: 540, legacy ceiling: 533, cap: 400)
+- **Priority:** next-touch
+- **Extracts:** pre-run estimator card (`formatSentResolution`, `freshEmptyMultiAxes`, token/batch/budget/auto-probe summary markup) and input validation/sizing helpers (`effective1x1Px`, `effectiveCellPx`, `effectiveSheetPx`)
+- **Proposed target:** frontend/src/components/health/BatchTaggerEstimatePanel.tsx
+- **Why this seam:** the estimator readout is a pure presentational section over `estimate`, `estError`, `axes`, and `selectedAxes` with no form-submission state
+- **Watch for:** keep `data-testid` attributes (`tagger-estimate-panel`, `tagger-empty-multi-hint`, `tagger-auto-probe-hint`) intact for `frontend/e2e/attributes.spec.ts` and `frontend/e2e/auto-probes.spec.ts`; preserve Fast Refresh (component-only default export)
+- **Test command:** `Set-Location frontend; npm run build; npm run typecheck:e2e`

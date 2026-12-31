@@ -211,8 +211,8 @@ multi-axis tagging over `AttributeTagRun` and `AttributeTagResult` under
 
 | Route | Purpose |
 |---|---|
-| `GET /tag-options` | Providers with `send_images` enabled and vision-checked models with `vision_regime` and `recommended_batch_mode` |
-| `POST /tag-runs/estimate` | Unified pre-run estimator: `resolved_batch_mode`, `images_to_tag`, `images_already_fresh`, `per_axis_needed`, token/batch counts, daily & run budget checks |
+| `GET /tag-options` | Providers with `send_images` enabled and vision-checked or unchecked models (`build_tag_option_models`); `TagOptionModelOut` exposes `vision_status` (`passed`/`unchecked`/`capped`/`failed`), `capped_by_probe`, `failed_px`, `vision_regime`, and `recommended_batch_mode` |
+| `POST /tag-runs/estimate` | Unified pre-run estimator: `resolved_batch_mode`, `needs_vision_probe` (conservative `1x1` sizing until measured), `images_to_tag`, `images_already_fresh`, `per_axis_needed`, token/batch counts, daily & run budget checks |
 | `GET /tag-runs` / `GET /tag-runs/{run_id}` | List or inspect tag runs with live `running` flag and `reviewed_count` |
 | `POST /tag-runs` | Create and queue a `calibration` or `full` tag run (`ensure_not_busy`) |
 | `POST /tag-runs/{run_id}/resume-estimate` | Pre-resume/promote estimate using the same eligibility, in-flight, and axis-drift 409 checks as `resume`: remaining candidates, batches, tokens, daily & run cap checks (`cap_already_reached`), `current_max_tokens_budget`, and `provider_warning` |
@@ -223,9 +223,14 @@ multi-axis tagging over `AttributeTagRun` and `AttributeTagResult` under
 
 Key rules:
 
-- **Eligibility:** gated strictly on `provider_sends_images` and `vision_verdict is True`,
-  never `logprobs_ok` / `caption_check.check_eligible`. Checked at start, on resume, at
-  job start, and before each wave (which can hold several batches).
+- **Eligibility:** gated on `provider_sends_images` and vision checks, never `logprobs_ok` /
+  `caption_check.check_eligible`. Start and resume accept unchecked models via
+  `model_probes.check_vision_start_eligible` / `hard_eligibility_error` (refusing only
+  `send_images=False`, stored vision failures, or `capped_by_probe` with 409). At job Step 0,
+  `model_probes.ensure_vision_run_step0` auto-probes unchecked models (settling inconclusive
+  probes as `paused_error` so resume continues the same run, and definitive failures or caps
+  as `failed`); the strict `vision_verdict is True` check runs after Step 0 and before each
+  wave (which can hold several batches).
 - **Incremental `axes_needed` diffing:** skips axes already covered by a fresh manual row
   (matching `pixel_tag`, unless `overwrite_manual=true`) or a fresh model row (matching
   `pixel_tag` and `rubric_hash`, unless `overwrite_fresh=true`), including explicit fresh

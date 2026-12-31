@@ -12,7 +12,7 @@ from pathlib import Path
 from PIL import Image as PilImage
 from sqlalchemy import select
 
-from backend.models import ChatMessage, ChatRef, Image
+from backend.models import ChatMessage, ChatRef, OpenAIProvider, Image
 from backend.services import analyst_images, chat_runner, yes_no_call
 from backend.services.analyst_context import WITHHELD_REPLY
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
@@ -35,6 +35,13 @@ async def _setup(env, *, vision: bool = True, max_image_px: int = 128, images: i
     body = {"name": "p", "base_url": "http://localhost:9/v1", "api_key": SECRET,
             "default_model": "fake-chat", "max_tokens": 256, "max_image_px": max_image_px}
     prov = (await env.client.post(f"{API}/providers/", json=body)).json()
+    async with env.Session() as db:
+        row = await db.get(OpenAIProvider, prov["id"])
+        assert row is not None
+        row.tools_probe = {"fake-chat": {"ok": False, "checked_at": "2026-01-01T00:00:00+00:00", "detail": "test setup"}}
+        if not vision:
+            row.vision_probe = {"fake-chat": {"ok": False, "checked_at": "2026-01-01T00:00:00+00:00", "detail": "test setup"}}
+        await db.commit()
     if vision:
         r = await env.client.post(f"{API}/providers/{prov['id']}/probe-vision", json={})
         assert r.status_code == 200 and r.json()["ok"], r.text
@@ -130,7 +137,7 @@ def test_a_shut_gate_attaches_the_number_and_says_why(fake_llm, tmp_path):
     cases = [
         ({"privacy": {"numbers": True, "images": False}}, None, True, "images are not shared in this chat"),
         ({}, False, True, "this provider is not set to receive images"),
-        ({}, None, False, "this model has not passed Crucible's vision check"),
+        ({}, None, False, "this model failed Crucible's vision check"),
     ]
 
     async def scenario():

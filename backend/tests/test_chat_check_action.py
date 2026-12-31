@@ -8,9 +8,10 @@ docs/dev/analyst/action-kinds.md § `check_captions`.
 The check runs for real against the fake LLM, which answers a logprobs request "yes" and
 "no" for a caption carrying `[[fake:no]]`.
 """
+import pytest
 from sqlalchemy import select
 
-from backend.models import BackgroundJob
+from backend.models import BackgroundJob, OpenAIProvider
 from backend.services import analyst_actions
 from backend.tests.conftest import API, api_env, run, wait_for_job
 from backend.tests.test_caption_check_options import _probe
@@ -287,3 +288,85 @@ def test_an_empty_id_list_never_reaches_the_check(monkeypatch):
     monkeypatch.setattr(caption_check, "start_caption_check", boom)
     out = run(analyst_actions._check_execute(None, "ds", None, [], {"model": "x"}, action_id=1, confirmed={}))
     assert out.status == "stale"
+
+
+def test_confirmed_unchecked_model_runs_when_another_model_becomes_verified(fake_llm, tmp_path):
+    """Finding 6: confirming check_captions on an unchecked model m1 still executes even if
+    another model m2 becomes verified while m1 stays unchecked."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            await _patch(env, ds["id"], {"a.png": {"caption_text": "[[fake:no]] a blue car"}})
+
+            (a,) = await _propose(env, fake_llm, chat_id, "check_captions all")
+            # Clear vision & logprobs so `MODEL` is unchecked before preview.
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, prov["id"])
+                row.vision_probe = {}
+                row.logprobs_probe = {}
+                await db.commit()
+
+            p = await _preview(env, chat_id, a["id"])
+            value = f"{prov['id']}:{MODEL}"
+            assert value in _options(p)
+            assert "Checks vision and logprobs automatically on start." in _options(p)[value]["note"]
+
+            gate = await _hold_worker(env)
+            r = await _confirm(env, chat_id, a["id"], p["count"], {"model": value}, detail=p["detail"])
+            assert r.status_code == 200, r.text
+            # Another model passes both probes while our picked model stays unchecked.
+            await _probe(env, prov["id"], {"other-vision": (True, "off")})
+            gate.set()
+
+            assert (await wait_for_job(env, r.json()["job_id"]))["status"] == "completed"
+            row = await _action(env, a["id"])
+            assert row.status == "done", (row.status, row.error)
+            check_job = await wait_for_job(env, row.result["check_job_id"])
+            assert check_job["status"] == "completed", check_job
+            imgs = await _images(env, ds["id"])
+            assert imgs["a.png"].caption_match_verdict == "no"
+
+    run(scenario())
+
+
+@pytest.mark.parametrize(
+    "patch_body",
+    [
+        {"billed": True},
+        {"max_image_px": 512},
+        {"base_url": "https://api.example.com/v1", "send_images": True},
+    ],
+)
+def test_confirmed_unchecked_model_fails_on_provider_settings_change(fake_llm, tmp_path, patch_body):
+    """Changing provider settings (billed, max_image_px, or URL host) after confirming an
+    unchecked model still aborts cleanly with nothing checked."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            await _patch(env, ds["id"], {"a.png": {"caption_text": "a red square"}})
+
+            (a,) = await _propose(env, fake_llm, chat_id, "check_captions all")
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, prov["id"])
+                row.vision_probe = {}
+                row.logprobs_probe = {}
+                await db.commit()
+
+            p = await _preview(env, chat_id, a["id"])
+            value = f"{prov['id']}:{MODEL}"
+
+            gate = await _hold_worker(env)
+            r = await _confirm(env, chat_id, a["id"], p["count"], {"model": value}, detail=p["detail"])
+            assert r.status_code == 200, r.text
+            r_patch = await env.client.patch(f"{API}/providers/{prov['id']}", json=patch_body)
+            assert r_patch.status_code == 200, r_patch.text
+            gate.set()
+
+            assert (await wait_for_job(env, r.json()["job_id"]))["status"] == "failed"
+            row = await _action(env, a["id"])
+            assert row.status == "failed" and "Nothing was checked" in row.error
+            assert await _check_jobs(env) == []
+
+    run(scenario())

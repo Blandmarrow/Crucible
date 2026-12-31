@@ -39,7 +39,7 @@ test('check captions: logprobs gate, a run, the no filter and the stale line', a
     await expect(page.getByTestId('provider-send-images')).toBeChecked()
     await page.getByRole('button', { name: 'Cancel', exact: true }).click()
 
-    // Captioning page: gate on both logprobs and vision checks, then run.
+    // Captioning page: unchecked model shows auto-check note and still supports manual checks.
     await page.goto(`/datasets/${ds.id}/captioning`)
     await page.getByRole('tab', { name: 'Check captions' }).click()
     const panel = page.getByTestId('check-captions')
@@ -47,8 +47,8 @@ test('check captions: logprobs gate, a run, the no filter and the stale line', a
     await expect(panel.getByTestId('vision-check-verdict')).toHaveText('not checked')
     await panel.getByRole('button', { name: 'Check logprobs' }).click()
     await expect(panel.getByTestId('logprobs-check-verdict')).toHaveText('returns logprobs')
-    await expect(panel.getByRole('button', { name: 'Check captions', exact: true })).toBeDisabled()
-    await expect(panel.getByTestId('check-start-blocked')).toContainText('Check vision')
+    await expect(panel.getByRole('button', { name: 'Check captions', exact: true })).toBeEnabled()
+    await expect(panel.getByTestId('check-auto-probe-note')).toContainText('vision')
     await panel.getByRole('button', { name: 'Check vision' }).click()
     await expect(panel.getByTestId('vision-check-verdict')).toHaveText('sees images')
     await expect(panel.getByTestId('check-captions-count')).toHaveText('3 captions to check.')

@@ -96,10 +96,12 @@ the rest, with defaults that follow `billed`, and an unknown category is still a
 
 `backend/services/analyst_context/builder.py::build_context(db, chat, *, draft="", window=None,
 draft_images=(), draft_filter=None, assign_numbers=True, provider_override=None,
-model_override=None, privacy_override=None)` returns the
+model_override=None, privacy_override=None, exclude_message_id=None)` returns the
 messages, a `ContextManifest` and the effective privacy. Plan wakeups pass the three
 `*_override` arguments so context is built for the receiving plan provider with privacy
-intersected against the chat's current provider ([plan-and-run.md](plan-and-run.md)). `draft_images` are the ids attached
+intersected against the chat's current provider ([plan-and-run.md](plan-and-run.md));
+`chat_runner._execute` passes `exclude_message_id=run.message_id` when rebuilding context
+after a turn-start auto-probe so the placeholder assistant row is excluded from history. `draft_images` are the ids attached
 to a draft, and the preview passes `assign_numbers=False` so that looking never hands out a
 number ([images-chat.md](images-chat.md) § Attachments). **It is the only code that assembles
 what an LLM sees about a dataset**, and the privacy filter is applied there and nowhere else.

@@ -7,9 +7,10 @@ it goes stale is in docs/dev/analyst/caption-check.md; this module fills those c
 
 - **One start path.** `start_caption_check` serves the route, the retry handler and the
   analyst's action. It refuses a provider whose send-images switch is off, or whose model
-  has not passed both the logprobs and vision probes (or whose vision probe is
-  `capped_by_probe`, `check_eligible`), and the job checks all of them again when it
-  starts running, since the queue is one at a time and any may have changed meanwhile.
+  has a stored vision/logprobs failure or is `capped_by_probe` (`check_start_eligible`),
+  while allowing unchecked models that auto-probe at Step 0; the job enforces the strict
+  `eligibility_error` check right after Step 0 and before each image, since the queue is
+  one at a time and any setting may have changed meanwhile.
 - **Scope.** Captioned images (`caption_text != ""`) that need a check (no verdict, or a
   stale one), or every captioned image with `recheck_all`, less those answered since
   `checked_before` when a retry resumes a re-check. `image_ids` narrows it; an empty list is
@@ -61,6 +62,7 @@ from backend.schemas.openai_provider import (
     _is_remote,
     logprobs_entries,
     logprobs_ok,
+    logprobs_verdict,
     provider_is_billed,
     provider_sends_images,
     vision_capped_error,
@@ -68,7 +70,7 @@ from backend.schemas.openai_provider import (
     vision_probe_capped_px,
     vision_verdict,
 )
-from backend.services import chat_runner, llm_limiter, llm_server, yes_no_call, yes_no_image
+from backend.services import chat_runner, llm_limiter, llm_server, model_probes, yes_no_call, yes_no_image
 from backend.services.yes_no_image import RETRY_CAP_FACTOR  # noqa: F401 (re-exported for tests)
 from backend.services.image_scope import flag_exclusions
 from backend.utils import (
@@ -104,24 +106,37 @@ def verdict_of(logodds: float) -> str:
     return "no" if logodds < 0 else "yes"
 
 
-def eligibility_error(row: OpenAIProvider, model: str) -> str | None:
-    """Why this provider and model may not run a caption check, or None."""
+def hard_eligibility_error(row: OpenAIProvider, model: str) -> str | None:
+    """Hard blockers that auto-probing cannot fix: Send images off, a stored fail verdict,
+    or a capped vision check at the current `max_image_px`. Unchecked models return None
+    so the job can auto-probe them at Step 0."""
     if not provider_sends_images(row):
         return ("This provider is not set to receive images. Turn on Send images for it in "
                 "Settings → LLM Providers.")
-    if not logprobs_ok(row, model):
-        return (f"{model} has not passed the logprobs check on this provider. Run Check "
-                "logprobs for it in the Captioning page's Check captions panel.")
+    if logprobs_verdict(row, model) is False:
+        return (f"{model} failed the logprobs check on this provider. "
+                "Choose a model that returns logprobs, or re-check it in Settings → LLM Providers.")
     verdict = vision_verdict(row, model)
-    if verdict is None:
-        return (f"{model} has not passed Crucible's vision check on this provider. "
-                "Run Check vision for it in Settings → LLM Providers.")
     if verdict is False:
         return (f"{model} failed Crucible's vision check on this provider. "
                 "Choose a model that passed Check vision.")
     capped = vision_probe_capped_px(row, model)
     if capped is not None:
         return vision_capped_error(model, capped[0], capped[1])
+    return None
+
+
+def eligibility_error(row: OpenAIProvider, model: str) -> str | None:
+    """Why this provider and model may not run a caption check, or None."""
+    hard = hard_eligibility_error(row, model)
+    if hard:
+        return hard
+    if not logprobs_ok(row, model):
+        return (f"{model} has not passed the logprobs check on this provider. Run Check "
+                "logprobs for it in the Captioning page's Check captions panel.")
+    if vision_verdict(row, model) is None:
+        return (f"{model} has not passed Crucible's vision check on this provider. "
+                "Run Check vision for it in Settings → LLM Providers.")
     return None
 
 
@@ -133,6 +148,20 @@ async def check_eligible(db: AsyncSession, provider_id: str, model: str) -> Open
     if not (model or "").strip():
         raise HTTPException(status_code=422, detail="Choose a model to check with.")
     error = eligibility_error(row, model)
+    if error:
+        raise HTTPException(status_code=409, detail=error)
+    return row
+
+
+async def check_start_eligible(db: AsyncSession, provider_id: str, model: str) -> OpenAIProvider:
+    """Start-time gate allowing unchecked models (auto-probed at job Step 0) while still
+    blocking Send images off, stored failures, and capped vision checks with 409."""
+    row = await db.get(OpenAIProvider, provider_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Provider not found")
+    if not (model or "").strip():
+        raise HTTPException(status_code=422, detail="Choose a model to check with.")
+    error = hard_eligibility_error(row, model)
     if error:
         raise HTTPException(status_code=409, detail=error)
     return row
@@ -329,7 +358,7 @@ async def start_caption_check(
     422 (no model) or 409 (provider not eligible)."""
     await _require_dataset(db, body.dataset_id)
     model = body.model.strip()
-    await check_eligible(db, body.provider_id, model)
+    await check_start_eligible(db, body.provider_id, model)
 
     if body.answered_no:
         # Its own scope: a current "no" only, and on a retry not one answered since it began.
@@ -384,6 +413,15 @@ async def _run_check(job_id: str, dataset_id: str, provider_id: str, model: str,
     from backend.workers.progress import broadcaster
 
     # The queue may have held this job while the user changed the provider: check again.
+    # If the model is unchecked (or vision was capped and max_image_px changed), run Step-0 auto-probes first.
+    probe_issue = await model_probes.ensure_for_job(
+        provider_id, model, need_vision=True, need_logprobs=True,
+        job_id=job_id, job_type=JOB_TYPE, dataset_id=dataset_id,
+        total=len(items), broadcaster=broadcaster,
+    )
+    if probe_issue:
+        raise RuntimeError(f"The check did not start: {probe_issue.message}")
+
     async with AsyncSessionLocal() as s:
         row = await s.get(OpenAIProvider, provider_id)
         if row is None:

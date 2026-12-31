@@ -17,6 +17,7 @@ import {
   HealthPage,
   ChatPage,
   ExportPage,
+  TrainingPage,
   BulkEditPage,
   TagConsolidatePage,
   BooruPage,
@@ -149,6 +150,7 @@ function MainContent() {
         <Route path="/datasets/:datasetId/health" element={<ErrorBoundary><HealthPage /></ErrorBoundary>} />
         <Route path="/datasets/:datasetId/chat" element={<ErrorBoundary><ChatPage /></ErrorBoundary>} />
         <Route path="/datasets/:datasetId/export" element={<ErrorBoundary><ExportPage /></ErrorBoundary>} />
+        <Route path="/datasets/:datasetId/training" element={<ErrorBoundary><TrainingPage /></ErrorBoundary>} />
         <Route path="/datasets/:datasetId/bulk-edit" element={<ErrorBoundary><BulkEditPage /></ErrorBoundary>} />
         <Route path="/datasets/:datasetId/consolidate" element={<DatasetKeyedRoute Component={TagConsolidatePage} />} />
         <Route path="/datasets/:datasetId/versions" element={<DatasetKeyedRoute Component={VersionsPage} />} />

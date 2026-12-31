@@ -9,6 +9,7 @@ export type PageType =
   | "health"
   | "chat"
   | "export"
+  | "training"
   | "file-browser"
   | "image-detail"
   | "video-detail"
@@ -24,9 +25,9 @@ export type PageType =
  *  an array so a new `PageType` that is missing here fails the build. */
 const PAGE_TYPE_SET: Record<PageType, true> = {
   datasets: true, gallery: true, captioning: true, quality: true, stats: true, health: true,
-  chat: true, export: true, "file-browser": true, "image-detail": true, "video-detail": true,
-  booru: true, "bulk-edit": true, consolidate: true, versions: true, comfy: true, runs: true,
-  compare: true,
+  chat: true, export: true, training: true, "file-browser": true, "image-detail": true,
+  "video-detail": true, booru: true, "bulk-edit": true, consolidate: true, versions: true,
+  comfy: true, runs: true, compare: true,
 };
 export function isPageType(v: unknown): v is PageType {
   return typeof v === "string" && Object.prototype.hasOwnProperty.call(PAGE_TYPE_SET, v);

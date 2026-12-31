@@ -166,6 +166,7 @@ OTHER_PAGES = (
     "Versions (snapshots and restore)",
     "Bulk Edit (captions and tags in bulk)",
     "Export",
+    "Training (imported LoRA runs, loss curves, checkpoint samples, and CLIP memorization checks)",
 )
 
 SYSTEM_PROMPT = """\

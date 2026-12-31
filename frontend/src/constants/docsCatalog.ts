@@ -108,10 +108,11 @@ export const DOC_NAV_GROUPS: readonly DocNavGroupDef[] = [
   },
   {
     id: "ship",
-    label: "Versioning & Export",
+    label: "Versioning, Export & Training",
     slugs: [
       "versioning",
       "export",
+      "training",
     ],
   },
 ];
@@ -128,6 +129,7 @@ export const PAGE_DOC_TARGETS: Record<PageGuideKey, DocViewerTarget> = {
   health: { slug: "analyst" },
   chat: { slug: "analyst-chat" },
   export: { slug: "export" },
+  training: { slug: "training" },
   "bulk-edit": { slug: "editing" },
   consolidate: { slug: "tag-consolidation" },
   versions: { slug: "versioning" },

@@ -51,6 +51,13 @@ export const IcoExport = () => (
     <path d="M8 2v8M5 7l3 3 3-3M2.5 13.5h11"/>
   </svg>
 );
+export const IcoTraining = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M2.5 2.5v11h11"/>
+    <path d="M4.5 5c1.5 3.5 3.5 5.2 8.5 6.2"/>
+    <circle cx="8" cy="9.2" r="1.1"/>
+  </svg>
+);
 export const IcoBulkEdit = () => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
     <path d="M3 8h7M3 5h10M3 11h5"/>

@@ -61,6 +61,13 @@ Executed splits, and what each one taught, are recorded newest first in
 [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md). Executing a split
 deletes its entry below and adds a paragraph to the top of that record.
 
+## docs/dev/training.md
+
+- **Moves:** § Analyst training tools (Phase 5b) (535 words) and § Training page UI (Phase 5c) (447 words)
+- **New file:** docs/dev/training-ui-and-analyst.md (or convert `docs/dev/training.md` into a hub with docs/dev/training/backend.md and docs/dev/training/ui.md)
+- **Why here:** `docs/dev/training.md` reached 3,501 / 3,500 words after documenting the Phase 5c UI polish (`CheckpointNotesPanel.tsx`, `TrainingLossSparkline.tsx`, zoom keyboard navigation); separating backend ingestion/storage/memorization (~2,370 words) from Analyst tools + Training page UI (~980 words) keeps both halves well under budget
+- **Watch for:** update the `docs/dev/training.md` Documentation Map row in `CLAUDE.md` (if converting to a hub, zero new Map rows are needed) and check cross-references from `docs/dev/analyst/tool-registry.md` and `docs/dev/export.md`
+
 ## docs/dev/analyst/tool-registry.md
 
 - **Moves:** the 21-row tool summary table inside § The registry (~1,600 words) and § Adding a tool (~100 words)

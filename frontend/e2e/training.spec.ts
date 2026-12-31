@@ -15,23 +15,35 @@ function findPython(): string {
   return isWin ? 'python' : 'python3'
 }
 
-function createLossLogDb(dbPath: string, rows: Array<[number, number, number]>): void {
+function createLossLogDb(
+  dbPath: string,
+  rows: Array<[number, number, number]>,
+  includeAux = false,
+): void {
   const script = `
 import json, sqlite3, sys
-db_path, raw = sys.argv[1], sys.argv[2]
+db_path, raw, include_aux = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
 rows = json.loads(raw)
 con = sqlite3.connect(db_path)
 con.execute("PRAGMA journal_mode=WAL")
 con.execute("CREATE TABLE metric_keys (key TEXT PRIMARY KEY)")
 con.execute("CREATE TABLE metrics (step INTEGER, key TEXT, value_real REAL)")
-con.executemany("INSERT INTO metric_keys (key) VALUES (?)", [("loss/loss",), ("learning_rate",)])
+keys = [("loss/loss",), ("learning_rate",)]
+if include_aux:
+    keys.extend([("loss/normal",), ("loss/preservation",)])
+con.executemany("INSERT INTO metric_keys (key) VALUES (?)", keys)
 for step, loss, lr in rows:
     con.execute("INSERT INTO metrics (step, key, value_real) VALUES (?, ?, ?)", (step, "loss/loss", loss))
     con.execute("INSERT INTO metrics (step, key, value_real) VALUES (?, ?, ?)", (step, "learning_rate", lr))
+    if include_aux:
+        pres = round(loss * 0.015, 6)
+        norm = round(loss - pres, 6)
+        con.execute("INSERT INTO metrics (step, key, value_real) VALUES (?, ?, ?)", (step, "loss/normal", norm))
+        con.execute("INSERT INTO metrics (step, key, value_real) VALUES (?, ?, ?)", (step, "loss/preservation", pres))
 con.commit()
 con.close()
 `
-  execFileSync(findPython(), ['-c', script, dbPath, JSON.stringify(rows)], { stdio: 'pipe' })
+  execFileSync(findPython(), ['-c', script, dbPath, JSON.stringify(rows), includeAux ? '1' : '0'], { stdio: 'pipe' })
 }
 
 async function runPlainExportViaApi(
@@ -65,6 +77,7 @@ function writeAiToolkitFixture(
     'e2efox studio portrait in soft cyan light',
     'e2efox ceramic sculpture on slate bench',
   ],
+  includeAuxLoss = false,
 ): void {
   const samplesDir = path.join(runDir, 'samples')
   fs.mkdirSync(samplesDir, { recursive: true })
@@ -106,7 +119,7 @@ function writeAiToolkitFixture(
     const loss = Number((0.46 - (step / 2000) * 0.24 + ((step / 100) % 2 === 0 ? -0.008 : 0.006)).toFixed(4))
     lossRows.push([step, loss, 0.0001])
   }
-  createLossLogDb(path.join(runDir, 'loss_log.db'), lossRows)
+  createLossLogDb(path.join(runDir, 'loss_log.db'), lossRows, includeAuxLoss)
 
   fs.writeFileSync(path.join(runDir, `${runName}_000001000.safetensors`), Buffer.alloc(16))
   fs.writeFileSync(path.join(runDir, `${runName}.safetensors`), Buffer.alloc(16))
@@ -465,14 +478,20 @@ test('Two-run A/B comparison, swap, wide-viewport chart hover, differing prompts
   try {
     const dirA = path.join(tmpRoot, 'run-a')
     const dirB = path.join(tmpRoot, 'run-b')
-    writeAiToolkitFixture(dirA, path.join(tmpRoot, 'none'), `run-alpha-${stamp}`, [
-      'crimson fox in autumn woods',
-      'obsidian teapot on oak table',
-    ])
-    writeAiToolkitFixture(dirB, path.join(tmpRoot, 'none'), `run-beta-${stamp}`, [
-      'cobalt whale in deep ocean',
-      'obsidian teapot on oak table',
-    ])
+    writeAiToolkitFixture(
+      dirA,
+      path.join(tmpRoot, 'none'),
+      `run-alpha-${stamp}`,
+      ['crimson fox in autumn woods', 'obsidian teapot on oak table'],
+      true,
+    )
+    writeAiToolkitFixture(
+      dirB,
+      path.join(tmpRoot, 'none'),
+      `run-beta-${stamp}`,
+      ['cobalt whale in deep ocean', 'obsidian teapot on oak table'],
+      true,
+    )
 
     for (const [dir, name] of [
       [dirA, `run-alpha-${stamp}`],
@@ -500,8 +519,30 @@ test('Two-run A/B comparison, swap, wide-viewport chart hover, differing prompts
     expect(Math.abs(crosshair.x - targetX)).toBeLessThanOrEqual(4)
     await expect(page.locator('.training-loss-readout')).toContainText('step')
 
-    // Differing prompts both render and prompt search matches Run B's prompt text too.
+    // Secondary loss metric toggle + picker draws dashed overlay on top of solid lines.
+    const lossPanel = page.getByTestId('training-loss-panel')
+    const secSelect = lossPanel.getByLabel('Secondary loss metric')
+    await expect(secSelect).toHaveValue('loss_normal')
+    await lossPanel.locator('input[type="checkbox"]').check()
+    await expect(svg.getByTestId('training-loss-secondary-A')).toBeVisible()
+    await expect(svg.getByTestId('training-loss-secondary-B')).toBeVisible()
+    await expect(svg.locator('polyline')).toHaveCount(4)
+    await secSelect.selectOption('loss_preservation')
+    await expect(svg.getByTestId('training-loss-secondary-A')).toBeVisible()
+
+    // Checkpoint dots use distinct darker fill token rather than matching the bright curve line.
+    const ckDot = svg.getByTestId('training-loss-ck-A-1000')
+    await expect(ckDot).toHaveAttribute('fill', 'var(--training-dot-a)')
+
+    // Compare A vs B sample images expand to use available column width past the old 340px cap.
     const cmp = page.getByTestId('training-sample-comparison')
+    const firstSampleImg = cmp.locator('.training-sample-stage img').first()
+    await expect(firstSampleImg).toBeVisible()
+    const sampleBox = (await firstSampleImg.boundingBox())!
+    expect(sampleBox.width).toBeGreaterThan(500)
+    expect(sampleBox.height).toBeGreaterThan(400)
+
+    // Differing prompts both render and prompt search matches Run B's prompt text too.
     await expect(cmp.getByText('Prompts differ between A and B')).toBeVisible()
     await expect(cmp.getByText('crimson fox in autumn woods')).toBeVisible()
     await expect(cmp.getByText('cobalt whale in deep ocean')).toBeVisible()
@@ -522,12 +563,83 @@ test('Two-run A/B comparison, swap, wide-viewport chart hover, differing prompts
     await expect(runASelect).toHaveValue(beforeB)
     await expect(runBSelect).toHaveValue(beforeA)
 
-    // Zoom modal opens on sample click and closes cleanly.
+    // Zoom modal opens on sample click and supports ArrowLeft/ArrowRight navigation in Compare A vs B.
     await cmp.locator('button[title="Click to zoom"]').first().click()
     const zoomDialog = page.getByRole('dialog')
     await expect(zoomDialog).toBeVisible()
+    await expect(zoomDialog.getByTestId('sample-zoom-counter')).toHaveText('1 / 4')
+    const firstHeading = await zoomDialog.locator('h3').textContent()
+    expect(firstHeading).toMatch(/^A · /)
+    await page.keyboard.press('ArrowRight')
+    await expect(zoomDialog.getByTestId('sample-zoom-counter')).toHaveText('2 / 4')
+    await expect(zoomDialog.locator('h3')).not.toHaveText(firstHeading ?? '')
+    await page.keyboard.press('End')
+    await expect(zoomDialog.getByTestId('sample-zoom-counter')).toHaveText('4 / 4')
+    // Tab at the boundary must stay trapped inside the zoom dialog (never drop to body/page).
+    await page.keyboard.press('Tab')
+    const tabStayedInside = await zoomDialog.evaluate((el) => el.contains(document.activeElement))
+    expect(tabStayedInside).toBe(true)
+    await page.keyboard.press('ArrowLeft')
+    await expect(zoomDialog.getByTestId('sample-zoom-counter')).toHaveText('3 / 4')
+    await page.keyboard.press('Home')
+    await expect(zoomDialog.getByTestId('sample-zoom-counter')).toHaveText('1 / 4')
     await zoomDialog.getByRole('button', { name: 'Close zoom' }).click()
     await expect(zoomDialog).toHaveCount(0)
+
+    // Arrow navigation and inline checkpoint note editing work in Step progression mode.
+    await cmp.getByRole('tab', { name: 'Step progression' }).click()
+    await cmp.locator('button[title="Click to zoom"]').first().click()
+    const stepZoomDialog = page.getByRole('dialog')
+    await expect(stepZoomDialog).toBeVisible()
+    await expect(stepZoomDialog.getByTestId('sample-zoom-counter')).toHaveText('1 / 4')
+
+    // Escape inside zoom note editor discards draft without closing the zoom dialog.
+    const zoomNote = stepZoomDialog.getByTestId('sample-zoom-checkpoint-note')
+    await zoomNote.fill('discard me')
+    await zoomNote.press('Escape')
+    await expect(stepZoomDialog).toBeVisible()
+    await expect(zoomNote).toHaveValue('')
+
+    // Enter saves checkpoint note and returns focus to dialog so ArrowRight navigates immediately.
+    const zoomNoteText = 'Crisp detail at step 1000 from zoom modal'
+    const zoomNotePatch = page.waitForResponse(
+      (r) => r.request().method() === 'PATCH' && /\/api\/v1\/training-runs\/[^/]+\/checkpoints\//.test(r.url()),
+    )
+    await zoomNote.fill(zoomNoteText)
+    await zoomNote.press('Enter')
+    expect((await zoomNotePatch).status()).toBe(200)
+    await page.keyboard.press('ArrowRight')
+    await expect(stepZoomDialog.getByTestId('sample-zoom-counter')).toHaveText('2 / 4')
+    await expect(stepZoomDialog.getByTestId('sample-zoom-checkpoint-note')).toHaveValue('')
+    // Clicking the backdrop while dirty flushes & saves the checkpoint note before closing.
+    const backdropNoteText = 'Saved on backdrop click at step 2000'
+    const backdropNotePatch = page.waitForResponse(
+      (r) => r.request().method() === 'PATCH' && /\/api\/v1\/training-runs\/[^/]+\/checkpoints\//.test(r.url()),
+    )
+    await stepZoomDialog.getByTestId('sample-zoom-checkpoint-note').fill(backdropNoteText)
+    await page.locator('.dialog-bg').click({ position: { x: 8, y: 8 } })
+    expect((await backdropNotePatch).status()).toBe(200)
+    await expect(stepZoomDialog).toHaveCount(0)
+
+    // Collapsible Checkpoint notes table reflects both saved notes, supports "Noted only" + collapse,
+    // and resets active filters when switching to another run.
+    const notesPanel = cmp.getByTestId('checkpoint-notes-panel')
+    await expect(notesPanel).toContainText('2 noted / 2')
+    await expect(notesPanel.getByTestId('checkpoint-note-1000')).toHaveValue(zoomNoteText)
+    await expect(notesPanel.getByTestId('checkpoint-note-2000')).toHaveValue(backdropNoteText)
+    await notesPanel.getByRole('button', { name: /Noted only/ }).click()
+    await expect(notesPanel.getByRole('button', { name: /Noted only/ })).toHaveAttribute('aria-pressed', 'true')
+    // Switch step progression run -> Noted only resets so the new run's unnoted checkpoints stay visible.
+    const stepRunSelect = cmp.getByLabel('Step progression run')
+    const currentStepRun = await stepRunSelect.inputValue()
+    const otherStepRun = currentStepRun === beforeA ? beforeB : beforeA
+    await stepRunSelect.selectOption(otherStepRun)
+    await expect(notesPanel.getByRole('button', { name: /Noted only/ })).toHaveAttribute('aria-pressed', 'false')
+    await expect(notesPanel.getByTestId('checkpoint-note-1000')).toBeVisible()
+    await notesPanel.getByRole('button', { name: /Checkpoint notes/ }).click()
+    await expect(notesPanel.getByTestId('checkpoint-note-1000')).toHaveCount(0)
+    await notesPanel.getByRole('button', { name: /Checkpoint notes/ }).click()
+    await expect(notesPanel.getByTestId('checkpoint-note-1000')).toBeVisible()
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true })
   }

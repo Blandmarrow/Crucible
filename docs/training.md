@@ -78,14 +78,15 @@ Plots primary training loss for **Run A** and (optionally) **Run B** on the same
 - Displays summary stats including loss source (**`loss_log.db`** or **`CSV`**), minimum loss (and the step where it occurred), and final loss.
 - Marks imported checkpoint steps along the curve so you can line up visual sample quality with loss plateaus or overfitting dips.
 - Curves are compacted to at most 160 bucket-averaged points while always preserving the exact first step, last step, and global minimum loss step.
-- Offers an optional checkbox to overlay one secondary metric (**`val_loss`** or the first auxiliary `loss_*` series, dashed) when present in `loss_log.db` or CSV.
+- Offers an optional checkbox (plus a metric selector when multiple extra metrics exist) to overlay a secondary metric (**`val_loss`** or auxiliary `loss_*` series, dashed) on top of the primary curve when present in `loss_log.db` or CSV.
 
 ### Checkpoint Sample Comparison
 
 Switch between two views using the segmented toggle:
 
-- **Compare A vs B** — Places Run A and Run B side by side using separate run and step selectors for each side (plus a swap button), aligning samples by prompt index alongside the prompt text (showing both prompts when A and B differ) and seed so you can judge detail, adherence, and drift across two iterations.
-- **Step progression** — Shows a single run's samples advancing step by step across checkpoints, with inline editable **checkpoint notes** per step so you can record observations (such as *"best likeness"* or *"overcooked hands"*).
+- **Compare A vs B** — Places Run A and Run B side by side across the full panel width using separate run and step selectors for each side (plus a swap button), aligning samples by prompt index alongside the prompt text (showing both prompts when A and B differ) and seed so you can judge detail, adherence, and drift across two iterations.
+- **Step progression** — Shows a single run's samples advancing step by step across checkpoints, paired with a collapsible vertical **Checkpoint notes** table (with a **Noted only** toggle and filter for long runs) so you can record observations (such as *"best likeness"* or *"overcooked hands"*).
+- **Zoom viewer** — Click any sample in either view to inspect it full-size, step through visible samples with `ArrowLeft` / `ArrowRight` (`Home` / `End` to jump to first or last), and edit that checkpoint's notes right inside the zoom dialog.
 
 Both views support **prompt search** and a **Flagged only** toggle to isolate samples that tripped the CLIP memorization threshold.
 

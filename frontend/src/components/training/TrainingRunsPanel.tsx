@@ -16,7 +16,7 @@ import {
   runNeedsClipCheck,
 } from "../../utils/trainingSummary";
 import InlineNoteEditor from "./InlineNoteEditor";
-import { TrainingLossSparkline } from "./TrainingLossChart";
+import { TrainingLossSparkline } from "./TrainingLossSparkline";
 
 export type TrainingStatusFilter = "all" | TrainingRunStatus | "memorized" | "unchecked";
 export type TrainingRunsViewMode = "cards" | "table";

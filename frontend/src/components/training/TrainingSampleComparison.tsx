@@ -1,16 +1,15 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowLeftRight, AlertTriangle, Search } from "lucide-react";
 import type { RunDetailFetchState } from "../../hooks/useTrainingPageState";
 import type {
-  TrainingCheckpoint,
   TrainingRunDetail,
   TrainingRunSummary,
   TrainingSample,
 } from "../../types/training";
 import { apiErrorDetail } from "../../utils/apiError";
 import { buildPromptComparisonRows } from "../../utils/trainingFormat";
-import InlineNoteEditor from "./InlineNoteEditor";
-import { PromptGroupCard, SampleCard, SampleZoomModal } from "./TrainingSampleCard";
+import CheckpointNotesPanel from "./CheckpointNotesPanel";
+import { PromptGroupCard, SampleCard, SampleZoomModal, type ZoomSampleItem } from "./TrainingSampleCard";
 
 export type TrainingCompareMode = "compare" | "steps";
 
@@ -89,42 +88,8 @@ function RunStepPicker(p: {
   );
 }
 
-function CheckpointNoteCard(p: {
-  runId: string;
-  checkpoint: TrainingCheckpoint;
-  onSave: (runId: string, checkpointId: string, notes: string) => Promise<boolean>;
-}) {
-  const { checkpoint } = p;
-  const meta = [
-    checkpoint.epoch != null ? `ep ${checkpoint.epoch}` : null,
-    checkpoint.loss_mean != null ? `loss ${checkpoint.loss_mean.toFixed(4)}` : null,
-  ].filter(Boolean).join(" · ");
-
-  return (
-    <div className="rounded border border-line bg-surface-2 p-2.5 flex flex-col gap-1.5 min-w-[200px]">
-      <div className="flex items-center justify-between gap-2 text-xs">
-        <span className="font-mono font-semibold text-fg">@{checkpoint.step.toLocaleString()}</span>
-        {meta && <span className="font-mono text-[11px] text-fg-mute">{meta}</span>}
-      </div>
-      {checkpoint.filename && (
-        <div className="font-mono text-[11px] text-fg-dim truncate" title={checkpoint.filename}>{checkpoint.filename}</div>
-      )}
-      <InlineNoteEditor
-        className="training-ck-note-input text-xs"
-        testId={`checkpoint-note-${checkpoint.step}`}
-        ariaLabel={`Notes for step ${checkpoint.step}`}
-        placeholder="Checkpoint notes…"
-        notes={checkpoint.notes}
-        onSave={(val) => p.onSave(p.runId, checkpoint.id, val)}
-      />
-    </div>
-  );
-}
-
 export default function TrainingSampleComparison(p: Props) {
-  const [zoom, setZoom] = useState<{ sample: TrainingSample; label: string } | null>(null);
-  const activeZoom = zoom && p.runs.some((r) => r.id === zoom.sample.run_id) ? zoom : null;
-  if (zoom && !activeZoom) setZoom(null);
+  const [zoomKey, setZoomKey] = useState<string | null>(null);
 
   const ckA = useMemo(() => p.detailA?.checkpoints.find((c) => c.step === p.stepA) ?? null, [p.detailA, p.stepA]);
   const ckB = useMemo(() => p.detailB?.checkpoints.find((c) => c.step === p.stepB) ?? null, [p.detailB, p.stepB]);
@@ -159,6 +124,63 @@ export default function TrainingSampleComparison(p: Props) {
       .sort((a, b) => a.promptIndex - b.promptIndex)
       .filter((g) => !searchLower || `${g.promptText} prompt #${g.promptIndex}`.toLowerCase().includes(searchLower));
   }, [p.stepDetail, p.flaggedOnly, searchLower]);
+
+  const zoomItems = useMemo<ZoomSampleItem[]>(() => {
+    const items: ZoomSampleItem[] = [];
+    if (p.compareMode === "compare") {
+      const nameA = p.runA?.name ?? "Run A";
+      const nameB = p.runB?.name ?? "Run B";
+      for (const row of comparisonRows) {
+        if (row.sampleA) {
+          items.push({
+            key: `A:${row.sampleA.id}`,
+            sample: row.sampleA,
+            checkpoint: ckA,
+            label: `A · ${nameA} @${row.sampleA.step} — #${row.sampleA.prompt_index}`,
+          });
+        }
+        if (row.sampleB) {
+          items.push({
+            key: `B:${row.sampleB.id}`,
+            sample: row.sampleB,
+            checkpoint: ckB,
+            label: `B · ${nameB} @${row.sampleB.step} — #${row.sampleB.prompt_index}`,
+          });
+        }
+      }
+    } else {
+      const runName = p.stepRun?.name ?? "Run";
+      const ckById = new Map((p.stepDetail?.checkpoints ?? []).map((ck) => [ck.id, ck]));
+      for (const g of stepGroups) {
+        for (const { sample } of g.items) {
+          items.push({
+            key: `step:${sample.id}`,
+            sample,
+            checkpoint: ckById.get(sample.checkpoint_id) ?? null,
+            label: `${runName} @${sample.step} — #${sample.prompt_index}`,
+          });
+        }
+      }
+    }
+    return items;
+  }, [
+    p.compareMode,
+    p.runA?.name,
+    p.runB?.name,
+    p.stepRun?.name,
+    p.stepDetail?.checkpoints,
+    ckA,
+    ckB,
+    comparisonRows,
+    stepGroups,
+  ]);
+
+  const zoomIndex = zoomKey ? zoomItems.findIndex((item) => item.key === zoomKey) : -1;
+  const activeZoom = zoomIndex >= 0 ? zoomItems[zoomIndex] : null;
+
+  useEffect(() => {
+    if (zoomKey !== null && zoomIndex === -1) setZoomKey(null);
+  }, [zoomKey, zoomIndex]);
 
   const compareNotesOnly = (!p.runA || p.runA.status === "notes_only") && (!p.runB || p.runB.status === "notes_only");
   const compareErrorState =
@@ -227,13 +249,13 @@ export default function TrainingSampleComparison(p: Props) {
                         sample={row.sampleA} badgeText={`A${p.stepA != null ? ` @${p.stepA}` : ""}`}
                         promptCaption={row.promptsDiffer ? row.promptTextA : undefined}
                         deleting={isDeleting(row.sampleA)} onInspectCulprit={p.onInspectCulprit}
-                        onZoom={(s) => setZoom({ sample: s, label: `${p.runA?.name ?? "Run A"} @${s.step} — #${s.prompt_index}` })}
+                        onZoom={(s) => setZoomKey(`A:${s.id}`)}
                       />
                       <SampleCard
                         sample={row.sampleB} badgeText={`B${p.stepB != null ? ` @${p.stepB}` : ""}`}
                         promptCaption={row.promptsDiffer ? row.promptTextB : undefined}
                         deleting={isDeleting(row.sampleB)} onInspectCulprit={p.onInspectCulprit}
-                        onZoom={(s) => setZoom({ sample: s, label: `${p.runB?.name ?? "Run B"} @${s.step} — #${s.prompt_index}` })}
+                        onZoom={(s) => setZoomKey(`B:${s.id}`)}
                       />
                     </div>
                   </PromptGroupCard>
@@ -260,11 +282,11 @@ export default function TrainingSampleComparison(p: Props) {
               <EmptyNote text="No checkpoints recorded for this run yet." />
             ) : (
               <>
-                <div className="flex gap-2.5 overflow-x-auto pb-1">
-                  {p.stepDetail.checkpoints.map((ck) => (
-                    <CheckpointNoteCard key={ck.id} runId={p.stepDetail!.id} checkpoint={ck} onSave={p.onSaveCheckpointNotes} />
-                  ))}
-                </div>
+                <CheckpointNotesPanel
+                  runId={p.stepDetail.id}
+                  checkpoints={p.stepDetail.checkpoints}
+                  onSave={p.onSaveCheckpointNotes}
+                />
                 {stepGroups.length === 0 ? (
                   <EmptyNote text={filterEmptyMsg} />
                 ) : (
@@ -276,7 +298,7 @@ export default function TrainingSampleComparison(p: Props) {
                             <SampleCard
                               key={sample.id} sample={sample} badgeText={`@${step}`} compact
                               deleting={isDeleting(sample)} onInspectCulprit={p.onInspectCulprit}
-                              onZoom={(s) => setZoom({ sample: s, label: `${p.stepRun?.name ?? "Run"} @${s.step} — #${s.prompt_index}` })}
+                              onZoom={(s) => setZoomKey(`step:${s.id}`)}
                             />
                           ))}
                         </div>
@@ -293,9 +315,14 @@ export default function TrainingSampleComparison(p: Props) {
       {activeZoom && (
         <SampleZoomModal
           sample={activeZoom.sample}
+          checkpoint={activeZoom.checkpoint}
           label={activeZoom.label}
           deleting={isDeleting(activeZoom.sample)}
-          onClose={() => setZoom(null)}
+          index={zoomIndex}
+          total={zoomItems.length}
+          onNavigate={(nextIdx) => setZoomKey(zoomItems[nextIdx]?.key ?? null)}
+          onSaveCheckpointNotes={p.onSaveCheckpointNotes}
+          onClose={() => setZoomKey(null)}
           onInspectCulprit={p.onInspectCulprit}
         />
       )}

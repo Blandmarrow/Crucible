@@ -96,6 +96,21 @@ export function formatLossSource(source: string | null | undefined): string {
   return source;
 }
 
+/** Synchronously update one checkpoint's saved `notes` inside a cached `TrainingRunDetail`. */
+export function patchCheckpointNotesInDetail(
+  detail: TrainingRunDetail | undefined,
+  checkpointId: string,
+  notes: string,
+): TrainingRunDetail | undefined {
+  if (!detail) return detail;
+  return {
+    ...detail,
+    checkpoints: detail.checkpoints.map((ck) =>
+      ck.id === checkpointId ? { ...ck, notes } : ck,
+    ),
+  };
+}
+
 /** Return the highest CLIP nearest-neighbor cosine across a run's samples, or `null`. */
 export function getRunMaxCosine(
   run: TrainingRunSummary,

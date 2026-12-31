@@ -8,11 +8,19 @@ import type {
   TrainingRunSummary,
 } from "../../types/training";
 import { formatLossSource } from "../../utils/trainingFormat";
+import {
+  findSecondaryMetricKeys,
+  formatLr,
+  nearestPoint,
+  validLossPoints,
+} from "./TrainingLossSparkline";
 
 interface LossSeries {
   slot: "A" | "B";
   run: TrainingRunSummary;
   color: string;
+  dotColor: string;
+  secondaryColor: string;
   points: TrainingLossPoint[];
   summary: TrainingLossSummary | null;
   checkpoints: TrainingCheckpoint[];
@@ -34,87 +42,36 @@ const PAD = { l: 48, r: 16, t: 12, b: 26 };
 const PLOT_H = CHART_H - PAD.t - PAD.b;
 const SVG_FONT = "Geist Mono, ui-monospace, monospace";
 
-function validLossPoints(curve: TrainingLossPoint[] | null | undefined): TrainingLossPoint[] {
-  return curve?.filter((p) => Number.isFinite(p.step) && Number.isFinite(p.loss)) ?? [];
-}
-
-function formatLr(lr: number | undefined): string | null {
-  if (lr == null || !Number.isFinite(lr)) return null;
-  if (lr === 0) return "0";
-  return Math.abs(lr) < 0.01 ? lr.toExponential(2).replace(/\.?0+e/, "e") : lr.toPrecision(3);
-}
-
-function hasFinite(points: TrainingLossPoint[], key: string): boolean {
-  return points.some((p) => typeof p[key] === "number" && Number.isFinite(p[key]));
-}
-
-function findSecondaryMetricKey(seriesList: LossSeries[]): string | null {
-  if (seriesList.some((s) => hasFinite(s.points, "val_loss"))) return "val_loss";
-  for (const s of seriesList) {
-    const keys = [...(s.summary?.metric_keys ?? []), ...s.points.flatMap((pt) => Object.keys(pt))];
-    const match = keys.find((k) => k !== "loss" && k.startsWith("loss_") && hasFinite(s.points, k));
-    if (match) return match;
-  }
-  return null;
-}
-
-function nearestPoint(points: TrainingLossPoint[], step: number): TrainingLossPoint | null {
-  if (!points.length) return null;
-  return points.reduce((best, pt) => (Math.abs(pt.step - step) < Math.abs(best.step - step) ? pt : best));
-}
-
-export function TrainingLossSparkline({
-  curve,
-  color = "var(--accent)",
-  finalLoss,
-}: {
-  curve: TrainingLossPoint[] | null | undefined;
-  color?: string;
-  finalLoss?: number | null;
-}) {
-  const pts = useMemo(() => validLossPoints(curve), [curve]);
-  const displayVal =
-    finalLoss != null && Number.isFinite(finalLoss) ? finalLoss : pts.at(-1)?.loss ?? null;
-
-  if (pts.length < 2) {
-    return displayVal != null ? (
-      <span className="mono training-tnum text-[11px] text-fg-mute">{displayVal.toFixed(3)}</span>
-    ) : (
-      <span className="mono text-[10.5px] text-fg-dim">No loss log</span>
-    );
-  }
-
-  const w = 96;
-  const h = 22;
-  const pad = 2;
-  const minX = Math.min(...pts.map((p) => p.step));
-  const dx = Math.max(...pts.map((p) => p.step)) - minX || 1;
-  const minY = Math.min(...pts.map((p) => p.loss));
-  const dy = Math.max(...pts.map((p) => p.loss)) - minY || 0.01;
-  const poly = pts
-    .map((p) => `${(pad + ((p.step - minX) / dx) * (w - pad * 2)).toFixed(1)},${(h - pad - ((p.loss - minY) / dy) * (h - pad * 2)).toFixed(1)}`)
-    .join(" ");
-  const last = pts[pts.length - 1];
-  const finalNum = displayVal ?? last.loss;
-
-  return (
-    <span
-      className="inline-flex items-center gap-1.5"
-      title={`Loss curve (${pts.length} pts · final ${finalNum.toFixed(3)} @ step ${last.step})`}
-    >
-      <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="block shrink-0" aria-hidden="true">
-        <polyline fill="none" stroke={color} strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" points={poly} />
-      </svg>
-      <span className="mono training-tnum text-[11px] text-fg">{finalNum.toFixed(3)}</span>
-    </span>
-  );
-}
-
 export default function TrainingLossChart({ runA, runB, detailA, detailB, open, onToggleOpen }: TrainingLossChartProps) {
   const [showSecondary, setShowSecondary] = useState(false);
+  const [selectedSecondary, setSelectedSecondary] = useState<string>("");
   const [hoverStep, setHoverStep] = useState<number | null>(null);
   const [chartW, setChartW] = useState(DEFAULT_CHART_W);
   const svgWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const series = useMemo<LossSeries[]>(() => {
+    const entries: Array<["A" | "B", TrainingRunSummary | null, TrainingRunDetail | null, string, string, string]> = [
+      ["A", runA, detailA, "var(--accent)", "var(--training-dot-a)", "var(--training-sec-a)"],
+      ["B", runB && runB.id !== runA?.id ? runB : null, detailB, "var(--info)", "var(--training-dot-b)", "var(--training-sec-b)"],
+    ];
+    return entries.flatMap(([slot, run, detail, color, dotColor, secondaryColor]) => {
+      if (!run) return [];
+      const points = validLossPoints(detail?.loss_curve_json ?? run.loss_curve_json);
+      if (!points.length) return [];
+      return [{
+        slot,
+        run,
+        color,
+        dotColor,
+        secondaryColor,
+        points,
+        summary: detail?.loss_summary_json ?? run.loss_summary_json,
+        checkpoints: detail?.checkpoints ?? [],
+      }];
+    });
+  }, [runA, runB, detailA, detailB]);
+
+  const hasSeries = series.length > 0;
 
   useEffect(() => {
     const el = svgWrapRef.current;
@@ -128,30 +85,21 @@ export default function TrainingLossChart({ runA, runB, detailA, detailB, open, 
     const observer = new ResizeObserver(syncWidth);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [open, runA?.id, runB?.id]);
+  }, [open, hasSeries, runA?.id, runB?.id]);
 
-  const series = useMemo<LossSeries[]>(() => {
-    const entries: Array<["A" | "B", TrainingRunSummary | null, TrainingRunDetail | null, string]> = [
-      ["A", runA, detailA, "var(--accent)"],
-      ["B", runB && runB.id !== runA?.id ? runB : null, detailB, "var(--info)"],
-    ];
-    return entries.flatMap(([slot, run, detail, color]) => {
-      if (!run) return [];
-      const points = validLossPoints(detail?.loss_curve_json ?? run.loss_curve_json);
-      if (!points.length) return [];
-      return [{
-        slot,
-        run,
-        color,
-        points,
-        summary: detail?.loss_summary_json ?? run.loss_summary_json,
-        checkpoints: detail?.checkpoints ?? [],
-      }];
-    });
-  }, [runA, runB, detailA, detailB]);
-
-  const secondaryKey = useMemo(() => findSecondaryMetricKey(series), [series]);
+  const secondaryKeys = useMemo(() => findSecondaryMetricKeys(series), [series]);
+  const secondaryKey =
+    secondaryKeys.includes(selectedSecondary) ? selectedSecondary : (secondaryKeys[0] ?? null);
   const secondaryOn = showSecondary && secondaryKey !== null;
+  const secondarySeries = useMemo(
+    () =>
+      secondaryKey
+        ? series.filter((s) =>
+            s.points.some((pt) => typeof pt[secondaryKey] === "number" && Number.isFinite(pt[secondaryKey])),
+          )
+        : [],
+    [series, secondaryKey],
+  );
 
   const bounds = useMemo(() => {
     const allPts = series.flatMap((s) => s.points);
@@ -256,10 +204,37 @@ export default function TrainingLossChart({ runA, runB, detailA, detailB, open, 
                   })}
                 </div>
                 {secondaryKey && (
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-fg-mute cursor-pointer select-none">
-                    <input type="checkbox" className="checkbox" checked={showSecondary} onChange={(e) => setShowSecondary(e.target.checked)} />
-                    <span>Show {secondaryKey} (dashed)</span>
-                  </label>
+                  <div className="inline-flex items-center gap-1.5 text-[11px] text-fg-mute select-none">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" className="checkbox" checked={showSecondary} onChange={(e) => setShowSecondary(e.target.checked)} />
+                      <span className="inline-flex items-center gap-1" aria-hidden="true">
+                        {secondarySeries.map((s) => (
+                          <span
+                            key={s.slot}
+                            className="training-loss-swatch-dashed"
+                            style={{ borderTopColor: s.secondaryColor }}
+                          />
+                        ))}
+                      </span>
+                      <span>{secondaryKeys.length > 1 ? "Show" : `Show ${secondaryKey} (dashed)`}</span>
+                    </label>
+                    {secondaryKeys.length > 1 && (
+                      <>
+                        <select
+                          className="select training-select-sm"
+                          aria-label="Secondary loss metric"
+                          value={secondaryKey}
+                          onChange={(e) => {
+                            setSelectedSecondary(e.target.value);
+                            setShowSecondary(true);
+                          }}
+                        >
+                          {secondaryKeys.map((k) => <option key={k} value={k}>{k}</option>)}
+                        </select>
+                        <span>(dashed)</span>
+                      </>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -304,25 +279,56 @@ export default function TrainingLossChart({ runA, runB, detailA, detailB, open, 
                 ))}
                 {series.map((s) => {
                   const mainPath = s.points.map((p) => `${xOf(p.step).toFixed(1)},${yOf(p.loss).toFixed(1)}`).join(" ");
-                  const secPath = secondaryOn && secondaryKey
-                    ? s.points
-                        .filter((p) => typeof p[secondaryKey] === "number" && Number.isFinite(p[secondaryKey]))
-                        .map((p) => `${xOf(p.step).toFixed(1)},${yOf(p[secondaryKey] as number).toFixed(1)}`)
-                        .join(" ")
+                  const secPts = secondaryOn && secondaryKey
+                    ? s.points.filter((p) => typeof p[secondaryKey] === "number" && Number.isFinite(p[secondaryKey]))
+                    : [];
+                  const secPath = secPts.length > 1
+                    ? secPts.map((p) => `${xOf(p.step).toFixed(1)},${yOf(p[secondaryKey!] as number).toFixed(1)}`).join(" ")
                     : "";
                   return (
                     <g key={s.slot}>
-                      {secPath && <polyline fill="none" stroke={s.color} strokeOpacity="0.5" strokeWidth="1.4" strokeDasharray="4 3" points={secPath} />}
                       {s.points.length > 1 ? (
                         <polyline fill="none" stroke={s.color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" points={mainPath} />
                       ) : (
                         <circle cx={xOf(s.points[0].step)} cy={yOf(s.points[0].loss)} r="3.5" fill={s.color} />
                       )}
+                      {secPath ? (
+                        <polyline
+                          data-testid={`training-loss-secondary-${s.slot}`}
+                          fill="none"
+                          stroke={s.secondaryColor}
+                          strokeOpacity="0.95"
+                          strokeWidth="1.6"
+                          strokeDasharray="5 4"
+                          strokeLinejoin="round"
+                          points={secPath}
+                        />
+                      ) : secPts.length === 1 && secondaryKey ? (
+                        <circle
+                          data-testid={`training-loss-secondary-${s.slot}`}
+                          cx={xOf(secPts[0].step)}
+                          cy={yOf(secPts[0][secondaryKey] as number)}
+                          r="3.5"
+                          fill="none"
+                          stroke={s.secondaryColor}
+                          strokeWidth="1.6"
+                          strokeDasharray="2 2"
+                        />
+                      ) : null}
                       {s.checkpoints.map((ck) => {
                         if (ck.loss_mean == null || !Number.isFinite(ck.loss_mean)) return null;
                         const lrPart = ck.lr != null ? ` · lr ${formatLr(ck.lr)}` : "";
                         return (
-                          <circle key={ck.id} cx={xOf(ck.step)} cy={yOf(ck.loss_mean)} r="3.5" fill="var(--surface-1)" stroke={s.color} strokeWidth="2">
+                          <circle
+                            key={ck.id}
+                            data-testid={`training-loss-ck-${s.slot}-${ck.step}`}
+                            cx={xOf(ck.step)}
+                            cy={yOf(ck.loss_mean)}
+                            r="4"
+                            fill={s.dotColor}
+                            stroke="var(--surface-2)"
+                            strokeWidth="1.5"
+                          >
                             <title>{`${s.run.name} @ step ${ck.step} · loss ${ck.loss_mean.toFixed(3)}${lrPart}`}</title>
                           </circle>
                         );
@@ -334,7 +340,7 @@ export default function TrainingLossChart({ runA, runB, detailA, detailB, open, 
                   <g pointerEvents="none">
                     <line x1={xOf(hoverStep)} y1={PAD.t} x2={xOf(hoverStep)} y2={CHART_H - PAD.b} stroke="var(--line-2)" strokeDasharray="3 3" />
                     {hovered.map(({ series: s, point }) => (
-                      <circle key={`h-${s.slot}`} cx={xOf(point.step)} cy={yOf(point.loss)} r="4" fill={s.color} stroke="var(--surface-1)" strokeWidth="1.5" />
+                      <circle key={`h-${s.slot}`} cx={xOf(point.step)} cy={yOf(point.loss)} r="4.5" fill={s.color} stroke="var(--fg)" strokeWidth="1.5" />
                     ))}
                   </g>
                 )}

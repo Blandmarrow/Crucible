@@ -16,6 +16,7 @@ import {
   formatSyncToast,
   INITIAL_TRAINING_FILTERS,
   INITIAL_TRAINING_SELECTION,
+  patchCheckpointNotesInDetail,
   resolveRunStep,
   type ImportRunInitialTab,
   type ImportWarningsNotice,
@@ -217,7 +218,10 @@ export function useTrainingPageState(datasetId: string | undefined) {
   const handleSaveCheckpointNotes = useCallback(
     async (runId: string, checkpointId: string, notes: string): Promise<boolean> => {
       try {
-        await trainingApi.updateCheckpoint(runId, checkpointId, { notes });
+        const updated = await trainingApi.updateCheckpoint(runId, checkpointId, { notes });
+        qc.setQueryData<TrainingRunDetail>(trainingRunDetailKey(runId), (prev) =>
+          patchCheckpointNotesInDetail(prev, checkpointId, updated.notes),
+        );
         qc.invalidateQueries({ queryKey: trainingRunDetailKey(runId) });
         qc.invalidateQueries({ queryKey: ["chat-preview"] });
         toast.success("Checkpoint notes saved");

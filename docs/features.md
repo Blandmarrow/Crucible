@@ -37,7 +37,7 @@ The order images travel through the app:
 | 5 | Merge duplicate and synonymous tags across a dataset | [Tag Consolidation](tag-consolidation.md) |
 | 6 | Create snapshots and branches, compare versions, and restore earlier states | [Dataset Versioning](versioning.md) |
 | 7 | Export filtered images, captions, and loss masks for Kohya, AI Toolkit, or plain folders | [Export](export.md) |
-| 8 | Import external LoRA training runs, track live progress/Sync, compare loss curves and checkpoint samples, and check CLIP memorization | [Training](training.md) · [Inspection & Analysis](training-inspection.md) |
+| 8 | Import external LoRA training runs, track live progress/Sync, compare loss curves, CLIP/aesthetic trajectories, and checkpoint samples, and check CLIP memorization | [Training](training.md) · [Inspection & Analysis](training-inspection.md) |
 
 ## By page
 

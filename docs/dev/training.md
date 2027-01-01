@@ -30,14 +30,14 @@ milestone records live in `docs/dev/roadmap-archive/m14-lora-training-loop.md` a
 | `backend/services/training/sidecar.py` | `docs/dev/training/ingestion.md` § Export sidecar provenance probe (M14-01); + `docs/dev/export.md` |
 | `backend/routers/training.py`, `backend/schemas/training.py`, `backend/services/training/service.py` | `docs/dev/training/ingestion.md` § HTTP routes and tests; + `docs/dev/training/storage.md` for `delete_run` staging |
 | `backend/services/training/` (`storage.py`, `summary.py`, `sync.py`, `queries.py`) | `docs/dev/training/storage.md` |
-| `backend/services/training/` (`memorization.py`, `trajectories.py`, `sample_scoring.py`) | `docs/dev/training/storage.md` § CLIP memorization check and trajectories (M14-02 & M14.1 Batch 3); + `docs/dev/models/lifecycle.md` |
+| `backend/services/training/` (`memorization.py`, `memorization_matching.py`, `trajectories.py`, `sample_scoring.py`) | `docs/dev/training/storage.md` § CLIP memorization check and trajectories (M14-02 & M14.1 Batch 3); + `docs/dev/models/lifecycle.md` |
 | `backend/services/analyst_tools/` (`training.py`, `training_format.py`, `training_hyperparams.py`, `training_samples.py`) | `docs/dev/training/analyst.md`; + `docs/dev/analyst/tool-registry.md` |
 
 ### Frontend
 
 | Editing… | Read |
 |---|---|
-| `frontend/src/types/training.ts`, `frontend/src/api/training.ts`, `frontend/src/utils/` (`trainingFormat.ts`, `trainingSummary.ts`, `trainingSampleGroups.ts`, `trainingChartMath.ts`, `trainingChartAxis.ts`, `trainingTrajectoryMath.ts`, `trainingDiff.ts`, `trainingDiffValues.ts`, `trainingVerdicts.ts`) | `docs/dev/training/ui.md` § Contracts, API client, and pure helpers |
+| `frontend/src/types/training.ts`, `frontend/src/api/training.ts`, `frontend/src/utils/` (`trainingFormat.ts`, `trainingSummary.ts`, `trainingSampleGroups.ts`, `trainingChartMath.ts`, `trainingChartAxis.ts`, `trainingLossPlotData.ts`, `trainingSvgMath.ts`, `trainingTrajectoryMath.ts`, `trainingTrajectoryMeta.ts`, `trainingDiff.ts`, `trainingDiffValues.ts`, `trainingVerdicts.ts`) | `docs/dev/training/ui.md` § Contracts, API client, and pure helpers |
 | `frontend/src/hooks/` (`useTrainingPageState.ts`, `useTrainingAutoSync.ts`, `useTrainingMutations.ts`, `useImportRunForm.ts`), `frontend/src/store/trainingSessionStore.ts` | `docs/dev/training/ui.md` § Page state, auto-sync, import form, and lock safety |
-| `frontend/src/pages/TrainingPage.tsx`, `frontend/src/components/training/` (`trainingMarkerShapes.tsx`, `ClipTrajectoryPanel.tsx`, `ClipTrajectoryToolbar.tsx`, `ClipTrajectoryPlot.tsx`, `training.css`, `training-charts.css`, `training-inspect.css`) | `docs/dev/training/ui.md` § Components and styling |
-| `frontend/e2e/training.spec.ts`, `frontend/e2e/training-batch1.spec.ts`, `frontend/e2e/training-batch2.spec.ts`, `frontend/e2e/training-batch2-fixes.spec.ts`, `frontend/e2e/training-batch3.spec.ts`, `frontend/e2e/training-regressions.spec.ts` | `docs/dev/training/ui.md` § Routing, global invalidation, and E2E |
+| `frontend/src/pages/TrainingPage.tsx`, `frontend/src/components/training/` (`trainingMarkerShapes.tsx`, `ClipTrajectoryPanel.tsx`, `ClipTrajectoryToolbar.tsx`, `ClipTrajectoryPlot.tsx`, `ClipTrajectoryCurves.tsx`, `ClipTrajectoryOverlays.tsx`, `training.css`, `training-charts.css`, `training-inspect.css`) | `docs/dev/training/ui.md` § Components and styling |
+| `frontend/e2e/training.spec.ts`, `frontend/e2e/training-batch1.spec.ts`, `frontend/e2e/training-batch2.spec.ts`, `frontend/e2e/training-batch2-fixes.spec.ts`, `frontend/e2e/training-batch3.spec.ts`, `frontend/e2e/training-batch3-fixes.spec.ts`, `frontend/e2e/training-regressions.spec.ts` | `docs/dev/training/ui.md` § Routing, global invalidation, and E2E |

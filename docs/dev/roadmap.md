@@ -18,18 +18,21 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
 
 ## Next session (updated 2027-01-01)
 
-1. **Review & merge M14.1 Batch 3 (`feat/m14-1-batch3-trajectories-analyst`):** Batch 3
+1. **Merge M14.1 Batch 3 (`feat/m14-1-batch3-trajectories-analyst`):** Batch 3
    (two-pass immutable Sync `metrics_json` merge/invalidation, pure-NumPy CLIP & mode-collapse
    trajectories, CPU LAION + opt-in GPU Aesthetic V2.5 scoring with `dataset_summary_json`
    scorer guard, `CLIP Trajectory` chart tab, Analyst verdicts/pace/trajectories/Hot Culprits
-   with 256-combo privacy matrix, docs, and M14.1 archive closeout) is ready to merge once CI
-   and local GPU smoke verification pass.
-2. **Cut `v1.11.0` (optional):** Cut `v1.11.0` via the `release` skill whenever ready.
+   with 256-combo privacy matrix, review fixes 1–21, docs, and M14.1 archive closeout) passed
+   local GPU smoke verification and is ready to merge once CI is green.
+2. **Cut `v1.11.0` (optional):** Cut `v1.11.0` via the `release` skill whenever ready (include
+   a note that runs checked before this version gain curves after a new CLIP Check and runs
+   imported before it have no recorded dataset scorer).
 3. **Pick the next milestone:** M14.1 is complete and archived in
    [m14-1-training-telemetry.md](roadmap-archive/m14-1-training-telemetry.md); choose the next
    priority with the user before opening a new plan folder.
 
-Earlier handoffs: [roadmap-archive/handoff-2026-12-31.md](roadmap-archive/handoff-2026-12-31.md),
+Earlier handoffs: [roadmap-archive/handoff-2027-01-01.md](roadmap-archive/handoff-2027-01-01.md),
+[roadmap-archive/handoff-2026-12-31.md](roadmap-archive/handoff-2026-12-31.md),
 [roadmap-archive/handoff-2026-12-30.md](roadmap-archive/handoff-2026-12-30.md),
 [roadmap-archive/handoff-2026-12-28.md](roadmap-archive/handoff-2026-12-28.md),
 [roadmap-archive/pre-m14-settings-pipeline-hardening.md](roadmap-archive/pre-m14-settings-pipeline-hardening.md).
@@ -38,18 +41,8 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-31.md](roadmap-archive/handof
 
 ### Active milestones
 
-No active milestone right now — **M14.1 — Training Telemetry, Analytics & UI Pass**
-(Batches 0–3: SLOC pre-splits, inspection UX, checkpoint verdicts & live loss telemetry,
-CLIP & Aesthetic trajectories, mode collapse, and Analyst integration) landed on 2027-01-01
-and is archived in
-[m14-1-training-telemetry.md](roadmap-archive/m14-1-training-telemetry.md).
-
-Previous milestones **M14 — LoRA Training Iteration Loop** (Pre-M14 code splits + Phases
-5a–5c), **M13 — Autonomous Analyst & Dataset Attributes**, and **Pre-M14 Settings & Pipeline
-Hardening** are archived in
-[m14-lora-training-loop.md](roadmap-archive/m14-lora-training-loop.md),
-[m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md), and
-[pre-m14-settings-pipeline-hardening.md](roadmap-archive/pre-m14-settings-pipeline-hardening.md).
+None right now — choose the next milestone with the user before opening a new plan folder (see
+**Landed** below for archived milestones).
 
 ## Waiting
 
@@ -185,4 +178,5 @@ items here are unlikely to be built soon and may be cut. Long entries live in
   [handoff-2026-12-27.md](roadmap-archive/handoff-2026-12-27.md),
   [handoff-2026-12-28.md](roadmap-archive/handoff-2026-12-28.md),
   [handoff-2026-12-30.md](roadmap-archive/handoff-2026-12-30.md),
-  [handoff-2026-12-31.md](roadmap-archive/handoff-2026-12-31.md).
+  [handoff-2026-12-31.md](roadmap-archive/handoff-2026-12-31.md),
+  [handoff-2027-01-01.md](roadmap-archive/handoff-2027-01-01.md).

@@ -13,6 +13,12 @@ import {
   type LossXAxisMode,
 } from "../../utils/trainingChartMath";
 import { buildPlottedLossChart, type LossChartSeriesInput } from "../../utils/trainingLossPlotData";
+import {
+  DEFAULT_ENABLED_CLIP_CURVES,
+  type AestheticScorer,
+  type ClipCurveId,
+  type ClipScopeMode,
+} from "../../utils/trainingTrajectoryMeta";
 import ClipTrajectoryPanel from "./ClipTrajectoryPanel";
 import LossChartToolbar from "./LossChartToolbar";
 import LossCurvePlot, { type HoveredLossItem } from "./LossCurvePlot";
@@ -46,6 +52,11 @@ export default function TrainingLossChart({
   const [showLr, setShowLr] = useState(false);
   const [xAxisChoice, setXAxisChoice] = useState<LossXAxisMode>("steps");
   const [smoothingChoice, setSmoothingChoice] = useState<LossSmoothingMode | null>(null);
+  const [clipScopeChoice, setClipScopeChoice] = useState<ClipScopeMode>("AB");
+  const [clipEnabledCurves, setClipEnabledCurves] = useState<Record<ClipCurveId, boolean>>(
+    DEFAULT_ENABLED_CLIP_CURVES,
+  );
+  const [clipScorerChoice, setClipScorerChoice] = useState<AestheticScorer | null>(null);
   const [hoverX, setHoverX] = useState<number | null>(null);
   const [chartW, setChartW] = useState(DEFAULT_CHART_W);
   const svgWrapRef = useRef<HTMLDivElement | null>(null);
@@ -199,6 +210,12 @@ export default function TrainingLossChart({
               detailB={detailB}
               stepA={stepA}
               stepB={stepB}
+              scopeChoice={clipScopeChoice}
+              onScopeChange={setClipScopeChoice}
+              enabledCurves={clipEnabledCurves}
+              onToggleCurve={(id) => setClipEnabledCurves((cur) => ({ ...cur, [id]: !cur[id] }))}
+              scorerChoice={clipScorerChoice}
+              onScorerChange={setClipScorerChoice}
               onSelectCheckpointStep={onSelectCheckpointStep}
             />
           ) : series.length === 0 ? (

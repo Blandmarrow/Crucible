@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertCircle, Check, Copy, ShieldAlert, X } from "lucide-react";
 import { trainingApi, trainingRunDetailKey } from "../../api/training";
@@ -108,7 +108,10 @@ export function ClipCheckModal({
   onStarted: (jobId: string, runName: string) => void;
 }) {
   const uid = useId();
-  const datasetUsesV25 = run.dataset_summary_json?.numbers?.aesthetic_model === "v2_5";
+  const dsNums = run.dataset_summary_json?.numbers;
+  const hasRecordedScorer = Boolean(dsNums && Object.prototype.hasOwnProperty.call(dsNums, "aesthetic_model"));
+  const hasAestheticMean = typeof dsNums?.score_means?.aesthetic === "number";
+  const datasetUsesV25 = hasRecordedScorer && dsNums?.aesthetic_model === "v2_5";
   const defaultThreshold = run.memorization_threshold ?? 0.92;
   const [threshold, setThreshold] = useState<number>(defaultThreshold);
   const [forceReembed, setForceReembed] = useState(false);
@@ -116,20 +119,6 @@ export function ClipCheckModal({
   const [label, setLabel] = useState("");
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setScoreAestheticV25(datasetUsesV25);
-  }, [run.id, datasetUsesV25]);
-
-  useEffect(() => {
-    setThreshold(defaultThreshold);
-  }, [run.id, defaultThreshold]);
-
-  useEffect(() => {
-    setForceReembed(false);
-    setLabel("");
-    setError(null);
-  }, [run.id]);
 
   const corpusSourceHint = run.export_id
     ? "Export corpus (frozen export image set)"
@@ -214,7 +203,9 @@ export function ClipCheckModal({
               CPU LAION aesthetic scoring runs automatically (0 MB VRAM). Enable V2.5 for a second GPU pass
               {datasetUsesV25
                 ? " — pre-checked to match this run's V2.5-scored dataset."
-                : " to compare checkpoints on the Aesthetic V2.5 scale."}
+                : !hasRecordedScorer && hasAestheticMean
+                  ? " — run was imported before the dataset scorer was recorded; tick manually if your dataset uses V2.5."
+                  : " to compare checkpoints on the Aesthetic V2.5 scale."}
             </span>
           </span>
         </label>

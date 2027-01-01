@@ -134,8 +134,15 @@ export function chooseDefaultAestheticScorer(
   return datasetModels.some((m) => m === "v2_5") ? "v2_5" : "laion";
 }
 
-function buildMismatchDisclaimer(scorer: AestheticScorer, datasetModel: string | null | undefined): string {
+function buildMismatchDisclaimer(
+  scorer: AestheticScorer,
+  datasetModel: string | null | undefined,
+  hasRecordedScorer: boolean,
+): string {
   const plottedLabel = scorer === "v2_5" ? "Aesthetic V2.5" : "LAION";
+  if (!hasRecordedScorer) {
+    return "Dataset aesthetic baseline omitted: run was imported before the dataset scorer was recorded — re-import to show a baseline.";
+  }
   if (datasetModel === "v2_5") {
     return `Dataset aesthetic baseline omitted: dataset was scored with Aesthetic V2.5, not ${plottedLabel} (scales are not comparable).`;
   }
@@ -158,13 +165,15 @@ export function resolveAestheticBaseline(
   const disclaimers: string[] = [];
 
   for (const s of seriesList) {
-    const mean = s.datasetSummary?.numbers?.score_means?.aesthetic;
+    const nums = s.datasetSummary?.numbers;
+    const mean = nums?.score_means?.aesthetic;
     if (typeof mean !== "number" || !Number.isFinite(mean)) continue;
-    const dsModel = s.datasetSummary?.numbers?.aesthetic_model ?? null;
-    if ((scorer === "v2_5" && dsModel === "v2_5") || (scorer === "laion" && dsModel === "laion")) {
+    const hasRecordedScorer = Boolean(nums && Object.prototype.hasOwnProperty.call(nums, "aesthetic_model"));
+    const dsModel = hasRecordedScorer ? (nums?.aesthetic_model ?? null) : null;
+    if (hasRecordedScorer && ((scorer === "v2_5" && dsModel === "v2_5") || (scorer === "laion" && dsModel === "laion"))) {
       rawBaselines.push({ slot: s.slot, value: mean });
     } else {
-      const msg = buildMismatchDisclaimer(scorer, dsModel);
+      const msg = buildMismatchDisclaimer(scorer, dsModel, hasRecordedScorer);
       disclaimers.push(multiSeries ? `Run ${s.slot}: ${msg}` : msg);
     }
   }
@@ -258,6 +267,62 @@ export function findNearestTrajectoryPoint(
     }
   }
   return best;
+}
+
+export function splitCurveSegments(
+  points: ReadonlyArray<TrajectoryCheckpointPoint>,
+  sampledSteps: ReadonlyArray<number> | undefined,
+  getValue: (pt: TrajectoryCheckpointPoint) => number | null,
+): Array<Array<{ step: number; val: number }>> {
+  const valByStep = new Map<number, number>();
+  const stepSet = new Set<number>();
+  for (const pt of points) {
+    stepSet.add(pt.step);
+    const val = getValue(pt);
+    if (val !== null) valByStep.set(pt.step, val);
+  }
+  if (sampledSteps) {
+    for (const st of sampledSteps) stepSet.add(st);
+  }
+  const orderedSteps = [...stepSet].sort((a, b) => a - b);
+  const segments: Array<Array<{ step: number; val: number }>> = [];
+  let current: Array<{ step: number; val: number }> = [];
+  for (const step of orderedSteps) {
+    const val = valByStep.get(step);
+    if (val !== undefined) {
+      current.push({ step, val });
+    } else if (current.length > 0) {
+      segments.push(current);
+      current = [];
+    }
+  }
+  if (current.length > 0) segments.push(current);
+  return segments;
+}
+
+export function resolveJoinedLineLabels(
+  items: ReadonlyArray<{ key: string; y: number; text: string }>,
+  minGapPx = 12,
+): Array<{ key: string; anchorKey: string; y: number; text: string }> {
+  if (items.length <= 1) {
+    return items.map((item) => ({ ...item, anchorKey: item.key }));
+  }
+  const sorted = [...items].sort((a, b) => a.y - b.y);
+  const out: Array<{ key: string; anchorKey: string; y: number; text: string }> = [];
+  for (const item of sorted) {
+    const prev = out[out.length - 1];
+    if (prev && Math.abs(item.y - prev.y) < minGapPx) {
+      out[out.length - 1] = {
+        key: `${prev.key}-${item.key}`,
+        anchorKey: prev.anchorKey,
+        y: (prev.y + item.y) / 2,
+        text: `${prev.text} · ${item.text}`,
+      };
+    } else {
+      out.push({ ...item, anchorKey: item.key });
+    }
+  }
+  return out;
 }
 
 export function resolveCheckpointAnchor(

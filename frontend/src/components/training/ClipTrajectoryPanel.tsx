@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { TrainingRunDetail, TrainingRunSummary } from "../../types/training";
+import type { TrainingCheckpoint, TrainingRunDetail, TrainingRunSummary } from "../../types/training";
 import {
   chooseDefaultAestheticScorer,
   CLIP_LEFT_CURVES,
   computeAestheticRightYBounds,
   computeClipLeftYBounds,
   computeStepXBounds,
-  DEFAULT_ENABLED_CLIP_CURVES,
   detectAvailableScorers,
   extractTrajectoryPoints,
   findNearestTrajectoryPoint,
@@ -20,7 +19,10 @@ import {
   type TrajectorySeries,
 } from "../../utils/trainingTrajectoryMath";
 import ClipTrajectoryPlot from "./ClipTrajectoryPlot";
-import ClipTrajectoryToolbar, { type HoveredTrajectoryItem } from "./ClipTrajectoryToolbar";
+import ClipTrajectoryToolbar, {
+  ClipTrajectoryReadout,
+  type HoveredTrajectoryItem,
+} from "./ClipTrajectoryToolbar";
 
 export interface ClipTrajectoryPanelProps {
   runA: TrainingRunSummary | null;
@@ -29,11 +31,24 @@ export interface ClipTrajectoryPanelProps {
   detailB: TrainingRunDetail | null;
   stepA: number | null;
   stepB: number | null;
+  scopeChoice: ClipScopeMode;
+  onScopeChange: (scope: ClipScopeMode) => void;
+  enabledCurves: Record<ClipCurveId, boolean>;
+  onToggleCurve: (id: ClipCurveId) => void;
+  scorerChoice: AestheticScorer | null;
+  onScorerChange: (scorer: AestheticScorer) => void;
   onSelectCheckpointStep: (slot: "A" | "B", step: number) => void;
 }
 
 const DEFAULT_CHART_W = 760;
 const MIN_CHART_W = 420;
+
+function extractSampledSteps(checkpoints: ReadonlyArray<TrainingCheckpoint> | undefined): number[] | undefined {
+  if (!checkpoints || checkpoints.length === 0) return undefined;
+  const withSamples = checkpoints.filter((ck) => Array.isArray(ck.samples) && ck.samples.length > 0);
+  const src = withSamples.length > 0 ? withSamples : checkpoints;
+  return [...new Set(src.map((ck) => ck.step).filter(Number.isFinite))].sort((a, b) => a - b);
+}
 
 export default function ClipTrajectoryPanel({
   runA,
@@ -42,14 +57,15 @@ export default function ClipTrajectoryPanel({
   detailB,
   stepA,
   stepB,
+  scopeChoice,
+  onScopeChange,
+  enabledCurves,
+  onToggleCurve,
+  scorerChoice,
+  onScorerChange,
   onSelectCheckpointStep,
 }: ClipTrajectoryPanelProps) {
   const distinctRunB = runB && runB.id !== runA?.id ? runB : null;
-  const [scopeChoice, setScopeChoice] = useState<ClipScopeMode>("AB");
-  const [enabledCurves, setEnabledCurves] = useState<Record<ClipCurveId, boolean>>(
-    DEFAULT_ENABLED_CLIP_CURVES,
-  );
-  const [scorerChoice, setScorerChoice] = useState<AestheticScorer | null>(null);
   const [hoverStep, setHoverStep] = useState<number | null>(null);
   const [chartW, setChartW] = useState(DEFAULT_CHART_W);
   const svgWrapRef = useRef<HTMLDivElement | null>(null);
@@ -64,6 +80,7 @@ export default function ClipTrajectoryPanel({
       datasetSummary: detailA?.dataset_summary_json ?? runA.dataset_summary_json,
       threshold: detailA?.memorization_threshold ?? runA.memorization_threshold ?? 0.92,
       points,
+      sampledSteps: extractSampledSteps(detailA?.checkpoints),
     };
   }, [runA, detailA]);
 
@@ -77,6 +94,7 @@ export default function ClipTrajectoryPanel({
       datasetSummary: detailB?.dataset_summary_json ?? distinctRunB.dataset_summary_json,
       threshold: detailB?.memorization_threshold ?? distinctRunB.memorization_threshold ?? 0.92,
       points,
+      sampledSteps: extractSampledSteps(detailB?.checkpoints),
     };
   }, [distinctRunB, detailB]);
 
@@ -89,6 +107,15 @@ export default function ClipTrajectoryPanel({
     if ((scope === "B" || scope === "AB") && seriesB) out.push(seriesB);
     return out;
   }, [scope, seriesA, seriesB]);
+
+  const missingRunSlot: "A" | "B" | null =
+    scope === "AB" && distinctRunB !== null
+      ? seriesA === null && seriesB !== null
+        ? "A"
+        : seriesB === null && seriesA !== null
+          ? "B"
+          : null
+      : null;
 
   useEffect(() => {
     const el = svgWrapRef.current;
@@ -143,7 +170,10 @@ export default function ClipTrajectoryPanel({
 
   const aestheticActive = enabledCurves.aesthetic && activeScorer !== null;
   const baselineResolution = useMemo(
-    () => (aestheticActive ? resolveAestheticBaseline(visibleSeries, activeScorer) : { baselines: [], disclaimer: null }),
+    () =>
+      aestheticActive
+        ? resolveAestheticBaseline(visibleSeries, activeScorer)
+        : { baselines: [], disclaimer: null },
     [aestheticActive, visibleSeries, activeScorer],
   );
   const thresholds = useMemo(
@@ -188,10 +218,6 @@ export default function ClipTrajectoryPanel({
     });
   }, [hoverStep, visibleSeries]);
 
-  const toggleCurve = (id: ClipCurveId) => {
-    setEnabledCurves((cur) => ({ ...cur, [id]: !cur[id] }));
-  };
-
   if (!hasAnyTrajectory) {
     return (
       <div
@@ -210,17 +236,17 @@ export default function ClipTrajectoryPanel({
       <ClipTrajectoryToolbar
         scope={scope}
         hasDistinctB={distinctRunB !== null}
-        onScopeChange={setScopeChoice}
+        onScopeChange={onScopeChange}
         visibleSeries={visibleSeries}
+        missingRunSlot={missingRunSlot}
         enabledCurves={enabledCurves}
         curveHasData={curveHasData}
-        onToggleCurve={toggleCurve}
+        onToggleCurve={onToggleCurve}
         scorerAvail={scorerAvail}
         activeScorer={activeScorer}
-        onScorerChange={setScorerChoice}
+        onScorerChange={onScorerChange}
         aestheticActive={aestheticActive}
         baselineResolution={baselineResolution}
-        hovered={hovered}
       />
 
       {visibleSeries.length === 0 ? (
@@ -231,25 +257,33 @@ export default function ClipTrajectoryPanel({
           Run {scope} has no CLIP trajectory metrics yet. Run a CLIP Check on it or switch scope.
         </div>
       ) : (
-        <div ref={svgWrapRef} className="w-full">
-          <ClipTrajectoryPlot
-            series={visibleSeries}
-            chartW={chartW}
-            xBounds={xBounds}
-            leftBounds={leftBounds}
-            rightBounds={rightBounds}
+        <>
+          <div ref={svgWrapRef} className="w-full">
+            <ClipTrajectoryPlot
+              series={visibleSeries}
+              chartW={chartW}
+              xBounds={xBounds}
+              leftBounds={leftBounds}
+              rightBounds={rightBounds}
+              enabledCurves={enabledCurves}
+              aestheticActive={aestheticActive}
+              activeScorer={activeScorer}
+              thresholds={thresholds}
+              baselines={baselineResolution.baselines}
+              stepA={stepA}
+              stepB={stepB}
+              hoverStep={hoverStep}
+              onHoverStepChange={setHoverStep}
+              onSelectCheckpointStep={onSelectCheckpointStep}
+            />
+          </div>
+          <ClipTrajectoryReadout
+            hovered={hovered}
             enabledCurves={enabledCurves}
             aestheticActive={aestheticActive}
             activeScorer={activeScorer}
-            thresholds={thresholds}
-            baselines={baselineResolution.baselines}
-            stepA={stepA}
-            stepB={stepB}
-            hoverStep={hoverStep}
-            onHoverStepChange={setHoverStep}
-            onSelectCheckpointStep={onSelectCheckpointStep}
           />
-        </div>
+        </>
       )}
     </div>
   );

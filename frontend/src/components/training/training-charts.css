@@ -15,7 +15,7 @@
   --clip-curve-collapse: var(--orange);
   --clip-curve-step0: var(--info);
   --clip-curve-stepd: color-mix(in srgb, var(--info) 55%, var(--fg-mute));
-  --clip-curve-aesthetic: var(--warn);
+  --clip-curve-aesthetic: var(--violet);
   position: relative;
   background: var(--surface-2);
   border: 1px solid var(--line);
@@ -36,7 +36,7 @@
   --clip-curve-collapse: var(--orange);
   --clip-curve-step0: var(--info);
   --clip-curve-stepd: color-mix(in srgb, var(--info) 45%, var(--fg-dim));
-  --clip-curve-aesthetic: var(--warn);
+  --clip-curve-aesthetic: var(--violet);
 }
 
 .training-loss-legend {
@@ -234,8 +234,8 @@
   font-size: 10.5px;
   line-height: 1.4;
   color: var(--clip-curve-aesthetic);
-  background: var(--warn-bg);
-  border: 1px solid color-mix(in srgb, var(--warn) 38%, transparent);
+  background: color-mix(in srgb, var(--clip-curve-aesthetic) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--clip-curve-aesthetic) 42%, transparent);
   white-space: nowrap;
 }
 
@@ -245,6 +245,29 @@
   height: 0;
   border-top: 2px dashed var(--clip-curve-aesthetic);
   flex-shrink: 0;
+}
+
+.training-clip-readout {
+  margin-top: 6px;
+  margin-bottom: 0;
+}
+
+.training-clip-scorer-muted {
+  opacity: 0.45;
+}
+
+.training-clip-missing-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding: 4px 9px;
+  border-radius: var(--r-sm);
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--fg-mute);
+  background: var(--surface-3);
+  border: 1px solid var(--line-2);
 }
 
 .training-clip-disclaimer {

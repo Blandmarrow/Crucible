@@ -214,7 +214,12 @@ async function installTrajectoryRouteOverlays(
       await route.continue()
       return
     }
-    const resp = await route.fetch()
+    let resp
+    try {
+      resp = await route.fetch()
+    } catch {
+      return
+    }
     const list = (await resp.json()) as Array<Record<string, unknown>>
     const patched = list.map((run) => {
       const cfg = overlays[String(run.id)]
@@ -228,7 +233,11 @@ async function installTrajectoryRouteOverlays(
         ),
       }
     })
-    await route.fulfill({ response: resp, json: patched })
+    try {
+      await route.fulfill({ response: resp, json: patched })
+    } catch {
+      return
+    }
   })
 
   await page.route('**/api/v1/training-runs/*', async (route) => {
@@ -243,7 +252,12 @@ async function installTrajectoryRouteOverlays(
       await route.continue()
       return
     }
-    const resp = await route.fetch()
+    let resp
+    try {
+      resp = await route.fetch()
+    } catch {
+      return
+    }
     const detail = (await resp.json()) as Record<string, unknown>
     const checkpoints = (detail.checkpoints as Array<Record<string, unknown>> | undefined) ?? []
     const patchedCheckpoints = checkpoints.map((ck) => {
@@ -257,18 +271,22 @@ async function installTrajectoryRouteOverlays(
         },
       }
     })
-    await route.fulfill({
-      response: resp,
-      json: {
-        ...detail,
-        memorization_threshold: cfg.memorizationThreshold ?? 0.92,
-        dataset_summary_json: patchDatasetSummary(
-          detail.dataset_summary_json as Record<string, unknown> | undefined,
-          cfg,
-        ),
-        checkpoints: patchedCheckpoints,
-      },
-    })
+    try {
+      await route.fulfill({
+        response: resp,
+        json: {
+          ...detail,
+          memorization_threshold: cfg.memorizationThreshold ?? 0.92,
+          dataset_summary_json: patchDatasetSummary(
+            detail.dataset_summary_json as Record<string, unknown> | undefined,
+            cfg,
+          ),
+          checkpoints: patchedCheckpoints,
+        },
+      })
+    } catch {
+      return
+    }
   })
 }
 
@@ -665,22 +683,25 @@ test('ClipCheckModal: Aesthetic V2.5 checkbox auto-checks for v2_5 datasets and 
     await laionDialog.getByRole('button', { name: 'Run CLIP check' }).click()
     await expect(laionDialog).toHaveCount(0)
 
-    // Live prop refresh while ClipCheckModal stays mounted resets scoreAestheticV25 & threshold (Finding 3).
+    // Background refresh while ClipCheckModal stays open must NOT clobber the user's open inputs (Finding 18).
     await cardLaion.getByRole('button', { name: 'CLIP Check' }).click()
     await expect(laionDialog).toBeVisible()
     await expect(laionCb).not.toBeChecked()
-    await expect(laionDialog.getByLabel(/Flag threshold/)).toHaveValue('0.95')
+    await laionCb.check()
+    const thrInput = laionDialog.getByLabel(/Flag threshold/)
+    await thrInput.fill('0.87')
+    await thrInput.blur()
     modalOverlays[runLaion.id] = {
       ...modalOverlays[runLaion.id],
-      datasetAestheticModel: 'v2_5',
-      memorizationThreshold: 0.87,
+      datasetAestheticModel: 'laion',
+      memorizationThreshold: 0.95,
     }
     const trigRes = await request.post(`/api/v1/training-runs/${runTrigger.id}/memorization-check`, {
       data: { threshold: 0.92 },
     })
     expect(trigRes.status(), await trigRes.text()).toBe(200)
     await expect(laionCb).toBeChecked()
-    await expect(laionDialog.getByLabel(/Flag threshold/)).toHaveValue('0.87')
+    await expect(thrInput).toHaveValue('0.87')
     await laionDialog.getByRole('button', { name: 'Run CLIP check' }).click()
     await expect(laionDialog).toHaveCount(0)
 
@@ -740,11 +761,17 @@ test('CLIP Trajectory Dark & Studio Grey Light themes and narrow split pane', as
     })
 
     const assertNoOverflow = async () => {
-      const { scrollW, clientW } = await page.evaluate(() => ({
-        scrollW: document.documentElement.scrollWidth,
-        clientW: document.documentElement.clientWidth,
-      }))
-      expect(scrollW).toBeLessThanOrEqual(clientW + 1)
+      const { docScrollW, docClientW, pageScrollW, pageClientW } = await page.evaluate(() => {
+        const pageEl = document.querySelector<HTMLElement>('[data-testid="training-page"]')
+        return {
+          docScrollW: document.documentElement.scrollWidth,
+          docClientW: document.documentElement.clientWidth,
+          pageScrollW: pageEl ? pageEl.scrollWidth : 0,
+          pageClientW: pageEl ? pageEl.clientWidth : 0,
+        }
+      })
+      expect(docScrollW).toBeLessThanOrEqual(docClientW + 1)
+      expect(pageScrollW).toBeLessThanOrEqual(pageClientW + 1)
     }
 
     const screenshotDir = process.env.BATCH3_SCREENSHOT_DIR
@@ -790,6 +817,7 @@ test('CLIP Trajectory Dark & Studio Grey Light themes and narrow split pane', as
     expect(consoleErrors, `console errors: ${consoleErrors.join('\n')}`).toEqual([])
     expect(pageErrors, `page errors: ${pageErrors.join('\n')}`).toEqual([])
   } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
     fs.rmSync(tmpRoot, { recursive: true, force: true })
   }
 })

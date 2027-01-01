@@ -62,7 +62,7 @@ export const CLIP_LEFT_CURVES: ReadonlyArray<ClipCurveMeta & { id: ClipLeftCurve
     shortLabel: "Step Δ",
     axis: "left",
     color: "var(--clip-curve-stepd)",
-    description: "Mean cosine distance from the previous checkpoint's samples",
+    description: "Mean cosine distance from the previous sampled checkpoint's samples",
   },
 ];
 
@@ -111,6 +111,8 @@ export interface TrajectorySeries {
   datasetSummary: TrainingDatasetSummary;
   threshold: number;
   points: TrajectoryCheckpointPoint[];
+  /** Sorted checkpoint steps that carry samples (used to break curves over Sync-cleared gaps). */
+  sampledSteps?: number[];
 }
 
 export interface AestheticScorerAvailability {

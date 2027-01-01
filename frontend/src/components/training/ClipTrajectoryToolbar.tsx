@@ -26,6 +26,7 @@ export interface ClipTrajectoryToolbarProps {
   hasDistinctB: boolean;
   onScopeChange: (scope: ClipScopeMode) => void;
   visibleSeries: ReadonlyArray<TrajectorySeries>;
+  missingRunSlot: "A" | "B" | null;
   enabledCurves: Record<ClipCurveId, boolean>;
   curveHasData: Record<ClipCurveId, boolean>;
   onToggleCurve: (id: ClipCurveId) => void;
@@ -34,7 +35,13 @@ export interface ClipTrajectoryToolbarProps {
   onScorerChange: (scorer: AestheticScorer) => void;
   aestheticActive: boolean;
   baselineResolution: AestheticBaselineResolution;
+}
+
+export interface ClipTrajectoryReadoutProps {
   hovered: ReadonlyArray<HoveredTrajectoryItem>;
+  enabledCurves: Record<ClipCurveId, boolean>;
+  aestheticActive: boolean;
+  activeScorer: AestheticScorer | null;
 }
 
 const SCOPE_OPTIONS: ReadonlyArray<{ value: ClipScopeMode; label: string }> = [
@@ -43,11 +50,73 @@ const SCOPE_OPTIONS: ReadonlyArray<{ value: ClipScopeMode; label: string }> = [
   { value: "AB", label: "A vs B" },
 ];
 
+export function ClipTrajectoryReadout({
+  hovered,
+  enabledCurves,
+  aestheticActive,
+  activeScorer,
+}: ClipTrajectoryReadoutProps) {
+  return (
+    <div
+      className="training-loss-readout training-clip-readout mono training-tnum"
+      data-testid="clip-trajectory-readout"
+    >
+      {hovered.length > 0 ? (
+        hovered.map(({ series: s, point }) => {
+          const verdictLabel = getVerdictLabel(point.checkpoint.verdict);
+          const aesVal = aestheticActive && activeScorer ? getAestheticValue(point, activeScorer) : null;
+          const aesMin = aestheticActive && activeScorer ? getAestheticMin(point, activeScorer) : null;
+          return (
+            <span key={s.slot} className="inline-flex items-center gap-2 flex-wrap">
+              <strong className="text-fg">
+                {s.slot} @{point.step.toLocaleString()}
+              </strong>
+              {CLIP_LEFT_CURVES.map((curve) => {
+                if (!enabledCurves[curve.id]) return null;
+                const val = getLeftCurveValue(point, curve.id);
+                if (val === null) return null;
+                return (
+                  <span key={curve.id} className="inline-flex items-center gap-1">
+                    <span
+                      className="training-clip-curve-dot"
+                      style={{ background: curve.color }}
+                      aria-hidden="true"
+                    />
+                    {curve.shortLabel} {val.toFixed(3)}
+                  </span>
+                );
+              })}
+              {point.clip_nn_mean !== null && <span>nn-mean {point.clip_nn_mean.toFixed(3)}</span>}
+              {aesVal !== null && activeScorer && (
+                <span className="inline-flex items-center gap-1">
+                  <span
+                    className="training-clip-curve-dot"
+                    style={{ background: "var(--clip-curve-aesthetic)" }}
+                    aria-hidden="true"
+                  />
+                  {formatAestheticScorerLabel(activeScorer)} {aesVal.toFixed(2)}
+                  {aesMin !== null ? ` (min ${aesMin.toFixed(2)})` : ""}
+                </span>
+              )}
+              {verdictLabel && <span className="text-fg">· {verdictLabel}</span>}
+            </span>
+          );
+        })
+      ) : (
+        <span className="text-fg-dim">
+          Hover chart to inspect CLIP &amp; aesthetic trajectory · click verdict checkpoint markers to jump samples
+        </span>
+      )}
+    </div>
+  );
+}
+
 export default function ClipTrajectoryToolbar({
   scope,
   hasDistinctB,
   onScopeChange,
   visibleSeries,
+  missingRunSlot,
   enabledCurves,
   curveHasData,
   onToggleCurve,
@@ -56,9 +125,9 @@ export default function ClipTrajectoryToolbar({
   onScorerChange,
   aestheticActive,
   baselineResolution,
-  hovered,
 }: ClipTrajectoryToolbarProps) {
   const showScorerSwitcher = scorerAvail.hasV25 && scorerAvail.hasLaion;
+  const aestheticCurveEnabled = enabledCurves.aesthetic;
 
   return (
     <>
@@ -90,7 +159,7 @@ export default function ClipTrajectoryToolbar({
 
           <div className="row-flex gap-3 flex-wrap">
             {visibleSeries.map((s) => {
-              const isB = s.slot === "B";
+              const isSecondary = visibleSeries.length > 1 && s.slot === "B";
               return (
                 <span
                   key={s.slot}
@@ -98,14 +167,14 @@ export default function ClipTrajectoryToolbar({
                   data-testid={`clip-legend-slot-${s.slot}`}
                 >
                   <span
-                    className={`training-clip-slot-swatch${isB ? " is-b" : " is-a"}`}
+                    className={`training-clip-slot-swatch${isSecondary ? " is-b" : " is-a"}`}
                     aria-hidden="true"
                   />
                   <strong className="mono text-fg">
                     {s.slot}: {s.run.name}
                   </strong>
                   <span className="mono text-[10.5px] text-fg-dim">
-                    ({isB ? "dashed · hollow" : "solid · filled"})
+                    ({isSecondary ? "dashed · hollow" : "solid · filled"})
                   </span>
                 </span>
               );
@@ -116,7 +185,7 @@ export default function ClipTrajectoryToolbar({
         <div className="row-flex gap-2 flex-wrap">
           {showScorerSwitcher ? (
             <div
-              className="seg training-seg-sm"
+              className={`seg training-seg-sm${aestheticCurveEnabled ? "" : " training-clip-scorer-muted"}`}
               role="group"
               aria-label="Aesthetic scorer"
               data-testid="clip-aesthetic-scorer-switch"
@@ -127,6 +196,12 @@ export default function ClipTrajectoryToolbar({
                   type="button"
                   data-testid={`clip-aesthetic-scorer-${scorer}`}
                   aria-pressed={activeScorer === scorer}
+                  disabled={!aestheticCurveEnabled}
+                  title={
+                    aestheticCurveEnabled
+                      ? `Plot ${formatAestheticScorerLabel(scorer)} aesthetic scores`
+                      : "Enable the Aesthetic curve to switch scorers"
+                  }
                   onClick={() => onScorerChange(scorer)}
                 >
                   {formatAestheticScorerLabel(scorer)}
@@ -135,7 +210,7 @@ export default function ClipTrajectoryToolbar({
             </div>
           ) : activeScorer ? (
             <span
-              className="badge solid mono text-[10.5px]"
+              className={`badge solid mono text-[10.5px]${aestheticCurveEnabled ? "" : " training-clip-scorer-muted"}`}
               data-testid="clip-aesthetic-scorer-badge"
             >
               Aesthetic: {formatAestheticScorerLabel(activeScorer)}
@@ -186,6 +261,17 @@ export default function ClipTrajectoryToolbar({
         })}
       </div>
 
+      {missingRunSlot && (
+        <div
+          className="training-clip-missing-note"
+          data-testid="clip-trajectory-missing-run-note"
+          role="note"
+        >
+          <Info size={12} className="shrink-0" aria-hidden="true" />
+          <span>Run {missingRunSlot} has no CLIP numbers yet: run a CLIP Check.</span>
+        </div>
+      )}
+
       {aestheticActive && baselineResolution.disclaimer && (
         <div
           className="training-clip-disclaimer"
@@ -196,57 +282,6 @@ export default function ClipTrajectoryToolbar({
           <span>{baselineResolution.disclaimer}</span>
         </div>
       )}
-
-      <div className="training-loss-readout mono training-tnum" data-testid="clip-trajectory-readout">
-        {hovered.length > 0 ? (
-          hovered.map(({ series: s, point }) => {
-            const verdictLabel = getVerdictLabel(point.checkpoint.verdict);
-            const aesVal = aestheticActive && activeScorer ? getAestheticValue(point, activeScorer) : null;
-            const aesMin = aestheticActive && activeScorer ? getAestheticMin(point, activeScorer) : null;
-            return (
-              <span key={s.slot} className="inline-flex items-center gap-2 flex-wrap">
-                <strong className="text-fg">
-                  {s.slot} @{point.step.toLocaleString()}
-                </strong>
-                {CLIP_LEFT_CURVES.map((curve) => {
-                  if (!enabledCurves[curve.id]) return null;
-                  const val = getLeftCurveValue(point, curve.id);
-                  if (val === null) return null;
-                  return (
-                    <span key={curve.id} className="inline-flex items-center gap-1">
-                      <span
-                        className="training-clip-curve-dot"
-                        style={{ background: curve.color }}
-                        aria-hidden="true"
-                      />
-                      {curve.shortLabel} {val.toFixed(3)}
-                    </span>
-                  );
-                })}
-                {point.clip_nn_mean !== null && (
-                  <span>nn-mean {point.clip_nn_mean.toFixed(3)}</span>
-                )}
-                {aesVal !== null && activeScorer && (
-                  <span className="inline-flex items-center gap-1">
-                    <span
-                      className="training-clip-curve-dot"
-                      style={{ background: "var(--clip-curve-aesthetic)" }}
-                      aria-hidden="true"
-                    />
-                    {formatAestheticScorerLabel(activeScorer)} {aesVal.toFixed(2)}
-                    {aesMin !== null ? ` (min ${aesMin.toFixed(2)})` : ""}
-                  </span>
-                )}
-                {verdictLabel && <span className="text-fg">· {verdictLabel}</span>}
-              </span>
-            );
-          })
-        ) : (
-          <span className="text-fg-dim">
-            Hover chart to inspect CLIP &amp; aesthetic trajectory · click verdict checkpoint markers to jump samples
-          </span>
-        )}
-      </div>
     </>
   );
 }

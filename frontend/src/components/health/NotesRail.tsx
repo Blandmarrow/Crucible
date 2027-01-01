@@ -1,38 +1,58 @@
 import { useId, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { chatsApi, chatsKey } from "../../api/chats";
+import { datasetAttachmentsKey, noteAttachmentsApi } from "../../api/noteAttachments";
 import { APP_NOTES_KEY, datasetNotesKey, notesApi, type Notes } from "../../api/notes";
 import { providersApi } from "../../api/providers";
+import DocsPanel from "./DocsPanel";
 import NotesEditor from "./NotesEditor";
 import { NOTES_WARN_SHARE, notesTokens } from "./notesShare";
 
-type Tab = "dataset" | "app";
+type NoteScope = "dataset" | "app";
+type Tab = NoteScope | "docs";
 const TABS: { id: Tab; label: string }[] = [
   { id: "dataset", label: "This dataset" },
   { id: "app", label: "About me" },
+  { id: "docs", label: "Docs" },
 ];
 
 /**
- * The Health page's notes column: one scope at a time behind two tabs, with how full
- * that scope is and what share of a model's context it takes
- * (`docs/dev/analyst/ui.md` § The notes rail).
+ * The Health page's notes column: one scope at a time behind three tabs (dataset notes,
+ * app-wide "About me", and attached reference docs), with how full the active notes scope
+ * is and what share of a model's context it takes (`docs/dev/analyst/ui.md` § The notes rail).
  */
 export default function NotesRail({ datasetId }: { datasetId: string }) {
   const uid = useId();
   const [tab, setTab] = useState<Tab>("dataset");
-  const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({ dataset: null, app: null });
+  const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({ dataset: null, app: null, docs: null });
 
   // The query NotesEditor reads too, so the meter costs no request of its own.
+  const noteScope: NoteScope = tab === "app" ? "app" : "dataset";
   const { data: notes } = useQuery<Notes>({
-    queryKey: tab === "dataset" ? datasetNotesKey(datasetId) : APP_NOTES_KEY,
-    queryFn: () => (tab === "dataset" ? notesApi.dataset(datasetId) : notesApi.app()).list(),
+    queryKey: noteScope === "dataset" ? datasetNotesKey(datasetId) : APP_NOTES_KEY,
+    queryFn: () => (noteScope === "dataset" ? notesApi.dataset(datasetId) : notesApi.app()).list(),
+    enabled: tab !== "docs",
   });
 
-  // The tablist pattern: arrows move between the tabs, and the tab that moves is selected.
+  // Shared with DocsPanel, so the count badge costs no extra request when Docs is opened.
+  const { data: attachments } = useQuery({
+    queryKey: datasetAttachmentsKey(datasetId),
+    queryFn: () => noteAttachmentsApi.list(datasetId),
+  });
+  const docCount = attachments?.items.length ?? 0;
+
+  // The tablist pattern: arrows move across the tabs, and the tab that moves is selected.
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") return;
     e.preventDefault();
-    const next: Tab = tab === "dataset" ? "app" : "dataset";
+    const idx = TABS.findIndex((t) => t.id === tab);
+    const nextIdx =
+      e.key === "Home"
+        ? 0
+        : e.key === "End"
+          ? TABS.length - 1
+          : (idx + (e.key === "ArrowRight" ? 1 : -1) + TABS.length) % TABS.length;
+    const next = TABS[nextIdx].id;
     setTab(next);
     tabRefs.current[next]?.focus();
   };
@@ -63,6 +83,11 @@ export default function NotesRail({ datasetId }: { datasetId: string }) {
             onKeyDown={onKeyDown}
           >
             {t.label}
+            {t.id === "docs" && docCount > 0 && (
+              <span className="badge" style={{ marginLeft: 5, fontSize: 10, padding: "0 5px" }}>
+                {docCount}
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -72,13 +97,19 @@ export default function NotesRail({ datasetId }: { datasetId: string }) {
         aria-labelledby={`${uid}-tab-${tab}`}
         className="health-notes-panel"
       >
-        {notes && (
-          <div className="health-notes-meter-wrap">
-            <NotesMeter notes={notes} datasetId={datasetId} scope={tab} />
-          </div>
+        {tab === "docs" ? (
+          <DocsPanel datasetId={datasetId} />
+        ) : (
+          <>
+            {notes && (
+              <div className="health-notes-meter-wrap">
+                <NotesMeter notes={notes} datasetId={datasetId} scope={tab} />
+              </div>
+            )}
+            {/* Keyed on the tab, so a half-typed note never carries into the other scope. */}
+            <NotesEditor key={tab} scope={tab} datasetId={datasetId} />
+          </>
         )}
-        {/* Keyed on the tab, so a half-typed note never carries into the other scope. */}
-        <NotesEditor key={tab} scope={tab} datasetId={datasetId} />
       </div>
     </aside>
   );
@@ -86,7 +117,7 @@ export default function NotesRail({ datasetId }: { datasetId: string }) {
 
 /** "Used / limit" as a bar, and the scope's share of the context of the model this
  *  dataset's latest chat uses. No chat, or a window the server does not know: no share. */
-function NotesMeter({ notes, datasetId, scope }: { notes: Notes; datasetId: string; scope: Tab }) {
+function NotesMeter({ notes, datasetId, scope }: { notes: Notes; datasetId: string; scope: NoteScope }) {
   const used = notes.used_chars;
   const cap = notes.cap_chars;
   const full = cap > 0 ? used / cap : 0;

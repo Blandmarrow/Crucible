@@ -318,6 +318,28 @@ async def _notes_section(db: AsyncSession, ds: Dataset) -> tuple[_Section, dict[
                 text += f" (dismisses [[finding:{item.finding_id}]])"
             lines.append(f"{n}. {text}")
             count += 1
+    from backend.services import note_attachments_service
+
+    attachments = await note_attachments_service.list_dataset_attachments(db, ds.id)
+    if attachments:
+        lines.append("Reference attachments:")
+        for att in attachments:
+            slug = _clean(att.effective_slug, 80)
+            title = _clean(att.title, 200)
+            meta: list[str] = []
+            if att.filename:
+                clean_fn = _clean(att.filename, 120)
+                if clean_fn:
+                    meta.append(clean_fn)
+            meta.append(f"{att.char_count:,} chars")
+            meta.append(att.scope)
+            line = f"- [{slug}] {title} ({', '.join(meta)})"
+            if att.summary:
+                clean_summary = _clean(att.summary, 300)
+                if clean_summary:
+                    line += f" — {clean_summary}"
+            lines.append(line)
+        count += len(attachments)
     return _Section("notes", "\n".join(lines), items=count), numbers
 
 

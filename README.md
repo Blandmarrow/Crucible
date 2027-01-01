@@ -293,7 +293,7 @@ Start at the [feature index](docs/features.md), or jump straight to a topic:
 | Style Similarity | [docs/style-similarity.md](docs/style-similarity.md) |
 | Duplicate Resolution | [docs/duplicates.md](docs/duplicates.md) |
 | Stats Dashboard | [docs/statistics.md](docs/statistics.md) |
-| Dataset Analyst: Health and Notes | [docs/analyst.md](docs/analyst.md) |
+| Dataset Analyst: Health, Notes & Reference Docs | [docs/analyst.md](docs/analyst.md) |
 | Dataset Attributes and Quota Solver | [docs/attributes.md](docs/attributes.md) |
 | Look for: find images by what they show | [docs/look-for.md](docs/look-for.md) |
 | Content groups: what a dataset is made of | [docs/content-groups.md](docs/content-groups.md) |

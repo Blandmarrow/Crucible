@@ -33,9 +33,11 @@ from backend.services.analyst_context.activity_sections import (
     _plans_section,
 )
 from backend.services.analyst_context.contracts import (
+    ATTACHMENTS_PROMPT,
     CHARS_PER_TOKEN,
     DATA_CLOSE,
     DATA_OPEN,
+    DOCS_AND_ATTACHMENTS_TOOLS_PROMPT,
     DOCS_TOOLS_PROMPT,
     HISTORY_FLOOR_MESSAGES,
     HISTORY_STEP_SHARE,
@@ -46,6 +48,7 @@ from backend.services.analyst_context.contracts import (
     USABLE_WINDOW_SHARE,
     VIEW_PROMPT,
     ContextBuild,
+    _ATTACHMENT_TOOLS,
     _DOC_ONLY_TOOLS,
     _Parts,
     _Section,
@@ -251,10 +254,12 @@ async def build_context(
     # The image gates, read once: they decide the attachments' pixels and whether
     # `view_images` is offered (batch F3, ruling 6).
     from backend.models import AttributeAxis
+    from backend.services import note_attachments_service
 
     has_attributes = bool(await db.scalar(
         select(AttributeAxis.id).where(AttributeAxis.dataset_id == ds.id).limit(1)
     ))
+    has_attachments = await note_attachments_service.has_dataset_attachments(db, ds.id)
     gate = image_gate(provider, model, privacy)
     tools_passed = provider is not None and tools_ok(provider, model)
     tools_unchecked = provider is not None and tools_verdict(provider, model) is None
@@ -265,6 +270,7 @@ async def build_context(
             max_images=max_images,
             has_attributes=has_attributes,
             has_training_runs=has_training_runs,
+            has_attachments=has_attachments,
         )
         if allow_tools and provider is not None and (tools_passed or (tools_unchecked and window and window > 0))
         else []
@@ -291,13 +297,21 @@ async def build_context(
         if settings_text:
             prompt += "\n\n" + settings_text
         if tool_list:
-            has_dataset_tools = any(t["function"]["name"] not in _DOC_ONLY_TOOLS for t in tool_list)
+            tool_names = {t["function"]["name"] for t in tool_list}
+            has_attachment_tools = bool(tool_names & _ATTACHMENT_TOOLS)
+            has_dataset_tools = any(
+                n not in (_DOC_ONLY_TOOLS | _ATTACHMENT_TOOLS) for n in tool_names
+            )
             if has_dataset_tools:
                 prompt += "\n\n" + TOOLS_PROMPT
                 if allow_view:
                     prompt += "\n\n" + VIEW_PROMPT
+            elif has_attachment_tools:
+                prompt += "\n\n" + DOCS_AND_ATTACHMENTS_TOOLS_PROMPT
             else:
                 prompt += "\n\n" + DOCS_TOOLS_PROMPT
+            if has_attachment_tools:
+                prompt += "\n\n" + ATTACHMENTS_PROMPT
         if actions:
             prompt += "\n\n" + analyst_actions.prompt_section(
                 actions, tools=bool(tool_list), privacy=privacy, has_training_runs=has_training_runs,
@@ -465,5 +479,6 @@ async def build_context(
         images_ok=gate is None,
         has_attributes=has_attributes,
         has_training_runs=has_training_runs,
+        has_attachments=has_attachments,
         filter_privacy_warnings=filter_warnings,
     )

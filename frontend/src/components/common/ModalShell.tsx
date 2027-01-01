@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties, DragEventHandler, ReactNode } from "react";
 import { useModalBehavior } from "../../hooks/useModalBehavior";
 
 /**
@@ -27,6 +27,10 @@ interface Props {
   overlayClassName?: string;
   className?: string;
   style?: CSSProperties;
+  onDragEnter?: DragEventHandler<HTMLDivElement>;
+  onDragOver?: DragEventHandler<HTMLDivElement>;
+  onDragLeave?: DragEventHandler<HTMLDivElement>;
+  onDrop?: DragEventHandler<HTMLDivElement>;
   children: ReactNode;
 }
 
@@ -37,12 +41,24 @@ export default function ModalShell({
   overlayClassName = "dialog-bg",
   className = "dialog",
   style,
+  onDragEnter,
+  onDragOver,
+  onDragLeave,
+  onDrop,
   children,
 }: Props) {
   const { overlayProps, panelProps } = useModalBehavior({ onClose, label, closeOnBackdrop });
   return (
     <div className={overlayClassName} {...overlayProps}>
-      <div className={className} style={style} {...panelProps}>
+      <div
+        className={className}
+        style={style}
+        onDragEnter={onDragEnter}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDrop={onDrop}
+        {...panelProps}
+      >
         {children}
       </div>
     </div>

@@ -34,11 +34,12 @@ def offered(
     *,
     has_attributes: bool = False,
     has_training_runs: bool = False,
+    has_attachments: bool = False,
 ) -> list[Tool]:
     """The tools this chat's privacy allows, in registry order. `vision` is whether every
     image gate is open (`analyst_images.image_gate`); a `vision` tool needs it.
-    `has_attributes` gates attribute-only tools (`solve_quota`) and `has_training_runs`
-    gates training run tools so datasets without them pay zero schema overhead."""
+    `has_attributes`, `has_training_runs`, and `has_attachments` gate optional tools so
+    datasets without them pay zero schema overhead."""
     from backend.services import analyst_guides
 
     has_guides = bool(analyst_guides.offered_guides(privacy, has_training_runs=has_training_runs))
@@ -48,6 +49,7 @@ def offered(
         and (vision or not t.vision)
         and (has_attributes or not t.requires_attributes)
         and (has_training_runs or not t.requires_training_runs)
+        and (has_attachments or not t.requires_attachments)
         and (plan_drafting_enabled() or t.name != "propose_plan")
         and (t.name != "get_guide" or has_guides)
     ]
@@ -60,6 +62,7 @@ def tool_specs(
     max_images: int | None = None,
     has_attributes: bool = False,
     has_training_runs: bool = False,
+    has_attachments: bool = False,
 ) -> list[dict]:
     """The `tools` a request offers under this privacy. A tool's description and schema
     are Crucible's own text; nothing about the dataset is in them. `max_images` sizes
@@ -71,7 +74,13 @@ def tool_specs(
         g.topic for g in analyst_guides.offered_guides(privacy, has_training_runs=has_training_runs)
     ]
     out: list[dict] = []
-    for t in offered(privacy, vision, has_attributes=has_attributes, has_training_runs=has_training_runs):
+    for t in offered(
+        privacy,
+        vision,
+        has_attributes=has_attributes,
+        has_training_runs=has_training_runs,
+        has_attachments=has_attachments,
+    ):
         if t.name == "view_images":
             out.append({"type": "function", "function": {
                 "name": t.name,
@@ -100,7 +109,7 @@ async def run_tool(
     max_chars: int | None = None, *, chat_id: str, vision: bool = False, images_left: int = 0,
     images_window_capped: bool = False, max_images: int = VIEW_PER_REPLY,
     has_attributes: bool = False, has_training_runs: bool = False,
-    recommended_batch_mode: str = "1x1", in_wakeup: bool = False,
+    has_attachments: bool = False, recommended_batch_mode: str = "1x1", in_wakeup: bool = False,
 ) -> ToolRender:
     """Run one tool call and render its result through the privacy filter, at most
     `max_chars` (the send's `Sizing.tool_result_chars`). Never raises for anything the
@@ -139,24 +148,45 @@ async def run_tool(
             f"There is no tool called {name[:60]!r}. The tools are: "
             + ", ".join(
                 t.name for t in offered(
-                    privacy, vision, has_attributes=has_attributes, has_training_runs=has_training_runs
+                    privacy,
+                    vision,
+                    has_attributes=has_attributes,
+                    has_training_runs=has_training_runs,
+                    has_attachments=has_attachments,
                 )
             ) + "."))
-    if tool not in offered(privacy, vision, has_attributes=has_attributes, has_training_runs=has_training_runs):
+    if tool not in offered(
+        privacy,
+        vision,
+        has_attributes=has_attributes,
+        has_training_runs=has_training_runs,
+        has_attachments=has_attachments,
+    ):
         if tool.name == "propose_plan" and not plan_drafting_enabled():
             return render_tool_result(title, [], privacy, error=(
                 "Plan drafting is not enabled in this chat yet."))
         if tool.requires_attributes and not has_attributes and tool in offered(
-            privacy, vision, has_attributes=True, has_training_runs=has_training_runs
+            privacy, vision, has_attributes=True, has_training_runs=has_training_runs,
+            has_attachments=has_attachments,
         ):
             return render_tool_result(title, [], privacy, error=(
                 "This tool is not available yet: this dataset has no attribute axes defined."))
         if tool.requires_training_runs and not has_training_runs and tool in offered(
-            privacy, True, has_attributes=has_attributes, has_training_runs=True
+            privacy, True, has_attributes=has_attributes, has_training_runs=True,
+            has_attachments=has_attachments,
         ):
             return render_tool_result(title, [], privacy, error=(
                 "This tool is not available yet: this dataset has no training runs."))
-        if tool in offered(privacy, True, has_attributes=has_attributes, has_training_runs=has_training_runs):
+        if tool.requires_attachments and not has_attachments and tool in offered(
+            privacy, vision, has_attributes=has_attributes, has_training_runs=has_training_runs,
+            has_attachments=True,
+        ):
+            return render_tool_result(title, [], privacy, error=(
+                "This tool is not available yet: this dataset has no attached reference documents."))
+        if tool in offered(
+            privacy, True, has_attributes=has_attributes, has_training_runs=has_training_runs,
+            has_attachments=has_attachments,
+        ):
             return render_tool_result(title, [], privacy, error=(
                 "This tool is not available in this chat: images cannot be sent to this model now."))
         return render_tool_result(title, [], privacy, error=(

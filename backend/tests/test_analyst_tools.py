@@ -436,12 +436,12 @@ def test_a_tool_is_offered_only_with_its_categories(monkeypatch):
     # `view_images` needs Images and every image gate open (`vision`), besides numbers;
     # `solve_quota` needs numbers, identity, and `has_attributes=True`.
     assert [s["function"]["name"] for s in tool_specs(ALL_ON)] == [
-        n for n in TOOLS if n not in ("view_images", "solve_quota") and not TOOLS[n].requires_training_runs
+        n for n in TOOLS if n not in ("view_images", "solve_quota") and not TOOLS[n].requires_training_runs and not TOOLS[n].requires_attachments
     ]
     assert [s["function"]["name"] for s in tool_specs(ALL_ON, vision=True)] == [
-        n for n in TOOLS if n != "solve_quota" and not TOOLS[n].requires_training_runs
+        n for n in TOOLS if n != "solve_quota" and not TOOLS[n].requires_training_runs and not TOOLS[n].requires_attachments
     ]
-    assert [s["function"]["name"] for s in tool_specs(ALL_ON, vision=True, has_attributes=True, has_training_runs=True)] == list(TOOLS)
+    assert [s["function"]["name"] for s in tool_specs(ALL_ON, vision=True, has_attributes=True, has_training_runs=True, has_attachments=True)] == list(TOOLS)
     enabled_guide = next(s for s in tool_specs(ALL_ON) if s["function"]["name"] == "get_guide")
     assert "plan" in enabled_guide["function"]["parameters"]["properties"]["topic"]["enum"]
     assert "solve_quota" in {t.name for t in offered(_privacy({"numbers", "identity"}), has_attributes=True)}
@@ -458,12 +458,12 @@ def test_a_tool_is_offered_only_with_its_categories(monkeypatch):
         "breakdown", "source_stats", "search_visual", "find_near_duplicates", "make_set", "get_guide",
         "search_docs", "read_doc"]
     assert [s["function"]["name"] for s in tool_specs(ALL_ON)] == [
-        n for n in TOOLS if n not in ("view_images", "solve_quota", "propose_plan") and not TOOLS[n].requires_training_runs
+        n for n in TOOLS if n not in ("view_images", "solve_quota", "propose_plan") and not TOOLS[n].requires_training_runs and not TOOLS[n].requires_attachments
     ]
     assert [s["function"]["name"] for s in tool_specs(ALL_ON, vision=True)] == [
-        n for n in TOOLS if n not in ("solve_quota", "propose_plan") and not TOOLS[n].requires_training_runs
+        n for n in TOOLS if n not in ("solve_quota", "propose_plan") and not TOOLS[n].requires_training_runs and not TOOLS[n].requires_attachments
     ]
-    assert [s["function"]["name"] for s in tool_specs(ALL_ON, vision=True, has_attributes=True, has_training_runs=True)] == [
+    assert [s["function"]["name"] for s in tool_specs(ALL_ON, vision=True, has_attributes=True, has_training_runs=True, has_attachments=True)] == [
         n for n in TOOLS if n != "propose_plan"
     ]
     disabled_guide = next(s for s in tool_specs(ALL_ON) if s["function"]["name"] == "get_guide")

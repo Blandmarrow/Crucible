@@ -29,6 +29,11 @@ pydantic-settings>=2.0
 fastapi>=0.116
 regex>=2023.12.25
 PyYAML>=6.0
+# PDF text extraction for dataset note attachments & shared library; BSD-3-Clause,
+# pure Python, torch-free. `cryptography` enables pypdf AES decryption for
+# print/copy-restricted PDFs that open without a user password.
+pypdf>=5.0
+cryptography>=42.0
 # The second group is what importing the real app costs: tests/conftest.py drives
 # `backend.main.app` over httpx.ASGITransport, and that import pulls in every
 # router — python-multipart (FastAPI refuses `UploadFile` params without it),

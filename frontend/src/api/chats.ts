@@ -13,7 +13,7 @@ export type Privacy = Partial<Record<PrivacyCategory, boolean>>;
 export const PRIVACY_LABELS: Record<PrivacyCategory, { label: string; help: string }> = {
   numbers: { label: "Numbers", help: "Counts, distributions and the findings" },
   identity: { label: "Name and goal", help: "The dataset's name and what it is for" },
-  notes: { label: "Notes", help: "This dataset's notes and About me" },
+  notes: { label: "Notes", help: "This dataset's notes, About me, and attached reference docs" },
   tags: { label: "Tags", help: "The most common tags in tag-style captions, and an image's labels and detections" },
   captions: { label: "Captions", help: "A sample of up to 20 captions (this also reveals tags)" },
   file_names: { label: "File names", help: "Images' file names and subfolders, never a full path" },

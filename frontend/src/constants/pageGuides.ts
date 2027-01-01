@@ -128,7 +128,7 @@ export const PAGE_GUIDES: Record<PageGuideKey, PageGuideContent> = {
     summary: "Review deterministic quality findings, manage structured attribute axes and quotas, or group images visually with CLIP.",
     points: [
       "Findings: set a Goal, target resolution, and caption token limit; inspect findings against your last snapshot, dismiss ones you want to keep, or run Re-flag from stored scores… after threshold changes.",
-      "Use the Notes rail (This dataset & About me) to record guidance the Analyst reads before making suggestions.",
+      "Use the Notes rail (This dataset, About me & Docs) to record standing guidance and attach long-form reference docs (or link shared library docs) that the Analyst reads on demand.",
       "Attributes: define typed axes, check the 2D coverage matrix, run calibrated batch tagging, and solve balanced quotas.",
       "Content Groups: explore fast unsupervised CLIP est. clusters in Auto mode, or define your own match/exclude rules and examples in Custom mode.",
     ],

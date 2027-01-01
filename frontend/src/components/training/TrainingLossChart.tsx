@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Maximize2 } from "lucide-react";
 import type { TrainingRunDetail, TrainingRunSummary } from "../../types/training";
 import {
   buildXAxisMeta,
@@ -12,6 +12,7 @@ import {
   type LossSmoothingMode,
   type LossXAxisMode,
 } from "../../utils/trainingChartMath";
+import type { ChartXRange } from "../../utils/trainingChartZoom";
 import { buildPlottedLossChart, type LossChartSeriesInput } from "../../utils/trainingLossPlotData";
 import {
   DEFAULT_ENABLED_CLIP_CURVES,
@@ -19,12 +20,14 @@ import {
   type ClipCurveId,
   type ClipScopeMode,
 } from "../../utils/trainingTrajectoryMeta";
+import ChartExpandModal from "./ChartExpandModal";
 import ClipTrajectoryPanel from "./ClipTrajectoryPanel";
 import LossChartToolbar from "./LossChartToolbar";
 import LossCurvePlot, { type HoveredLossItem } from "./LossCurvePlot";
 import "./training-charts.css";
 
 type ChartTab = "loss" | "clip";
+type KeyedZoomState = { key: string; range: ChartXRange | null };
 
 export interface TrainingLossChartProps {
   runA: TrainingRunSummary | null;
@@ -40,11 +43,15 @@ export interface TrainingLossChartProps {
 
 const DEFAULT_CHART_W = 760;
 const MIN_CHART_W = 420;
+const DEFAULT_CHART_H = 196;
+const MIN_EXPANDED_CHART_H = 340;
+const RANGE_EPS = 1e-6;
 
 export default function TrainingLossChart({
   runA, runB, detailA, detailB, stepA, stepB, onSelectCheckpointStep, open, onToggleOpen,
 }: TrainingLossChartProps) {
   const [activeTab, setActiveTab] = useState<ChartTab>("loss");
+  const [expanded, setExpanded] = useState(false);
   const [showSecondary, setShowSecondary] = useState(false);
   const [selectedSecondary, setSelectedSecondary] = useState("");
   const [clipSpikes, setClipSpikes] = useState(false);
@@ -57,8 +64,11 @@ export default function TrainingLossChart({
     DEFAULT_ENABLED_CLIP_CURVES,
   );
   const [clipScorerChoice, setClipScorerChoice] = useState<AestheticScorer | null>(null);
+  const [lossZoomState, setLossZoomState] = useState<KeyedZoomState>({ key: "", range: null });
+  const [clipZoomState, setClipZoomState] = useState<KeyedZoomState>({ key: "", range: null });
   const [hoverX, setHoverX] = useState<number | null>(null);
   const [chartW, setChartW] = useState(DEFAULT_CHART_W);
+  const [chartH, setChartH] = useState(DEFAULT_CHART_H);
   const svgWrapRef = useRef<HTMLDivElement | null>(null);
 
   const distinctRunB = runB && runB.id !== runA?.id ? runB : null;
@@ -106,19 +116,32 @@ export default function TrainingLossChart({
   const epochsApprox =
     xAxisMode === "epochs" && series.some((s) => s.xMeta.epochSource === "computed");
 
+  const lossZoomKey = `${runA?.id ?? ""}|${distinctRunB?.id ?? ""}|${xAxisMode}`;
+  const clipZoomKey = `${runA?.id ?? ""}|${distinctRunB?.id ?? ""}|${clipScopeChoice}`;
+  const lossZoom = lossZoomState.key === lossZoomKey ? lossZoomState.range : null;
+  const clipZoom = clipZoomState.key === clipZoomKey ? clipZoomState.range : null;
+  const setLossZoom = (range: ChartXRange | null) => setLossZoomState({ key: lossZoomKey, range });
+  const setClipZoom = (range: ChartXRange | null) => setClipZoomState({ key: clipZoomKey, range });
+
   useEffect(() => {
     const el = svgWrapRef.current;
     if (!el) return;
-    const syncWidth = () => {
-      const w = Math.round(el.getBoundingClientRect().width);
+    const syncSize = () => {
+      const rect = el.getBoundingClientRect();
+      const w = Math.round(rect.width);
       if (w > 0) setChartW(Math.max(MIN_CHART_W, w));
+      if (expanded) {
+        setChartH(Math.max(MIN_EXPANDED_CHART_H, Math.round(rect.height)));
+      } else {
+        setChartH(DEFAULT_CHART_H);
+      }
     };
-    syncWidth();
+    syncSize();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(syncWidth);
+    const observer = new ResizeObserver(syncSize);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [open, activeTab, hasSeries, runA?.id, runB?.id]);
+  }, [open, expanded, activeTab, hasSeries, runA?.id, runB?.id]);
 
   const secondaryKeys = useMemo(() => findSecondaryMetricKeys(series), [series]);
   const secondaryKey = secondaryKeys.includes(selectedSecondary) ? selectedSecondary : (secondaryKeys[0] ?? null);
@@ -129,21 +152,18 @@ export default function TrainingLossChart({
   const hasStd = useMemo(() => hasLossStd(series), [series]);
   const stdBandActive = showStdBand && hasStd;
 
-  const { plottedSeries, bounds, secondaryOnRightAxis, secondaryBounds, lrBounds } = useMemo(
+  const {
+    plottedSeries, bounds, fullXBounds, isZoomed,
+    secondaryOnRightAxis, secondaryBounds, lrBounds,
+  } = useMemo(
     () =>
       buildPlottedLossChart({
-        series,
-        smoothing,
-        xAxisMode,
-        secondaryOn,
-        secondaryKey,
-        clipSpikes,
-        stdBandActive,
-        stepA,
-        stepB,
+        series, smoothing, xAxisMode, secondaryOn, secondaryKey,
+        clipSpikes, stdBandActive, stepA, stepB, xRange: lossZoom,
       }),
-    [series, smoothing, xAxisMode, secondaryOn, secondaryKey, clipSpikes, stdBandActive, stepA, stepB],
+    [series, smoothing, xAxisMode, secondaryOn, secondaryKey, clipSpikes, stdBandActive, stepA, stepB, lossZoom],
   );
+  const activeLossRange: ChartXRange | null = isZoomed ? { min: bounds.minX, max: bounds.maxX } : null;
 
   const hasLr = lrBounds !== null;
   const lrActive = showLr && hasLr;
@@ -151,15 +171,65 @@ export default function TrainingLossChart({
   const hovered = useMemo<HoveredLossItem[]>(() => {
     if (hoverX === null) return [];
     return plottedSeries.flatMap((s) => {
-      const item = nearestPointByX(s.points, hoverX);
+      const candidates = isZoomed
+        ? s.points.filter((p) => p.x >= bounds.minX - RANGE_EPS && p.x <= bounds.maxX + RANGE_EPS)
+        : s.points;
+      const item = nearestPointByX(candidates.length > 0 ? candidates : s.points, hoverX);
       return item ? [{ series: s, item }] : [];
     });
-  }, [hoverX, plottedSeries]);
+  }, [hoverX, plottedSeries, isZoomed, bounds.minX, bounds.maxX]);
 
   const selectTab = (tab: ChartTab) => {
     setActiveTab(tab);
-    if (!open) onToggleOpen();
+    if (!open && !expanded) onToggleOpen();
   };
+
+  const expandedLossChartH = epochsApprox ? Math.max(MIN_EXPANDED_CHART_H, chartH - 14) : chartH;
+  const chartContent =
+    activeTab === "clip" ? (
+      <ClipTrajectoryPanel
+        runA={runA} runB={runB} detailA={detailA} detailB={detailB} stepA={stepA} stepB={stepB}
+        scopeChoice={clipScopeChoice} onScopeChange={setClipScopeChoice}
+        enabledCurves={clipEnabledCurves}
+        onToggleCurve={(id) => setClipEnabledCurves((cur) => ({ ...cur, [id]: !cur[id] }))}
+        scorerChoice={clipScorerChoice} onScorerChange={setClipScorerChoice}
+        onSelectCheckpointStep={onSelectCheckpointStep}
+        expanded={expanded} xRange={clipZoom} onZoomChange={setClipZoom}
+      />
+    ) : series.length === 0 ? (
+      <div className="py-5 px-4 text-center text-fg-mute text-[12.5px]">
+        Neither selected run has a loss curve yet. Import an AI-Toolkit run (<span className="mono">loss_log.db</span>) or attach a CSV loss log when importing a Generic Folder run.
+      </div>
+    ) : (
+      <div className={`training-loss-wrap${expanded ? " is-expanded" : ""}`}>
+        <LossChartToolbar
+          series={series} clipped={bounds.clipped} smoothing={smoothing} onSmoothingChange={setSmoothingChoice}
+          clipSpikes={clipSpikes} onToggleClipSpikes={() => setClipSpikes((v) => !v)}
+          hasStd={hasStd} stdBandActive={stdBandActive} onToggleStdBand={() => setShowStdBand((v) => !v)}
+          hasLr={hasLr} lrActive={lrActive} lrScaled={lrScaled} onToggleLr={() => setShowLr((v) => !v)}
+          xAxisMode={xAxisMode} xAxisAvail={xAxisAvail} epochsApprox={epochsApprox} onXAxisChange={setXAxisChoice}
+          secondaryKeys={secondaryKeys} secondaryKey={secondaryKey} secondarySlots={secondarySlots}
+          showSecondary={showSecondary} secondaryOn={secondaryOn} secondaryOnRightAxis={secondaryOnRightAxis}
+          onToggleSecondary={setShowSecondary}
+          onSelectSecondary={(key) => { setSelectedSecondary(key); setShowSecondary(true); }}
+          xRange={activeLossRange} fullXBounds={fullXBounds} onZoomChange={setLossZoom}
+          hovered={hovered}
+        />
+        <div ref={svgWrapRef} className={`training-chart-svg-stage${expanded ? " is-expanded" : ""}`}>
+          <LossCurvePlot
+            series={plottedSeries} chartW={chartW} chartH={expanded ? expandedLossChartH : undefined}
+            xAxisMode={xAxisMode} epochsApprox={epochsApprox} smoothing={smoothing}
+            bounds={bounds} fullXBounds={fullXBounds} xRange={activeLossRange}
+            onZoomChange={setLossZoom} allowBareWheel={expanded}
+            secondaryKey={secondaryKey} secondaryOn={secondaryOn}
+            secondaryOnRightAxis={secondaryOnRightAxis} secondaryBounds={secondaryBounds}
+            showStdBand={stdBandActive} showLr={lrActive} lrBounds={lrBounds}
+            stepA={stepA} stepB={stepB} hoverX={hoverX} hovered={hovered}
+            onHoverXChange={setHoverX} onSelectCheckpointStep={onSelectCheckpointStep}
+          />
+        </div>
+      </div>
+    );
 
   return (
     <section className="panel" data-testid="training-loss-panel">
@@ -169,12 +239,17 @@ export default function TrainingLossChart({
             {open ? <ChevronDown className="w-3.5 h-3.5 text-fg-dim" /> : <ChevronRight className="w-3.5 h-3.5 text-fg-dim" />}
             <h3>{activeTab === "loss" ? "Loss Curve Comparison" : "CLIP Trajectory"}</h3>
           </button>
-          <div className="seg training-seg-sm" role="tablist" aria-label="Training chart mode" data-testid="training-chart-tabs">
+          <div
+            className="seg training-seg-sm"
+            role="tablist"
+            aria-label="Training chart mode"
+            data-testid={expanded ? undefined : "training-chart-tabs"}
+          >
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === "loss"}
-              data-testid="training-chart-tab-loss"
+              data-testid={expanded ? undefined : "training-chart-tab-loss"}
               onClick={() => selectTab("loss")}
             >
               Loss
@@ -183,7 +258,7 @@ export default function TrainingLossChart({
               type="button"
               role="tab"
               aria-selected={activeTab === "clip"}
-              data-testid="training-chart-tab-clip"
+              data-testid={expanded ? undefined : "training-chart-tab-clip"}
               onClick={() => selectTab("clip")}
             >
               CLIP Trajectory
@@ -197,71 +272,56 @@ export default function TrainingLossChart({
           <span className="text-fg-dim text-[11px]">vs</span>
           <span className="badge training-badge-b">B</span>
           <span className="mono text-[11.5px] text-fg max-w-[160px] truncate">{runB?.name ?? "—"}</span>
+          <button
+            type="button"
+            className="icon-btn"
+            data-testid="training-chart-expand-btn"
+            aria-label="Expand chart"
+            title="Expand chart in larger dialog"
+            disabled={!runA && !distinctRunB}
+            onClick={() => setExpanded(true)}
+          >
+            <Maximize2 size={14} />
+          </button>
         </div>
       </div>
 
       {open && (
-        <div className="panel-b" data-testid="training-loss-chart">
-          {activeTab === "clip" ? (
-            <ClipTrajectoryPanel
-              runA={runA}
-              runB={runB}
-              detailA={detailA}
-              detailB={detailB}
-              stepA={stepA}
-              stepB={stepB}
-              scopeChoice={clipScopeChoice}
-              onScopeChange={setClipScopeChoice}
-              enabledCurves={clipEnabledCurves}
-              onToggleCurve={(id) => setClipEnabledCurves((cur) => ({ ...cur, [id]: !cur[id] }))}
-              scorerChoice={clipScorerChoice}
-              onScorerChange={setClipScorerChoice}
-              onSelectCheckpointStep={onSelectCheckpointStep}
-            />
-          ) : series.length === 0 ? (
-            <div className="py-5 px-4 text-center text-fg-mute text-[12.5px]">
-              Neither selected run has a loss curve yet. Import an AI-Toolkit run (<span className="mono">loss_log.db</span>) or attach a CSV loss log when importing a Generic Folder run.
+        expanded ? (
+          <div className="panel-b">
+            <div
+              className="training-chart-inline-placeholder"
+              data-testid="training-chart-inline-placeholder"
+            >
+              <span>Chart expanded in dialog</span>
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => setExpanded(false)}
+              >
+                Restore
+              </button>
             </div>
-          ) : (
-            <div className="training-loss-wrap">
-              <LossChartToolbar
-                series={series} clipped={bounds.clipped} smoothing={smoothing} onSmoothingChange={setSmoothingChoice}
-                clipSpikes={clipSpikes} onToggleClipSpikes={() => setClipSpikes((v) => !v)}
-                hasStd={hasStd} stdBandActive={stdBandActive} onToggleStdBand={() => setShowStdBand((v) => !v)}
-                hasLr={hasLr} lrActive={lrActive} lrScaled={lrScaled} onToggleLr={() => setShowLr((v) => !v)}
-                xAxisMode={xAxisMode} xAxisAvail={xAxisAvail} epochsApprox={epochsApprox} onXAxisChange={setXAxisChoice}
-                secondaryKeys={secondaryKeys} secondaryKey={secondaryKey} secondarySlots={secondarySlots}
-                showSecondary={showSecondary} secondaryOn={secondaryOn} secondaryOnRightAxis={secondaryOnRightAxis}
-                onToggleSecondary={setShowSecondary}
-                onSelectSecondary={(key) => { setSelectedSecondary(key); setShowSecondary(true); }}
-                hovered={hovered}
-              />
-              <div ref={svgWrapRef} className="w-full">
-                <LossCurvePlot
-                  series={plottedSeries}
-                  chartW={chartW}
-                  xAxisMode={xAxisMode}
-                  epochsApprox={epochsApprox}
-                  smoothing={smoothing}
-                  bounds={bounds}
-                  secondaryKey={secondaryKey}
-                  secondaryOn={secondaryOn}
-                  secondaryOnRightAxis={secondaryOnRightAxis}
-                  secondaryBounds={secondaryBounds}
-                  showStdBand={stdBandActive}
-                  showLr={lrActive}
-                  lrBounds={lrBounds}
-                  stepA={stepA}
-                  stepB={stepB}
-                  hoverX={hoverX}
-                  hovered={hovered}
-                  onHoverXChange={setHoverX}
-                  onSelectCheckpointStep={onSelectCheckpointStep}
-                />
-              </div>
-            </div>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className="panel-b" data-testid="training-loss-chart">
+            {chartContent}
+          </div>
+        )
+      )}
+
+      {expanded && (
+        <ChartExpandModal
+          activeTab={activeTab}
+          onSelectTab={selectTab}
+          runAName={runA?.name ?? null}
+          runBName={distinctRunB?.name ?? runB?.name ?? null}
+          onClose={() => setExpanded(false)}
+        >
+          <div className="flex-1 min-h-0 flex flex-col" data-testid="training-loss-chart">
+            {chartContent}
+          </div>
+        </ChartExpandModal>
       )}
     </section>
   );

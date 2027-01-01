@@ -328,7 +328,7 @@
 }
 .training-chart-svg-stage.is-expanded {
   flex: 1;
-  min-height: 320px;
+  min-height: 0;
   width: 100%;
   overflow: hidden;
 }
@@ -351,16 +351,14 @@
   stroke: var(--accent-text);
 }
 
-.training-chart-zoom-controls,
-.training-chart-zoom-group {
+.training-chart-zoom-controls {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
 }
 
-.training-zoom-btn,
-.training-chart-zoom-btn {
+.training-zoom-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -369,8 +367,7 @@
   padding: 0 7px;
 }
 
-.training-zoom-window,
-.training-chart-zoom-pill {
+.training-zoom-window {
   display: inline-flex;
   align-items: center;
   height: 24px;
@@ -383,8 +380,7 @@
   border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
   white-space: nowrap;
 }
-:root[data-theme="light"] .training-zoom-window,
-:root[data-theme="light"] .training-chart-zoom-pill {
+:root[data-theme="light"] .training-zoom-window {
   background: color-mix(in srgb, var(--accent-text) 10%, var(--surface-1));
   border-color: color-mix(in srgb, var(--accent-text) 34%, transparent);
 }

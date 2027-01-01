@@ -182,6 +182,13 @@ export default function LossCurvePlot({
     return gx >= PAD.l && gx <= chartW - padR ? [{ slot: s.slot, x: gx }] : [];
   });
 
+  const handlePointerDown = (e: PointerEvent<SVGSVGElement>) => {
+    if (xRange !== null && ((e.button === 0 && e.shiftKey) || e.button === 1) && hoverX !== null) {
+      onHoverXChange(null);
+    }
+    zoom.onPointerDown(e);
+  };
+
   const handlePointerMove = (e: PointerEvent<SVGSVGElement>) => {
     zoom.onPointerMove(e);
     if (zoom.isBrushing || zoom.isPanning) {
@@ -202,6 +209,21 @@ export default function LossCurvePlot({
     .filter(Boolean)
     .join(" ");
 
+  const hoverMinX = PAD.l - 0.5;
+  const hoverMaxX = PAD.l + plotW + 0.5;
+  const hoverSvgX = hoverX !== null ? xOf(hoverX) : null;
+  const showHoverCrosshair =
+    hoverSvgX !== null && hoverSvgX >= hoverMinX && hoverSvgX <= hoverMaxX;
+  const visibleHoverDots =
+    hoverX !== null && !zoom.isBrushing && !zoom.isPanning
+      ? hovered.flatMap(({ series: s, item }) => {
+          const cx = xOf(item.x);
+          const cy = yOf(isSmoothed ? item.smoothedLoss : item.rawLoss);
+          if (cx < hoverMinX || cx > hoverMaxX || cy < PAD.t || cy > PAD.t + plotH) return [];
+          return [{ slot: s.slot, cx, cy }];
+        })
+      : [];
+
   return (
     <svg
       ref={svgRef}
@@ -210,7 +232,7 @@ export default function LossCurvePlot({
       style={{ height: `${effectiveChartH}px` }}
       role="group"
       aria-label="Training loss curve comparison"
-      onPointerDown={zoom.onPointerDown}
+      onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={zoom.onPointerUp}
       onPointerCancel={zoom.onPointerCancel}
@@ -320,24 +342,22 @@ export default function LossCurvePlot({
         />
       )}
 
-      {hoverX !== null && !zoom.isBrushing && !zoom.isPanning && (
+      {hoverX !== null && !zoom.isBrushing && !zoom.isPanning && (showHoverCrosshair || visibleHoverDots.length > 0) && (
         <g pointerEvents="none">
-          <line x1={xOf(hoverX)} y1={PAD.t} x2={xOf(hoverX)} y2={PAD.t + plotH} stroke="var(--line-2)" strokeDasharray="3 3" />
-          {hovered.map(({ series: s, item }) => {
-            const cy = yOf(isSmoothed ? item.smoothedLoss : item.rawLoss);
-            if (cy < PAD.t || cy > PAD.t + plotH) return null;
-            return (
-              <circle
-                key={`h-${s.slot}`}
-                cx={xOf(item.x)}
-                cy={cy}
-                r="4.5"
-                fill={LOSS_SLOT_STYLES[s.slot].color}
-                stroke="var(--fg)"
-                strokeWidth="1.5"
-              />
-            );
-          })}
+          {showHoverCrosshair && hoverSvgX !== null && (
+            <line x1={hoverSvgX} y1={PAD.t} x2={hoverSvgX} y2={PAD.t + plotH} stroke="var(--line-2)" strokeDasharray="3 3" />
+          )}
+          {visibleHoverDots.map((dot) => (
+            <circle
+              key={`h-${dot.slot}`}
+              cx={dot.cx}
+              cy={dot.cy}
+              r="4.5"
+              fill={LOSS_SLOT_STYLES[dot.slot].color}
+              stroke="var(--fg)"
+              strokeWidth="1.5"
+            />
+          ))}
         </g>
       )}
     </svg>

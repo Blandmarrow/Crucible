@@ -86,8 +86,7 @@ export interface BuiltInPromptPreset {
   name: string;
   subtitle: string;
   prompt: string;
-  usesPreviousCaption: boolean;
-  /** Suggested temperature when thinking is disabled (omitted while thinking is on). */
+  /** Default temperature applied at send time when thinking is disabled and the user left temperature blank. */
   nonThinkingTemperature?: number;
 }
 
@@ -97,25 +96,26 @@ export const BUILT_IN_PROMPT_PRESETS: readonly BuiltInPromptPreset[] = [
     name: "Verify & Prune",
     subtitle: "audit",
     prompt: VERIFY_PRUNE_PROMPT,
-    usesPreviousCaption: true,
     nonThinkingTemperature: 0,
   },
 ];
 
 /**
- * Thinking-safe temperature rule for built-in presets: applies `nonThinkingTemperature`
- * (e.g. `0` for Verify & Prune) only when thinking is disabled, leaving `currentTemp`
- * unchanged while thinking is on to avoid greedy thinking loops.
+ * Effective temperature sent for an OpenAI-compatible step: keeps any explicit
+ * `userTemp` untouched; when blank and the prompt matches a built-in preset with
+ * `nonThinkingTemperature` while `disableThinking` is on, supplies that value at
+ * send time without mutating stored workflow state (preventing leaks into other
+ * presets, dialogs, or thinking-enabled runs).
  */
-export function applyBuiltInPresetSampling(
-  preset: BuiltInPromptPreset,
+export function effectiveStepTemperature(
+  prompt: string,
   disableThinking: boolean,
-  currentTemp: number | null,
+  userTemp: number | null,
 ): number | null {
-  if (preset.nonThinkingTemperature !== undefined && disableThinking) {
-    return preset.nonThinkingTemperature;
-  }
-  return currentTemp;
+  if (userTemp !== null) return userTemp;
+  if (!disableThinking) return null;
+  const preset = BUILT_IN_PROMPT_PRESETS.find((p) => p.prompt === prompt);
+  return preset?.nonThinkingTemperature ?? null;
 }
 
 /**

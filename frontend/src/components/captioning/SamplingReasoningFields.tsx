@@ -11,6 +11,7 @@ export default function SamplingReasoningFields({
   disableThinking,
   onDisableThinkingChange,
   disableThinkingLabel,
+  placeholder = "Model default",
   checkboxClassName,
   gap = 8,
 }: {
@@ -20,6 +21,7 @@ export default function SamplingReasoningFields({
   disableThinking: boolean;
   onDisableThinkingChange: (v: boolean) => void;
   disableThinkingLabel: string;
+  placeholder?: string;
   checkboxClassName?: string;
   gap?: number;
 }) {
@@ -45,8 +47,8 @@ export default function SamplingReasoningFields({
           style={{ width: 110 }}
           min={0}
           max={2}
-          step="any"
-          placeholder="Model default"
+          step={0.1}
+          placeholder={placeholder}
           value={tempDraft}
           onFocus={() => { tempFocusedRef.current = true; }}
           onChange={(e) => {

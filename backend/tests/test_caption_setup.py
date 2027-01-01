@@ -179,3 +179,10 @@ def test_the_request_keeps_the_setup_and_overrides_ruling_10s_five():
     assert request_fields(s, "wd14:vit")["wd14_threshold"] == 0.5
     # A size is sent only with both sides, as the page sends it.
     assert "target_width" not in request_fields(parse_setup({"targetWidth": 512}), "florence2_large")
+
+
+def test_request_fields_drops_previous_caption_prompt_for_uncaptioned_runs():
+    s = parse_setup({"customPrompt": "Audit this draft:\n\n{previous_caption}\n\nKeep only visible details."})
+    assert request_fields(s, "openai_compat:p:m")["custom_prompt"] == ""
+    clean = parse_setup({"customPrompt": "Describe the image."})
+    assert request_fields(clean, "openai_compat:p:m")["custom_prompt"] == "Describe the image."

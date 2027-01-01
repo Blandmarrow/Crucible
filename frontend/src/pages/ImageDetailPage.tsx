@@ -37,6 +37,7 @@ import { compareUrl, compareView, COMPARE_MAX } from "../utils/compare";
 import MenuButton from "../components/common/MenuButton";
 import HelpTip from "../components/common/HelpTip";
 import PageGuide from "../components/common/PageGuide";
+import QualityFlagIcon from "../components/common/QualityFlagIcon";
 import type { ContextMenuAction } from "../components/common/ContextMenu";
 import PromptPresetManager from "../components/caption/PromptPresetManager";
 import ResolutionPicker from "../components/caption/ResolutionPicker";
@@ -1922,6 +1923,8 @@ export default function ImageDetailPage() {
   const isUniform = image.quality_flags?.is_uniform as boolean | undefined;
   const hasWatermark = image.quality_flags?.has_watermark as boolean | undefined;
   const isNsfw = image.quality_flags?.is_nsfw as boolean | undefined;
+  const hasAiArtifacts = image.quality_flags?.has_ai_artifacts as boolean | undefined;
+  const hasNegations = image.quality_flags?.has_negations as boolean | undefined;
   const gateRejected = image.quality_flags?.gate_rejected as boolean | undefined;
   // Scoped to the job's own image: on a neighbour the panel is idle.
   const aiJobHere = !!aiJob && aiJob.imageId === imageId;
@@ -2771,10 +2774,12 @@ export default function ImageDetailPage() {
           {/* Quality flags. `scores_stale` is not one of them — it qualifies all
               of them, so it renders here and must be in the row's condition too,
               or an image whose only marker is the stale bit shows nothing. */}
-          {(isDuplicate === true || isBlurry === true || isUniform === true || hasWatermark === true || isNsfw === true || gateRejected === true || image?.scores_stale === true) && (
+          {(isDuplicate === true || isBlurry === true || isUniform === true || hasWatermark === true || isNsfw === true || hasAiArtifacts === true || hasNegations === true || gateRejected === true || image?.scores_stale === true) && (
             <div className="flex gap-2 flex-wrap mt-2">
               {isNsfw === true && <span className="badge-red flex items-center gap-1"><EyeOff size={10} />NSFW</span>}
               {gateRejected === true && <span className="badge-red flex items-center gap-1" title="A run's quality gate rejected this image"><AlertTriangle size={10} />Rejected by gate</span>}
+              {hasAiArtifacts === true && <span className="badge-yellow flex items-center gap-1" title="Caption contained thinking blocks, hedging phrases, or hit the token limit"><QualityFlagIcon flag="has_ai_artifacts" size={10} />AI artifacts</span>}
+              {hasNegations === true && <span className="badge-yellow flex items-center gap-1" title="Prose caption contains negative visual-absence phrasing"><QualityFlagIcon flag="has_negations" size={10} />Negative phrasing</span>}
               {isBlurry === true && <span className="badge-yellow flex items-center gap-1"><AlertTriangle size={10} />Blurry</span>}
               {isDuplicate === true && <span className="badge-yellow flex items-center gap-1"><Copy size={10} />Duplicate</span>}
               {isUniform === true && <span className="badge-orange flex items-center gap-1"><AlertTriangle size={10} />Near-uniform</span>}

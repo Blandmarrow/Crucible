@@ -3,7 +3,7 @@ import type { ModelInfo, OllamaModel, Wd14ModelInfo } from "../../types";
 import type { ProviderOut } from "../../api/providers";
 import type { StepConfig } from "../../constants/captioningWorkflow";
 import { STYLE_LABELS, coerceStyleForModel, modelType } from "../../constants/captionStyles";
-import { applyBuiltInPresetSampling, captionModelIds, resolveModelId, takesPrompt } from "../../constants/captionModels";
+import { PREVIOUS_CAPTION, captionModelIds, effectiveStepTemperature, resolveModelId, takesPrompt } from "../../constants/captionModels";
 import DelimiterControls from "../caption/DelimiterControls";
 import ResolutionPicker from "../caption/ResolutionPicker";
 import PresetChips from "../caption/PresetChips";
@@ -156,18 +156,7 @@ export default function PipelineStepCard({
                 <PresetChips
                   current={{ model: step.model, style: step.style, prompt: step.customPrompt }}
                   onLoad={(p) => onChange({ customPrompt: p.prompt, style: coerceStyleForModel(step.model, p.style) })}
-                  onLoadBuiltIn={(p) => {
-                    const next: Partial<StepConfig> = { customPrompt: p.prompt };
-                    if (p.usesPreviousCaption) next.usePreviousCaption = true;
-                    if (isStepOAI) {
-                      next.temperature = applyBuiltInPresetSampling(
-                        p,
-                        Boolean(step.disableThinking),
-                        step.temperature ?? null,
-                      );
-                    }
-                    onChange(next);
-                  }}
+                  onLoadBuiltIn={(p) => onChange({ customPrompt: p.prompt })}
                   // Mirrors `PromptPresetManager`: a preset with no model, loaded into a surface
                   // whose preset loader sets the model, hands that surface an id the backend refuses.
                   saveBlockedReason={step.model ? undefined : "Pick a model for this step first"}
@@ -179,6 +168,9 @@ export default function PipelineStepCard({
                     onChange={(e) => onChange({ usePreviousCaption: e.target.checked })}
                   />
                   Include previous caption
+                  {step.customPrompt.includes(PREVIOUS_CAPTION) && (
+                    <span style={{ color: "var(--fg-dim)", fontSize: 11 }}>— already placed in prompt</span>
+                  )}
                 </label>
                 <textarea
                   className="input"
@@ -204,6 +196,10 @@ export default function PipelineStepCard({
                 disableThinking={Boolean(step.disableThinking)}
                 onDisableThinkingChange={(disableThinking) => onChange({ disableThinking })}
                 disableThinkingLabel="Disable thinking (skip reasoning blocks when supported)"
+                placeholder={(() => {
+                  const presetTemp = effectiveStepTemperature(step.customPrompt, Boolean(step.disableThinking), null);
+                  return presetTemp !== null ? `${presetTemp} (preset default)` : "Model default";
+                })()}
                 gap={6}
               />
             </div>

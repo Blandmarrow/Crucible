@@ -28,17 +28,18 @@ def _caption_title(finding_id: str, n: int) -> str:
 
 
 def _option_note(model: str, setup) -> str:
-    from backend.services.caption_setup import prompt_styles, style_for, takes_prompt
+    from backend.services.caption_setup import prompt_needs_previous, prompt_styles, style_for, takes_prompt
 
+    effective_prompt = "" if prompt_needs_previous(setup.custom_prompt) else setup.custom_prompt
     if model.startswith("wd14:"):
         note = f"Writes tags at threshold {setup.wd14_threshold:g}."
     else:
         style, changed = style_for(model, setup)
         note = f"Style: {style}" + (f", since it has no {setup.style} style." if changed else ".")
-        if (model.startswith(("ollama:", "openai_compat:")) and not setup.custom_prompt
+        if (model.startswith(("ollama:", "openai_compat:")) and not effective_prompt
                 and style not in prompt_styles(model)):
             note += f" It has no {style} prompt, so it is asked with the detailed one."
-    if setup.custom_prompt and not takes_prompt(model):
+    if effective_prompt and not takes_prompt(model):
         note += " It takes no prompt, so your saved prompt is not used."
     return note
 
@@ -67,14 +68,15 @@ async def _caption_choices(db: AsyncSession, dataset_id: str, f: Finding) -> lis
 
 
 async def _caption_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict:
-    from backend.services.caption_setup import model_options, providers_key, read_setup
+    from backend.services.caption_setup import model_options, prompt_needs_previous, providers_key, read_setup
 
     setup = await read_setup(db)
     # The providers' warnings are pinned with the setup (ruling 13): see `providers_key`.
     pkey = providers_key(await model_options(db, setup))
+    dropped_prev_prompt = prompt_needs_previous(setup.custom_prompt)
     if setup.saved:
         parts = []
-        if setup.custom_prompt:
+        if setup.custom_prompt and not dropped_prev_prompt:
             prompt = " ".join(setup.custom_prompt.split())
             shown = prompt if len(prompt) <= _PROMPT_SHOWN else prompt[:_PROMPT_SHOWN - 1] + "…"
             parts.append(f"your prompt “{shown}”")
@@ -85,6 +87,11 @@ async def _caption_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict
             parts.append(f"images sized to {setup.target_width}×{setup.target_height} first")
         notes = ["Captions them with your saved setup from the Captioning page"
                  + (f": {'; '.join(parts)}." if parts else ".")]
+        if dropped_prev_prompt:
+            notes.append(
+                "Your saved prompt uses {previous_caption}, which needs an existing caption, "
+                "so the model's style prompt runs instead."
+            )
         if setup.extra_steps:
             notes.append(f"Your saved setup has {_plural(setup.extra_steps, 'more step')}; only step 1 runs here.")
     else:

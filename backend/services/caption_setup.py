@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models.threshold_settings import ThresholdSettings
+from backend.services.caption_hygiene import PREVIOUS_CAPTION
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,11 @@ def style_family(model: str) -> str | None:
 def takes_prompt(model: str) -> bool:
     """`takesPrompt`: the models a custom prompt reaches (`_resolve_prompt`)."""
     return model.startswith(("joycaption_", "ollama:", "openai_compat:"))
+
+
+def prompt_needs_previous(prompt: str) -> bool:
+    """True when `prompt` embeds `{previous_caption}`, which cannot run on uncaptioned images."""
+    return PREVIOUS_CAPTION in prompt
 
 
 def prompt_styles(model: str) -> frozenset[str]:
@@ -211,8 +217,12 @@ def request_fields(setup: Setup, model: str) -> dict:
     `delimiter_mode` `overwrite`, since the images have no caption to add to. The scope
     is the caller's, and the saved setup's extra steps do not run."""
     style, _ = style_for(model, setup)
+    # `caption_uncaptioned` targets images with no caption, so a saved prompt containing
+    # `{previous_caption}` (e.g. Verify & Prune) would send an empty draft; fall back to
+    # the model's style prompt instead.
+    custom_prompt = "" if prompt_needs_previous(setup.custom_prompt) else setup.custom_prompt
     fields = {
-        "model": model, "style": style, "custom_prompt": setup.custom_prompt,
+        "model": model, "style": style, "custom_prompt": custom_prompt,
         "overwrite": False, "rename_on_caption": False, "delimiter_mode": "overwrite",
         "delimiter": setup.delimiter, "strip_refusals": setup.strip_refusals,
         "strip_thinking": setup.strip_thinking, "strip_underscores": setup.strip_underscores,

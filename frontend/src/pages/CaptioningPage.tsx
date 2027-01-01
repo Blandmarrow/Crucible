@@ -27,7 +27,8 @@ import SamplingReasoningFields from "../components/captioning/SamplingReasoningF
 import StepModelPicker, { ModelNote } from "../components/captioning/StepModelPicker";
 import WhichImages, { type ScopeOption } from "../components/captioning/WhichImages";
 import { STYLE_LABELS, coerceStyleForModel, modelType } from "../constants/captionStyles";
-import { applyBuiltInPresetSampling, captionBackend, captionModelIds, modelDisplayName, resolveModelId, takesPrompt, withPreviousCaption } from "../constants/captionModels";
+import { PREVIOUS_CAPTION, captionBackend, captionModelIds, effectiveStepTemperature, modelDisplayName, resolveModelId, takesPrompt, withPreviousCaption } from "../constants/captionModels";
+import { CAPTIONING_MODE_EVENT, type CaptioningIntentDetail, consumePendingCaptioningScope } from "../utils/captioningIntent";
 import {
   CAPTION_DEFAULT_MODEL_KEY,
   CAPTION_DEFAULT_STYLE_KEY,
@@ -133,6 +134,23 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     setModeState(m);
     try { localStorage.setItem(CAPTIONING_MODE_KEY, m); } catch { /* best effort */ }
   };
+  useEffect(() => {
+    const onIntent = (e: Event) => {
+      const detail = (e as CustomEvent<CaptioningIntentDetail>).detail;
+      setModeState(detail?.mode ?? loadMode());
+      const nextScope = consumePendingCaptioningScope() ?? detail?.scope;
+      if (nextScope) setScope(nextScope);
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null || e.key === CAPTIONING_MODE_KEY) setModeState(loadMode());
+    };
+    window.addEventListener(CAPTIONING_MODE_EVENT, onIntent);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(CAPTIONING_MODE_EVENT, onIntent);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
   const fold = useFoldState<FoldKey>(CAPTIONING_SECTIONS_KEY, FOLD_DEFAULTS);
 
   // Remembered "workflow" config — global, shared across all datasets.
@@ -156,9 +174,11 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
   const [temperature, setTemperature] = useState<number | null>(workflow.temperature ?? null);
   const [disableThinking, setDisableThinking] = useState(workflow.disableThinking ?? false);
   const [scope, setScope] = useState<Scope>(() =>
-    hasStoredWorkflow
-      ? workflow.scope
-      : ((localStorage.getItem(CAPTION_DEFAULT_SCOPE_KEY) as Scope) ?? CAPTIONING_WORKFLOW_DEFAULTS.scope)
+    consumePendingCaptioningScope() ?? (
+      hasStoredWorkflow
+        ? workflow.scope
+        : ((localStorage.getItem(CAPTION_DEFAULT_SCOPE_KEY) as Scope) ?? CAPTIONING_WORKFLOW_DEFAULTS.scope)
+    )
   );
   const [delimiterMode, setDelimiterMode] = useState<DelimiterMode>(() =>
     hasStoredWorkflow
@@ -403,6 +423,8 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
   const step1CaptionsEmpty = scope === "uncaptioned" && delimiterMode === "overwrite";
   const step1IncludesCaption = usePreviousCaption && takesPrompt(resolvedModel) && !step1CaptionsEmpty;
   const step1Prompt = withPreviousCaption(customPrompt, step1IncludesCaption);
+  const step1PresetTemp = effectiveStepTemperature(step1Prompt, disableThinking, null);
+  const step1Temperature = effectiveStepTemperature(step1Prompt, disableThinking, temperature);
 
   function buildStep1(): PipelineStep {
     return {
@@ -420,7 +442,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
       target_height: isWd14 ? null : targetHeight,
       delimiter_mode: delimiterMode,
       delimiter: delimiterParts.join(""),
-      ...(isOpenAICompat ? { temperature: temperature, disable_thinking: disableThinking } : {}),
+      ...(isOpenAICompat ? { temperature: step1Temperature, disable_thinking: disableThinking } : {}),
     };
   }
 
@@ -444,7 +466,10 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
       target_height: isStepWd14 ? null : s.targetHeight,
       delimiter_mode: s.delimiterMode,
       delimiter: s.delimiterParts.join(""),
-      ...(isStepOAI ? { temperature: s.temperature ?? null, disable_thinking: Boolean(s.disableThinking) } : {}),
+      ...(isStepOAI ? {
+        temperature: effectiveStepTemperature(custom_prompt, Boolean(s.disableThinking), s.temperature ?? null),
+        disable_thinking: Boolean(s.disableThinking),
+      } : {}),
     };
   }
 
@@ -488,7 +513,16 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     scope === "selected" && selCountForDataset === 0
       ? "Nothing selected in this dataset. Select images in the gallery, or pick another scope."
       : undefined;
-  const runBlockedReason = modelBlockedReason ?? scopeBlockedReason;
+  const promptBlockedReason =
+    takesPrompt(resolvedModel) && step1CaptionsEmpty && customPrompt.includes(PREVIOUS_CAPTION)
+      ? 'This prompt uses {previous_caption}, which needs an existing caption. Pick Answered "no", Selected, or Re-caption all, or edit the prompt.'
+      : undefined;
+  const detectBlockedReason =
+    scopeBlockedReason
+    ?? (scope === "answered_no"
+      ? 'Object detection does not support the Answered "no" scope. Select those images in the gallery, or pick Selected or Re-caption all.'
+      : undefined);
+  const runBlockedReason = modelBlockedReason ?? scopeBlockedReason ?? promptBlockedReason;
 
   const offeredModelIds = captionModelIds(modelsData, providers);
 
@@ -577,7 +611,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
         label: jobLabel.trim() || undefined,
         delimiter_mode: delimiterMode,
         delimiter: delimiterParts.join(""),
-        ...(isOpenAICompat ? { temperature: temperature, disable_thinking: disableThinking } : {}),
+        ...(isOpenAICompat ? { temperature: step1Temperature, disable_thinking: disableThinking } : {}),
       });
     },
     onSuccess: (data) => {
@@ -914,13 +948,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                     <PresetChips
                       current={{ model: selectedModel, style, prompt: customPrompt }}
                       onLoad={(p) => { setCustomPrompt(p.prompt); setStyle(coerceStyleForModel(resolvedModel, p.style)); }}
-                      onLoadBuiltIn={(p) => {
-                        setCustomPrompt(p.prompt);
-                        if (p.usesPreviousCaption) setUsePreviousCaption(true);
-                        if (isOpenAICompat) {
-                          setTemperature((prev) => applyBuiltInPresetSampling(p, disableThinking, prev));
-                        }
-                      }}
+                      onLoadBuiltIn={(p) => setCustomPrompt(p.prompt)}
                     />
                     <textarea
                       className="input"
@@ -947,9 +975,11 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                           onChange={(e) => setUsePreviousCaption(e.target.checked)}
                         />
                         Include current caption
-                        {step1CaptionsEmpty && (
+                        {step1CaptionsEmpty ? (
                           <span style={{ color: "var(--fg-dim)", fontSize: 11 }}>— needs Answered "no", Selected, or Re-caption all</span>
-                        )}
+                        ) : customPrompt.includes(PREVIOUS_CAPTION) ? (
+                          <span style={{ color: "var(--fg-dim)", fontSize: 11 }}>— already placed in prompt</span>
+                        ) : null}
                       </label>
                     )}
                   </div>
@@ -968,6 +998,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                     disableThinking={disableThinking}
                     onDisableThinkingChange={setDisableThinking}
                     disableThinkingLabel="Disable thinking (ask reasoning models to skip thinking blocks; falls back if unsupported)"
+                    placeholder={step1PresetTemp !== null ? `${step1PresetTemp} (preset default)` : "Model default"}
                     checkboxClassName="checkbox"
                   />
                 </Row>
@@ -1113,15 +1144,15 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                   </label>
                   {isFlorence && (
                     <p style={{ fontSize: 11.5, color: "var(--fg-mute)", margin: 0 }}>
-                      Uses the current selection, or (for whole-dataset scopes) the subfolder and skipped quality flags from &ldquo;Which images&rdquo;. Min aesthetic score applies to captioning only.
+                      Uses the current selection, or (for Uncaptioned only / Re-caption all) the whole dataset or subfolder with skipped quality flags from &ldquo;Which images&rdquo;. Answered &ldquo;no&rdquo; and min aesthetic score apply to captioning only.
                     </p>
                   )}
                   <button
                     className="btn ghost sm"
                     style={{ alignSelf: "flex-start" }}
                     onClick={() => detectMutation.mutate()}
-                    disabled={!isFlorence || detectMutation.isPending || !!detectJobId || !!scopeBlockedReason || (detectTask === "<CAPTION_TO_PHRASE_GROUNDING>" && !detectUseCaptions && !detectPrompt.trim())}
-                    title={!isFlorence ? "Florence-2 only" : scopeBlockedReason}
+                    disabled={!isFlorence || detectMutation.isPending || !!detectJobId || !!detectBlockedReason || (detectTask === "<CAPTION_TO_PHRASE_GROUNDING>" && !detectUseCaptions && !detectPrompt.trim())}
+                    title={!isFlorence ? "Florence-2 only" : detectBlockedReason}
                   >
                     {detectJobId ? "Running…" : "Run Detection"}
                   </button>
@@ -1208,6 +1239,11 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
               {sendImagesBlockedStep && (
                 <p data-testid="send-images-blocked-note" style={{ fontSize: 11.5, color: "var(--warn)", margin: 0 }}>
                   {modelBlockedReason}
+                </p>
+              )}
+              {!modelBlockedReason && !scopeBlockedReason && promptBlockedReason && (
+                <p data-testid="previous-caption-blocked-note" style={{ fontSize: 11.5, color: "var(--warn)", margin: 0 }}>
+                  {promptBlockedReason}
                 </p>
               )}
             </div>

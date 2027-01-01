@@ -91,6 +91,15 @@ test.describe('Captioning Answered "no" scope, Verify & Prune preset, and negati
     await expect(page.getByTestId('caption-run-count')).toContainText('1 image to caption')
     await expect(includeCurrent).toBeEnabled()
 
+    // Florence-2 Run Detection is disabled when scope is Answered "no" (Finding 3).
+    await page.getByRole('button', { name: /Florence-2/ }).first().click()
+    const detectBtn = page.getByRole('button', { name: 'Run Detection' })
+    await expect(detectBtn).toBeDisabled()
+    await expect(detectBtn).toHaveAttribute('title', /does not support the Answered "no" scope/)
+
+    // Switch back to the OpenAI-compatible provider for /run and /pipeline assertions.
+    await page.getByRole('button', { name: new RegExp(provName) }).first().click()
+
     // Capture single-step /run payload.
     await page.route('**/api/v1/captioning/run', async (route) => {
       await route.fulfill({ json: { job_id: null, message: 'No images to caption' } })
@@ -122,9 +131,21 @@ test.describe('Captioning Answered "no" scope, Verify & Prune preset, and negati
     const pipelineBody = pipelineReq.postDataJSON() as Record<string, unknown>
     expect(pipelineBody.caption_match).toBe('no')
     expect(pipelineBody.overwrite).toBe(true)
+
+    // Decision C + Finding 6: clicking Fix on caption_mismatch from Health opens Write mode
+    // and selects Answered "no" (even if Captioning was left in Check mode on Uncaptioned only).
+    await page.getByRole('radio', { name: /Uncaptioned only/ }).check()
+    await page.getByRole('tab', { name: 'Check captions' }).click()
+    await page.goto(`/datasets/${ds.id}/health`)
+    const mismatchFinding = page.getByTestId('finding-caption_mismatch')
+    await expect(mismatchFinding).toBeVisible()
+    await mismatchFinding.getByRole('button', { name: 'Re-caption or edit them' }).click()
+    await expect(page).toHaveURL(new RegExp(`/datasets/${ds.id}/captioning$`))
+    await expect(page.getByRole('tab', { name: 'Write captions' })).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByRole('radio', { name: /Answered "no"/ })).toBeChecked()
   })
 
-  test('built-in Verify & Prune preset loads prompt, enables previous caption, respects Disable thinking for temperature 0, and has no delete button', async ({ page, request }) => {
+  test('built-in Verify & Prune preset avoids state leaks, blocks Uncaptioned only, derives temp 0 at send time, and keeps 0.1 temperature step', async ({ page, request }) => {
     const stamp = Date.now()
     const provName = `e2e-vp-${stamp}`
     const provRes = await request.post('/api/v1/providers/', {
@@ -136,9 +157,20 @@ test.describe('Captioning Answered "no" scope, Verify & Prune preset, and negati
     const ds = await createDatasetViaApi(request, `e2e-vp-${stamp}`)
     await uploadViaApi(request, ds.id, 'p1.png')
 
+    // Save a scratch user preset to prove Verify & Prune does not leak checkbox or temp 0 into it.
+    const savedPresetName = `scratch-${stamp}`
     await page.goto(`/datasets/${ds.id}/captioning`)
     await page.getByRole('button', { name: new RegExp(provName) }).first().click()
-    await page.getByRole('radio', { name: /Re-caption all/ }).check()
+    const step1Prompt = page.getByPlaceholder('Leave blank to use the style preset prompt…')
+    await step1Prompt.fill('Describe this image from scratch.')
+    await page.getByRole('button', { name: '+ Save current as preset' }).first().click()
+    await page.getByPlaceholder('Preset name…').fill(savedPresetName)
+    await page.getByRole('button', { name: 'OK', exact: true }).click()
+    await expect(page.getByText('Preset saved')).toBeVisible()
+
+    // Finding 7: Temperature spinner step is 0.1 (not "any").
+    const step1Temp = page.getByLabel('Temperature').first()
+    await expect(step1Temp).toHaveAttribute('step', '0.1')
 
     // Step 1: Verify & Prune chip is present, shows "· audit", and has no delete "×" button.
     const step1ChipBtn = page.getByRole('button', { name: /Verify & Prune/ }).first()
@@ -147,27 +179,66 @@ test.describe('Captioning Answered "no" scope, Verify & Prune preset, and negati
     const step1Chip = step1ChipBtn.locator('xpath=ancestor::span[contains(@class, "chip")][1]')
     await expect(step1Chip.getByRole('button', { name: 'Delete preset' })).toHaveCount(0)
 
-    // With Disable thinking unchecked, temperature stays blank after loading Verify & Prune.
-    const step1Temp = page.getByLabel('Temperature').first()
-    const step1DisableThinking = page.getByLabel(/Disable thinking/).first()
-    await expect(step1DisableThinking).not.toBeChecked()
-    await expect(step1Temp).toHaveValue('')
-
+    // Finding 1: Under Uncaptioned only + Overwrite, Verify & Prune blocks Run with a visible reason.
+    await page.getByRole('radio', { name: /Uncaptioned only/ }).check()
     await step1ChipBtn.click()
     await expect(page.getByText('Loaded "Verify & Prune"')).toBeVisible()
     await expect(step1ChipBtn).toHaveAttribute('aria-pressed', 'true')
-    const step1Prompt = page.getByPlaceholder('Leave blank to use the style preset prompt…')
     await expect(step1Prompt).toHaveValue(/Audit every claim against the image\./)
     await expect(step1Prompt).toHaveValue(/\{previous_caption\}/)
-    await expect(page.getByLabel('Include current caption')).toBeChecked()
+    await expect(page.getByRole('button', { name: 'Run captioning' })).toBeDisabled()
+    await expect(page.getByTestId('previous-caption-blocked-note')).toContainText('{previous_caption}')
+
+    // Switch to Re-caption all: Run unblocks, checkbox stays unchecked (Finding 2 — no leak).
+    await page.getByRole('radio', { name: /Re-caption all/ }).check()
+    await expect(page.getByRole('button', { name: 'Run captioning' })).toBeEnabled()
+    await expect(page.getByLabel('Include current caption')).not.toBeChecked()
+
+    // Capture /run requests to verify send-time temperature without mutating stored state.
+    const sentBodies: Record<string, unknown>[] = []
+    await page.route('**/api/v1/captioning/run', async (route) => {
+      sentBodies.push(route.request().postDataJSON() as Record<string, unknown>)
+      await route.fulfill({ json: { job_id: null, message: 'No images to caption' } })
+    })
+
+    // Thinking ON + Verify & Prune: input stays blank, placeholder is "Model default", sends temperature: null.
+    const step1DisableThinking = page.getByLabel(/Disable thinking/).first()
+    await expect(step1DisableThinking).not.toBeChecked()
     await expect(step1Temp).toHaveValue('')
+    await expect(step1Temp).toHaveAttribute('placeholder', 'Model default')
+    await page.getByRole('button', { name: 'Run captioning' }).click()
+    await expect.poll(() => sentBodies.length).toBe(1)
+    expect(sentBodies[0].temperature).toBeNull()
+    expect(sentBodies[0].disable_thinking).toBe(false)
 
-    // With Disable thinking checked, clicking Verify & Prune sets temperature to 0.
+    // Thinking OFF + Verify & Prune: input stays blank (not stored!), placeholder shows "0 (preset default)", sends temperature: 0.
     await step1DisableThinking.check()
-    await step1ChipBtn.click()
-    await expect(step1Temp).toHaveValue('0')
+    await expect(step1Temp).toHaveValue('')
+    await expect(step1Temp).toHaveAttribute('placeholder', '0 (preset default)')
+    await page.getByRole('button', { name: 'Run captioning' }).click()
+    await expect.poll(() => sentBodies.length).toBe(2)
+    expect(sentBodies[1].temperature).toBe(0)
+    expect(sentBodies[1].disable_thinking).toBe(true)
 
-    // Pipeline Step 2: same Verify & Prune behavior, read-only chip, enables Include previous caption.
+    // Unchecking Disable thinking reverts immediately: sends temperature: null (no greedy thinking loop).
+    await step1DisableThinking.uncheck()
+    await expect(step1Temp).toHaveAttribute('placeholder', 'Model default')
+    await page.getByRole('button', { name: 'Run captioning' }).click()
+    await expect.poll(() => sentBodies.length).toBe(3)
+    expect(sentBodies[2].temperature).toBeNull()
+    expect(sentBodies[2].disable_thinking).toBe(false)
+
+    // Re-check Disable thinking and load the user's scratch preset: neither {previous_caption} nor temp 0 leaks.
+    await step1DisableThinking.check()
+    await page.getByRole('button', { name: new RegExp(savedPresetName) }).first().click()
+    await expect(step1Temp).toHaveValue('')
+    await expect(step1Temp).toHaveAttribute('placeholder', 'Model default')
+    await page.getByRole('button', { name: 'Run captioning' }).click()
+    await expect.poll(() => sentBodies.length).toBe(4)
+    expect(sentBodies[3].custom_prompt).toBe('Describe this image from scratch.')
+    expect(sentBodies[3].temperature).toBeNull()
+
+    // Pipeline Step 2: same Verify & Prune non-leaking behavior.
     const pipelineRegion = page.getByRole('region', { name: 'Pipeline' })
     const pipelineToggle = pipelineRegion.getByRole('button', { name: /^Pipeline/i })
     if ((await pipelineToggle.getAttribute('aria-expanded')) !== 'true') {
@@ -184,19 +255,25 @@ test.describe('Captioning Answered "no" scope, Verify & Prune preset, and negati
     const step2Temp = page.locator('[id^="step-"][id$="-temp"]').first()
     const step2DisableThinking = page.getByLabel(/Disable thinking/).last()
     const step2Prompt = page.getByPlaceholder('Optional additional instructions…').first()
+    await expect(step2Temp).toHaveAttribute('step', '0.1')
     await expect(step2DisableThinking).not.toBeChecked()
     await expect(step2Temp).toHaveValue('')
 
     await step2ChipBtn.click()
     await expect(step2ChipBtn).toHaveAttribute('aria-pressed', 'true')
     await expect(step2Prompt).toHaveValue(/Audit every claim against the image\./)
-    await expect(step2Prompt).toHaveValue(/\{previous_caption\}/)
-    await expect(page.getByLabel('Include previous caption').first()).toBeChecked()
+    await expect(page.getByLabel('Include previous caption').first()).not.toBeChecked()
     await expect(step2Temp).toHaveValue('')
+    await expect(step2Temp).toHaveAttribute('placeholder', 'Model default')
 
     await step2DisableThinking.check()
-    await step2ChipBtn.click()
-    await expect(step2Temp).toHaveValue('0')
+    await expect(step2Temp).toHaveValue('')
+    await expect(step2Temp).toHaveAttribute('placeholder', '0 (preset default)')
+
+    // Delete our saved scratch preset so the test leaves no clutter behind.
+    const scratchChip = page.getByRole('button', { name: new RegExp(savedPresetName) }).first()
+      .locator('xpath=ancestor::span[contains(@class, "chip")][1]')
+    await scratchChip.getByRole('button', { name: 'Delete preset' }).click()
   })
 
   test('Health caption_negations finding renders, opens flagged images in Gallery, and Fix opens Captioning in Write mode', async ({ page, request }) => {
@@ -240,6 +317,11 @@ test.describe('Captioning Answered "no" scope, Verify & Prune preset, and negati
     await expect(tiles).toHaveCount(1)
     await expect(tiles.first()).toContainText('negated.png')
     await expect(tiles.first().locator('[title="Negative phrasing"]')).toBeVisible()
+
+    // Decision D: opening Image Detail also names the Negative phrasing flag.
+    await tiles.first().click()
+    await expect(page).toHaveURL(new RegExp(`/datasets/${ds.id}/image/${byName['negated.png']}$`))
+    await expect(page.getByText('Negative phrasing', { exact: true })).toBeVisible()
 
     // Confirm API query quality_flag=has_negations agrees.
     const flagged: { id: string }[] = await (

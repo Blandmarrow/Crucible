@@ -296,3 +296,34 @@ def test_an_empty_id_list_never_reaches_the_caption_job(monkeypatch):
     out = run(analyst_actions._caption_execute(None, "ds", None, [], {"model": "florence2_large"},
                                                action_id=1, confirmed={}))
     assert out.status == "stale" and calls == []
+
+
+def test_caption_uncaptioned_drops_previous_caption_prompt_and_says_so(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            await _save_setup(env, {
+                "selectedModel": f"openai_compat:{prov['id']}",
+                "customPrompt": "Audit this draft:\n\n{previous_caption}\n\nRemove invented claims.",
+            })
+            (a,) = await _propose(env, fake_llm, chat_id, "caption_uncaptioned uncaptioned")
+            p = await _preview(env, chat_id, a["id"])
+            notes = " ".join(p["detail"]["notes"])
+            assert "{previous_caption}" in notes and "style prompt runs instead" in notes
+            assert "Audit this draft" not in notes
+            # Non-prompt models don't claim "your saved prompt is not used" when it's already dropped.
+            assert "your saved prompt is not used" not in _options(p)["florence2_large"]["note"]
+
+            r = await _confirm(env, chat_id, a["id"], 1)
+            assert r.status_code == 200, r.text
+            await wait_for_job(env, r.json()["job_id"])
+            row = await _action(env, a["id"])
+            assert row.status == "done"
+            caption_job_id = row.result["caption_job_id"]
+            assert (await wait_for_job(env, caption_job_id))["status"] == "completed"
+            cfg = (await _job_row(env, caption_job_id)).config
+            assert cfg["custom_prompt"] == ""
+            assert all("Audit this draft" not in str(q["json"]) for q in fake_llm.requests)
+
+    run(scenario())

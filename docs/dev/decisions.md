@@ -344,7 +344,7 @@ files; make all 9 backend structural guard tests subpackage-safe; exempt `fronte
 
 ## 30. Dual aesthetic scoring and M14.1 Batch 3 scope
 
-**Leaning** (2027-01-01, pending user sign-off): training CLIP checks run zero-VRAM CPU LAION
+**Decided** (2027-01-01, by the user): training CLIP checks run zero-VRAM CPU LAION
 aesthetic scoring automatically (`download_if_missing=False`) plus opt-in GPU Aesthetic V2.5
 (`score_aesthetic_v2_5`, pre-checked for V2.5-scored datasets) with strict scorer-matched
 dataset baselines on `CLIP Trajectory`, and skip T3-4 (CLIP image–text adherence) and T4-1

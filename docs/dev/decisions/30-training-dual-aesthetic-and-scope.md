@@ -3,7 +3,7 @@
 *Index: [decisions.md](../decisions.md#30-dual-aesthetic-scoring-and-m141-batch-3-scope).*
 
 - **Date:** 2027-01-01 (design rulings locked during M14.1 planning on 2026-12-31; logged in the decision log on 2027-01-01)
-- **Status:** **Leaning** (awaiting user sign-off to move to **Decided**; only the user moves a decision to Decided)
+- **Status:** **Decided** (2027-01-01, by the user)
 - **Decision:**
   1. **Dual aesthetic scoring (Option B — CPU LAION default + opt-in GPU Aesthetic V2.5):**
      Every CLIP memorization check automatically computes zero-VRAM CPU LAION aesthetic scores (`laion_aesthetic_mean`/`min`, `download_if_missing=False`) directly over cached CLIP embeddings, and offers an opt-in GPU Aesthetic V2.5 pass (`score_aesthetic_v2_5`, pre-checked automatically when the run's frozen `dataset_summary_json.numbers.aesthetic_model == "v2_5"`) under a `model_manager` lease on the single GPU thread (`v2_5_aesthetic_mean`/`min`). The `CLIP Trajectory` tab defaults to whichever scorer matches the dataset when both exist and draws the dashed dataset average baseline **only** when the plotted scorer strictly matches `dataset_summary_json.numbers.aesthetic_model` (otherwise omitting the baseline with a one-line disclaimer because LAION and V2.5 scales are not comparable).

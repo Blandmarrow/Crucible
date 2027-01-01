@@ -26,6 +26,8 @@ from backend.services.analyst_tools.training_hyperparams import fmt_num
 
 TRAINING_SHEET_SAMPLES_MAX = 16
 _GRID_2X2_LABELS = ("A1", "B1", "A2", "B2")
+_HOT_CULPRIT_MIN_COS = 0.85
+_HOT_CULPRITS_MAX = 5
 
 __all__ = [
     "TRAINING_SHEET_SAMPLES_MAX",
@@ -90,9 +92,10 @@ async def _emit_memorization_samples(
     *,
     multi_run: bool,
 ) -> None:
-    """Emit interleaved top memorization samples, deduplicated culprit filenames, and
-    prompts given once per `prompt_index`."""
+    """Emit Top-5 Hot Culprits rollup, interleaved top memorization samples, deduplicated
+    culprit filenames, and prompts given once per `prompt_index`."""
     per_run_top: list[tuple[str, list[Any]]] = []
+    culprit_acc: dict[str, list[Any]] = {}
     for run_label, run_row, samples in run_entries:
         if run_row.memorization_checked_at is None:
             per_run_top.append((run_label, []))
@@ -104,12 +107,37 @@ async def _emit_memorization_samples(
             if flagged else sorted(scored, key=lambda s: (-float(s.nn_cosine), s.step, s.prompt_index))[:3]
         )
         per_run_top.append((run_label, top_samples))
+        for s in samples:
+            cid = s.nn_image_id
+            if not cid:
+                continue
+            cos = float(s.nn_cosine) if (s.nn_cosine is not None and math.isfinite(float(s.nn_cosine))) else None
+            if not s.nn_flagged and (cos is None or cos < _HOT_CULPRIT_MIN_COS):
+                continue
+            rec = culprit_acc.get(cid)
+            if rec is None:
+                rec = [0, -1.0, 0, []]  # [hit_count, peak_cos, flag_count, run_labels]
+                culprit_acc[cid] = rec
+            rec[0] += 1
+            if cos is not None and cos > rec[1]:
+                rec[1] = cos
+            if s.nn_flagged:
+                rec[2] += 1
+            if run_label not in rec[3]:
+                rec[3].append(run_label)
 
+    hot_culprits = sorted(
+        culprit_acc.items(),
+        key=lambda kv: (-kv[1][0], -kv[1][1], kv[0]),
+    )[:_HOT_CULPRITS_MAX]
     all_top = [s for _, tops in per_run_top for s in tops]
-    if not all_top:
+    if not all_top and not hot_culprits:
         return
 
-    nn_ids = list(dict.fromkeys(s.nn_image_id for s in all_top if s.nn_image_id))
+    nn_ids = list(dict.fromkeys([
+        *(s.nn_image_id for s in all_top if s.nn_image_id),
+        *(cid for cid, _ in hot_culprits),
+    ]))
     live_map = (
         {iid: fname or "" for iid, fname in (await db.execute(
             select(Image.id, Image.filename).where(Image.dataset_id == ds.id, Image.id.in_(nn_ids))
@@ -120,6 +148,31 @@ async def _emit_memorization_samples(
     nn_nums = await analyst_refs.number_images(db, ctx.chat_id, live_ordered) if live_ordered else {}
     shown_nn_files: set[int] = set()
     prompts_by_idx: dict[int, list[tuple[str, str]]] = {}
+
+    for cid, (hits, peak_cos, flag_cnt, run_lbls) in hot_culprits:
+        cos_part = f" max {peak_cos:.3f}" if peak_cos >= 0 else ""
+        flag_part = f" ({flag_cnt} flagged)" if flag_cnt > 0 else ""
+        runs_part = f" [{','.join(run_lbls)}]" if multi_run and len(run_lbls) < len(run_entries) else ""
+        nn_num = nn_nums.get(cid)
+        if nn_num is not None:
+            fname = live_map.get(cid, "")
+            if fname:
+                shown_nn_files.add(nn_num)
+            items.append(ContextItem(
+                "numbers",
+                f"[[image:{nn_num}]] {hits}×{cos_part}{flag_part}{runs_part}",
+                own=True,
+                prefix="Hot culprit: ",
+                label=base_name(fname) if fname else "",
+                label_category="file_names" if fname else None,
+            ))
+        else:
+            items.append(ContextItem(
+                "numbers",
+                f"deleted image {hits}×{cos_part}{flag_part}{runs_part}",
+                own=True,
+                prefix="Hot culprit: ",
+            ))
 
     for row_tuple in zip_longest(*(tops for _, tops in per_run_top)):
         for (run_label, _), s in zip(per_run_top, row_tuple):

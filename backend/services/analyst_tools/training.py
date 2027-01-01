@@ -24,6 +24,7 @@ from backend.services.analyst_tools.contracts import LIST_OFFSET_MAX, Outcome, T
 from backend.services.analyst_tools.training_format import (
     emit_checkpoint_rows_interleaved,
     emit_checkpoint_summary,
+    emit_clip_trajectory_summary,
     emit_diff_dataset_summary,
     emit_diff_hyperparams,
     emit_loss_curve,
@@ -63,6 +64,7 @@ _RUN_DETAIL_COLS = (
 _CKPT_SAFE_COLS = (
     TrainingCheckpoint.id, TrainingCheckpoint.run_id, TrainingCheckpoint.step, TrainingCheckpoint.epoch,
     TrainingCheckpoint.loss_mean, TrainingCheckpoint.lr, TrainingCheckpoint.metrics_json, TrainingCheckpoint.notes,
+    TrainingCheckpoint.verdict,
 )
 _SAMPLE_SAFE_COLS = (
     TrainingSample.id, TrainingSample.run_id, TrainingSample.step, TrainingSample.prompt_index,
@@ -210,6 +212,17 @@ async def _list_training_runs(
             .where(TrainingSample.run_id.in_(run_ids)).group_by(TrainingSample.run_id)
         )).all()
     }
+    sweet_spot_rows = (await db.execute(
+        select(TrainingCheckpoint.run_id, TrainingCheckpoint.step)
+        .where(
+            TrainingCheckpoint.run_id.in_(run_ids),
+            TrainingCheckpoint.verdict == "sweet_spot",
+        )
+        .order_by(TrainingCheckpoint.step.asc())
+    )).all()
+    sweet_spot_steps_by_run: dict[str, list[int]] = {}
+    for rid, step in sweet_spot_rows:
+        sweet_spot_steps_by_run.setdefault(rid, []).append(int(step))
     parent_names, version_names = await _load_link_names(db, ds.id, rows)
     items, err = pack_training_run_list(
         rows,
@@ -221,6 +234,7 @@ async def _list_training_runs(
         sample_stats=sample_stats,
         parent_names=parent_names,
         version_names=version_names,
+        sweet_spot_steps_by_run=sweet_spot_steps_by_run,
     )
     if err is not None:
         return _fail(err)
@@ -316,6 +330,8 @@ async def _compare_training_runs(
         emit_checkpoint_summary(items, lbl, ckpts_by_run[r.id], include_rows=args.include_checkpoints)
     for lbl, r in labeled_runs:
         _emit_memorization_summary(items, lbl, r, samples_by_run[r.id])
+    for lbl, r in labeled_runs:
+        emit_clip_trajectory_summary(items, lbl, ckpts_by_run[r.id])
 
     # 3. Snapshot link hint and frozen dataset stats / diff.
     if multi_run and other is not None and other.version_id and run.version_id and other.version_id != run.version_id:
@@ -337,8 +353,12 @@ async def _compare_training_runs(
         assert other is not None
         emit_diff_dataset_summary(items, other.dataset_summary_json, run.dataset_summary_json)
 
-    # 4. Run notes.
+    # 4. Run notes and sweet-spot verdict steps (notes-only, non-own).
     for lbl, r in labeled_runs:
+        sweet_steps = [int(c.step) for c in ckpts_by_run[r.id] if c.verdict == "sweet_spot"]
+        if sweet_steps:
+            prefix = f"{lbl} sweet-spot steps: " if multi_run else "Sweet-spot steps: "
+            items.append(ContextItem("notes", ", ".join(f"step {s}" for s in sweet_steps), prefix=prefix))
         if (r.notes or "").strip():
             prefix = f"{lbl} notes: " if multi_run else "Run notes: "
             items.append(ContextItem("notes", r.notes.strip(), prefix=prefix))

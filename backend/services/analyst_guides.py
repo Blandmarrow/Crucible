@@ -134,17 +134,17 @@ def _render_plan(tools: bool) -> list[str]:
 
 _TRAINING_GUIDE_TEXT = """\
 Workflow:
-1. `list_training_runs` to see runs, lineage (`parent_run_id`), snapshot links, loss, and memorization status.
-2. `compare_training_runs(run_id, other_run_id?)` to inspect one run or diff v1 -> v2 (hyperparams, frozen dataset stats, loss, checkpoints, memorization). If `version_id` is linked, call `compare_snapshot` for exact dataset edits.
-3. `view_training_samples` for visual diagnosis: step progression (`steps`), v1 vs v2 side-by-side (`other_run_id`), or memorization review (`flagged_only=true`, `include_nearest_neighbor=true`).
+1. `list_training_runs`: runs, lineage, snapshot links, loss/pace/elapsed, sweet-spot steps, memorization.
+2. `compare_training_runs(run_id, other_run_id?)`: hyperparams, frozen dataset stats, loss, verdicts (`sweet_spot`/`underfit`/`overcooked`/`artifacted`), CLIP trajectory, Hot Culprits. Call `compare_snapshot` for exact dataset edits.
+3. `view_training_samples`: step progression (`steps`), v1 vs v2 (`other_run_id`), or memorization review (`flagged_only=true`, `include_nearest_neighbor=true`).
 
-Memorization (`cos > 0.92`):
-- Visually compare flagged samples against their culprit `[[image:N]]` before diagnosing overfitting; narrow subjects can score high without copying.
-- For true copying, recommend deduplication, pose/lighting/background variety, caption dropout, or fewer repeats/steps.
+CLIP trajectories & aesthetics:
+- `clip_style_mean` (style pickup), `clip_memorization_gap` (copying vs style), `clip_step0_delta`/`clip_step_delta` (drift), `clip_inter_prompt_sim` (rising = mode collapse/bleed).
+- LAION and V2.5 aesthetic scores are not comparable; only compare against the dataset baseline when `aesthetic_model` matches.
 
-Grounding:
-- Never describe sample pixels without calling `view_training_samples`.
-- State clearly when memorization has not been checked yet (or if a run is `notes_only`)."""
+Hot Culprits & grounding:
+- Visually compare Hot Culprits (`cos >= 0.85` or flagged `[[image:N]]`) before diagnosing copying; recommend dedupe, variety, caption dropout, or fewer steps.
+- Never describe pixels without `view_training_samples`; state when memorization is unchecked or run is `notes_only`."""
 
 
 def _render_training(tools: bool) -> list[str]:

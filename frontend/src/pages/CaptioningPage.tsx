@@ -134,23 +134,6 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     setModeState(m);
     try { localStorage.setItem(CAPTIONING_MODE_KEY, m); } catch { /* best effort */ }
   };
-  useEffect(() => {
-    const onIntent = (e: Event) => {
-      const detail = (e as CustomEvent<CaptioningIntentDetail>).detail;
-      setModeState(detail?.mode ?? loadMode());
-      const nextScope = consumePendingCaptioningScope() ?? detail?.scope;
-      if (nextScope) setScope(nextScope);
-    };
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === null || e.key === CAPTIONING_MODE_KEY) setModeState(loadMode());
-    };
-    window.addEventListener(CAPTIONING_MODE_EVENT, onIntent);
-    window.addEventListener("storage", onStorage);
-    return () => {
-      window.removeEventListener(CAPTIONING_MODE_EVENT, onIntent);
-      window.removeEventListener("storage", onStorage);
-    };
-  }, []);
   const fold = useFoldState<FoldKey>(CAPTIONING_SECTIONS_KEY, FOLD_DEFAULTS);
 
   // Remembered "workflow" config — global, shared across all datasets.
@@ -180,6 +163,23 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
         : ((localStorage.getItem(CAPTION_DEFAULT_SCOPE_KEY) as Scope) ?? CAPTIONING_WORKFLOW_DEFAULTS.scope)
     )
   );
+  useEffect(() => {
+    const onIntent = (e: Event) => {
+      const detail = (e as CustomEvent<CaptioningIntentDetail>).detail;
+      setModeState(detail?.mode ?? loadMode());
+      const nextScope = consumePendingCaptioningScope() ?? detail?.scope;
+      if (nextScope) setScope(nextScope);
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null || e.key === CAPTIONING_MODE_KEY) setModeState(loadMode());
+    };
+    window.addEventListener(CAPTIONING_MODE_EVENT, onIntent);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(CAPTIONING_MODE_EVENT, onIntent);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
   const [delimiterMode, setDelimiterMode] = useState<DelimiterMode>(() =>
     hasStoredWorkflow
       ? workflow.delimiterMode

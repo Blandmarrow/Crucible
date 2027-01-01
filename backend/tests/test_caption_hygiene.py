@@ -25,7 +25,7 @@ from backend.services import (
     version_service,
 )
 from backend.services.caption_hygiene import has_negations, sync_negation_flag
-from backend.tests.conftest import API, api_env, png_bytes, run, upload_image, wait_for_job
+from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 from backend.utils import ALLOWED_FLAG_KEYS
 
 

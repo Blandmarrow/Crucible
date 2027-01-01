@@ -105,6 +105,14 @@ export async function createDatasetViaApi(
   return r.json()
 }
 
+/** Switch the active dataset via the sidebar dataset-switcher popover. */
+export async function switchDatasetViaSidebar(page: Page, datasetName: string): Promise<void> {
+  await page.getByTestId('sidebar-dataset-switcher').click()
+  const popover = page.getByTestId('sidebar-dataset-switcher-popover')
+  await expect(popover).toBeVisible()
+  await popover.getByRole('button', { name: new RegExp(datasetName) }).click()
+}
+
 /** Delete every saved prompt preset. Browser contexts isolate localStorage but all
  *  share one server, so a spec that saves a preset cleans up after itself. */
 export async function resetPresetsViaApi(request: APIRequestContext): Promise<void> {

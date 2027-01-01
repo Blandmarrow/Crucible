@@ -484,3 +484,79 @@ def test_aitoolkit_train_keys_capture_scheduler_and_component_lrs(tmp_path: Path
     assert train_hp["unet_lr"] == pytest.approx(5e-5)
     assert train_hp["text_encoder_lr"] == pytest.approx(1e-5)
     assert parsed.earliest_file_mtime_ns is not None
+
+
+# ── Batch 0 Finding 2 & 3: Blank-primary rows, extra-only DB steps, uppercase CSV keys ──
+
+
+def test_loss_csv_blank_primary_rows_merge_regardless_of_order_and_warn_unmatched():
+    """Finding 2(a)-(b): blank-primary CSV rows carrying extras merge onto the same
+    step's primary row in either order; unmatched blank-primary rows are omitted
+    with 'N row(s) had no primary loss' instead of 'malformed'."""
+    csv_text = (
+        "step,loss,val_loss,grad_norm\n"
+        # (a1) validation row BEFORE primary row for step 100
+        "100,,0.42,\n"
+        "100,0.50,,1.25\n"
+        # (a2) primary row BEFORE validation row for step 200
+        "200,0.35,,0.90\n"
+        "200,,0.38,\n"
+        # (b) two blank-primary rows with NO matching primary step
+        "300,,0.31,\n"
+        "400,,0.29,\n"
+    )
+    series = parse_loss_csv(csv_text)
+    assert [p.step for p in series.points] == [100, 200]
+    assert series.points[0].loss == pytest.approx(0.50)
+    assert series.points[0].extras == {
+        "val_loss": pytest.approx(0.42),
+        "grad_norm": pytest.approx(1.25),
+    }
+    assert series.points[1].loss == pytest.approx(0.35)
+    assert series.points[1].extras == {
+        "val_loss": pytest.approx(0.38),
+        "grad_norm": pytest.approx(0.90),
+    }
+    assert any("2 row(s) had no primary loss" in w for w in series.warnings)
+    assert not any("malformed" in w.lower() for w in series.warnings)
+
+
+def test_aitoolkit_loss_db_warns_for_extra_only_steps(tmp_path: Path):
+    """Finding 2(c): parse_aitoolkit_loss_db emits 'N step(s) had no primary loss'
+    when steps contain only auxiliary metrics and no primary loss."""
+    db_path = tmp_path / "extra_only.db"
+    _write_loss_db_raw(
+        db_path,
+        [
+            (10, "loss/loss", 0.40),
+            (10, "val_loss", 0.45),
+            (20, "val_loss", 0.39),
+            (30, "grad_norm", 1.15),
+            (40, "loss/loss", 0.30),
+        ],
+    )
+    series = parse_aitoolkit_loss_db(db_path)
+    assert series is not None
+    assert [p.step for p in series.points] == [10, 40]
+    assert any("2 step(s) had no primary loss" in w for w in series.warnings)
+
+
+def test_loss_csv_uppercase_extra_metric_keys():
+    """Finding 2(d) / Finding 3: uppercase CSV extra metric headers (Val_Loss,
+    Loss_Normal, Grad_Norm) are parsed and emitted onto points and curve dicts."""
+    csv_text = (
+        "Step,Loss,Val_Loss,Loss_Normal,Grad_Norm\n"
+        "10,0.40,0.44,0.36,1.20\n"
+        "20,0.30,0.33,0.27,0.85\n"
+    )
+    series = parse_loss_csv(csv_text)
+    assert [p.step for p in series.points] == [10, 20]
+    assert series.points[0].extras == {
+        "Val_Loss": pytest.approx(0.44),
+        "Loss_Normal": pytest.approx(0.36),
+        "Grad_Norm": pytest.approx(1.20),
+    }
+    curve = downsample_loss_curve(series.points)
+    assert curve[0]["Val_Loss"] == pytest.approx(0.44)
+    assert curve[0]["Loss_Normal"] == pytest.approx(0.36)
+    assert curve[0]["Grad_Norm"] == pytest.approx(1.20)

@@ -322,3 +322,75 @@
     animation: none;
   }
 }
+
+/* ── M14.1 Batch 2: Auto-sync chip, best-checkpoint pill, and run progress ── */
+.training-autosync-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+}
+
+.training-best-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--good) 45%, transparent);
+  background: var(--good-bg);
+  color: var(--good);
+  font: 600 10.5px / 1.4 "Geist Mono", ui-monospace, monospace;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.12s, background 0.12s;
+}
+.training-best-pill:hover {
+  border-color: var(--good);
+  background: color-mix(in srgb, var(--good) 20%, transparent);
+}
+.training-best-pill-extra {
+  opacity: 0.85;
+  font-weight: 500;
+}
+
+.training-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.training-progress-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 116px;
+  max-width: 164px;
+}
+.training-progress-track {
+  height: 4px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.training-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+.training-progress-fill.is-stopped,
+.training-progress-fill.is-failed {
+  background: var(--fg-dim);
+}
+.training-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 10.5px;
+  color: var(--fg-mute);
+}
+.training-progress-eta {
+  color: var(--accent-text);
+  font-weight: 600;
+}

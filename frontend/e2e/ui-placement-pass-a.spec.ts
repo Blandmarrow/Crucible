@@ -1,16 +1,9 @@
-import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
-import { createDatasetViaApi, solidPng, uploadViaApi } from './helpers'
+import { test, expect, type APIRequestContext } from '@playwright/test'
+import { createDatasetViaApi, solidPng, switchDatasetViaSidebar, uploadViaApi } from './helpers'
 import { PERSIST_DEBOUNCE_MS } from '../src/constants/storage'
 import type { AnalystPlan } from '../src/api/plans'
 
 const LLM = `http://127.0.0.1:${process.env.E2E_LLM_PORT ?? '8197'}`
-
-async function switchDatasetViaSidebar(page: Page, datasetName: string): Promise<void> {
-  await page.getByTestId('sidebar-dataset-switcher').click()
-  const popover = page.getByTestId('sidebar-dataset-switcher-popover')
-  await expect(popover).toBeVisible()
-  await popover.getByRole('button', { name: new RegExp(datasetName) }).click()
-}
 
 function makePausedPlan(
   id: string,

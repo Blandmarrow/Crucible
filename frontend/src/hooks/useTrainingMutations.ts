@@ -1,9 +1,26 @@
-import { useCallback, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { trainingApi, trainingRunDetailKey, trainingRunsKey } from "../api/training";
 import { useJobStore } from "../store/jobStore";
-import type { TrainingRunDetail, TrainingRunSummary } from "../types";
+import {
+  findInFlightSyncForDataset,
+  useTrainingSessionStore,
+} from "../store/trainingSessionStore";
+import type {
+  CheckpointVerdict,
+  TrainingRunDetail,
+  TrainingRunSummary,
+  TrainingSyncResponse,
+} from "../types";
 import { apiErrorDetail } from "../utils/apiError";
 import {
   formatSyncToast,
@@ -13,6 +30,11 @@ import {
   type ImportWarningsNotice,
   type SyncNotice,
 } from "../utils/trainingSummary";
+import {
+  patchCheckpointVerdictInDetail,
+  patchRunSweetSpotInList,
+  type SweetSpotSummary,
+} from "../utils/trainingVerdicts";
 
 export type TrainingSelectionState = typeof INITIAL_TRAINING_SELECTION;
 
@@ -43,12 +65,21 @@ export function useTrainingMutations({
   closeModal,
 }: UseTrainingMutationsOptions) {
   const qc = useQueryClient();
-  const [syncingRunId, setSyncingRunId] = useState<string | null>(null);
+  const syncingRunId = useTrainingSessionStore((s) =>
+    findInFlightSyncForDataset(s.inFlightSyncs, datasetId),
+  );
   const [deletingRunId, setDeletingRunId] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const resetMutationState = useCallback(() => {
-    setSyncingRunId(null);
     setDeletingRunId(null);
     setDeleteBusy(false);
   }, []);
@@ -108,27 +139,105 @@ export function useTrainingMutations({
     [qc],
   );
 
-  const handleSyncRun = useCallback(async (runId: string) => {
-    if (syncingRunId) return;
-    const startDatasetId = datasetId;
-    setSyncingRunId(runId);
-    try {
-      const res = await trainingApi.syncRun(runId);
-      syncRunCaches(res.run.dataset_id || startDatasetId, res.run);
-      const toastMsg = formatSyncToast(res.run.name, res.diff);
-      if (res.diff.warnings.length > 0) toast(toastMsg, { icon: "⚠️" });
-      else toast.success(toastMsg);
-      if (activeDatasetIdRef.current === startDatasetId) {
-        setSyncNotice({ runId, runName: res.run.name, diff: res.diff });
+  const handleUpdateCheckpointVerdict = useCallback(
+    async (
+      runId: string,
+      checkpointId: string,
+      verdict: CheckpointVerdict | null,
+    ): Promise<boolean> => {
+      const startDatasetId = datasetId;
+      try {
+        const updated = await trainingApi.updateCheckpoint(runId, checkpointId, { verdict });
+        let nextSummary: SweetSpotSummary | null = null;
+        let resolvedDatasetId = startDatasetId;
+        qc.setQueryData<TrainingRunDetail>(trainingRunDetailKey(runId), (prev) => {
+          const next = patchCheckpointVerdictInDetail(prev, checkpointId, updated.verdict);
+          if (next) {
+            resolvedDatasetId = next.dataset_id || resolvedDatasetId;
+            nextSummary = {
+              sweet_spot_steps: next.sweet_spot_steps,
+              best_checkpoint_step: next.best_checkpoint_step,
+            };
+          }
+          return next;
+        });
+        if (resolvedDatasetId && nextSummary) {
+          qc.setQueryData<TrainingRunSummary[]>(trainingRunsKey(resolvedDatasetId), (prev) =>
+            patchRunSweetSpotInList(prev, runId, nextSummary!),
+          );
+        }
+        invalidateForDataset(resolvedDatasetId, runId);
+        return true;
+      } catch (err) {
+        toast.error(apiErrorDetail(err, "Failed to update checkpoint verdict"));
+        return false;
       }
-    } catch (err) {
-      toast.error(apiErrorDetail(err, "Failed to sync training run"));
-    } finally {
-      if (activeDatasetIdRef.current === startDatasetId) {
-        setSyncingRunId(null);
+    },
+    [datasetId, invalidateForDataset, qc],
+  );
+
+  const handleSyncRun = useCallback(
+    async (
+      runId: string,
+      opts?: { silent?: boolean },
+    ): Promise<TrainingSyncResponse | null> => {
+      const startDatasetId = datasetId;
+      if (!startDatasetId) return null;
+      const store = useTrainingSessionStore.getState();
+      if (!store.tryBeginSync(runId, startDatasetId)) {
+        return null;
       }
-    }
-  }, [activeDatasetIdRef, datasetId, setSyncNotice, syncRunCaches, syncingRunId]);
+      try {
+        const res = await trainingApi.syncRun(runId);
+        syncRunCaches(res.run.dataset_id || startDatasetId, res.run);
+        const prevWarnings =
+          useTrainingSessionStore.getState().lastSyncWarningsByRun[runId] ?? [];
+        const prevWarnSet = new Set(prevWarnings);
+        const newWarnings = res.diff.warnings.filter((w) => !prevWarnSet.has(w));
+        useTrainingSessionStore.getState().recordSyncWarnings(runId, res.diff.warnings);
+
+        if (!opts?.silent) {
+          const toastMsg = formatSyncToast(res.run.name, res.diff);
+          if (res.diff.warnings.length > 0) toast(toastMsg, { icon: "⚠️" });
+          else toast.success(toastMsg);
+          if (mountedRef.current && activeDatasetIdRef.current === startDatasetId) {
+            setSyncNotice({ runId, runName: res.run.name, diff: res.diff });
+          }
+        } else {
+          const hasBannerChange =
+            res.diff.checkpoints_added > 0 ||
+            res.diff.samples_added > 0 ||
+            res.diff.samples_updated > 0 ||
+            newWarnings.length > 0;
+          if (
+            hasBannerChange &&
+            mountedRef.current &&
+            activeDatasetIdRef.current === startDatasetId
+          ) {
+            setSyncNotice((prev) => {
+              if (
+                prev?.diff.new_samples_need_clip_check &&
+                !res.diff.new_samples_need_clip_check
+              ) {
+                return prev;
+              }
+              return { runId, runName: res.run.name, diff: res.diff };
+            });
+          }
+        }
+        return res;
+      } catch (err) {
+        toast.error(
+          apiErrorDetail(err, "Failed to sync training run"),
+          opts?.silent ? { id: `training-sync-err-${runId}` } : undefined,
+        );
+        return null;
+      } finally {
+        useTrainingSessionStore.getState().endSync(runId);
+      }
+    },
+    [activeDatasetIdRef, datasetId, setSyncNotice, syncRunCaches],
+  );
 
   // PM-021-safe delete: unmount all <img> tags for the deleted run across two RAF
   // ticks so Windows releases file handles before DELETE unlinks sample images.
@@ -141,6 +250,7 @@ export function useTrainingMutations({
     try {
       await waitTwoFrames();
       await trainingApi.deleteRun(target.id);
+      useTrainingSessionStore.getState().clearRunSession(target.id);
       qc.setQueryData<TrainingRunSummary[]>(trainingRunsKey(startDatasetId), (prev) => prev?.filter((r) => r.id !== target.id));
       qc.removeQueries({ queryKey: ["training-run", target.id] });
       invalidateForDataset(startDatasetId, undefined, true);
@@ -170,6 +280,11 @@ export function useTrainingMutations({
   const handleImported = useCallback((run: TrainingRunDetail) => {
     const startDatasetId = run.dataset_id || datasetId;
     qc.setQueryData(trainingRunDetailKey(run.id), run);
+    if (startDatasetId) {
+      qc.setQueryData<TrainingRunSummary[]>(trainingRunsKey(startDatasetId), (prev) =>
+        patchRunSummaryInList(prev, run, true),
+      );
+    }
     invalidateForDataset(startDatasetId);
     if (activeDatasetIdRef.current === startDatasetId) {
       setSelection((s) =>
@@ -218,6 +333,7 @@ export function useTrainingMutations({
     syncRunCaches,
     handleSaveNotes,
     handleSaveCheckpointNotes,
+    handleUpdateCheckpointVerdict,
     handleSyncRun,
     handleConfirmDelete,
     handleImported,

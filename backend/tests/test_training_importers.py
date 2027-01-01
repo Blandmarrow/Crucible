@@ -337,18 +337,23 @@ def test_loss_parser_corrupt_db_and_downsampling(tmp_path: Path):
     # Missing file returns None.
     assert parse_aitoolkit_loss_db(tmp_path / "missing.db") is None
 
-    # Downsampling always preserves first, last, and exact global min step.
+    # Downsampling preserves exact first/last steps and uses uniform interior buckets
+    # with population loss_std (raw global-min step is NOT pinned into the curve,
+    # while summarize_loss_series keeps the exact min_loss_step).
     pts = [
         LossPoint(step=i, loss=(0.01 if i == 317 else 0.5 + (i % 10) * 0.01), lr=1e-4)
         for i in range(1, 1001)
     ]
     curve = downsample_loss_curve(pts, max_points=50)
-    assert len(curve) <= 50
+    assert len(curve) == 50
     assert curve[0]["step"] == 1
     assert curve[-1]["step"] == 1000
+    assert "loss_std" not in curve[0]
+    assert "loss_std" not in curve[-1]
+    assert all("loss_std" in p and p["loss_std"] > 0 for p in curve[1:-1])
     steps = [p["step"] for p in curve]
     assert steps == sorted(steps)
-    assert any(p["step"] == 317 and p["loss"] == pytest.approx(0.01) for p in curve)
+    assert not any(p["step"] == 317 and p["loss"] == pytest.approx(0.01) for p in curve)
 
     # Checkpoint stats window.
     from backend.services.training.types import LossSeries

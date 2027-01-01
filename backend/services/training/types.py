@@ -26,6 +26,12 @@ DEFAULT_MEMORIZATION_THRESHOLD = 0.92
 LOSS_CURVE_MAX_POINTS = 160
 CHECKPOINT_LOSS_WINDOW = 25
 
+# Wall-time gap cap (seconds) above which step intervals are treated as pauses (T2-1).
+PAUSE_GAP_CAP_SEC = 1800.0
+
+# Deterministic cap on auxiliary extra metric keys parsed from loss logs (T2-3).
+MAX_EXTRA_METRIC_KEYS = 16
+
 # Allowed enum values for training runs.
 VALID_TRAINERS = ("aitoolkit", "generic")
 VALID_RUN_STATUSES = ("running", "completed", "stopped", "failed", "notes_only")
@@ -71,6 +77,7 @@ class LossPoint:
     lr: float | None = None
     epoch: float | None = None
     extras: dict[str, float] | None = None
+    wall_time: float | None = None
 
 
 @dataclass(frozen=True)

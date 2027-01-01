@@ -16,6 +16,7 @@ import io
 import math
 import sqlite3
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,7 @@ from backend.services.training.loss_stats import (
 )
 from backend.services.training.types import (
     MAX_CSV_BYTES,
+    MAX_EXTRA_METRIC_KEYS,
     SQLITE_INT64_MAX,
     LossPoint,
     LossSeries,
@@ -40,12 +42,15 @@ from backend.services.training.types import (
 _PRIMARY_LOSS_ALIASES = ("loss/loss", "loss", "train_loss")
 _LR_ALIASES = ("learning_rate", "lr")
 _STEP_ALIASES = ("step", "global_step")
+_WALL_TIME_ALIASES = ("wall_time", "timestamp", "time", "elapsed_sec", "elapsed")
 
 __all__ = [
     "_RESERVED_CURVE_KEYS",
     "_bucket_average",
     "_bucket_slice",
+    "_extra_metric_tier",
     "_normalize_curve_extra_key",
+    "_parse_wall_time",
     "_point_to_curve_dict",
     "checkpoint_loss_stats",
     "downsample_loss_curve",
@@ -66,6 +71,28 @@ def _is_finite_float(val: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return f if math.isfinite(f) else None
+
+
+def _parse_wall_time(raw: Any) -> float | None:
+    """Parse a finite numeric timestamp/elapsed float or ISO-8601 datetime string."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    num = _is_finite_float(raw)
+    if num is not None:
+        return num
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    ts = dt.timestamp()
+    return ts if math.isfinite(ts) else None
 
 
 def _parse_step_int(raw: Any) -> int | None:
@@ -104,20 +131,77 @@ def _classify_float(raw: str) -> tuple[float | None, bool]:
     return (None, True)
 
 
-def _is_extra_loss_key(lower_key: str, primary_key: str) -> bool:
-    """Return True if a metric key is an auxiliary loss metric worth tracking."""
-    if lower_key == primary_key:
-        return False
-    return (
-        lower_key in ("val_loss", "val/loss")
-        or lower_key.startswith("loss/")
-        or lower_key.startswith("loss_")
-    )
+def _extra_metric_tier(lower_key: str, primary_key: str) -> int | None:
+    """Return priority tier (0..3) for an auxiliary metric key, or None if ignored."""
+    lower_key = lower_key.lower()
+    if (
+        lower_key == primary_key.lower()
+        or lower_key in _LR_ALIASES
+        or lower_key == "epoch"
+        or lower_key in _STEP_ALIASES
+        or lower_key in _WALL_TIME_ALIASES
+        or lower_key in _RESERVED_CURVE_KEYS
+        or _normalize_curve_extra_key(lower_key) in _RESERVED_CURVE_KEYS
+    ):
+        return None
+    if lower_key in ("val_loss", "val/loss"):
+        return 0
+    if lower_key.startswith(("loss/", "loss_", "ema_loss")):
+        return 1
+    if lower_key.startswith(("grad_norm", "grad/", "grad_")):
+        return 2
+    if lower_key.startswith(("timestep/", "t_bucket_")):
+        return 3
+    return None
 
 
 def _canonical_extra_key(key: str) -> str:
     """Normalize `val/loss` (any case) to `val_loss`, preserving other spellings."""
     return "val_loss" if key.lower() == "val/loss" else key
+
+
+def _select_capped_extra_keys(
+    candidates: Sequence[tuple[str, str, Any]],
+    primary_lower: str,
+    *,
+    max_keys: int = MAX_EXTRA_METRIC_KEYS,
+) -> tuple[list[tuple[str, str, str, Any]], str | None]:
+    """Filter, tier-sort, and cap auxiliary metric keys deterministically.
+
+    Returns `(selected, truncation_warning)` where each item in `selected` is
+    `(lower_key, orig_key, canonical_name, payload)`. Aliases that map to the
+    same canonical key (such as `val/loss` and `val_loss`) share one cap slot.
+    """
+    groups: dict[str, tuple[int, list[tuple[str, str, str, Any]]]] = {}
+    for lower_key, orig_key, payload in candidates:
+        tier = _extra_metric_tier(lower_key, primary_lower)
+        if tier is None:
+            continue
+        canon = _canonical_extra_key(orig_key)
+        canon_lower = canon.lower()
+        entry = (lower_key, orig_key, canon, payload)
+        if canon_lower not in groups:
+            groups[canon_lower] = (tier, [entry])
+        else:
+            prev_tier, members = groups[canon_lower]
+            members.append(entry)
+            if tier < prev_tier:
+                groups[canon_lower] = (tier, members)
+
+    ordered = sorted(groups.items(), key=lambda kv: (kv[1][0], kv[0]))
+    warning: str | None = None
+    if len(ordered) > max_keys:
+        dropped = len(ordered) - max_keys
+        ordered = ordered[:max_keys]
+        warning = f"Truncated {dropped} extra metric key(s) beyond the {max_keys}-metric limit"
+
+    selected: list[tuple[str, str, str, Any]] = []
+    for _, (_tier, members) in ordered:
+        preferred = next((orig for lo, orig, _, _ in members if lo == "val_loss"), None)
+        group_canon = preferred if preferred is not None else members[0][2]
+        for lower_key, orig_key, _, payload in sorted(members, key=lambda m: m[0]):
+            selected.append((lower_key, orig_key, group_canon, payload))
+    return selected, warning
 
 
 def _append_loss_anomaly_warnings(
@@ -148,6 +232,33 @@ def _sqlite_ro_uri(db_path: Path) -> str:
     if uri.startswith("file://") and not uri.startswith("file:///"):
         uri = "file:////" + uri[len("file://"):]
     return f"{uri}?mode=ro"
+
+
+def _read_db_wall_times(con: sqlite3.Connection, tables: set[str]) -> dict[int, float]:
+    """Read finite `steps.wall_time` values keyed by valid 64-bit step, or empty dict."""
+    if "steps" not in tables:
+        return {}
+    step_cols = {
+        str(row[1]).lower()
+        for row in con.execute("PRAGMA table_info(steps)").fetchall()
+        if len(row) > 1 and isinstance(row[1], str)
+    }
+    if "step" not in step_cols or "wall_time" not in step_cols:
+        return {}
+    wall_times: dict[int, float] = {}
+    for step_raw, wt_raw in con.execute("SELECT step, wall_time FROM steps"):
+        if step_raw is None or isinstance(step_raw, bool):
+            continue
+        try:
+            step_int = int(step_raw)
+        except (TypeError, ValueError):
+            continue
+        if step_int < 0 or step_int > SQLITE_INT64_MAX:
+            continue
+        wt_val = _is_finite_float(wt_raw)
+        if wt_val is not None:
+            wall_times[step_int] = wt_val
+    return wall_times
 
 
 def parse_aitoolkit_loss_db(db_path: Path) -> LossSeries | None:
@@ -215,16 +326,21 @@ def parse_aitoolkit_loss_db(db_path: Path) -> LossSeries | None:
         lr_key = next((key_by_lower[a] for a in _LR_ALIASES if a in key_by_lower), None)
         epoch_key = key_by_lower.get("epoch")
         primary_lower = primary_key.lower()
-        extra_keys = sorted(
-            k for k in raw_keys if _is_extra_loss_key(k.lower(), primary_lower)
+        extra_selected, trunc_warning = _select_capped_extra_keys(
+            [(k.lower(), k, k) for k in sorted(raw_keys)],
+            primary_lower,
         )
+        if trunc_warning:
+            warnings.append(trunc_warning)
 
         selected_keys = [primary_key]
         if lr_key:
             selected_keys.append(lr_key)
         if epoch_key:
             selected_keys.append(epoch_key)
-        selected_keys.extend(extra_keys)
+        selected_keys.extend(orig_k for _, orig_k, _, _ in extra_selected)
+
+        wall_times = _read_db_wall_times(con, tables)
 
         placeholders = ",".join("?" for _ in selected_keys)
         sql = (
@@ -236,7 +352,7 @@ def parse_aitoolkit_loss_db(db_path: Path) -> LossSeries | None:
         by_step: dict[int, dict[str, float]] = {}
         nonfinite_primary_steps: set[int] = set()
         for step_raw, key, val_raw in con.execute(sql, selected_keys):
-            if step_raw is None:
+            if step_raw is None or isinstance(step_raw, bool):
                 continue
             try:
                 step_int = int(step_raw)
@@ -255,17 +371,19 @@ def parse_aitoolkit_loss_db(db_path: Path) -> LossSeries | None:
                 by_step.setdefault(step_int, {})[key] = val
 
         points: list[LossPoint] = []
+        no_primary_steps = 0
         for step_int in sorted(by_step):
             bucket = by_step[step_int]
             primary_val = bucket.get(primary_key)
             if primary_val is None:
+                if step_int not in nonfinite_primary_steps:
+                    no_primary_steps += 1
                 continue
             extras_map: dict[str, float] = {}
-            for k in extra_keys:
-                if k in bucket:
-                    canon = _canonical_extra_key(k)
-                    if canon not in extras_map or k.lower() == "val_loss":
-                        extras_map[canon] = bucket[k]
+            for lower_k, orig_k, canon_k, _ in extra_selected:
+                if orig_k in bucket:
+                    if canon_k not in extras_map or lower_k == "val_loss":
+                        extras_map[canon_k] = bucket[orig_k]
             points.append(
                 LossPoint(
                     step=step_int,
@@ -273,20 +391,22 @@ def parse_aitoolkit_loss_db(db_path: Path) -> LossSeries | None:
                     lr=bucket.get(lr_key) if lr_key else None,
                     epoch=bucket.get(epoch_key) if epoch_key else None,
                     extras=extras_map or None,
+                    wall_time=wall_times.get(step_int),
                 )
             )
 
         _append_loss_anomaly_warnings(warnings, nonfinite_primary_steps, points)
+        if no_primary_steps:
+            warnings.append(f"{no_primary_steps} step(s) had no primary loss")
 
         metric_keys: list[str] = [primary_key]
         if lr_key:
             metric_keys.append(lr_key)
         if epoch_key:
             metric_keys.append(epoch_key)
-        for k in extra_keys:
-            canon = _canonical_extra_key(k)
-            if canon not in metric_keys:
-                metric_keys.append(canon)
+        for _, _, canon_k, _ in extra_selected:
+            if canon_k not in metric_keys:
+                metric_keys.append(canon_k)
 
         return LossSeries(
             source="aitoolkit_db",
@@ -315,8 +435,9 @@ def parse_loss_csv(source: Path | str, *, max_bytes: int = MAX_CSV_BYTES) -> Los
     Header matching is case-insensitive and whitespace-trimmed:
     - Required step column: `step` (or `global_step`)
     - Required primary loss column: `loss/loss`, `loss`, or `train_loss`
-    - Optional columns: `lr` / `learning_rate`, `epoch`, `val_loss`, and any
-      extra `loss/*` or `loss_*` columns.
+    - Optional columns: `lr` / `learning_rate`, `epoch`, timestamp/elapsed
+      (`wall_time`, `timestamp`, `time`, `elapsed_sec`, `elapsed`), `val_loss` /
+      `val/loss`, and widened auxiliary telemetry metrics capped at 16 keys.
 
     Raises `ValueError` if `source` exceeds `max_bytes`, is empty, or lacks
     the required step/loss columns.
@@ -376,16 +497,24 @@ def parse_loss_csv(source: Path | str, *, max_bytes: int = MAX_CSV_BYTES) -> Los
 
     lr_entry = next((index_by_lower[a] for a in _LR_ALIASES if a in index_by_lower), None)
     epoch_entry = index_by_lower.get("epoch")
+    wall_time_entry = next(
+        (index_by_lower[a] for a in _WALL_TIME_ALIASES if a in index_by_lower), None
+    )
 
-    extra_entries: list[tuple[int, str, str]] = []
-    for lower, (idx, orig_name) in sorted(index_by_lower.items()):
-        if _is_extra_loss_key(lower, primary_lower):
-            extra_entries.append((idx, lower, _canonical_extra_key(orig_name)))
+    extra_selected, trunc_warning = _select_capped_extra_keys(
+        [(lower, orig_name, idx) for lower, (idx, orig_name) in sorted(index_by_lower.items())],
+        primary_lower,
+    )
 
     warnings: list[str] = []
+    if trunc_warning:
+        warnings.append(trunc_warning)
     skipped_rows = 0
     nonfinite_steps: set[int] = set()
-    by_step: dict[int, LossPoint] = {}
+    seen_primary_steps: set[int] = set()
+    primary_by_step: dict[int, tuple[float, float | None, float | None, float | None]] = {}
+    extras_by_step: dict[int, dict[str, float]] = {}
+    blank_row_counts: dict[int, int] = {}
 
     try:
         for row in reader:
@@ -398,10 +527,27 @@ def parse_loss_csv(source: Path | str, *, max_bytes: int = MAX_CSV_BYTES) -> Los
             if step_val is None:
                 skipped_rows += 1
                 continue
-            loss_val, is_nonfinite = _classify_float(row[primary_idx])
+
+            row_extras: dict[str, float] = {}
+            for lower_k, _, canon_name, idx in extra_selected:
+                if idx < len(row):
+                    v = _is_finite_float(row[idx].strip())
+                    if v is not None and (canon_name not in row_extras or lower_k == "val_loss"):
+                        row_extras[canon_name] = v
+
+            raw_primary = row[primary_idx].strip()
+            if not raw_primary:
+                blank_row_counts[step_val] = blank_row_counts.get(step_val, 0) + 1
+                if row_extras:
+                    extras_by_step.setdefault(step_val, {}).update(row_extras)
+                continue
+
+            loss_val, is_nonfinite = _classify_float(raw_primary)
             if is_nonfinite:
                 nonfinite_steps.add(step_val)
-                by_step.pop(step_val, None)
+                seen_primary_steps.add(step_val)
+                primary_by_step.pop(step_val, None)
+                extras_by_step.pop(step_val, None)
                 continue
             if loss_val is None:
                 skipped_rows += 1
@@ -418,26 +564,42 @@ def parse_loss_csv(source: Path | str, *, max_bytes: int = MAX_CSV_BYTES) -> Los
                 if epoch_entry is not None and epoch_entry[0] < len(row)
                 else None
             )
-
-            extras: dict[str, float] = {}
-            for idx, lower, canon_name in extra_entries:
-                if idx < len(row):
-                    v = _is_finite_float(row[idx].strip())
-                    if v is not None and (canon_name not in extras or lower == "val_loss"):
-                        extras[canon_name] = v
-
-            by_step[step_val] = LossPoint(
-                step=step_val,
-                loss=loss_val,
-                lr=lr_val,
-                epoch=epoch_val,
-                extras=extras or None,
+            wall_time_val = (
+                _parse_wall_time(row[wall_time_entry[0]])
+                if wall_time_entry is not None and wall_time_entry[0] < len(row)
+                else None
             )
+
+            if step_val in seen_primary_steps:
+                extras_by_step.pop(step_val, None)
+            seen_primary_steps.add(step_val)
+            primary_by_step[step_val] = (loss_val, lr_val, epoch_val, wall_time_val)
+            if row_extras:
+                extras_by_step.setdefault(step_val, {}).update(row_extras)
     except csv.Error as exc:
         raise ValueError("Invalid CSV formatting in loss file") from exc
 
-    points = tuple(by_step[s] for s in sorted(by_step))
+    points = tuple(
+        LossPoint(
+            step=step_val,
+            loss=loss_val,
+            lr=lr_val,
+            epoch=epoch_val,
+            extras=extras_by_step.get(step_val) or None,
+            wall_time=wall_time_val,
+        )
+        for step_val, (loss_val, lr_val, epoch_val, wall_time_val) in sorted(
+            primary_by_step.items()
+        )
+    )
     _append_loss_anomaly_warnings(warnings, nonfinite_steps, points)
+    no_primary_rows = sum(
+        count
+        for step_val, count in blank_row_counts.items()
+        if step_val not in primary_by_step and step_val not in nonfinite_steps
+    )
+    if no_primary_rows:
+        warnings.append(f"{no_primary_rows} row(s) had no primary loss")
     if skipped_rows:
         warnings.append(f"Skipped {skipped_rows} malformed or non-numeric CSV row(s)")
 
@@ -446,7 +608,7 @@ def parse_loss_csv(source: Path | str, *, max_bytes: int = MAX_CSV_BYTES) -> Los
         metric_keys.append(lr_entry[1])
     if epoch_entry is not None:
         metric_keys.append(epoch_entry[1])
-    for _, _, canon_name in extra_entries:
+    for _, _, canon_name, _ in extra_selected:
         if canon_name not in metric_keys:
             metric_keys.append(canon_name)
 

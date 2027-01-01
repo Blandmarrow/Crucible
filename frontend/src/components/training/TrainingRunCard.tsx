@@ -5,6 +5,7 @@ import {
   formatSyncTimestamp,
 } from "../../utils/trainingFormat";
 import { runModelLabel } from "../../utils/trainingSummary";
+import { computeRunProgress } from "../../utils/trainingVerdicts";
 import InlineNoteEditor from "./InlineNoteEditor";
 import { TrainingLossSparkline } from "./TrainingLossSparkline";
 import {
@@ -22,12 +23,63 @@ export interface TrainingRunCardProps {
   compareBId: string | null;
   syncingRunId: string | null;
   onSelectCompare: (slot: "A" | "B", runId: string) => void;
+  onJumpToCheckpoint: (runId: string, step: number) => void;
   onSaveNotes: (runId: string, notes: string) => Promise<boolean>;
   onSyncRun: (runId: string) => void;
   onOpenRawConfig: (runId: string) => void;
   onOpenClipCheck: (runId: string) => void;
   onOpenEdit: (runId: string) => void;
   onOpenDelete: (runId: string) => void;
+}
+
+function RunProgressStrip({ run }: { run: TrainingRunSummary }) {
+  const progress = computeRunProgress(run);
+  if (!progress.hasTelemetry) return null;
+
+  const paceParts = [
+    progress.paceLabel,
+    progress.elapsedLabel ? `Elapsed ${progress.elapsedLabel}` : null,
+  ].filter(Boolean);
+
+  return (
+    <div className="training-progress-wrap" data-testid={`run-progress-${run.id}`}>
+      {progress.hasBar && progress.percent !== null && (
+        <div
+          className="training-progress-track"
+          role="progressbar"
+          aria-label={`Training progress for ${run.name}`}
+          aria-valuemin={0}
+          aria-valuemax={progress.targetSteps ?? 100}
+          aria-valuenow={progress.currentStep ?? 0}
+        >
+          <div
+            className={`training-progress-fill${
+              run.status === "stopped" || run.status === "failed" ? ` is-${run.status}` : ""
+            }`}
+            style={{ width: `${progress.percent}%` }}
+          />
+        </div>
+      )}
+      <div className="training-progress-meta font-mono training-tnum">
+        {progress.hasBar && progress.currentStep !== null && progress.targetSteps !== null ? (
+          <span>
+            {progress.currentStep.toLocaleString()} / {progress.targetSteps.toLocaleString()}
+            {progress.percent !== null ? ` (${Math.round(progress.percent)}%)` : ""}
+          </span>
+        ) : (
+          <span />
+        )}
+        <span className="flex items-center gap-1.5 flex-wrap">
+          {paceParts.length > 0 && <span>{paceParts.join(" · ")}</span>}
+          {progress.etaLabel && (
+            <span className="training-progress-eta">
+              {paceParts.length > 0 ? "· " : ""}ETA {progress.etaLabel}
+            </span>
+          )}
+        </span>
+      </div>
+    </div>
+  );
 }
 
 function DatasetMixBar({ run }: { run: TrainingRunSummary }) {
@@ -71,6 +123,7 @@ export default function TrainingRunCard({
   compareBId,
   syncingRunId,
   onSelectCompare,
+  onJumpToCheckpoint,
   onSaveNotes,
   onSyncRun,
   onOpenRawConfig,
@@ -82,6 +135,8 @@ export default function TrainingRunCard({
   const chips = formatHyperparamsChips(run.parsed_hyperparams_json);
   const model = runModelLabel(run);
   const missingEmbeds = Math.max(0, (run.memorization_corpus_count ?? 0) - (run.memorization_corpus_embedded ?? run.memorization_corpus_count ?? 0));
+  const bestStep = run.best_checkpoint_step;
+  const extraSweetSpots = Math.max(0, (run.sweet_spot_steps?.length ?? 0) - 1);
 
   return (
     <article className="training-run-card">
@@ -94,8 +149,28 @@ export default function TrainingRunCard({
         <RunComparePills runId={run.id} compareAId={compareAId} compareBId={compareBId} onSelectCompare={onSelectCompare} />
       </div>
       <div className="training-run-card-b">
-        <div className="row-flex justify-between gap-1.5">
-          <RunSnapshotBadges run={run} />
+        <div className="row-flex justify-between gap-1.5 flex-wrap">
+          <div className="row-flex gap-1.5 flex-wrap min-w-0">
+            <RunSnapshotBadges run={run} />
+            {bestStep != null && (
+              <button
+                type="button"
+                className="training-best-pill"
+                data-testid={`run-best-pill-${run.id}`}
+                title={
+                  extraSweetSpots > 0
+                    ? `Sweet spots: ${run.sweet_spot_steps.map((s) => `@${s.toLocaleString()}`).join(", ")} — jump to @${bestStep.toLocaleString()}`
+                    : `Jump to best checkpoint @${bestStep.toLocaleString()}`
+                }
+                onClick={() => onJumpToCheckpoint(run.id, bestStep)}
+              >
+                <span>★ Best: @{bestStep.toLocaleString()}</span>
+                {extraSweetSpots > 0 && (
+                  <span className="training-best-pill-extra">+{extraSweetSpots}</span>
+                )}
+              </button>
+            )}
+          </div>
           <span className="mono text-[10.5px] text-fg-dim">
             {run.source_dir ? (run.last_synced_at ? `Synced ${formatSyncTimestamp(run.last_synced_at)}` : "Folder linked") : "No folder linked"}
           </span>
@@ -111,6 +186,7 @@ export default function TrainingRunCard({
             <RunClipBadge run={run} detail={detail} />
           </div>
         </div>
+        <RunProgressStrip run={run} />
         {missingEmbeds > 0 && (
           <div className="text-[11px] text-warn">
             Note: {missingEmbeds} of {run.memorization_corpus_count} corpus images lacked CLIP embeddings during last check.

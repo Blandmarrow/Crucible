@@ -39,12 +39,14 @@ export const LOSS_SLOT_STYLES = {
     dotColor: "var(--training-dot-a)",
     secondaryColor: "var(--training-sec-a)",
     lrColor: "var(--training-lr-a)",
+    bandColor: "var(--training-band-a)",
   },
   B: {
     color: "var(--info)",
     dotColor: "var(--training-dot-b)",
     secondaryColor: "var(--training-sec-b)",
     lrColor: "var(--training-lr-b)",
+    bandColor: "var(--training-band-b)",
   },
 } as const;
 
@@ -61,11 +63,29 @@ export interface LrBounds {
   maxLr: number;
 }
 
+export interface NumericRange {
+  min: number;
+  max: number;
+}
+
+export interface AxisBounds {
+  min: number;
+  max: number;
+}
+
+const RESERVED_METRIC_KEYS = new Set([
+  "step", "loss", "loss_std", "elapsed_sec", "lr", "epoch", "wall_time", "timestamp", "loss_loss",
+]);
+
 function linearPercentile(sorted: ReadonlyArray<number>, p: number): number {
   const idx = p * (sorted.length - 1);
   const lo = Math.floor(idx);
   const hi = Math.ceil(idx);
   return lo === hi ? sorted[lo] : sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+}
+
+function trimZeros(text: string): string {
+  return text.includes(".") ? text.replace(/\.?0+$/, "") : text;
 }
 
 export function validLossPoints(
@@ -80,8 +100,38 @@ export function formatLr(lr: number | undefined): string | null {
   return Math.abs(lr) < 0.01 ? lr.toExponential(2).replace(/\.?0+e/, "e") : lr.toPrecision(3);
 }
 
-function hasFinite(points: TrainingLossPoint[], key: string): boolean {
+export function formatMetricValue(val: number | undefined, span?: number): string {
+  if (val == null || !Number.isFinite(val)) return "—";
+  if (val === 0) return "0";
+  const abs = Math.abs(val);
+  if (abs < 0.001) return val.toExponential(1).replace(/\.?0+e/, "e");
+  if (abs >= 1_000_000) return `${trimZeros((val / 1_000_000).toFixed(1))}M`;
+  if (abs >= 10_000) return `${trimZeros((val / 1000).toFixed(1))}k`;
+  if (span != null && Number.isFinite(span) && span > 0 && span < 0.05 && abs < 100) {
+    return trimZeros(val.toFixed(4));
+  }
+  if (abs >= 100) return String(Math.round(val));
+  if (abs >= 10) return trimZeros(val.toFixed(1));
+  if (abs >= 1) return trimZeros(val.toFixed(2));
+  return abs >= 0.01 ? trimZeros(val.toFixed(3)) : trimZeros(val.toFixed(4));
+}
+
+function hasFinite(points: ReadonlyArray<TrainingLossPoint>, key: string): boolean {
   return points.some((p) => typeof p[key] === "number" && Number.isFinite(p[key]));
+}
+
+export function isSecondaryMetricKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  if (RESERVED_METRIC_KEYS.has(lower)) return false;
+  return (
+    lower === "val_loss" ||
+    lower.startsWith("loss_") ||
+    lower.startsWith("ema_loss") ||
+    lower.startsWith("grad_norm") ||
+    lower.startsWith("grad_") ||
+    lower.startsWith("timestep_") ||
+    lower.startsWith("t_bucket_")
+  );
 }
 
 export function findSecondaryMetricKeys(
@@ -91,11 +141,14 @@ export function findSecondaryMetricKeys(
   }>,
 ): string[] {
   const keys: string[] = [];
+  const seen = new Set<string>();
   const add = (rawKey: string) => {
     const key = rawKey.replace(/\//g, "_");
-    if (key === "loss" || keys.includes(key)) return;
-    if (key !== "val_loss" && !key.startsWith("loss_")) return;
-    if (seriesList.some((s) => hasFinite(s.points, key))) keys.push(key);
+    if (seen.has(key) || !isSecondaryMetricKey(key)) return;
+    if (seriesList.some((s) => hasFinite(s.points, key))) {
+      seen.add(key);
+      keys.push(key);
+    }
   };
   add("val_loss");
   for (const s of seriesList) {
@@ -104,7 +157,62 @@ export function findSecondaryMetricKeys(
       for (const k of Object.keys(pt)) add(k);
     }
   }
+  keys.sort((a, b) => (a.toLowerCase() === "val_loss" ? 0 : 1) - (b.toLowerCase() === "val_loss" ? 0 : 1));
   return keys;
+}
+
+export function seriesHasLossStd(
+  points: ReadonlyArray<TrainingLossPoint>,
+): boolean {
+  if (points.length < 4) return false;
+  const interior = points.slice(1, -1);
+  return (
+    interior.every(
+      (p) =>
+        typeof p.loss_std === "number" &&
+        Number.isFinite(p.loss_std) &&
+        p.loss_std >= 0,
+    ) && interior.some((p) => (p.loss_std ?? 0) > 0)
+  );
+}
+
+export function hasLossStd(
+  seriesList: ReadonlyArray<{ points: ReadonlyArray<TrainingLossPoint> }>,
+): boolean {
+  return seriesList.some((s) => seriesHasLossStd(s.points));
+}
+
+export function shouldUseRightAxis(
+  key: string | null,
+  primaryRange: NumericRange | null,
+  secRange: NumericRange | null,
+): boolean {
+  if (!key) return false;
+  const lower = key.toLowerCase();
+  if (
+    lower.startsWith("grad_norm") ||
+    lower.startsWith("grad_") ||
+    lower.startsWith("timestep_") ||
+    lower.startsWith("t_bucket_")
+  ) {
+    return true;
+  }
+  if (
+    !primaryRange || !secRange ||
+    !Number.isFinite(primaryRange.min) || !Number.isFinite(primaryRange.max) ||
+    !Number.isFinite(secRange.min) || !Number.isFinite(secRange.max)
+  ) {
+    return false;
+  }
+  const pMag = Math.max(Math.abs(primaryRange.min), Math.abs(primaryRange.max));
+  const sMag = Math.max(Math.abs(secRange.min), Math.abs(secRange.max));
+  if (pMag <= 0 || sMag <= 0) return false;
+  const magRatio = Math.max(pMag / sMag, sMag / pMag);
+  if (magRatio >= 5) return true;
+  const pSpan = primaryRange.max - primaryRange.min;
+  const sSpan = secRange.max - secRange.min;
+  const combinedSpan = Math.max(primaryRange.max, secRange.max) - Math.min(primaryRange.min, secRange.min);
+  return pSpan > 0 && sSpan > 0 && combinedSpan > 0 && pSpan / combinedSpan < 0.15 && magRatio >= 3;
 }
 
 export function nearestPointByX<T extends { x: number }>(
@@ -192,22 +300,29 @@ export function computeClippedYBounds(
   return { minLoss, maxLoss, clipped, clipMin: baseMin, clipMax: baseMax };
 }
 
-export function computeLrBounds(values: number[]): LrBounds | null {
+export function computeAxisBounds(values: number[], zeroFallbackMax = 1): AxisBounds | null {
   const finite = values.filter(Number.isFinite);
   if (!finite.length) return null;
   const rawMin = Math.min(...finite);
   const rawMax = Math.max(...finite);
   if (rawMax === rawMin) {
-    if (rawMax === 0) return { minLr: 0, maxLr: 1e-4 };
+    if (rawMax === 0) return { min: 0, max: zeroFallbackMax };
     const pad = Math.abs(rawMax) * 0.25;
-    return {
-      minLr: rawMin >= 0 ? Math.max(0, rawMin - pad) : rawMin - pad,
-      maxLr: rawMax + pad,
-    };
+    return { min: rawMin >= 0 ? Math.max(0, rawMin - pad) : rawMin - pad, max: rawMax + pad };
   }
   const pad = (rawMax - rawMin) * 0.08;
-  return {
-    minLr: rawMin >= 0 ? Math.max(0, rawMin - pad) : rawMin - pad,
-    maxLr: rawMax + pad,
-  };
+  return { min: rawMin >= 0 ? Math.max(0, rawMin - pad) : rawMin - pad, max: rawMax + pad };
+}
+
+export function computeLrBounds(values: number[]): LrBounds | null {
+  const bounds = computeAxisBounds(values, 1e-4);
+  return bounds ? { minLr: bounds.min, maxLr: bounds.max } : null;
+}
+
+export function buildPoly<T>(
+  items: ReadonlyArray<T>,
+  getX: (v: T) => number,
+  getY: (v: T) => number,
+): string {
+  return items.map((item) => `${getX(item).toFixed(1)},${getY(item).toFixed(1)}`).join(" ");
 }

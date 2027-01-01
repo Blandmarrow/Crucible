@@ -213,8 +213,9 @@ async def patch_training_checkpoint(
     body: TrainingCheckpointUpdate,
     db: AsyncSession = Depends(get_db),
 ):
+    updates = body.model_dump(exclude_unset=True)
     try:
-        ckpt = await update_checkpoint(db, run_id, checkpoint_id, notes=body.notes)
+        ckpt = await update_checkpoint(db, run_id, checkpoint_id, updates)
     except Exception as exc:
         _raise_http(exc)
     return TrainingCheckpointOut.model_validate(ckpt)

@@ -2,7 +2,7 @@ import { test, expect, type APIRequestContext } from '@playwright/test'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { createDatasetViaApi, solidPng, uploadViaApi } from './helpers'
+import { createDatasetViaApi, solidPng, switchDatasetViaSidebar, uploadViaApi } from './helpers'
 
 async function waitForJob(request: APIRequestContext, jobId: string): Promise<void> {
   await expect
@@ -712,6 +712,180 @@ test('Hot Culprits strip and Zoom culprit split handle 404 deleted training imag
     await page.unroute(`**/api/v1/training-runs/${run.id}`)
     await page.unroute(`**/api/v1/images/${deletedImageId}/*`)
     expect(pageErrors, `page errors: ${pageErrors.join('\n')}`).toEqual([])
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+// Batch 0 Finding 4: in-flight Sync survives dataset switch away and back, and an earlier
+// Sync finishing on Dataset A does not clear a newer Sync's "Syncing…" flag on Dataset B.
+test('in-flight Sync flag survives dataset switches and earlier completion never clears a newer Sync', async ({
+  page,
+  request,
+}) => {
+  const stamp = Date.now()
+  const dsA = await createDatasetViaApi(request, `e2e-train-f4-a-${stamp}`)
+  const dsB = await createDatasetViaApi(request, `e2e-train-f4-b-${stamp}`)
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crucible-e2e-f4-'))
+
+  try {
+    const dirA = path.join(tmpRoot, 'run-a')
+    const dirB = path.join(tmpRoot, 'run-b')
+    fs.mkdirSync(dirA, { recursive: true })
+    fs.mkdirSync(dirB, { recursive: true })
+    fs.writeFileSync(path.join(dirA, 'sample_step0500.png'), solidPng(60, 130, 210))
+    fs.writeFileSync(path.join(dirB, 'sample_step0500.png'), solidPng(200, 120, 70))
+
+    const nameA = `f4-run-a-${stamp}`
+    const nameB = `f4-run-b-${stamp}`
+    const resA = await request.post(`/api/v1/datasets/${dsA.id}/training-runs`, {
+      data: { trainer: 'generic', source_dir: dirA, step_regex: 'step(\\d+)', name: nameA },
+    })
+    expect(resA.status(), await resA.text()).toBe(201)
+    const runA = (await resA.json()) as { id: string }
+
+    const resB = await request.post(`/api/v1/datasets/${dsB.id}/training-runs`, {
+      data: { trainer: 'generic', source_dir: dirB, step_regex: 'step(\\d+)', name: nameB },
+    })
+    expect(resB.status(), await resB.text()).toBe(201)
+    const runB = (await resB.json()) as { id: string }
+
+    let releaseA: () => void = () => {}
+    let releaseB: () => void = () => {}
+    const gateA = new Promise<void>((r) => {
+      releaseA = r
+    })
+    const gateB = new Promise<void>((r) => {
+      releaseB = r
+    })
+
+    await page.route(`**/api/v1/training-runs/${runA.id}/sync`, async (route) => {
+      await gateA
+      await route.continue()
+    })
+    await page.route(`**/api/v1/training-runs/${runB.id}/sync`, async (route) => {
+      await gateB
+      await route.continue()
+    })
+
+    await page.goto(`/datasets/${dsA.id}/training`)
+    const cardA = page.locator('article.training-run-card').filter({ hasText: nameA })
+    await expect(cardA).toBeVisible()
+
+    // Start Sync on Dataset A and verify "Syncing…" is active.
+    const syncRespA = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && r.url().includes(`/api/v1/training-runs/${runA.id}/sync`),
+    )
+    await cardA.getByRole('button', { name: 'Sync' }).click()
+    await expect(cardA.getByRole('button', { name: 'Syncing…' })).toBeDisabled()
+
+    // Switch to Dataset B while Dataset A's sync is still in-flight -> B is not blocked.
+    await switchDatasetViaSidebar(page, dsB.name)
+    await expect(page).toHaveURL(new RegExp(`/datasets/${dsB.id}/training$`))
+    const cardB = page.locator('article.training-run-card').filter({ hasText: nameB })
+    await expect(cardB).toBeVisible()
+    await expect(cardB.getByRole('button', { name: 'Sync' })).toBeEnabled()
+
+    // Switch back to Dataset A while still in-flight -> "Syncing…" must stay active!
+    await switchDatasetViaSidebar(page, dsA.name)
+    await expect(page).toHaveURL(new RegExp(`/datasets/${dsA.id}/training$`))
+    await expect(cardA.getByRole('button', { name: 'Syncing…' })).toBeDisabled()
+
+    // Switch to Dataset B, start a newer Sync on B, then let A's earlier Sync finish.
+    await switchDatasetViaSidebar(page, dsB.name)
+    await expect(cardB).toBeVisible()
+    const syncRespB = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && r.url().includes(`/api/v1/training-runs/${runB.id}/sync`),
+    )
+    await cardB.getByRole('button', { name: 'Sync' }).click()
+    await expect(cardB.getByRole('button', { name: 'Syncing…' })).toBeDisabled()
+
+    releaseA()
+    expect((await syncRespA).status()).toBe(200)
+    // Earlier Sync completing on Dataset A must NOT clear Dataset B's active "Syncing…" flag
+    // or leak Dataset A's sync banner onto Dataset B.
+    await expect(cardB.getByRole('button', { name: 'Syncing…' })).toBeDisabled()
+    await expect(page.getByTestId('training-sync-banner')).toHaveCount(0)
+
+    // Release Dataset B's sync -> returns cleanly to idle "Sync".
+    releaseB()
+    expect((await syncRespB).status()).toBe(200)
+    await expect(cardB.getByRole('button', { name: 'Sync' })).toBeEnabled()
+    await expect(page.getByTestId('training-sync-banner')).toBeVisible()
+
+    await page.unroute(`**/api/v1/training-runs/${runA.id}/sync`)
+    await page.unroute(`**/api/v1/training-runs/${runB.id}/sync`)
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
+  }
+})
+
+// Batch 0 Finding 3: uppercase extra CSV headers (Val_Loss, Loss_Normal, Grad_Norm) appear
+// in the Loss Chart secondary metric picker with exact casing and plot cleanly.
+test('uppercase extra CSV metric headers surface in the secondary metric picker and plot cleanly', async ({
+  page,
+  request,
+}) => {
+  const stamp = Date.now()
+  const ds = await createDatasetViaApi(request, `e2e-train-f3-${stamp}`)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crucible-e2e-f3-'))
+
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'sample_step0500.png'), solidPng(95, 165, 195))
+    const csvLines = ['step,loss,Val_Loss,Loss_Normal,Grad_Norm']
+    for (let i = 1; i <= 10; i++) {
+      const step = i * 100
+      const loss = (0.48 - i * 0.022).toFixed(4)
+      const valLoss = (0.52 - i * 0.019).toFixed(4)
+      const lossNormal = (0.44 - i * 0.02).toFixed(4)
+      const gradNorm = (1.6 + i * 0.25).toFixed(3)
+      csvLines.push(`${step},${loss},${valLoss},${lossNormal},${gradNorm}`)
+    }
+    const csvPath = path.join(tmpDir, 'loss_upper.csv')
+    fs.writeFileSync(csvPath, `${csvLines.join('\n')}\n`, 'utf-8')
+
+    const res = await request.post(`/api/v1/datasets/${ds.id}/training-runs`, {
+      data: {
+        trainer: 'generic',
+        source_dir: tmpDir,
+        step_regex: 'step(\\d+)',
+        loss_csv_path: csvPath,
+        name: `f3-upper-csv-${stamp}`,
+      },
+    })
+    expect(res.status(), await res.text()).toBe(201)
+
+    await page.goto(`/datasets/${ds.id}/training`)
+    const lossPanel = page.getByTestId('training-loss-panel')
+    const svg = lossPanel.locator('svg.training-loss-svg')
+    await expect(svg).toBeVisible()
+
+    const secSelect = lossPanel.getByLabel('Secondary loss metric')
+    await expect(secSelect).toBeVisible()
+    const options = await secSelect.locator('option').allTextContents()
+    expect(options).toEqual(['Val_Loss', 'Loss_Normal', 'Grad_Norm'])
+    await expect(secSelect).toHaveValue('Val_Loss')
+
+    // Enable secondary overlay -> plots Val_Loss cleanly.
+    await lossPanel.locator('input[type="checkbox"]').check()
+    const secLine = svg.getByTestId('training-loss-secondary-A')
+    await expect(secLine).toBeVisible()
+    const valPts = (await secLine.getAttribute('points')) ?? ''
+    expect(valPts.trim().split(/\s+/).length).toBeGreaterThanOrEqual(10)
+
+    // Switch to Loss_Normal -> updates plotted points.
+    await secSelect.selectOption('Loss_Normal')
+    await expect(secLine).toBeVisible()
+    const normPts = (await secLine.getAttribute('points')) ?? ''
+    expect(normPts).not.toBe(valPts)
+    expect(normPts.trim().split(/\s+/).length).toBeGreaterThanOrEqual(10)
+
+    // Switch to Grad_Norm -> routes to Right Y-axis and plots cleanly.
+    await secSelect.selectOption('Grad_Norm')
+    await expect(secLine).toBeVisible()
+    const gradPts = (await secLine.getAttribute('points')) ?? ''
+    expect(gradPts.trim().split(/\s+/).length).toBeGreaterThanOrEqual(10)
+    await expect(svg.getByTestId('training-loss-right-axis')).toHaveAttribute('data-axis-metric', 'Grad_Norm')
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }

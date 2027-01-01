@@ -12,6 +12,16 @@ Splits executed before 2026-11-14 are in
 [splits-executed-2026-11.md](splits-executed-2026-11.md); splits from 2026-11-15 through
 2026-12-19 are in [splits-executed-2026-12.md](splits-executed-2026-12.md).
 
+## January 2027
+
+One user split ran on 2027-01-01 on `feat/m14-1-batch2-verdicts-telemetry` ahead of fixing
+M14.1 Batch 2 review doc findings: `docs/training.md` (3,116 words, over the 2,500-word
+user budget) → `docs/training-inspection.md` (1,559 words, 62%, moving `§ Loss curve and
+sample comparison`, `§ CLIP memorization check`, and `§ Working with the Dataset Analyst`),
+leaving `docs/training.md` at 1,643 words (66%). The queued seam held cleanly; `README.md`,
+`docs/features.md`, `frontend/src/constants/docsCatalog.ts`, and `docs/dev/training/`
+pointers were updated, and no broken inbound `#anchor` links existed.
+
 ## December 2026
 
 Two splits ran on 2026-12-31 on `fix/pre-v1.11.0-review` ahead of documenting the

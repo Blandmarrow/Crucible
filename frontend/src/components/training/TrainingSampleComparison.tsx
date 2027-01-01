@@ -1,12 +1,7 @@
 import { useMemo, useState } from "react";
-import { ArrowLeftRight, AlertTriangle, Search } from "lucide-react";
+import { AlertTriangle, Search } from "lucide-react";
 import type { RunDetailFetchState } from "../../hooks/useTrainingPageState";
-import type {
-  TrainingRunDetail,
-  TrainingRunSummary,
-  TrainingSample,
-} from "../../types/training";
-import { apiErrorDetail } from "../../utils/apiError";
+import type { CheckpointVerdict, TrainingRunDetail, TrainingRunSummary, TrainingSample } from "../../types/training";
 import { aggregateHotCulprits } from "../../utils/trainingDiff";
 import {
   buildPromptComparisonRows,
@@ -15,6 +10,7 @@ import {
 } from "../../utils/trainingSampleGroups";
 import CheckpointNotesPanel from "./CheckpointNotesPanel";
 import HotCulpritsStrip from "./HotCulpritsStrip";
+import SampleCompareView, { SampleDetailErrorNote, SampleEmptyNote } from "./SampleCompareView";
 import { SampleZoomModal } from "./SampleZoomModal";
 import { PromptGroupCard, SampleCard } from "./TrainingSampleCard";
 
@@ -48,51 +44,7 @@ interface Props {
   deletingRunId: string | null;
   onInspectCulprit: (imageId: string) => void;
   onSaveCheckpointNotes: (runId: string, checkpointId: string, notes: string) => Promise<boolean>;
-}
-
-function EmptyNote({ text }: { text: string }) {
-  return <div className="py-8 text-center text-sm text-fg-mute">{text}</div>;
-}
-
-function DetailErrorNote({
-  error,
-  onRetry,
-}: {
-  error: unknown;
-  onRetry: () => void;
-}) {
-  return (
-    <div
-      role="alert"
-      data-testid="training-detail-error"
-      className="rounded border border-bad/40 bg-bad-bg px-3 py-2.5 text-xs text-bad flex items-center justify-between gap-3"
-    >
-      <span>{apiErrorDetail(error, "Failed to load run details.")}</span>
-      <button type="button" className="btn sm" onClick={onRetry}>Retry</button>
-    </div>
-  );
-}
-
-function RunStepPicker(p: {
-  side: "A" | "B";
-  runs: TrainingRunSummary[];
-  run: TrainingRunSummary | null;
-  detail: TrainingRunDetail | null;
-  step: number | null;
-  onSelectRun: (id: string) => void;
-  onSelectStep: (step: number) => void;
-}) {
-  return (
-    <>
-      <span className={`badge ${p.side === "A" ? "accent-fill" : "training-badge-b"} font-mono`}>{p.side}</span>
-      <select className="select max-w-[200px]" aria-label={`Run ${p.side}`} value={p.run?.id ?? ""} onChange={(e) => p.onSelectRun(e.target.value)}>
-        {p.runs.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-      </select>
-      <select className="select max-w-[140px] font-mono" aria-label={`Step ${p.side}`} value={p.step ?? ""} disabled={!p.detail?.checkpoints.length} onChange={(e) => p.onSelectStep(Number(e.target.value))}>
-        {(p.detail?.checkpoints ?? []).map((ck) => <option key={ck.id} value={ck.step}>@{ck.step.toLocaleString()}</option>)}
-      </select>
-    </>
-  );
+  onUpdateCheckpointVerdict: (runId: string, checkpointId: string, verdict: CheckpointVerdict | null) => Promise<boolean>;
 }
 
 export default function TrainingSampleComparison(p: Props) {
@@ -136,13 +88,18 @@ export default function TrainingSampleComparison(p: Props) {
     [p.stepDetail, p.flaggedOnly, searchLower],
   );
 
+  const activeNotesSteps = useMemo(() => {
+    const steps: number[] = [];
+    if (p.stepDetail && p.runA?.id === p.stepDetail.id && effectiveStepA != null) steps.push(effectiveStepA);
+    if (p.stepDetail && p.runB?.id === p.stepDetail.id && effectiveStepB != null) steps.push(effectiveStepB);
+    return steps;
+  }, [p.stepDetail, p.runA, p.runB, effectiveStepA, effectiveStepB]);
+
   const hotCulprits = useMemo(() => {
     if (p.compareMode === "compare") {
       const entries: { detail: TrainingRunDetail | null; runId: string; runName: string }[] = [];
       if (p.runA) entries.push({ detail: p.detailA, runId: p.runA.id, runName: p.runA.name });
-      if (p.runB && p.runB.id !== p.runA?.id) {
-        entries.push({ detail: p.detailB, runId: p.runB.id, runName: p.runB.name });
-      }
+      if (p.runB && p.runB.id !== p.runA?.id) entries.push({ detail: p.detailB, runId: p.runB.id, runName: p.runB.name });
       return aggregateHotCulprits(entries, p.deletingRunId);
     }
     if (!p.stepRun) return [];
@@ -180,7 +137,6 @@ export default function TrainingSampleComparison(p: Props) {
 
   const zoomIndex = zoomKey ? zoomItems.findIndex((item) => item.key === zoomKey) : -1;
   const activeZoom = zoomIndex >= 0 ? zoomItems[zoomIndex] : null;
-
   const openCompareZoom = (key: string) => {
     setPinnedSteps({ stepA: p.stepA, stepB: p.stepB });
     setZoomKey(key);
@@ -195,18 +151,11 @@ export default function TrainingSampleComparison(p: Props) {
     setPinnedSteps(null);
   }
 
-  const compareNotesOnly = (!p.runA || p.runA.status === "notes_only") && (!p.runB || p.runB.status === "notes_only");
-  const compareErrorState =
-    (p.detailAState?.isError && !p.detailA ? p.detailAState : null) ??
-    (p.detailBState?.isError && !p.detailB ? p.detailBState : null);
-  const compareLoading =
-    (Boolean(p.detailAState?.isLoading) && !p.detailA) ||
-    (Boolean(p.detailBState?.isLoading) && !p.detailB);
-
   const filterEmptyMsg = p.promptSearch.trim() || p.flaggedOnly
     ? "No samples match the current prompt or flagged filter."
     : "No checkpoint samples available for the selected steps.";
-  const isDeleting = (sample: TrainingSample | null) => p.deletingRunId != null && sample?.run_id === p.deletingRunId;
+  const isDeleting = (sample: TrainingSample | null) =>
+    p.deletingRunId != null && sample?.run_id === p.deletingRunId;
 
   return (
     <section className="panel" data-testid="training-sample-comparison">
@@ -230,57 +179,17 @@ export default function TrainingSampleComparison(p: Props) {
 
       <div className="panel-b flex flex-col gap-4">
         {p.runs.length === 0 ? (
-          <EmptyNote text="Import a training run with sample images to compare checkpoints side by side." />
+          <SampleEmptyNote text="Import a training run with sample images to compare checkpoints side by side." />
         ) : p.compareMode === "compare" ? (
-          <>
-            <div className="flex flex-wrap items-center gap-2">
-              <RunStepPicker side="A" runs={p.runs} run={p.runA} detail={p.detailA} step={effectiveStepA} onSelectRun={p.onSelectRunA} onSelectStep={p.onSelectStepA} />
-              <button type="button" className="btn sm" onClick={p.onSwapRuns} title="Swap A and B" aria-label="Swap A and B"><ArrowLeftRight size={13} /></button>
-              <RunStepPicker side="B" runs={p.runs} run={p.runB} detail={p.detailB} step={effectiveStepB} onSelectRun={p.onSelectRunB} onSelectStep={p.onSelectStepB} />
-            </div>
-
-            {compareNotesOnly ? (
-              <EmptyNote text="Selected runs are notes-only and have no checkpoint sample images." />
-            ) : compareErrorState ? (
-              <DetailErrorNote error={compareErrorState.error} onRetry={compareErrorState.refetch} />
-            ) : compareLoading ? (
-              <EmptyNote text="Loading run details…" />
-            ) : (
-              <>
-                <HotCulpritsStrip culprits={hotCulprits} onInspectCulprit={p.onInspectCulprit} />
-                {comparisonRows.length === 0 ? (
-                  <EmptyNote text={filterEmptyMsg} />
-                ) : (
-                  <div className="flex flex-col gap-4">
-                    {comparisonRows.map((row) => (
-                      <PromptGroupCard
-                        key={row.promptIndex}
-                        index={row.promptIndex}
-                        text={row.promptText}
-                        seed={row.seed}
-                        promptsDiffer={row.promptsDiffer}
-                      >
-                        <div className="training-sample-grid">
-                          <SampleCard
-                            sample={row.sampleA} badgeText={`A${effectiveStepA != null ? ` @${effectiveStepA}` : ""}`}
-                            promptCaption={row.promptsDiffer ? row.promptTextA : undefined}
-                            deleting={isDeleting(row.sampleA)} onInspectCulprit={p.onInspectCulprit}
-                            onZoom={(s) => openCompareZoom(`A:${s.id}`)}
-                          />
-                          <SampleCard
-                            sample={row.sampleB} badgeText={`B${effectiveStepB != null ? ` @${effectiveStepB}` : ""}`}
-                            promptCaption={row.promptsDiffer ? row.promptTextB : undefined}
-                            deleting={isDeleting(row.sampleB)} onInspectCulprit={p.onInspectCulprit}
-                            onZoom={(s) => openCompareZoom(`B:${s.id}`)}
-                          />
-                        </div>
-                      </PromptGroupCard>
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
-          </>
+          <SampleCompareView
+            runs={p.runs} runA={p.runA} detailA={p.detailA} detailAState={p.detailAState} stepA={effectiveStepA}
+            onSelectRunA={p.onSelectRunA} onSelectStepA={p.onSelectStepA}
+            runB={p.runB} detailB={p.detailB} detailBState={p.detailBState} stepB={effectiveStepB}
+            onSelectRunB={p.onSelectRunB} onSelectStepB={p.onSelectStepB}
+            onSwapRuns={p.onSwapRuns} hotCulprits={hotCulprits} comparisonRows={comparisonRows}
+            filterEmptyMsg={filterEmptyMsg} isDeleting={isDeleting}
+            onInspectCulprit={p.onInspectCulprit} onOpenZoom={openCompareZoom}
+          />
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-2">
@@ -291,23 +200,25 @@ export default function TrainingSampleComparison(p: Props) {
             </div>
 
             {p.stepRun?.status === "notes_only" ? (
-              <EmptyNote text="This is a notes-only run with no checkpoints or sample images." />
+              <SampleEmptyNote text="This is a notes-only run with no checkpoints or sample images." />
             ) : p.stepDetailState?.isError && !p.stepDetail ? (
-              <DetailErrorNote error={p.stepDetailState.error} onRetry={p.stepDetailState.refetch} />
+              <SampleDetailErrorNote error={p.stepDetailState.error} onRetry={p.stepDetailState.refetch} />
             ) : p.stepDetailState?.isLoading && !p.stepDetail ? (
-              <EmptyNote text="Loading run details…" />
+              <SampleEmptyNote text="Loading run details…" />
             ) : !p.stepDetail?.checkpoints.length ? (
-              <EmptyNote text="No checkpoints recorded for this run yet." />
+              <SampleEmptyNote text="No checkpoints recorded for this run yet." />
             ) : (
               <>
                 <CheckpointNotesPanel
                   runId={p.stepDetail.id}
                   checkpoints={p.stepDetail.checkpoints}
+                  activeSteps={activeNotesSteps}
                   onSave={p.onSaveCheckpointNotes}
+                  onUpdateVerdict={p.onUpdateCheckpointVerdict}
                 />
                 <HotCulpritsStrip culprits={hotCulprits} onInspectCulprit={p.onInspectCulprit} />
                 {stepGroups.length === 0 ? (
-                  <EmptyNote text={filterEmptyMsg} />
+                  <SampleEmptyNote text={filterEmptyMsg} />
                 ) : (
                   <div className="flex flex-col gap-4">
                     {stepGroups.map((g) => (
@@ -345,6 +256,7 @@ export default function TrainingSampleComparison(p: Props) {
           total={zoomItems.length}
           onNavigate={(nextIdx) => setZoomKey(zoomItems[nextIdx]?.key ?? null)}
           onSaveCheckpointNotes={p.onSaveCheckpointNotes}
+          onUpdateCheckpointVerdict={p.onUpdateCheckpointVerdict}
           onClose={closeZoom}
           onInspectCulprit={p.onInspectCulprit}
         />

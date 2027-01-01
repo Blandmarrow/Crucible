@@ -82,11 +82,4 @@ deletes its entry below and adds a paragraph to the top of that record.
 - **Why here:** `docs/dev/captioning/jobs.md` reached 3,508 / 3,500 words; moving concurrency, queuing, and `CaptioningPage` UI/mode mechanics into a sibling file inside the `docs/dev/captioning/` hub family leaves `jobs.md` (~1,850 words, ~53%) focused on post-processing, `{previous_caption}`, artifacts/gates, and sidecar writes, and the new file (~1,650 words, ~47%) on execution and UI, both under 60% of budget without touching `CLAUDE.md`
 - **Watch for:** update `docs/dev/captioning.md`'s hub table and `Where things live` rows (`InOrderCalls`, `CaptioningPage.tsx`), and check inbound `§ Requests in flight` / `§ The page's two modes` pointers in `docs/dev/llm-providers.md`, `docs/dev/settings.md`, and `docs/dev/analyst/caption-check-panel.md`
 
-## docs/training.md
-
-- **Moves:** § Loss curve and sample comparison (794 words), § CLIP memorization check (277 words), and § Working with the Dataset Analyst (273 words)
-- **New file:** docs/training-inspection.md
-- **Why here:** `docs/training.md` reached 2,792 / 2,500 words after documenting M14.1 Batch 1's inspection controls; moving analysis, comparison, memorization, and Analyst workflows into a sibling user doc leaves `docs/training.md` (~1,448 words, ~58%) focused on the LoRA iteration loop, importing, managing runs, and Sync, and puts the new file (~1,344 words, ~54%) with headroom for Batches 2 and 3 (verdicts, volatility bands, CLIP & Aesthetic trajectories)
-- **Watch for:** add the new doc to `README.md` § Docs table, `docs/features.md`, and `frontend/src/constants/docsCatalog.ts`; check inbound anchor links to `docs/training.md` from `docs/dev/training.md`, `docs/dev/training/ui.md`, and `docs/dev/training/analyst.md`
-
 

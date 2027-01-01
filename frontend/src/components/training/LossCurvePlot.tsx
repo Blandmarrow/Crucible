@@ -1,9 +1,12 @@
 import { useId, type PointerEvent } from "react";
 import type { TrainingCheckpoint, TrainingLossPoint } from "../../types/training";
 import {
+  buildPoly,
   formatLr,
+  formatMetricValue,
   formatXAxisValue,
   LOSS_SLOT_STYLES,
+  type AxisBounds,
   type LossSmoothingMode,
   type LossXAxisMode,
   type LrBounds,
@@ -12,6 +15,7 @@ import LossCheckpointDots, {
   type ActiveGuideLine,
   type PositionedCheckpointDot,
 } from "./LossCheckpointDots";
+import { LossSeriesOverlays, StdBandOverlay } from "./LossCurveOverlays";
 
 export interface PlottedLossPoint {
   point: TrainingLossPoint;
@@ -48,6 +52,9 @@ export interface LossCurvePlotProps {
   bounds: { minX: number; maxX: number; minLoss: number; maxLoss: number };
   secondaryKey: string | null;
   secondaryOn: boolean;
+  secondaryOnRightAxis: boolean;
+  secondaryBounds: AxisBounds | null;
+  showStdBand: boolean;
   showLr: boolean;
   lrBounds: LrBounds | null;
   stepA: number | null;
@@ -64,10 +71,6 @@ const PLOT_H = CHART_H - PAD.t - PAD.b;
 const SVG_FONT = "Geist Mono, ui-monospace, monospace";
 const Y_FRACS = [0, 0.33, 0.66, 1] as const;
 const X_FRACS = [0, 0.25, 0.5, 0.75, 1] as const;
-
-function buildPoly<T>(items: ReadonlyArray<T>, getX: (v: T) => number, getY: (v: T) => number): string {
-  return items.map((item) => `${getX(item).toFixed(1)},${getY(item).toFixed(1)}`).join(" ");
-}
 
 function clientToSvg(
   svg: SVGSVGElement,
@@ -92,45 +95,6 @@ function clientToSvg(
   };
 }
 
-function renderOverlay(
-  pts: ReadonlyArray<{ x: number; y: number }>,
-  testId: string,
-  stroke: string,
-  dash: string,
-  opacity: number,
-  width: number,
-) {
-  if (pts.length > 1) {
-    return (
-      <polyline
-        data-testid={testId}
-        fill="none"
-        stroke={stroke}
-        strokeOpacity={opacity}
-        strokeWidth={width}
-        strokeDasharray={dash}
-        strokeLinejoin="round"
-        points={buildPoly(pts, (p) => p.x, (p) => p.y)}
-      />
-    );
-  }
-  if (pts.length === 1) {
-    return (
-      <circle
-        data-testid={testId}
-        cx={pts[0].x}
-        cy={pts[0].y}
-        r="3.5"
-        fill="none"
-        stroke={stroke}
-        strokeWidth={width}
-        strokeDasharray="2 2"
-      />
-    );
-  }
-  return null;
-}
-
 export default function LossCurvePlot({
   series,
   chartW,
@@ -140,6 +104,9 @@ export default function LossCurvePlot({
   bounds,
   secondaryKey,
   secondaryOn,
+  secondaryOnRightAxis,
+  secondaryBounds,
+  showStdBand,
   showLr,
   lrBounds,
   stepA,
@@ -153,13 +120,19 @@ export default function LossCurvePlot({
   const clipId = `loss-plot-clip-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const showApproxAxis = xAxisMode === "epochs" && epochsApprox;
   const chartH = showApproxAxis ? CHART_H + 14 : CHART_H;
+  const secRightVisible = secondaryOn && secondaryOnRightAxis && secondaryBounds !== null;
   const lrVisible = showLr && lrBounds !== null;
-  const padR = lrVisible ? 56 : 16;
+  const padR = secRightVisible || lrVisible ? 56 : 16;
   const plotW = Math.max(1, chartW - PAD.l - padR);
   const xSpan = bounds.maxX - bounds.minX || 1;
   const ySpan = bounds.maxLoss - bounds.minLoss || 0.01;
   const xOf = (x: number) => PAD.l + ((x - bounds.minX) / xSpan) * plotW;
   const yOf = (loss: number) => PAD.t + (1 - (loss - bounds.minLoss) / ySpan) * PLOT_H;
+  const yRightOf = (val: number) =>
+    secondaryBounds
+      ? PAD.t + (1 - (val - secondaryBounds.min) / (secondaryBounds.max - secondaryBounds.min || 1e-9)) * PLOT_H
+      : PAD.t + PLOT_H / 2;
+  const ySecOf = (val: number) => (secRightVisible ? yRightOf(val) : yOf(val));
   const yLrOf = (lr: number) =>
     lrBounds
       ? PAD.t + (1 - (lr - lrBounds.minLr) / (lrBounds.maxLr - lrBounds.minLr || 1e-9)) * PLOT_H
@@ -167,7 +140,13 @@ export default function LossCurvePlot({
 
   const yTicks = Y_FRACS.map((t) => bounds.minLoss + t * (bounds.maxLoss - bounds.minLoss));
   const xTicks = X_FRACS.map((t) => bounds.minX + t * (bounds.maxX - bounds.minX));
-  const lrTicks = lrBounds ? Y_FRACS.map((t) => lrBounds.minLr + t * (lrBounds.maxLr - lrBounds.minLr)) : [];
+  const secTicks = secondaryBounds
+    ? Y_FRACS.map((t) => secondaryBounds.min + t * (secondaryBounds.max - secondaryBounds.min))
+    : [];
+  const secSpan = secondaryBounds ? secondaryBounds.max - secondaryBounds.min : undefined;
+  const lrTicks = lrBounds
+    ? Y_FRACS.map((t) => lrBounds.minLr + t * (lrBounds.maxLr - lrBounds.minLr))
+    : [];
   const decimals = bounds.maxLoss - bounds.minLoss < 0.02 ? 4 : 3;
   const isSmoothed = smoothing !== "raw";
 
@@ -223,7 +202,15 @@ export default function LossCurvePlot({
         </g>
       ))}
 
-      {lrVisible && (
+      {secRightVisible ? (
+        <g data-testid="training-loss-right-axis" data-axis-metric={secondaryKey ?? undefined}>
+          {secTicks.map((v, i) => (
+            <text key={`sec-y-${i}`} x={chartW - padR + 6} y={yRightOf(v) + 3.5} textAnchor="start" fill="var(--fg-dim)" fontFamily={SVG_FONT} fontSize="10">
+              {formatMetricValue(v, secSpan)}
+            </text>
+          ))}
+        </g>
+      ) : lrVisible ? (
         <g data-testid="training-loss-lr-axis">
           {lrTicks.map((v, i) => (
             <text key={`lr-y-${i}`} x={chartW - padR + 6} y={yLrOf(v) + 3.5} textAnchor="start" fill="var(--fg-dim)" fontFamily={SVG_FONT} fontSize="10">
@@ -231,7 +218,7 @@ export default function LossCurvePlot({
             </text>
           ))}
         </g>
-      )}
+      ) : null}
 
       {xTicks.map((xVal, i) => (
         <text key={`x-${i}`} x={xOf(xVal)} y={CHART_H - 7} textAnchor="middle" fill="var(--fg-dim)" fontFamily={SVG_FONT} fontSize="10">
@@ -254,17 +241,13 @@ export default function LossCurvePlot({
       )}
 
       <g clipPath={`url(#${clipId})`}>
+        {showStdBand && series.map((s) => (
+          <StdBandOverlay key={`band-${s.slot}`} slot={s.slot} points={s.points} xOf={xOf} yOf={yOf} />
+        ))}
         {series.map((s) => {
           const style = LOSS_SLOT_STYLES[s.slot];
           const rawPath = buildPoly(s.points, (p) => xOf(p.x), (p) => yOf(p.rawLoss));
           const mainPath = isSmoothed ? buildPoly(s.points, (p) => xOf(p.x), (p) => yOf(p.smoothedLoss)) : rawPath;
-          const secPts = secondaryOn && secondaryKey
-            ? s.points.flatMap((p) => (typeof p.point[secondaryKey] === "number" && Number.isFinite(p.point[secondaryKey]) ? [{ x: xOf(p.x), y: yOf(p.point[secondaryKey] as number) }] : []))
-            : [];
-          const lrPts = lrVisible
-            ? s.points.flatMap((p) => (typeof p.point.lr === "number" && Number.isFinite(p.point.lr) ? [{ x: xOf(p.x), y: yLrOf(p.point.lr) }] : []))
-            : [];
-
           return (
             <g key={s.slot}>
               {isSmoothed && s.points.length > 1 && (
@@ -275,8 +258,10 @@ export default function LossCurvePlot({
               ) : s.points.length === 1 ? (
                 <circle cx={xOf(s.points[0].x)} cy={yOf(isSmoothed ? s.points[0].smoothedLoss : s.points[0].rawLoss)} r="3.5" fill={style.color} />
               ) : null}
-              {renderOverlay(secPts, `training-loss-secondary-${s.slot}`, style.secondaryColor, "5 4", 0.95, 1.6)}
-              {renderOverlay(lrPts, `training-loss-lr-${s.slot}`, style.lrColor, "2 3", 0.8, 1.4)}
+              <LossSeriesOverlays
+                slot={s.slot} points={s.points} secondaryKey={secondaryKey} secondaryOn={secondaryOn}
+                lrVisible={lrVisible} xOf={xOf} ySecOf={ySecOf} yLrOf={yLrOf}
+              />
             </g>
           );
         })}

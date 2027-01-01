@@ -487,4 +487,6 @@ async def sync_run(
             warnings=tuple(sync_warnings),
             loss_updated=loss_updated,
         )
-        return await get_run_detail(db, canonical_run_id, include_raw_config=False), diff
+        return await get_run_detail(
+            db, canonical_run_id, include_raw_config=False, populate_existing=True
+        ), diff

@@ -112,15 +112,15 @@ export interface EditRunFormValues {
 export function patchRunSummaryInList(
   list: TrainingRunSummary[] | undefined,
   updated: TrainingRunSummary,
+  prependIfMissing = false,
 ): TrainingRunSummary[] | undefined {
-  if (!list) return list;
+  if (!list) return prependIfMissing ? [stripDetailFields(updated)] : list;
   const prev = list.find((r) => r.id === updated.id);
-  const renamed = Boolean(prev && prev.name !== updated.name);
-  const copy = { ...updated } as Record<string, unknown>;
-  delete copy.raw_config_text;
-  delete copy.checkpoints;
-  delete copy.warnings;
-  const nextSummary = copy as unknown as TrainingRunSummary;
+  const nextSummary = stripDetailFields(updated);
+  if (!prev) {
+    return prependIfMissing ? [nextSummary, ...list] : list;
+  }
+  const renamed = prev.name !== updated.name;
   return list.map((r) => {
     if (r.id === updated.id) return nextSummary;
     if (renamed && r.parent_run_id === updated.id) {
@@ -128,6 +128,14 @@ export function patchRunSummaryInList(
     }
     return r;
   });
+}
+
+function stripDetailFields(updated: TrainingRunSummary): TrainingRunSummary {
+  const copy = { ...updated } as Record<string, unknown>;
+  delete copy.raw_config_text;
+  delete copy.checkpoints;
+  delete copy.warnings;
+  return copy as unknown as TrainingRunSummary;
 }
 
 /** Diff EditRunModal draft against its mount-time initial snapshot to produce a minimal PATCH body. */

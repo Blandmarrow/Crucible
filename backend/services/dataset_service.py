@@ -18,7 +18,7 @@ from backend.database import indexed_by, utcnow
 from backend.licenses import PROVENANCE_FIELDS, copy_provenance, merge_provenance
 from backend.media_types import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from backend.models import Dataset, DatasetVersion, Image, ImageLabel, StyleSimilarityRun, Video, VersionImageState
-from backend.services.caption_service import _write_txt_sidecar
+from backend.services.caption_service import _write_txt_sidecar, apply_imported_caption
 from backend.services.duplicate_service import carry_duplicate_flags
 from backend.services.attribute_service import (
     clone_axes_and_restore_snapshot_attributes,
@@ -184,7 +184,7 @@ STATS_SCAN_INDEX = "ix_images_dataset_id"
 _STATS_FLAGS: tuple[tuple[str, str], ...] = (
     ("is_blurry", "blurry"), ("is_noisy", "noisy"), ("is_uniform", "uniform"),
     ("has_watermark", "watermarked"), ("is_duplicate", "duplicate"), ("is_nsfw", "nsfw"),
-    ("has_ai_artifacts", "ai_artifacts"), ("gate_rejected", "gate_rejected"),
+    ("has_ai_artifacts", "ai_artifacts"), ("has_negations", "negations"), ("gate_rejected", "gate_rejected"),
 )
 
 
@@ -1267,9 +1267,7 @@ async def import_images_from_folder(
                 )
                 if caption:
                     # The sidecar itself was already written inside _ingest_file_sync.
-                    img.caption_text = caption
-                    img.captioned_by = "import"
-                    img.captioned_at = utcnow()
+                    apply_imported_caption(img, caption)
                 db.add(img)
                 added += 1
             except Exception as row_exc:
@@ -1647,9 +1645,7 @@ async def rescan_dataset(
                         **reg.info,
                     )
                     if caption:
-                        img.caption_text = caption
-                        img.captioned_by = "import"
-                        img.captioned_at = utcnow()
+                        apply_imported_caption(img, caption)
                     db.add(img)
                     added += 1
                 elif (
@@ -1657,9 +1653,7 @@ async def rescan_dataset(
                     and caption is not None
                     and caption != (p.existing_img.caption_text or "").strip()
                 ):
-                    p.existing_img.caption_text = caption
-                    p.existing_img.captioned_by = "import"
-                    p.existing_img.captioned_at = utcnow()
+                    apply_imported_caption(p.existing_img, caption)
                     captions_updated += 1
             except Exception as row_exc:
                 exc = row_exc
@@ -1858,9 +1852,7 @@ async def import_captions_from_folder(
                 text = await asyncio.get_running_loop().run_in_executor(
                     None, _copy_caption_file_sync, txt, img.file_path
                 )
-                img.caption_text = text
-                img.captioned_by = "import"
-                img.captioned_at = utcnow()
+                apply_imported_caption(img, text)
                 matched += 1
         except Exception:
             unmatched.append(txt.name)

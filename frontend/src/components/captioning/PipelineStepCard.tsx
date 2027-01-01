@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import type { ModelInfo, OllamaModel, Wd14ModelInfo } from "../../types";
 import type { ProviderOut } from "../../api/providers";
 import type { StepConfig } from "../../constants/captioningWorkflow";
 import { STYLE_LABELS, coerceStyleForModel, modelType } from "../../constants/captionStyles";
-import { captionModelIds, resolveModelId, takesPrompt } from "../../constants/captionModels";
+import { applyBuiltInPresetSampling, captionModelIds, resolveModelId, takesPrompt } from "../../constants/captionModels";
 import DelimiterControls from "../caption/DelimiterControls";
 import ResolutionPicker from "../caption/ResolutionPicker";
 import PresetChips from "../caption/PresetChips";
+import SamplingReasoningFields from "./SamplingReasoningFields";
 import StepModelPicker, { ModelNote } from "./StepModelPicker";
 
 /** One pipeline step after step 1, in the Captioning page's Pipeline section. */
@@ -24,14 +25,6 @@ export default function PipelineStepCard({
   onRemove: () => void;
 }) {
   const [expanded, setExpanded] = useState(true);
-  const [tempDraft, setTempDraft] = useState(step.temperature == null ? "" : String(step.temperature));
-  const tempFocusedRef = useRef(false);
-
-  useEffect(() => {
-    if (!tempFocusedRef.current) {
-      setTempDraft(step.temperature == null ? "" : String(step.temperature));
-    }
-  }, [step.temperature]);
 
   const isStepWd14 = step.model.startsWith("wd14:");
   const isStepOAI = step.model.startsWith("openai_compat:");
@@ -163,6 +156,18 @@ export default function PipelineStepCard({
                 <PresetChips
                   current={{ model: step.model, style: step.style, prompt: step.customPrompt }}
                   onLoad={(p) => onChange({ customPrompt: p.prompt, style: coerceStyleForModel(step.model, p.style) })}
+                  onLoadBuiltIn={(p) => {
+                    const next: Partial<StepConfig> = { customPrompt: p.prompt };
+                    if (p.usesPreviousCaption) next.usePreviousCaption = true;
+                    if (isStepOAI) {
+                      next.temperature = applyBuiltInPresetSampling(
+                        p,
+                        Boolean(step.disableThinking),
+                        step.temperature ?? null,
+                      );
+                    }
+                    onChange(next);
+                  }}
                   // Mirrors `PromptPresetManager`: a preset with no model, loaded into a surface
                   // whose preset loader sets the model, hands that surface an id the backend refuses.
                   saveBlockedReason={step.model ? undefined : "Pick a model for this step first"}
@@ -192,60 +197,15 @@ export default function PipelineStepCard({
                 <h4>Sampling &amp; reasoning</h4>
                 <p>Leave temperature blank for model default.</p>
               </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <label style={{ fontSize: 12.5, color: "var(--fg-mute)" }} htmlFor={`step-${step.id}-temp`}>Temperature</label>
-                  <input
-                    id={`step-${step.id}-temp`}
-                    type="number"
-                    className="input"
-                    style={{ width: 110 }}
-                    min={0}
-                    max={2}
-                    step="any"
-                    placeholder="Model default"
-                    value={tempDraft}
-                    onFocus={() => { tempFocusedRef.current = true; }}
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      setTempDraft(raw);
-                      const trimmed = raw.trim();
-                      if (!trimmed) {
-                        onChange({ temperature: null });
-                        return;
-                      }
-                      const n = parseFloat(trimmed);
-                      if (Number.isFinite(n)) onChange({ temperature: Math.min(2, Math.max(0, n)) });
-                    }}
-                    onBlur={() => {
-                      tempFocusedRef.current = false;
-                      const trimmed = tempDraft.trim();
-                      if (!trimmed) {
-                        setTempDraft("");
-                        onChange({ temperature: null });
-                        return;
-                      }
-                      const n = parseFloat(trimmed);
-                      if (Number.isFinite(n)) {
-                        const clamped = Math.min(2, Math.max(0, n));
-                        setTempDraft(String(clamped));
-                        onChange({ temperature: clamped });
-                      } else {
-                        setTempDraft(step.temperature == null ? "" : String(step.temperature));
-                      }
-                    }}
-                  />
-                  <span style={{ fontSize: 11.5, color: "var(--fg-dim)" }}>0–2</span>
-                </div>
-                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, cursor: "pointer" }}>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(step.disableThinking)}
-                    onChange={(e) => onChange({ disableThinking: e.target.checked })}
-                  />
-                  Disable thinking (skip reasoning blocks when supported)
-                </label>
-              </div>
+              <SamplingReasoningFields
+                inputId={`step-${step.id}-temp`}
+                temperature={step.temperature ?? null}
+                onTemperatureChange={(temperature) => onChange({ temperature })}
+                disableThinking={Boolean(step.disableThinking)}
+                onDisableThinkingChange={(disableThinking) => onChange({ disableThinking })}
+                disableThinkingLabel="Disable thinking (skip reasoning blocks when supported)"
+                gap={6}
+              />
             </div>
           )}
 

@@ -283,6 +283,62 @@ def test_every_filter_spec_selects_exactly_its_count(tmp_path):
     run(scenario())
 
 
+def test_caption_negations_finding_and_rejects_exclusion(tmp_path):
+    """`caption_negations` is a warn finding targeting `has_negations` outside `rejects/`,
+    stays outside `FLAG_FINDING_KEYS`, and its filter selects its exact count."""
+    assert "caption_negations" not in FLAG_FINDING_KEYS
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, ids = await _dataset(env, 3)
+            # Setting a caption via the API triggers live sync_negation_flag.
+            r0 = await env.client.put(
+                f"{API}/captions/image/{ids[0]}",
+                json={"caption_text": "A wide snowy meadow with no visible architecture."},
+            )
+            assert r0.status_code == 200, r0.text
+            r1 = await env.client.put(
+                f"{API}/captions/image/{ids[1]}",
+                json={"caption_text": "There are no people in this quiet forest."},
+            )
+            assert r1.status_code == 200, r1.text
+            # Move ids[1] under rejects/: Health must exclude it while Stats keeps it.
+            await _patch(env, [ids[1]], subfolder="rejects")
+            r2 = await env.client.put(
+                f"{API}/captions/image/{ids[2]}",
+                json={"caption_text": "A bright red fox standing in deep snow at dusk."},
+            )
+            assert r2.status_code == 200, r2.text
+
+            f = await _findings(env, ds_id)
+            neg = f["caption_negations"]
+            assert neg["severity"] == "warn"
+            assert neg["title"] == "Captions with negative phrasing"
+            assert neg["count"] == 1
+            assert neg["filter_spec"]["quality_flag"] == "has_negations"
+            assert neg["filter_spec"]["in_rejects"] is False
+            assert neg["fix"] == {"page": "captioning", "label": "Re-caption or edit them"}
+
+            # Filter matches the finding's count exactly.
+            params = {k: v for k, v in neg["filter_spec"].items() if v is not None}
+            cnt = await env.client.get(f"{API}/images/count", params={"dataset_id": ds_id, **params})
+            assert cnt.status_code == 200 and cnt.json()["count"] == 1
+
+            # Stats exposes quality_flag_counts["negations"] (including rejects/).
+            stats = (await env.client.get(f"{API}/datasets/{ds_id}/stats")).json()
+            assert stats["quality_flag_counts"]["negations"] == 2
+
+            # Editing the caption to remove negative phrasing clears the finding.
+            r_fix = await env.client.put(
+                f"{API}/captions/image/{ids[0]}",
+                json={"caption_text": "A wide snowy meadow under pale morning light."},
+            )
+            assert r_fix.status_code == 200, r_fix.text
+            assert "caption_negations" not in await _findings(env, ds_id)
+
+    run(scenario())
+
+
 def test_videos_get_no_findings(tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
@@ -302,7 +358,7 @@ def test_videos_get_no_findings(tmp_path):
 def _counts(**kw):
     base = dict(below_target=0, min_short_side=None, stale=0, dup_groups=0,
                 short_captions=0, long_captions=0, no_aesthetic=0, no_technical=0, uncaptioned=0, unlicensed=0,
-                caption_checked=0, caption_mismatch=0, captions_unchecked=0)
+                caption_checked=0, caption_mismatch=0, captions_unchecked=0, caption_negations=0)
     # The flag findings' own counts, outside `rejects/` (`_health_counts_stmt`).
     base.update({f"flag_{fid}": 0 for fid in FLAG_FINDING_KEYS})
     base.update(kw)

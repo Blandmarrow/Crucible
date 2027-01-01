@@ -24,6 +24,7 @@ export interface CaptionRunParams {
   dataset_id: string;
   image_ids?: string[];
   subfolder?: string;
+  caption_match?: "no";
   model: string;
   style: string;
   overwrite: boolean;
@@ -72,6 +73,7 @@ export interface CaptionPipelineParams {
   dataset_id: string;
   image_ids?: string[];
   subfolder?: string;
+  caption_match?: "no";
   steps: PipelineStep[];
   /** False takes only uncaptioned images when step 1 overwrites (`CaptionPipelineRequest`).
    *  Required, unlike the backend's default, so no caller can leave the scope to chance:
@@ -91,6 +93,7 @@ export interface CaptionPreviewParams {
   dataset_id: string;
   image_ids?: string[];
   subfolder?: string;
+  caption_match?: "no";
   min_aesthetic_score?: number;
   exclude_flags?: string[];
   overwrite: boolean;
@@ -102,6 +105,8 @@ export interface CaptionPreview {
   images: number;
   /** The scope's images with an empty caption. */
   uncaptioned: number;
+  /** The scope's images whose current caption check answered "no". */
+  answered_no: number;
   /** What a start with the same fields would queue. */
   queued: number;
 }

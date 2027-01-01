@@ -175,3 +175,35 @@ def test_label_and_config_are_stored_on_the_job(tmp_path, monkeypatch):
             assert "run_id" not in row.config
 
     run(scenario())
+
+
+def test_caption_match_no_targets_only_current_no_even_with_overwrite_false(tmp_path, monkeypatch):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, imgs, model = await _seed(env, monkeypatch, n=4)
+            # i0: current "no" (should be captioned)
+            # i1: current "yes" (must be skipped)
+            # i2: stale "no" (must be skipped)
+            # i3: uncaptioned (must be skipped)
+            await _set(env, imgs[0]["id"], caption_text="wrong desc")
+            await _set(env, imgs[1]["id"], caption_text="good desc")
+            await _set(env, imgs[2]["id"], caption_text="edited desc")
+            async with env.Session() as db:
+                r0 = await db.get(Image, imgs[0]["id"])
+                r0.caption_match_verdict = "no"
+                r0.caption_match_hash = r0.caption_hash
+                r1 = await db.get(Image, imgs[1]["id"])
+                r1.caption_match_verdict = "yes"
+                r1.caption_match_hash = r1.caption_hash
+                r2 = await db.get(Image, imgs[2]["id"])
+                r2.caption_match_verdict = "no"
+                r2.caption_match_hash = "stale-hash-value"
+                await db.commit()
+
+            out = await _post(env, ds["id"], model, caption_match="no", overwrite=False)
+            assert out["total"] == 1
+            job = await wait_for_job(env, out["job_id"])
+            assert job["status"] == "completed", job
+            assert await _captioned(env, ds["id"]) == {"i0.png"}
+
+    run(scenario())

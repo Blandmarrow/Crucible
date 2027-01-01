@@ -75,6 +75,7 @@ export const QUALITY_OPTIONS = [
   { value: "is_duplicate",     label: "Flagged: duplicate" },
   { value: "is_nsfw",          label: "Flagged: NSFW" },
   { value: "has_ai_artifacts", label: "Flagged: AI artifacts" },
+  { value: "has_negations",    label: "Flagged: negative phrasing" },
   { value: "gate_rejected",    label: "Flagged: gate-rejected" },
 ] as const;
 

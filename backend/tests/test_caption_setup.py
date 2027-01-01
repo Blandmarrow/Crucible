@@ -115,7 +115,10 @@ def test_the_request_has_the_fields_the_page_sends():
     src = (Path(__file__).parents[2] / "frontend" / "src" / "pages" / "CaptioningPage.tsx").read_text(encoding="utf-8")
     body = re.search(r"return captioningApi\.run\(\{(.*?)\n\s*\}\);", src, re.S).group(1)
     page = set(re.findall(r"(?:^\s*|\{\s*|,\s*)(\w+):", body, re.M))
-    page -= {"dataset_id", "image_ids", "subfolder", "min_aesthetic_score", "exclude_flags", "label"}
+    page -= {
+        "dataset_id", "image_ids", "subfolder", "caption_match",
+        "min_aesthetic_score", "exclude_flags", "label",
+    }
     s = parse_setup({"targetWidth": 512, "targetHeight": 512})
     ours = set(request_fields(s, "wd14:vit")) | set(request_fields(s, "openai_compat:p:m"))
     assert page == ours, f"the page sends {sorted(page - ours)} too; the action sends {sorted(ours - page)} too"

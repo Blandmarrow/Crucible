@@ -2,6 +2,7 @@ import { useOpenBeside } from "../../hooks/useOpenBeside";
 import { usePaneNavigate } from "../../hooks/usePaneNavigate";
 import type { Finding } from "../../api/health";
 import type { PageType, PaneView } from "../../contexts/PaneContext";
+import { CAPTIONING_MODE_KEY } from "../../constants/storage";
 import { encodeFilterLink } from "../../utils/filterLink";
 
 /**
@@ -28,6 +29,10 @@ export function useFindingActions(datasetId: string, opts?: { beside?: boolean }
 
   const openFix = (f: Finding) => {
     if (!f.fix) return;
+    if (f.fix.page === "captioning") {
+      const targetMode = f.id === "captions_unchecked" ? "check" : "write";
+      try { localStorage.setItem(CAPTIONING_MODE_KEY, targetMode); } catch { /* best effort */ }
+    }
     if (f.fix.page === "datasets") go("/", { page: "datasets" });
     else go(`/datasets/${datasetId}/${f.fix.page}`, { page: f.fix.page as PageType, datasetId });
   };

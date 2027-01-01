@@ -20,6 +20,7 @@ from backend.ml import device as _device
 from backend.ml import tag_embedder
 from backend.ml.model_manager import model_manager
 from backend.models import Image
+from backend.services.caption_hygiene import sync_negation_flag
 from backend.services.caption_service import _write_txt_sidecar, remap_tags
 from backend.utils import chunked, normalize_subfolder, subsume_tags
 from backend.workers.progress import broadcaster
@@ -151,6 +152,7 @@ async def apply(
             continue
         img.caption_text = new_text
         img.captioned_at = utcnow()
+        sync_negation_flag(img, new_text)
         _write_txt_sidecar(img.file_path, new_text)
         affected += 1
         if total and i % 50 == 0:
@@ -206,6 +208,7 @@ async def subsume(
         if not dry_run:
             img.caption_text = new_text
             img.captioned_at = utcnow()
+            sync_negation_flag(img, new_text)
             _write_txt_sidecar(img.file_path, new_text)
 
     if not dry_run:

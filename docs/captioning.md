@@ -15,7 +15,7 @@ The page reopens in the mode you used last.
 
 Settings are grouped into collapsible sections on the left. Click any section title to collapse or expand it. A collapsed section displays a one-line summary of its current setting and stays collapsed the next time you visit. **Write captions** has six sections:
 
-- **Model and prompt**: Choose the model, caption style, and custom prompt. **Ollama** and **OpenAI-compatible** models offer `detailed`, `short`, `tags`, and `booru` styles (switching models automatically adjusts incompatible styles). The custom prompt box is shown for **JoyCaption**, **Ollama**, and **OpenAI-compatible** models (hidden for Florence-2, PaliGemma-2, and WD14, which do not take free-form prompts). Your saved prompt presets appear as chips right above the prompt box — click one to load its prompt and style. For **OpenAI-compatible** models, optional **Temperature** (`0`–`2`, blank uses the server default) and **Disable thinking** (sends thinking-off parameters, retrying without them if the server rejects them) controls appear in this section and in each OpenAI-compatible pipeline step. OpenAI-compatible providers (local or remote) require **Allow sending images to this provider** enabled in Settings → [LLM Providers](llm-providers.md#llm-providers); providers with **Send images** off are blocked with a prompt to enable it there. On billed providers, captioning and pipeline jobs count toward the daily billed token budget in Settings → [Analyst](llm-providers.md#analyst) and stop cleanly before the next image if the daily cap is reached.
+- **Model and prompt**: Choose the model, caption style, and custom prompt. **Ollama** and **OpenAI-compatible** models offer `detailed`, `short`, `tags`, and `booru` styles (switching models automatically adjusts incompatible styles). The custom prompt box is shown for **JoyCaption**, **Ollama**, and **OpenAI-compatible** models (hidden for Florence-2, PaliGemma-2, and WD14, which do not take free-form prompts). Your saved prompt presets—alongside built-in presets such as **Verify & Prune**—appear as chips right above the prompt box; click one to load it. For **OpenAI-compatible** models, optional **Temperature** (`0`–`2`, blank uses the server default) and **Disable thinking** (sends thinking-off parameters, retrying without them if the server rejects them) controls appear in this section and in each OpenAI-compatible pipeline step. OpenAI-compatible providers (local or remote) require **Allow sending images to this provider** enabled in Settings → [LLM Providers](llm-providers.md#llm-providers); providers with **Send images** off are blocked with a prompt to enable it there. On billed providers, captioning and pipeline jobs count toward the daily billed token budget in Settings → [Analyst](llm-providers.md#analyst) and stop cleanly before the next image if the daily cap is reached.
 - **Which images**: See [Scope and filters](#scope-and-filters).
 - **Existing captions**: See [Delimiter mode](#delimiter-mode).
 - **Post-processing**: See [Post-processing options](#post-processing-options).
@@ -47,6 +47,12 @@ Whenever a generated caption contains a thinking block, hedging phrase, or was t
 
 Unlike other quality flags, scoring never sets **AI artifacts**. It appears alongside scoring flags in dataset flag counts, gallery filters, and **Skip images flagged as** → [details](reading-scores.md#quality-flags).
 
+### The Negative phrasing flag
+
+Whenever a prose caption contains visual-absence statements (such as `"no visible architecture"`, `"there are no people"`, or `"without any text"`), Crucible flags the image with **Negative phrasing** (`has_negations`). Tag-style captions are skipped automatically so Danbooru and WD14 tag lists like `no humans` or `no_shoes` stay clean.
+
+The flag updates automatically on every caption write, manual or bulk edit, and import, and backfills existing captions once on upgrade. It surfaces as a **Captions with negative phrasing** warning on [Health](analyst.md#what-it-checks) and appears in dataset flag counts, gallery filters, and **Skip images flagged as** → [details](reading-scores.md#quality-flags).
+
 ## Delimiter mode
 
 Controls how a new caption combines with an existing caption:
@@ -65,10 +71,10 @@ With **Overwrite** and *Uncaptioned only* scope, already-captioned images are sk
 
 These controls live in the **Which images** section. **Check captions** uses the same section with its own scope choices and shared filters, so any flag skipped in one mode is skipped in the other. The gallery's **Caption** action ignores these filters — it always captions the exact images you selected, using its delimiter mode to replace or join existing captions.
 
-- **Scope**: Choose *Uncaptioned only*, *Selected*, or *Re-caption all*. Each choice shows how many images will be processed. Because gallery selections clear on page reload, choosing *Selected* with nothing selected blocks **Run captioning** (and **Run Detection**) with a note instead of running on the whole dataset. Select images in the gallery first, then open **Captioning** from the sidebar.
+- **Scope**: Choose *Uncaptioned only*, *Answered "no"* (re-captions images whose current [caption check](caption-check.md) answered `"no"`, while keeping your subfolder, minimum aesthetic score, and skip-flag filters active), *Selected*, or *Re-caption all*. Each choice shows how many images will be processed. Because gallery selections clear on page reload, choosing *Selected* with nothing selected blocks **Run captioning** (and **Run Detection**) with a note instead of running on the whole dataset. Select images in the gallery first, then open **Captioning** from the sidebar.
 - **Subfolder**: Limit the run to one subfolder (shown when subfolders exist). Ignored when **Scope** is *Selected*.
 - **Min aesthetic score**: Skip images below this score (requires aesthetic scoring first).
-- **Skip images flagged as**: Click any quality flag to exclude matching images — blurry, noisy, near-uniform, watermarked, duplicate, NSFW, AI artifacts, or Gate-rejected.
+- **Skip images flagged as**: Click any quality flag to exclude matching images — blurry, noisy, near-uniform, watermarked, duplicate, NSFW, AI artifacts, Negative phrasing, or Gate-rejected.
 
 ## Caption Pipeline
 
@@ -89,10 +95,11 @@ A queue badge on the **Live progress** panel shows how many jobs are waiting. Ea
 
 Save and reuse named combinations of style and custom prompt text without retyping settings. Presets are saved in the app rather than the browser, so they stay available across browsers and survive clearing browser data.
 
-On the **Captioning** page, the **Presets** row above the prompt box displays one chip per saved preset:
+On the **Captioning** page, the **Presets** row above the prompt box displays built-in presets alongside one chip per saved preset:
 
-- Click a chip to load its style and prompt while keeping your selected model. A toast confirms `Loaded "name"`.
+- **Verify & Prune** *(built-in `audit` chip)*: loads a delete-only verification prompt using `{previous_caption}` to remove unsupported details and negative phrasing from an existing caption, enables **Include current caption** (or **Include previous caption** in a pipeline step), and sets **Temperature** to `0` for OpenAI-compatible models when **Disable thinking** is checked (leaving temperature untouched while thinking is on). Built-in chips are read-only and cannot be deleted.
+- Click any saved chip to load its style and prompt while keeping your selected model. A toast confirms `Loaded "name"`.
 - Click **+ Save current as preset**, type a name in **Preset name…**, and click **OK** or press Enter. Click **Cancel** or press Esc to close without saving. Inside a pipeline step, this button stays grayed out until you pick a model for that step.
-- Click the **×** on a chip to delete the preset immediately (no confirmation prompt).
+- Click the **×** on a saved chip to delete the preset immediately (no confirmation prompt).
 
 The gallery's **Caption** dialog and the **Image Detail** page use a collapsible **Presets** panel instead, with **Save current as preset** and a trash icon on hover to delete presets.

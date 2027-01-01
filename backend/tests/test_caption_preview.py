@@ -96,14 +96,16 @@ def test_queued_matches_the_job_run_creates(tmp_path, monkeypatch):
                 assert prev["queued"] == await _run_total(env, ds["id"], model, **body), body
             # The shapes themselves, not only agreement.
             await _reset(env, ids)
-            assert await _preview(env, ds["id"]) == {"images": 6, "uncaptioned": 4, "queued": 4}
+            assert await _preview(env, ds["id"]) == {"images": 6, "uncaptioned": 4, "answered_no": 0, "queued": 4}
             assert (await _preview(env, ds["id"], overwrite=True))["queued"] == 6
             assert (await _preview(env, ds["id"], delimiter_mode="append"))["queued"] == 6
-            assert (await _preview(env, ds["id"], subfolder="x")) == {"images": 3, "uncaptioned": 2, "queued": 2}
+            assert (await _preview(env, ds["id"], subfolder="x")) == {
+                "images": 3, "uncaptioned": 2, "answered_no": 0, "queued": 2,
+            }
             floor = await _preview(env, ds["id"], min_aesthetic_score=6.0, overwrite=True)
-            assert floor == {"images": 4, "uncaptioned": 2, "queued": 4}
+            assert floor == {"images": 4, "uncaptioned": 2, "answered_no": 0, "queued": 4}
             flagged = await _preview(env, ds["id"], exclude_flags=["is_blurry"])
-            assert flagged == {"images": 4, "uncaptioned": 2, "queued": 2}
+            assert flagged == {"images": 4, "uncaptioned": 2, "answered_no": 0, "queued": 2}
             assert (await _preview(env, ds["id"], image_ids=[]))["images"] == 6
 
     run(scenario())
@@ -149,5 +151,62 @@ def test_unknown_dataset_is_404_and_unknown_flag_is_422(tmp_path):
                 f"{API}/captioning/preview", json={"dataset_id": ds["id"], "exclude_flags": ["bogus"]}
             )
             assert r.status_code == 422, r.text
+
+    run(scenario())
+
+
+def test_caption_match_no_scope_preview_run_and_pipeline(tmp_path, monkeypatch):
+    """`caption_match="no"` targets current caption-check "no" verdicts (excluding stale
+    ones) and forces `only_empty=False` so `overwrite=False` never drops captioned rows."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, ids, model = await _seed(env, monkeypatch)
+            # ids[1] ("has one", root) = current "no"
+            # ids[3] ("has two", subfolder="x") = current "no"
+            # ids[0] ("", root) = uncaptioned with stale/bogus verdict (excluded)
+            # Give ids[4] a caption with a STALE "no" verdict (must be excluded)
+            async with env.Session() as db:
+                r1 = await db.get(Image, ids[1])
+                r1.caption_match_verdict = "no"
+                r1.caption_match_hash = r1.caption_hash
+                r3 = await db.get(Image, ids[3])
+                r3.caption_match_verdict = "no"
+                r3.caption_match_hash = r3.caption_hash
+                r4 = await db.get(Image, ids[4])
+                r4.caption_text = "changed caption"
+                r4.caption_match_verdict = "no"
+                r4.caption_match_hash = "0000000000000000"  # stale hash
+                await db.commit()
+
+            prev = await _preview(env, ds["id"], caption_match="no", overwrite=False)
+            assert prev == {"images": 6, "uncaptioned": 3, "answered_no": 2, "queued": 2}
+            # Subfolder narrows answered_no too.
+            sub_prev = await _preview(env, ds["id"], subfolder="x", caption_match="no", overwrite=False)
+            assert sub_prev == {"images": 3, "uncaptioned": 1, "answered_no": 1, "queued": 1}
+
+            # /run with overwrite=False still queues the 2 current "no" images.
+            assert await _run_total(env, ds["id"], model, caption_match="no", overwrite=False) == 2
+
+            # Restore current "no" hashes (the run overwrote captions) and test /pipeline.
+            async with env.Session() as db:
+                for image_id in (ids[1], ids[3]):
+                    row = await db.get(Image, image_id)
+                    row.caption_match_verdict = "no"
+                    row.caption_match_hash = row.caption_hash
+                await db.commit()
+
+            r = await env.client.post(f"{API}/captioning/pipeline", json={
+                "dataset_id": ds["id"],
+                "overwrite": False,
+                "caption_match": "no",
+                "steps": [
+                    {"model": model, "delimiter_mode": "overwrite"},
+                    {"model": model},
+                ],
+            })
+            assert r.status_code == 200, r.text
+            job = await wait_for_job(env, r.json()["job_id"])
+            assert job["status"] == "completed", job
+            assert job["total_items"] == 4  # 2 images x 2 steps
 
     run(scenario())

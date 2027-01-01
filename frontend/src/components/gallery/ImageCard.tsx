@@ -10,6 +10,7 @@ import { captionsApi } from "../../api/captions";
 import { useSelectionStore } from "../../store/selectionStore";
 import ContextMenu, { type ContextMenuAction } from "../common/ContextMenu";
 import LicenseBadge from "../common/LicenseBadge";
+import QualityFlagIcon from "../common/QualityFlagIcon";
 import { useLabels } from "../../hooks/useLabels";
 import { useOpenBeside } from "../../hooks/useOpenBeside";
 import { useUiPrefsStore } from "../../store/uiPrefsStore";
@@ -23,6 +24,17 @@ import { CSS } from "@dnd-kit/utilities";
 
 /** Invisible padding around the checkbox that widens its click target. */
 const CB_PAD = 4;
+
+const FLAG_BADGE_STYLE: React.CSSProperties = {
+  width: 18,
+  height: 18,
+  borderRadius: 4,
+  background: "rgba(7,9,11,.7)",
+  backdropFilter: "blur(4px)",
+  display: "grid",
+  placeContent: "center",
+  border: "1px solid var(--line-2)",
+};
 
 function scoreClass(score: number | null) {
   if (score === null) return "";
@@ -114,7 +126,23 @@ function ImageCardInner({
   const isUniform = image.quality_flags?.is_uniform as boolean | undefined;
   const isNsfw = image.quality_flags?.is_nsfw as boolean | undefined;
   const hasAiArtifacts = image.quality_flags?.has_ai_artifacts as boolean | undefined;
+  const hasNegations = image.quality_flags?.has_negations as boolean | undefined;
   const gateRejected = image.quality_flags?.gate_rejected as boolean | undefined;
+  const flagBadges = [
+    isNsfw && { flag: "is_nsfw", title: "NSFW", color: "var(--bad)" },
+    gateRejected && { flag: "gate_rejected", title: "Rejected by a run's gate", color: "var(--bad)" },
+    hasAiArtifacts && { flag: "has_ai_artifacts", title: "AI artifacts", color: "var(--warn)" },
+    hasNegations && { flag: "has_negations", title: "Negative phrasing", color: "var(--warn)" },
+    isDuplicate && { flag: "is_duplicate", title: "Duplicate", color: "var(--info)" },
+    isBlurry && { flag: "is_blurry", title: "Blurry", color: "var(--warn)" },
+    hasWatermark && { flag: "has_watermark", title: "Watermark", color: "var(--info)" },
+    isUniform && { flag: "is_uniform", title: "Near-uniform", color: "var(--warn)" },
+    image.scores_stale && {
+      flag: "scores_stale",
+      title: "Scores are stale — this image was edited in place after it was scored. Re-run quality scoring to refresh them.",
+      color: "var(--warn)",
+    },
+  ].filter((b): b is { flag: string; title: string; color: string } => Boolean(b));
   // Off by default (Settings → Gallery): most datasets are single-source, where
   // a badge on every card is noise. `license` here is already the effective value;
   // an empty one renders the muted "No license" badge, which is the whole point of
@@ -298,50 +326,15 @@ function ImageCardInner({
 
         {/* Quality flags. `scores_stale` is not a quality_flags key — it sits
             beside them because it qualifies every one of them, and it must be in
-            this condition or a card whose only marker is the stale bit renders
+            this list or a card whose only marker is the stale bit renders
             an empty cluster. */}
-        {(isDuplicate || isBlurry || hasWatermark || isUniform || isNsfw || hasAiArtifacts || gateRejected || image.scores_stale) && (
+        {flagBadges.length > 0 && (
           <div className="on-media" style={{ position: "absolute", top: 8, right: 8, zIndex: 3, display: "flex", gap: 4 }}>
-            {isNsfw && (
-              <span title="NSFW" style={{ width: 18, height: 18, borderRadius: 4, background: "rgba(7,9,11,.7)", backdropFilter: "blur(4px)", display: "grid", placeContent: "center", border: "1px solid var(--line-2)", color: "var(--bad)" }}>
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M2 2l12 12M6.5 6.5A3.5 3.5 0 0 0 4.5 9.5M9.5 9.5A3.5 3.5 0 0 0 11.5 6.5M3 4C1.5 5.5 1 7 1 8s.5 2.5 2 4M13 4c1.5 1.5 2 3 2 4s-.5 2.5-2 4"/></svg>
+            {flagBadges.map((b) => (
+              <span key={b.flag} title={b.title} style={{ ...FLAG_BADGE_STYLE, color: b.color }}>
+                <QualityFlagIcon flag={b.flag} size={11} />
               </span>
-            )}
-            {gateRejected && (
-              <span title="Rejected by a run's gate" style={{ width: 18, height: 18, borderRadius: 4, background: "rgba(7,9,11,.7)", backdropFilter: "blur(4px)", display: "grid", placeContent: "center", border: "1px solid var(--line-2)", color: "var(--bad)" }}>
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6"><circle cx="8" cy="8" r="5.5"/><path d="M4.5 11.5l7-7"/></svg>
-              </span>
-            )}
-            {hasAiArtifacts && (
-              <span title="AI artifacts" style={{ width: 18, height: 18, borderRadius: 4, background: "rgba(7,9,11,.7)", backdropFilter: "blur(4px)", display: "grid", placeContent: "center", border: "1px solid var(--line-2)", color: "var(--warn)" }}>
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6"><circle cx="8" cy="8" r="5.5"/><path d="M5.5 7.5C5.5 6.4 6.4 5.5 7.5 5.5h1C9.6 5.5 10.5 6.4 10.5 7.5c0 .8-.5 1.5-1.2 1.8L9 9.5V11"/><circle cx="9" cy="12.5" r=".5" fill="currentColor" stroke="none"/></svg>
-              </span>
-            )}
-            {isDuplicate && (
-              <span title="Duplicate" style={{ width: 18, height: 18, borderRadius: 4, background: "rgba(7,9,11,.7)", backdropFilter: "blur(4px)", display: "grid", placeContent: "center", border: "1px solid var(--line-2)", color: "var(--info)" }}>
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6"><rect x="2.5" y="2.5" width="9" height="9" rx="1"/><rect x="5.5" y="5.5" width="8" height="8" rx="1"/></svg>
-              </span>
-            )}
-            {isBlurry && (
-              <span title="Blurry" style={{ width: 18, height: 18, borderRadius: 4, background: "rgba(7,9,11,.7)", backdropFilter: "blur(4px)", display: "grid", placeContent: "center", border: "1px solid var(--line-2)", color: "var(--warn)" }}>
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.5"/></svg>
-              </span>
-            )}
-            {hasWatermark && (
-              <span title="Watermark" style={{ width: 18, height: 18, borderRadius: 4, background: "rgba(7,9,11,.7)", backdropFilter: "blur(4px)", display: "grid", placeContent: "center", border: "1px solid var(--line-2)", color: "var(--info)" }}>
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M3 6h10M3 9h7"/></svg>
-              </span>
-            )}
-            {isUniform && (
-              <span title="Near-uniform" style={{ width: 18, height: 18, borderRadius: 4, background: "rgba(7,9,11,.7)", backdropFilter: "blur(4px)", display: "grid", placeContent: "center", border: "1px solid var(--line-2)", color: "var(--warn)" }}>
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6"><rect x="3" y="3" width="10" height="10"/></svg>
-              </span>
-            )}
-            {image.scores_stale && (
-              <span title="Scores are stale — this image was edited in place after it was scored. Re-run quality scoring to refresh them." style={{ width: 18, height: 18, borderRadius: 4, background: "rgba(7,9,11,.7)", backdropFilter: "blur(4px)", display: "grid", placeContent: "center", border: "1px solid var(--line-2)", color: "var(--warn)" }}>
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6"><circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.2 1.6"/></svg>
-              </span>
-            )}
+            ))}
           </div>
         )}
 

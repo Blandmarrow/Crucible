@@ -3,7 +3,7 @@ import type { DelimiterMode } from "../api/captioning";
 // Shared by CaptioningPage, RunCaptionFields, and runForms so the lazily loaded page
 // chunk does not need to be pulled into other bundles just for these defaults and types.
 
-export type Scope = "uncaptioned" | "selected" | "all";
+export type Scope = "uncaptioned" | "answered_no" | "selected" | "all";
 
 export interface StepConfig {
   id: string;

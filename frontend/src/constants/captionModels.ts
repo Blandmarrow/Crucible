@@ -69,6 +69,55 @@ export function withPreviousCaption(prompt: string, on: boolean): string {
   return prompt.trim() ? `${prompt}\n\n${PREVIOUS_CAPTION}` : REFINE_PROMPT;
 }
 
+export const VERIFY_PRUNE_PROMPT = [
+  "Here is an automated draft caption for this image. It may contain invented, misread, or unsupported details:",
+  "",
+  PREVIOUS_CAPTION,
+  "",
+  "Audit every claim against the image. Remove any object, action, text, colour, count, clothing detail, " +
+    "or background element that is not clearly visible, and remove negative statements about what is absent " +
+    "(such as 'no people' or 'no visible buildings'). Fix clearly wrong visible details only where the image " +
+    "makes the correction unambiguous. Do not invent new details, do not speculate, and keep accurate parts " +
+    "of the caption intact in the same style. Reply with the revised caption only.",
+].join("\n");
+
+export interface BuiltInPromptPreset {
+  id: string;
+  name: string;
+  subtitle: string;
+  prompt: string;
+  usesPreviousCaption: boolean;
+  /** Suggested temperature when thinking is disabled (omitted while thinking is on). */
+  nonThinkingTemperature?: number;
+}
+
+export const BUILT_IN_PROMPT_PRESETS: readonly BuiltInPromptPreset[] = [
+  {
+    id: "builtin:verify-prune",
+    name: "Verify & Prune",
+    subtitle: "audit",
+    prompt: VERIFY_PRUNE_PROMPT,
+    usesPreviousCaption: true,
+    nonThinkingTemperature: 0,
+  },
+];
+
+/**
+ * Thinking-safe temperature rule for built-in presets: applies `nonThinkingTemperature`
+ * (e.g. `0` for Verify & Prune) only when thinking is disabled, leaving `currentTemp`
+ * unchanged while thinking is on to avoid greedy thinking loops.
+ */
+export function applyBuiltInPresetSampling(
+  preset: BuiltInPromptPreset,
+  disableThinking: boolean,
+  currentTemp: number | null,
+): number | null {
+  if (preset.nonThinkingTemperature !== undefined && disableThinking) {
+    return preset.nonThinkingTemperature;
+  }
+  return currentTemp;
+}
+
 /**
  * The detail page's Fix mode prompt (#105): a fixed template around the user's note.
  * The backend fills `{previous_caption}` from the stored caption, which Fix saves first

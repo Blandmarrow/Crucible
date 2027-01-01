@@ -26,7 +26,7 @@ from sqlalchemy import String, delete as sa_delete, func, literal, select, updat
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.database import get_db, utcnow
+from backend.database import get_db
 from backend.licenses import FIELD_MAX_LEN
 from backend.models import BackgroundJob, Dataset, Image
 from backend.models.comfy import ComfyBlueprint, ComfyLeaf, ComfyLibraryPrompt, ComfyPlan, ComfyRow
@@ -2860,7 +2860,7 @@ async def _start_run(
 
     async def _run_inner(job_id: str) -> None:
         from backend.database import AsyncSessionLocal
-        from backend.services.caption_service import _write_txt_sidecar
+        from backend.services.caption_service import _write_txt_sidecar, apply_imported_caption
         from backend.services.dataset_service import (
             RegisteredFile,
             _register_file_sync,
@@ -3101,9 +3101,7 @@ async def _start_run(
                         if set_caption:
                             caption = effective_prompt(workflow, pinned, row.values or {})
                             if caption:
-                                img.caption_text = caption
-                                img.captioned_by = "comfyui"
-                                img.captioned_at = utcnow()
+                                apply_imported_caption(img, caption, captioned_by="comfyui")
                                 row_files.append(dest.with_suffix(".txt"))
                                 _write_txt_sidecar(str(dest), caption)
                         session.add(img)

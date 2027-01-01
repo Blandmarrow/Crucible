@@ -6,6 +6,7 @@ export const FLAG_OPTIONS = [
   { key: "is_duplicate",     label: "Duplicate" },
   { key: "is_nsfw",          label: "NSFW" },
   { key: "has_ai_artifacts", label: "AI artifacts" },
+  { key: "has_negations",    label: "Negative phrasing" },
   { key: "gate_rejected",    label: "Gate-rejected" },
 ] as const;
 

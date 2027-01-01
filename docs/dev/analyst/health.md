@@ -59,6 +59,7 @@ Images only: videos are sources and get no findings. An empty dataset reports on
 | `long_captions` | warn | the limit or more tokens, counted in `_health_counts_stmt` so the count is what `caption_tokens_min` selects; `numbers.limit_from` says which limit. At the default it also carries `LONG_CAPTIONS_HINT` in `numbers.hint`, which the analyst reads, so it can propose `set caption_token_limit` (`docs/dev/analyst/proposals.md`) | `Dataset.caption_token_limit`, else `dataset_service.DEFAULT_CAPTION_TOKEN_LIMIT` (77) |
 | `caption_mismatch` | warn | a caption check has run and an image has a current "no" verdict, as `caption_match=no` reads it | — |
 | `captions_unchecked` | info | a caption check has run and a captioned image has no verdict or a stale one, as `caption_match=needs_check` reads it | — |
+| `caption_negations` | warn | prose caption triggers `has_negations` (`backend/services/caption_hygiene.py`), outside `rejects/`; counted in `_health_counts_stmt` (zero extra scans, `HEALTH_ENDPOINT_SCANS` unchanged), kept outside `FLAG_FINDING_KEYS` so `move_to_rejects` skips it; Fix opens **Captioning** in Write mode | — |
 | `low_resolution` | warn | short side under the target | `target_resolution`, else `DEFAULT_TARGET_SHORT_SIDE` (1024) |
 | `aspect_ratio_spread` | info | at least 3 images in buckets each under 5% of the images | `AR_SPARSE_BUCKET_FRACTION`, `AR_SPARSE_MIN_IMAGES` |
 | `blurry`, `noisy`, `uniform`, `watermarked`, `nsfw`, `ai_artifacts` | warn or info | the stored quality flag is set, outside `rejects/` | the matching setting, reported in `numbers`; `ai_artifacts` has none, so its `numbers` is empty |
@@ -96,6 +97,8 @@ has filed its images away, and the analyst stops offering the same move. So they
 in `_health_counts_stmt` (`flag_<id>`), not read from the Stats payload, which counts the whole
 dataset; and their `filter_spec` carries `in_rejects: false`, so it still selects exactly
 the count. `duplicates` keeps counting every group: ruling 9 named the flag findings only.
+
+**`caption_negations` shares the `rejects/` exclusion (`in_rejects: false`) but stays outside `FLAG_FINDING_KEYS`.** It is counted in the same `_health_counts_stmt` scan (so `HEALTH_ENDPOINT_SCANS` stays unchanged) rather than adding a query. Keeping it out of `FLAG_FINDING_KEYS` ensures `move_to_rejects` does not treat negative caption wording as a reason to reject the image file itself, and routes its Fix button to `captioning` (`"Re-caption or edit them"`). In `frontend/src/components/health/useFindingActions.ts`, whenever `f.fix.page === "captioning"`, Fix sets `CAPTIONING_MODE_KEY` to `"check"` for `captions_unchecked` and `"write"` for every other captioning finding (including `caption_mismatch` and `caption_negations`) before navigating.
 
 **Counted to match the filter, not taken from the Stats payload.** `uncaptioned` and
 `no_license` have near relatives there, and both disagree with the filter a finding links

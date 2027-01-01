@@ -29,20 +29,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.models import TrainingCheckpoint, TrainingRun, TrainingSample
 from backend.services.training import storage
 from backend.services.training.trajectories import (
+    _TRAJ_DECIMALS,
     TrajectorySampleInput,
     compute_checkpoint_trajectories_sync,
     filter_raced_trajectories,
 )
-from backend.services.training.types import CLIP_METRIC_PREFIXES, merge_clip_metrics
+from backend.services.training.types import merge_clip_metrics
 
 logger = logging.getLogger(__name__)
-
-_NON_V2_5_CLIP_PREFIXES: tuple[str, ...] = ("clip_", "laion_aesthetic_")
 
 __all__ = [
     "compute_and_persist_trajectories",
     "detect_raced_additions",
     "persist_checkpoint_trajectories",
+    "persist_v2_5_trajectories",
     "score_samples_laion_cpu_optional",
     "score_samples_v2_5_gpu",
 ]
@@ -175,21 +175,14 @@ async def score_samples_v2_5_gpu(
 async def detect_raced_additions(
     db: AsyncSession,
     run_id: str,
-    known_ckpt_steps: Collection[int],
     known_sample_steps: Mapping[str, int],
 ) -> set[int]:
-    """Return checkpoint steps raced by concurrent Sync insertions or step reassignments."""
-    raced: set[int] = set()
-    known_steps = {int(s) for s in known_ckpt_steps}
-    current_ckpt_steps = (
-        await db.execute(
-            select(TrainingCheckpoint.step).where(TrainingCheckpoint.run_id == run_id)
-        )
-    ).scalars().all()
-    for step in current_ckpt_steps:
-        if int(step) not in known_steps:
-            raced.add(int(step))
+    """Return sampled steps raced by concurrent Sync sample insertions or step reassignments.
 
+    Weights-only checkpoints (no samples) do not affect CLIP trajectories or
+    previous-sampled-step deltas, so only sample additions/moves mark a step raced.
+    """
+    raced: set[int] = set()
     current_samples = (
         await db.execute(
             select(TrainingSample.id, TrainingSample.step).where(TrainingSample.run_id == run_id)
@@ -212,17 +205,15 @@ async def persist_checkpoint_trajectories(
     trajectories: Mapping[int, Mapping[str, float]],
     raced_steps: Collection[int],
     *,
-    clear_v2_5: bool,
-    known_ckpt_steps: Collection[int] | None = None,
-    known_sample_steps: Mapping[str, int] | None = None,
+    clear_laion: bool = True,
+    clear_v2_5: bool = False,
 ) -> int:
     """Persist computed trajectory metrics onto `TrainingCheckpoint.metrics_json`.
 
-    Skips steps in `raced_steps` (including any concurrent checkpoint/sample
-    additions detected against `known_ckpt_steps` / `known_sample_steps`), clears
-    dependent `clip_step0_delta` / `clip_step_delta` on downstream checkpoints,
-    and merges immutably (preserving existing `v2_5_aesthetic_*` keys on untouched
-    steps when `clear_v2_5=False`). Returns the count of updated checkpoint rows.
+    Skips steps in `raced_steps`, clears dependent `clip_step0_delta` /
+    `clip_step_delta` on downstream sampled checkpoints, and merges immutably
+    (preserving existing `laion_aesthetic_*` when `clear_laion=False` and
+    `v2_5_aesthetic_*` when `clear_v2_5=False`). Returns the count of updated rows.
     """
     ckpts = list(
         (
@@ -230,6 +221,7 @@ async def persist_checkpoint_trajectories(
                 select(TrainingCheckpoint)
                 .where(TrainingCheckpoint.run_id == run_id)
                 .order_by(TrainingCheckpoint.step.asc())
+                .execution_options(populate_existing=True)
             )
         ).scalars().all()
     )
@@ -238,28 +230,27 @@ async def persist_checkpoint_trajectories(
 
     all_steps = [ckpt.step for ckpt in ckpts]
     raced = {int(s) for s in raced_steps}
-    if known_ckpt_steps is not None:
-        raced.update(set(all_steps) - {int(s) for s in known_ckpt_steps})
-    if known_sample_steps is not None:
-        current_samples = (
+    db_sampled_steps = {
+        int(st)
+        for st in (
             await db.execute(
-                select(TrainingSample.id, TrainingSample.step).where(TrainingSample.run_id == run_id)
+                select(TrainingSample.step)
+                .where(TrainingSample.run_id == run_id)
+                .distinct()
             )
-        ).all()
-        for sid, step in current_samples:
-            cur_step = int(step)
-            prev_step = known_sample_steps.get(sid)
-            if prev_step is None:
-                raced.add(cur_step)
-            elif prev_step != cur_step:
-                raced.add(cur_step)
-                raced.add(prev_step)
-
-    ordered_steps = sorted(set(all_steps) | raced)
+        ).scalars().all()
+    }
+    base_steps = db_sampled_steps if db_sampled_steps else set(all_steps)
+    ordered_steps = sorted(base_steps | {int(st) for st in trajectories} | raced)
     filtered = filter_raced_trajectories(trajectories, ordered_steps, raced)
     prev_by_step = {ordered_steps[i]: ordered_steps[i - 1] for i in range(1, len(ordered_steps))}
     step0_raced = 0 in raced
-    write_clear_prefixes = CLIP_METRIC_PREFIXES if clear_v2_5 else _NON_V2_5_CLIP_PREFIXES
+    clear_prefixes_list = ["clip_"]
+    if clear_laion:
+        clear_prefixes_list.append("laion_aesthetic_")
+    if clear_v2_5:
+        clear_prefixes_list.append("v2_5_aesthetic_")
+    write_clear_prefixes = tuple(clear_prefixes_list)
 
     updated = 0
     for ckpt in ckpts:
@@ -295,6 +286,83 @@ async def persist_checkpoint_trajectories(
     return updated
 
 
+async def persist_v2_5_trajectories(
+    db: AsyncSession,
+    run_id: str,
+    valid_samples: Sequence[TrainingSample],
+    v2_5_scores: Mapping[str, float],
+    raced_steps: Collection[int],
+) -> tuple[int, int]:
+    """Persist per-checkpoint `v2_5_aesthetic_mean`/`min` without wiping failed steps.
+
+    Steps in `raced_steps` are skipped. Steps where all samples failed V2.5 are left
+    untouched so earlier V2.5 values survive. Steps with a partial failure keep any
+    previously stored V2.5 values rather than silently replacing a full mean with a
+    subset; steps without prior V2.5 values store the scored subset.
+    Returns `(checkpoints_updated, samples_scored)`.
+    """
+    raced = {int(s) for s in raced_steps}
+    samples_by_step: dict[int, list[TrainingSample]] = {}
+    for sample in valid_samples:
+        samples_by_step.setdefault(int(sample.step), []).append(sample)
+
+    per_step_update: dict[int, tuple[dict[str, float], bool]] = {}
+    scored_samples = 0
+    for step, step_samples in samples_by_step.items():
+        if step in raced:
+            continue
+        vals = [
+            float(v2_5_scores[s.id])
+            for s in step_samples
+            if s.id in v2_5_scores and math.isfinite(float(v2_5_scores[s.id]))
+        ]
+        if not vals:
+            continue
+        scored_samples += len(vals)
+        had_failure = len(vals) < len(step_samples)
+        per_step_update[step] = (
+            {
+                "v2_5_aesthetic_mean": round(float(np.mean(vals)), _TRAJ_DECIMALS),
+                "v2_5_aesthetic_min": round(float(np.min(vals)), _TRAJ_DECIMALS),
+            },
+            had_failure,
+        )
+
+    if not per_step_update:
+        return 0, 0
+
+    ckpts = list(
+        (
+            await db.execute(
+                select(TrainingCheckpoint)
+                .where(TrainingCheckpoint.run_id == run_id)
+                .order_by(TrainingCheckpoint.step.asc())
+                .execution_options(populate_existing=True)
+            )
+        ).scalars().all()
+    )
+    updated = 0
+    for ckpt in ckpts:
+        entry = per_step_update.get(ckpt.step)
+        if entry is None:
+            continue
+        metrics, had_failure = entry
+        has_existing = isinstance(ckpt.metrics_json, dict) and (
+            "v2_5_aesthetic_mean" in ckpt.metrics_json or "v2_5_aesthetic_min" in ckpt.metrics_json
+        )
+        if had_failure and has_existing:
+            continue
+        new_metrics = merge_clip_metrics(
+            ckpt.metrics_json,
+            metrics,
+            clear_prefixes=("v2_5_aesthetic_",),
+        )
+        if ckpt.metrics_json != new_metrics:
+            ckpt.metrics_json = new_metrics
+            updated += 1
+    return updated, scored_samples
+
+
 async def compute_and_persist_trajectories(
     db: AsyncSession,
     run_id: str,
@@ -302,12 +370,13 @@ async def compute_and_persist_trajectories(
     match_cosines: Mapping[str, float | None],
     sample_vectors: np.ndarray,
     corpus_vectors: np.ndarray,
-    all_ckpt_steps: Sequence[int],
+    sampled_steps: Sequence[int],
     raced_steps: Collection[int],
     *,
     laion_scores: Mapping[str, float] | None,
     v2_5_scores: Mapping[str, float] | None,
-    clear_v2_5: bool,
+    clear_laion: bool = True,
+    clear_v2_5: bool = False,
 ) -> tuple[int, int, int]:
     """Compute checkpoint trajectories on the CPU executor and persist them to DB.
 
@@ -332,11 +401,16 @@ async def compute_and_persist_trajectories(
             corpus_vectors,
             laion_scores=laion_scores,
             v2_5_scores=v2_5_scores,
-            all_steps=all_ckpt_steps,
+            sampled_steps=sampled_steps,
         ),
     )
     trajectories_updated = await persist_checkpoint_trajectories(
-        db, run_id, trajectories, raced_steps, clear_v2_5=clear_v2_5,
+        db,
+        run_id,
+        trajectories,
+        raced_steps,
+        clear_laion=clear_laion,
+        clear_v2_5=clear_v2_5,
     )
     raced = set(raced_steps)
     laion_scored = (

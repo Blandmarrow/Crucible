@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -30,10 +29,11 @@ from fastapi import HTTPException
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
+from sqlalchemy.orm.exc import StaleDataError
 
 from backend.database import utcnow
 from backend.models import (
-    BackgroundJob, Dataset, TrainingCheckpoint, TrainingRun, TrainingSample,
+    BackgroundJob, Dataset, TrainingRun, TrainingSample,
 )
 from backend.services.training import storage
 from backend.services.training.memorization_matching import (
@@ -45,9 +45,11 @@ from backend.services.training.memorization_matching import (
 from backend.services.training.sample_scoring import (
     compute_and_persist_trajectories,
     detect_raced_additions,
+    persist_v2_5_trajectories,
     score_samples_laion_cpu_optional,
     score_samples_v2_5_gpu,
 )
+from backend.services.training.sync import run_commit_lock
 from backend.services.training.trajectories import (
     _DECODE_SLICE,
     _decode_blobs_float32,
@@ -77,26 +79,6 @@ __all__ = [
     "resolve_memorization_corpus",
     "run_memorization_check_job",
 ]
-
-
-def _match_blobs_sync(
-    sample_ids: Sequence[str],
-    sample_blobs: Sequence[bytes],
-    corpus_ids: Sequence[str],
-    corpus_blobs: Sequence[bytes],
-    *,
-    threshold: float = DEFAULT_MEMORIZATION_THRESHOLD,
-    block_size: int = BLOCK_SIZE,
-) -> list[MemorizationMatch]:
-    """Decode float16 CLIP blobs and run `compute_memorization_sync` on CPU."""
-    return compute_memorization_sync(
-        sample_ids,
-        _decode_blobs_float32(sample_blobs),
-        corpus_ids,
-        _decode_blobs_float32(corpus_blobs),
-        threshold=threshold,
-        block_size=block_size,
-    )
 
 
 async def _emit_progress(
@@ -193,6 +175,7 @@ async def _embed_missing_samples(
                 logger.exception("Auto-unload of aesthetic failed after memorization (job %s)", job_id)
 
     embedded_count = 0
+    ran_update = False
     for (snap_id, snap_rel, snap_fname, snap_mtime), blob in zip(snapshots, blobs):
         if not _is_valid_blob(blob):
             failed_count += 1
@@ -202,6 +185,7 @@ async def _embed_missing_samples(
             if snap_mtime is None
             else TrainingSample.source_mtime_ns == snap_mtime
         )
+        ran_update = True
         res = await db.execute(
             update(TrainingSample)
             .where(
@@ -220,12 +204,65 @@ async def _embed_missing_samples(
                 snap_id,
             )
 
-    if embedded_count > 0:
+    if ran_update:
         await db.commit()
     db.expire_all()
     if job_id:
         job_queue.raise_if_cancelled(job_id)
     return (embedded_count, failed_count)
+
+
+def _build_failure_summary(
+    *,
+    embed_failed: int,
+    v2_5_failed: int,
+    v2_5_total: int,
+    v2_5_error: str | None = None,
+) -> str | None:
+    parts: list[str] = []
+    if embed_failed > 0:
+        parts.append(f"{embed_failed} sample(s) failed CLIP embedding")
+    if v2_5_error:
+        parts.append(f"Aesthetic V2.5 scoring failed: {v2_5_error}")
+    elif v2_5_failed > 0:
+        parts.append(f"{v2_5_failed}/{v2_5_total} sample(s) failed Aesthetic V2.5 scoring")
+    return "; ".join(parts) if parts else None
+
+
+def _sample_cond(sample_id: str, snap: tuple[str, str, int | None]):
+    rel, fname, mtime = snap
+    mtime_cond = (
+        TrainingSample.source_mtime_ns.is_(None)
+        if mtime is None
+        else TrainingSample.source_mtime_ns == mtime
+    )
+    return (
+        TrainingSample.id == sample_id,
+        TrainingSample.rel_path == rel,
+        TrainingSample.source_filename == fname,
+        mtime_cond,
+    )
+
+
+async def _require_live_run(db: AsyncSession, run_id: str) -> TrainingRun:
+    fresh = (
+        await db.execute(
+            select(TrainingRun)
+            .where(TrainingRun.id == run_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if fresh is None:
+        raise RuntimeError("Training run was deleted during the CLIP check")
+    return fresh
+
+
+async def _commit_or_deleted(db: AsyncSession) -> None:
+    try:
+        await db.commit()
+    except StaleDataError as exc:
+        await db.rollback()
+        raise RuntimeError("Training run was deleted during the CLIP check") from exc
 
 
 async def run_memorization_check_job(
@@ -272,9 +309,7 @@ async def run_memorization_check_job(
 
         job_queue.raise_if_cancelled(job_id)
         db.expire_all()
-        run = await db.get(TrainingRun, run_id)
-        if run is None:
-            raise ValueError(f"Training run {run_id} not found")
+        run = await _require_live_run(db, run_id)
 
         samples = list(
             (
@@ -286,16 +321,8 @@ async def run_memorization_check_job(
                 )
             ).scalars().all()
         )
-        all_ckpt_steps = list(
-            (
-                await db.execute(
-                    select(TrainingCheckpoint.step)
-                    .where(TrainingCheckpoint.run_id == run_id)
-                    .order_by(TrainingCheckpoint.step.asc())
-                )
-            ).scalars().all()
-        )
         total_samples = len(samples)
+        sampled_steps = sorted({int(s.step) for s in samples})
 
         await _emit_progress(
             job_id, run.dataset_id, done=total_samples, total=total_samples, percent=80.0,
@@ -347,10 +374,103 @@ async def run_memorization_check_job(
             if laion_list is not None
             else None
         )
+        known_sample_steps = {s.id: s.step for s in samples}
+        match_by_id = {m.sample_id: m for m in matches}
 
-        v2_5_scores: dict[str, float] | None = None
-        v2_5_failed = 0
+        # Phase 3: commit CLIP match + CLIP/LAION trajectories first (before optional
+        # V2.5 GPU scoring) so a V2.5 load/OOM failure never discards finished CLIP work.
+        async with run_commit_lock(run_id):
+            run = await _require_live_run(db, run_id)
+            checked_written = 0
+            flagged_written = 0
+            written_cosines: list[float] = []
+            raced_steps: set[int] = set()
+            for sample in valid_samples:
+                match = match_by_id[sample.id]
+                res = await db.execute(
+                    update(TrainingSample)
+                    .where(*_sample_cond(sample.id, sample_snaps[sample.id]))
+                    .values(nn_image_id=match.nn_image_id, nn_cosine=match.nn_cosine, nn_flagged=match.nn_flagged)
+                )
+                if (res.rowcount or 0) > 0:
+                    checked_written += 1
+                    if match.nn_flagged:
+                        flagged_written += 1
+                    if match.nn_cosine is not None:
+                        written_cosines.append(match.nn_cosine)
+                else:
+                    raced_steps.add(sample.step)
+            for sample in unembedded_samples:
+                res = await db.execute(
+                    update(TrainingSample)
+                    .where(*_sample_cond(sample.id, sample_snaps[sample.id]))
+                    .values(nn_image_id=None, nn_cosine=None, nn_flagged=False)
+                )
+                if (res.rowcount or 0) == 0:
+                    raced_steps.add(sample.step)
+
+            raced_steps.update(await detect_raced_additions(db, run_id, known_sample_steps))
+
+            trajectories_updated, laion_aesthetic_scored, _ = await compute_and_persist_trajectories(
+                db,
+                run_id,
+                valid_samples,
+                {sid: m.nn_cosine for sid, m in match_by_id.items()},
+                sample_vectors,
+                corpus_vectors,
+                sampled_steps,
+                raced_steps,
+                laion_scores=laion_scores,
+                v2_5_scores=None,
+                clear_laion=(laion_scores is not None),
+                clear_v2_5=False,
+            )
+
+            max_cosine = max(written_cosines) if written_cosines else None
+            corpus_embedded = len(corpus_ids)
+
+            run.memorization_checked_at = utcnow()
+            run.memorization_corpus_source = corpus_source
+            run.memorization_corpus_count = corpus_total
+            run.memorization_corpus_embedded = corpus_embedded
+            run.memorization_threshold = float(threshold)
+            run.memorization_flagged_count = flagged_written
+
+            result_data: dict[str, Any] = {
+                "run_id": run_id,
+                "checked": checked_written,
+                "flagged": flagged_written,
+                "threshold": float(threshold),
+                "corpus_source": corpus_source,
+                "corpus_total": corpus_total,
+                "corpus_embedded": corpus_embedded,
+                "corpus_missing_embeddings": max(0, corpus_total - corpus_embedded),
+                "samples_newly_embedded": newly_embedded,
+                "samples_embed_failed": embed_failed,
+                "max_cosine": max_cosine,
+                "laion_aesthetic_scored": laion_aesthetic_scored,
+                "v2_5_aesthetic_scored": 0,
+                "v2_5_aesthetic_failed": 0,
+                "trajectories_updated": trajectories_updated,
+            }
+            if embed_failed > 0:
+                result_data["failed_count"] = embed_failed
+                result_data["failure_summary"] = _build_failure_summary(
+                    embed_failed=embed_failed, v2_5_failed=0, v2_5_total=0,
+                )
+
+            job_row = await db.get(BackgroundJob, job_id)
+            if job_row is not None:
+                job_row.total_items = total_samples
+                job_row.done_items = total_samples
+                job_row.result_data = result_data
+
+            await _commit_or_deleted(db)
+
+        # Phase 4–5: optional GPU Aesthetic V2.5 pass after CLIP results are safely committed.
         if score_aesthetic_v2_5 and valid_samples:
+            job_queue.raise_if_cancelled(job_id)
+
             async def _v2_5_progress(done: int, total: int) -> None:
                 pct = 82.0 + min(done / max(total, 1), 1.0) * 15.0
                 await _emit_progress(
@@ -358,129 +478,71 @@ async def run_memorization_check_job(
                     message=f"Scoring samples with Aesthetic V2.5 {done:,}/{total:,}",
                 )
 
-            v2_5_scores = await score_samples_v2_5_gpu(
-                db, run, dataset_folder, valid_samples, job_id=job_id, progress=_v2_5_progress,
-            )
+            v2_5_scores: dict[str, float] = {}
+            v2_5_error: str | None = None
+            try:
+                v2_5_scores = await score_samples_v2_5_gpu(
+                    db, run, dataset_folder, valid_samples, job_id=job_id, progress=_v2_5_progress,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "training.memorization: Aesthetic V2.5 pass failed for run %s (job %s); keeping CLIP results",
+                    run_id,
+                    job_id,
+                    exc_info=True,
+                )
+                raw_err = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+                v2_5_error = raw_err[:200]
             job_queue.raise_if_cancelled(job_id)
             v2_5_failed = max(0, len(valid_samples) - len(v2_5_scores))
-            if not v2_5_scores:
+
+            async with run_commit_lock(run_id):
+                await _require_live_run(db, run_id)
+                v2_5_raced = set(raced_steps)
+                live_snaps = {
+                    sid: (rel, fname, mtime)
+                    for sid, rel, fname, mtime in (
+                        await db.execute(
+                            select(
+                                TrainingSample.id,
+                                TrainingSample.rel_path,
+                                TrainingSample.source_filename,
+                                TrainingSample.source_mtime_ns,
+                            ).where(TrainingSample.run_id == run_id)
+                        )
+                    ).all()
+                }
+                for sample in valid_samples:
+                    if live_snaps.get(sample.id) != sample_snaps[sample.id]:
+                        v2_5_raced.add(sample.step)
+                v2_5_raced.update(await detect_raced_additions(db, run_id, known_sample_steps))
+
+                v2_5_ckpts_updated, v2_5_aesthetic_scored = await persist_v2_5_trajectories(
+                    db, run_id, valid_samples, v2_5_scores, v2_5_raced,
+                )
+                result_data = {
+                    **result_data,
+                    "v2_5_aesthetic_scored": v2_5_aesthetic_scored,
+                    "v2_5_aesthetic_failed": v2_5_failed,
+                    "trajectories_updated": max(trajectories_updated, v2_5_ckpts_updated),
+                }
+                total_failed = embed_failed + v2_5_failed
+                if total_failed > 0:
+                    result_data["failed_count"] = total_failed
+                    result_data["failure_summary"] = _build_failure_summary(
+                        embed_failed=embed_failed,
+                        v2_5_failed=v2_5_failed,
+                        v2_5_total=len(valid_samples),
+                        v2_5_error=v2_5_error,
+                    )
+
                 job_row = await db.get(BackgroundJob, job_id)
                 if job_row is not None:
-                    job_row.result_data = {
-                        **(job_row.result_data or {}),
-                        "run_id": run_id,
-                        "v2_5_aesthetic_scored": 0,
-                        "v2_5_aesthetic_failed": v2_5_failed,
-                    }
-                    await db.commit()
-                raise RuntimeError(
-                    f"Aesthetic V2.5 scoring failed: none of the {len(valid_samples)} sample(s) "
-                    f"could be scored with Aesthetic V2.5 ({v2_5_failed} failed)"
-                )
+                    job_row.result_data = result_data
 
-        def _sample_cond(sample_id: str, snap: tuple[str, str, int | None]):
-            rel, fname, mtime = snap
-            mtime_cond = (
-                TrainingSample.source_mtime_ns.is_(None)
-                if mtime is None
-                else TrainingSample.source_mtime_ns == mtime
-            )
-            return (
-                TrainingSample.id == sample_id,
-                TrainingSample.rel_path == rel,
-                TrainingSample.source_filename == fname,
-                mtime_cond,
-            )
-
-        match_by_id = {m.sample_id: m for m in matches}
-        checked_written = 0
-        flagged_written = 0
-        written_cosines: list[float] = []
-        raced_steps: set[int] = set()
-        for sample in valid_samples:
-            match = match_by_id[sample.id]
-            res = await db.execute(
-                update(TrainingSample)
-                .where(*_sample_cond(sample.id, sample_snaps[sample.id]))
-                .values(nn_image_id=match.nn_image_id, nn_cosine=match.nn_cosine, nn_flagged=match.nn_flagged)
-            )
-            if (res.rowcount or 0) > 0:
-                checked_written += 1
-                if match.nn_flagged:
-                    flagged_written += 1
-                if match.nn_cosine is not None:
-                    written_cosines.append(match.nn_cosine)
-            else:
-                raced_steps.add(sample.step)
-        for sample in unembedded_samples:
-            res = await db.execute(
-                update(TrainingSample)
-                .where(*_sample_cond(sample.id, sample_snaps[sample.id]))
-                .values(nn_image_id=None, nn_cosine=None, nn_flagged=False)
-            )
-            if (res.rowcount or 0) == 0:
-                raced_steps.add(sample.step)
-
-        raced_steps.update(
-            await detect_raced_additions(
-                db,
-                run_id,
-                all_ckpt_steps,
-                {s.id: s.step for s in samples},
-            )
-        )
-
-        trajectories_updated, laion_aesthetic_scored, v2_5_aesthetic_scored = (
-            await compute_and_persist_trajectories(
-                db,
-                run_id,
-                valid_samples,
-                {sid: m.nn_cosine for sid, m in match_by_id.items()},
-                sample_vectors,
-                corpus_vectors,
-                all_ckpt_steps,
-                raced_steps,
-                laion_scores=laion_scores,
-                v2_5_scores=v2_5_scores,
-                clear_v2_5=bool(score_aesthetic_v2_5),
-            )
-        )
-
-        max_cosine = max(written_cosines) if written_cosines else None
-        corpus_embedded = len(corpus_ids)
-
-        run.memorization_checked_at = utcnow()
-        run.memorization_corpus_source = corpus_source
-        run.memorization_corpus_count = corpus_total
-        run.memorization_corpus_embedded = corpus_embedded
-        run.memorization_threshold = float(threshold)
-        run.memorization_flagged_count = flagged_written
-
-        result_data: dict[str, Any] = {
-            "run_id": run_id,
-            "checked": checked_written,
-            "flagged": flagged_written,
-            "threshold": float(threshold),
-            "corpus_source": corpus_source,
-            "corpus_total": corpus_total,
-            "corpus_embedded": corpus_embedded,
-            "corpus_missing_embeddings": max(0, corpus_total - corpus_embedded),
-            "samples_newly_embedded": newly_embedded,
-            "samples_embed_failed": embed_failed,
-            "max_cosine": max_cosine,
-            "laion_aesthetic_scored": laion_aesthetic_scored,
-            "v2_5_aesthetic_scored": v2_5_aesthetic_scored,
-            "v2_5_aesthetic_failed": v2_5_failed,
-            "trajectories_updated": trajectories_updated,
-        }
-
-        job_row = await db.get(BackgroundJob, job_id)
-        if job_row is not None:
-            job_row.total_items = total_samples
-            job_row.done_items = total_samples
-            job_row.result_data = result_data
-
-        await db.commit()
+                await _commit_or_deleted(db)
 
 
 async def enqueue_memorization_check(

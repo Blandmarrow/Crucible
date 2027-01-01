@@ -78,28 +78,17 @@ def _normalize_rows(mat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _resolve_score_map(
-    samples: Sequence[TrajectorySampleInput],
-    scores: Mapping[str, float | None] | Sequence[float | None] | None,
+    scores: Mapping[str, float | None] | None,
 ) -> dict[str, float]:
     """Normalize optional per-sample aesthetic scores into `{sample_id: finite_float}`."""
     if scores is None:
         return {}
-    if isinstance(scores, Mapping):
-        out: dict[str, float] = {}
-        for sid, val in scores.items():
-            if val is not None:
-                fval = float(val)
-                if math.isfinite(fval):
-                    out[str(sid)] = fval
-        return out
-    if len(scores) != len(samples):
-        raise ValueError(f"scores length ({len(scores)}) != samples length ({len(samples)})")
-    out = {}
-    for sample, val in zip(samples, scores):
+    out: dict[str, float] = {}
+    for sid, val in scores.items():
         if val is not None:
             fval = float(val)
             if math.isfinite(fval):
-                out[sample.sample_id] = fval
+                out[str(sid)] = fval
     return out
 
 
@@ -148,11 +137,16 @@ def compute_checkpoint_trajectories_sync(
     sample_vectors: np.ndarray,
     corpus_vectors: np.ndarray,
     *,
-    laion_scores: Mapping[str, float | None] | Sequence[float | None] | None = None,
-    v2_5_scores: Mapping[str, float | None] | Sequence[float | None] | None = None,
-    all_steps: Sequence[int] | None = None,
+    laion_scores: Mapping[str, float | None] | None = None,
+    v2_5_scores: Mapping[str, float | None] | None = None,
+    sampled_steps: Sequence[int] | None = None,
 ) -> dict[int, dict[str, float]]:
-    """Compute per-checkpoint CLIP and aesthetic trajectory metrics in pure NumPy."""
+    """Compute per-checkpoint CLIP and aesthetic trajectory metrics in pure NumPy.
+
+    `clip_step_delta` compares each sampled step against the previous **sampled**
+    step (`sampled_steps`, defaulting to the steps present in `samples`), skipping
+    weights-only checkpoints that have no samples.
+    """
     if not samples:
         return {}
 
@@ -171,20 +165,20 @@ def compute_checkpoint_trajectories_sync(
         if math.isfinite(c_norm) and c_norm > 0.0:
             corpus_centroid = raw_centroid / c_norm
 
-    laion_map = _resolve_score_map(samples, laion_scores)
-    v2_5_map = _resolve_score_map(samples, v2_5_scores)
+    laion_map = _resolve_score_map(laion_scores)
+    v2_5_map = _resolve_score_map(v2_5_scores)
 
     samples_by_step: dict[int, list[tuple[int, TrajectorySampleInput]]] = {}
     for row_idx, sample in enumerate(samples):
         samples_by_step.setdefault(int(sample.step), []).append((row_idx, sample))
 
     step_prompt_vecs = _build_step_prompt_vectors(samples_by_step, s_mat, s_valid)
-    ordered_all_steps = (
-        sorted({int(st) for st in all_steps} | set(samples_by_step))
-        if all_steps is not None
+    ordered_sampled_steps = (
+        sorted({int(st) for st in sampled_steps} | set(samples_by_step))
+        if sampled_steps is not None
         else sorted(samples_by_step)
     )
-    step_pos = {st: idx for idx, st in enumerate(ordered_all_steps)}
+    step_pos = {st: idx for idx, st in enumerate(ordered_sampled_steps)}
     step0_vecs = step_prompt_vecs.get(0)
 
     out: dict[int, dict[str, float]] = {}
@@ -230,7 +224,7 @@ def compute_checkpoint_trajectories_sync(
 
         pos = step_pos[step]
         if pos > 0 and p_vecs:
-            prev_vecs = step_prompt_vecs.get(ordered_all_steps[pos - 1])
+            prev_vecs = step_prompt_vecs.get(ordered_sampled_steps[pos - 1])
             if prev_vecs:
                 step_delta = _mean_prompt_delta(p_vecs, prev_vecs)
                 if step_delta is not None:
@@ -254,7 +248,7 @@ def compute_checkpoint_trajectories_sync(
 
 def filter_raced_trajectories(
     trajectories: Mapping[int, Mapping[str, float]],
-    all_steps: Sequence[int],
+    sampled_steps: Sequence[int],
     raced_steps: Collection[int],
 ) -> dict[int, dict[str, float]]:
     """Return a copy of `trajectories` dropping raced steps and invalid downstream deltas."""
@@ -262,7 +256,7 @@ def filter_raced_trajectories(
     if not raced:
         return {int(st): dict(metrics) for st, metrics in trajectories.items()}
 
-    ordered = sorted({int(s) for s in all_steps} | {int(s) for s in trajectories})
+    ordered = sorted({int(s) for s in sampled_steps} | {int(s) for s in trajectories} | raced)
     prev_by_step = {ordered[i]: ordered[i - 1] for i in range(1, len(ordered))}
     step0_raced = 0 in raced
 

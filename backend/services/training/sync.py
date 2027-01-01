@@ -18,6 +18,7 @@ from typing import Any, AsyncIterator
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import undefer
 
 from backend.database import utcnow
 from backend.models import TrainingCheckpoint, TrainingRun, TrainingSample
@@ -33,23 +34,40 @@ from backend.utils import FileInUseError, InsufficientDiskSpaceError
 
 _CKPT_SCALAR_LOSS_FIELDS = ("loss_mean", "lr", "epoch")
 
-# Refcounted per-run locks so concurrent sync requests serialize without leaking memory.
+# Refcounted per-run locks: `_SYNC_LOCKS` serializes overlapping Sync calls
+# across staging, while `_COMMIT_LOCKS` serializes only the short DB write phase
+# between Sync and CLIP memorization checks (preventing copy-window races without
+# blocking a check while Sync copies files off a slow disk or network share).
 _SYNC_LOCKS: dict[str, tuple[asyncio.Lock, int]] = {}
+_COMMIT_LOCKS: dict[str, tuple[asyncio.Lock, int]] = {}
 
 
 @asynccontextmanager
-async def _run_sync_lock(run_id: str) -> AsyncIterator[None]:
-    lock, waiters = _SYNC_LOCKS.get(run_id, (asyncio.Lock(), 0))
-    _SYNC_LOCKS[run_id] = (lock, waiters + 1)
+async def _refcounted_lock(pool: dict[str, tuple[asyncio.Lock, int]], run_id: str) -> AsyncIterator[None]:
+    lock, waiters = pool.get(run_id, (asyncio.Lock(), 0))
+    pool[run_id] = (lock, waiters + 1)
     try:
         async with lock:
             yield
     finally:
-        cur_lock, cur_waiters = _SYNC_LOCKS[run_id]
+        cur_lock, cur_waiters = pool[run_id]
         if cur_waiters <= 1:
-            _SYNC_LOCKS.pop(run_id, None)
+            pool.pop(run_id, None)
         else:
-            _SYNC_LOCKS[run_id] = (cur_lock, cur_waiters - 1)
+            pool[run_id] = (cur_lock, cur_waiters - 1)
+
+
+@asynccontextmanager
+async def _run_sync_lock(run_id: str) -> AsyncIterator[None]:
+    async with _refcounted_lock(_SYNC_LOCKS, run_id):
+        yield
+
+
+@asynccontextmanager
+async def run_commit_lock(run_id: str) -> AsyncIterator[None]:
+    """Serialize DB write-and-commit phases for a training run across Sync and CLIP checks."""
+    async with _refcounted_lock(_COMMIT_LOCKS, run_id):
+        yield
 
 
 @dataclass(frozen=True)
@@ -389,136 +407,184 @@ async def sync_run(
         swapped_targets: list[Path] = []
         old_rel_paths: list[str] = []
 
-        # Phase 2–4 (PM-013): apply run/checkpoint/sample mutations -> flush -> swap -> commit.
+        # Phase 2–4 (PM-013): serialize commit phase with any concurrent CLIP check,
+        # re-read rows fresh (`populate_existing` + `undefer(clip_embedding)`) so
+        # metrics/embeddings committed during staging are seen before Pass 1/Pass 2
+        # and sample resets -> flush -> swap -> commit.
         try:
-            if has_loss:
-                run_row.loss_curve_json = new_loss_curve
-                run_row.loss_summary_json = new_loss_summary
-            if update_hyperparams and new_hyperparams is not None:
-                run_row.parsed_hyperparams_json = new_hyperparams
-                if new_raw_config_text is not None:
-                    run_row.raw_config_text = new_raw_config_text
-            if new_base_model is not None:
-                run_row.base_model = new_base_model
-            if new_base_model_arch is not None:
-                run_row.base_model_arch = new_base_model_arch
-            if promote_completed:
-                run_row.status = "completed"
-
-            for ex_row, upgraded_rel_name in legacy_filename_upgrades:
-                ex_row.source_filename = upgraded_rel_name
-
-            # Pass 1 (`chosen_ckpts`): create new checkpoints and merge loss metrics
-            # while preserving stored CLIP/aesthetic keys and stripping hostile CSV keys.
-            for p_ckpt in chosen_ckpts:
-                ckpt_row = existing_ckpts.get(p_ckpt.step)
-                if ckpt_row is None:
-                    ckpt_row = _make_checkpoint_row(canonical_run_id, p_ckpt, now)
-                    db.add(ckpt_row)
-                    await db.flush()
-                    existing_ckpts[p_ckpt.step] = ckpt_row
-                    newly_added_steps.add(p_ckpt.step)
-                    ckpts_added += 1
-                else:
-                    changed = False
-                    if has_loss:
-                        for f in _CKPT_SCALAR_LOSS_FIELDS:
-                            new_val = getattr(p_ckpt, f)
-                            if getattr(ckpt_row, f) != new_val:
-                                setattr(ckpt_row, f, new_val)
-                                changed = True
-                        merged_metrics = merge_loss_metrics(ckpt_row.metrics_json, p_ckpt.metrics_json)
-                        if ckpt_row.metrics_json != merged_metrics:
-                            ckpt_row.metrics_json = merged_metrics
-                            changed = True
-                    if p_ckpt.filename is not None and ckpt_row.filename != p_ckpt.filename:
-                        ckpt_row.filename = p_ckpt.filename
-                        changed = True
-                    if changed:
-                        updated_ckpt_steps.add(p_ckpt.step)
-
-            # Pass 2 (ALL `existing_ckpts` sorted by step, including checkpoints omitted
-            # from selective-step Sync): invalidate CLIP/aesthetic keys on dirty steps
-            # and dependent step-delta keys on untouched downstream steps.
-            changed_topology_steps = dirty_clip_steps | newly_added_steps
-            if changed_topology_steps:
-                ordered_steps = sorted(existing_ckpts)
-                step0_changed = 0 in changed_topology_steps
-                for idx, st in enumerate(ordered_steps):
-                    if st in newly_added_steps:
-                        continue
-                    ckpt_row = existing_ckpts[st]
-                    if not ckpt_row.metrics_json:
-                        continue
-                    if st in dirty_clip_steps:
-                        updated_metrics = merge_clip_metrics(ckpt_row.metrics_json, None)
-                    else:
-                        drop_keys: list[str] = []
-                        if step0_changed:
-                            drop_keys.append("clip_step0_delta")
-                        if idx > 0 and ordered_steps[idx - 1] in changed_topology_steps:
-                            drop_keys.append("clip_step_delta")
-                        if not drop_keys:
-                            continue
-                        updated_metrics = merge_clip_metrics(
-                            ckpt_row.metrics_json,
-                            None,
-                            clear_prefixes=(),
-                            clear_keys=drop_keys,
-                        )
-                    if ckpt_row.metrics_json != updated_metrics:
-                        ckpt_row.metrics_json = updated_metrics
-                        updated_ckpt_steps.add(st)
-
-            ckpts_updated = len(updated_ckpt_steps)
-
-            for item, staged in zip(pending_copies, staged_list):
-                ckpt_row = existing_ckpts[item.step]
-                copied_view = storage.CopiedSample(
-                    rel_path=staged.rel_path,
-                    width=staged.width,
-                    height=staged.height,
-                    source_filename=staged.source_filename,
-                    source_mtime_ns=staged.source_mtime_ns,
-                )
-                if item.existing is None:
-                    row = _make_sample_row(
-                        canonical_run_id, ckpt_row.id, item.sample, copied_view, now, prompt_index=item.prompt_index
-                    )
-                    db.add(row)
-                    samples_added += 1
-                else:
-                    ex = item.existing
-                    if ex.rel_path and ex.rel_path != staged.rel_path:
-                        old_rel_paths.append(ex.rel_path)
-                    ex.rel_path, ex.width, ex.height = staged.rel_path, staged.width, staged.height
-                    ex.source_filename, ex.source_mtime_ns = staged.source_filename, staged.source_mtime_ns
-                    ex.prompt_text, ex.seed = item.sample.prompt_text, item.sample.seed
-                    ex.clip_embedding = None
-                    ex.nn_image_id = ex.nn_cosine = None
-                    ex.nn_flagged = False
-                    samples_updated += 1
-
-            if samples_updated > 0:
-                await db.flush()
-                flagged_cnt = (
+            async with run_commit_lock(canonical_run_id):
+                fresh_run = (
                     await db.execute(
-                        select(func.count(TrainingSample.id)).where(
-                            TrainingSample.run_id == canonical_run_id, TrainingSample.nn_flagged.is_(True)
-                        )
+                        select(TrainingRun)
+                        .where(TrainingRun.id == canonical_run_id)
+                        .execution_options(populate_existing=True)
                     )
-                ).scalar() or 0
-                run_row.memorization_flagged_count = int(flagged_cnt)
+                ).scalar_one_or_none()
+                if fresh_run is None:
+                    raise TrainingNotFoundError("Training run not found")
+                run_row = fresh_run
+                existing_ckpts = {
+                    c.step: c
+                    for c in (
+                        await db.execute(
+                            select(TrainingCheckpoint)
+                            .where(TrainingCheckpoint.run_id == canonical_run_id)
+                            .execution_options(populate_existing=True)
+                        )
+                    ).scalars()
+                }
+                existing_sample_rows = list(
+                    (
+                        await db.execute(
+                            select(TrainingSample)
+                            .options(undefer(TrainingSample.clip_embedding))
+                            .where(TrainingSample.run_id == canonical_run_id)
+                            .execution_options(populate_existing=True)
+                        )
+                    ).scalars()
+                )
+                existing_samples_by_id = {s.id: s for s in existing_sample_rows}
 
-            run_row.import_config_json = import_cfg
-            run_row.last_synced_at = run_row.updated_at = now
-            await db.flush()
+                if has_loss:
+                    run_row.loss_curve_json = new_loss_curve
+                    run_row.loss_summary_json = new_loss_summary
+                if update_hyperparams and new_hyperparams is not None:
+                    run_row.parsed_hyperparams_json = new_hyperparams
+                    if new_raw_config_text is not None:
+                        run_row.raw_config_text = new_raw_config_text
+                if new_base_model is not None:
+                    run_row.base_model = new_base_model
+                if new_base_model_arch is not None:
+                    run_row.base_model_arch = new_base_model_arch
+                if promote_completed:
+                    run_row.status = "completed"
 
-            for staged in staged_list:
-                await storage.replace_retrying(staged.tmp_path, staged.target_dst)
-                swapped_targets.append(staged.target_dst)
+                for ex_row, upgraded_rel_name in legacy_filename_upgrades:
+                    live_row = existing_samples_by_id.get(ex_row.id)
+                    if live_row is not None:
+                        live_row.source_filename = upgraded_rel_name
 
-            await db.commit()
+                # Pass 1 (`chosen_ckpts`): create new checkpoints and merge loss metrics
+                # while preserving stored CLIP/aesthetic keys and stripping hostile CSV keys.
+                for p_ckpt in chosen_ckpts:
+                    ckpt_row = existing_ckpts.get(p_ckpt.step)
+                    if ckpt_row is None:
+                        ckpt_row = _make_checkpoint_row(canonical_run_id, p_ckpt, now)
+                        db.add(ckpt_row)
+                        await db.flush()
+                        existing_ckpts[p_ckpt.step] = ckpt_row
+                        newly_added_steps.add(p_ckpt.step)
+                        ckpts_added += 1
+                    else:
+                        changed = False
+                        if has_loss:
+                            for f in _CKPT_SCALAR_LOSS_FIELDS:
+                                new_val = getattr(p_ckpt, f)
+                                if getattr(ckpt_row, f) != new_val:
+                                    setattr(ckpt_row, f, new_val)
+                                    changed = True
+                            merged_metrics = merge_loss_metrics(ckpt_row.metrics_json, p_ckpt.metrics_json)
+                            if ckpt_row.metrics_json != merged_metrics:
+                                ckpt_row.metrics_json = merged_metrics
+                                changed = True
+                        if p_ckpt.filename is not None and ckpt_row.filename != p_ckpt.filename:
+                            ckpt_row.filename = p_ckpt.filename
+                            changed = True
+                        if changed:
+                            updated_ckpt_steps.add(p_ckpt.step)
+
+                # Pass 2 (ALL `existing_ckpts`, using sampled-step ordering): invalidate
+                # CLIP/aesthetic keys on dirty steps, `clip_step0_delta` everywhere when
+                # step 0's samples changed, and `clip_step_delta` on the next sampled step
+                # after any dirty step (skipping weights-only checkpoints).
+                if dirty_clip_steps:
+                    sampled_steps = {s.step for s in existing_sample_rows} | dirty_clip_steps
+                    ordered_sampled = sorted(sampled_steps)
+                    prev_sampled = {
+                        ordered_sampled[i]: ordered_sampled[i - 1]
+                        for i in range(1, len(ordered_sampled))
+                    }
+                    step0_changed = 0 in dirty_clip_steps
+                    for st in sorted(existing_ckpts):
+                        if st in newly_added_steps:
+                            continue
+                        ckpt_row = existing_ckpts[st]
+                        if not ckpt_row.metrics_json:
+                            continue
+                        if st in dirty_clip_steps:
+                            updated_metrics = merge_clip_metrics(ckpt_row.metrics_json, None)
+                        else:
+                            drop_keys: list[str] = []
+                            if step0_changed:
+                                drop_keys.append("clip_step0_delta")
+                            if prev_sampled.get(st) in dirty_clip_steps:
+                                drop_keys.append("clip_step_delta")
+                            if not drop_keys:
+                                continue
+                            updated_metrics = merge_clip_metrics(
+                                ckpt_row.metrics_json,
+                                None,
+                                clear_prefixes=(),
+                                clear_keys=drop_keys,
+                            )
+                        if ckpt_row.metrics_json != updated_metrics:
+                            ckpt_row.metrics_json = updated_metrics
+                            updated_ckpt_steps.add(st)
+
+                ckpts_updated = len(updated_ckpt_steps)
+
+                for item, staged in zip(pending_copies, staged_list):
+                    ckpt_row = existing_ckpts[item.step]
+                    copied_view = storage.CopiedSample(
+                        rel_path=staged.rel_path,
+                        width=staged.width,
+                        height=staged.height,
+                        source_filename=staged.source_filename,
+                        source_mtime_ns=staged.source_mtime_ns,
+                    )
+                    live_existing = (
+                        existing_samples_by_id.get(item.existing.id)
+                        if item.existing is not None
+                        else None
+                    )
+                    if live_existing is None:
+                        row = _make_sample_row(
+                            canonical_run_id, ckpt_row.id, item.sample, copied_view, now, prompt_index=item.prompt_index
+                        )
+                        db.add(row)
+                        samples_added += 1
+                    else:
+                        ex = live_existing
+                        if ex.rel_path and ex.rel_path != staged.rel_path:
+                            old_rel_paths.append(ex.rel_path)
+                        ex.rel_path, ex.width, ex.height = staged.rel_path, staged.width, staged.height
+                        ex.source_filename, ex.source_mtime_ns = staged.source_filename, staged.source_mtime_ns
+                        ex.prompt_text, ex.seed = item.sample.prompt_text, item.sample.seed
+                        ex.clip_embedding = None
+                        ex.nn_image_id = ex.nn_cosine = None
+                        ex.nn_flagged = False
+                        samples_updated += 1
+
+                if samples_updated > 0:
+                    await db.flush()
+                    flagged_cnt = (
+                        await db.execute(
+                            select(func.count(TrainingSample.id)).where(
+                                TrainingSample.run_id == canonical_run_id, TrainingSample.nn_flagged.is_(True)
+                            )
+                        )
+                    ).scalar() or 0
+                    run_row.memorization_flagged_count = int(flagged_cnt)
+
+                run_row.import_config_json = import_cfg
+                run_row.last_synced_at = run_row.updated_at = now
+                await db.flush()
+
+                for staged in staged_list:
+                    await storage.replace_retrying(staged.tmp_path, staged.target_dst)
+                    swapped_targets.append(staged.target_dst)
+
+                await db.commit()
         except Exception:
             await db.rollback()
             cleanup_paths = [s.tmp_path for s in staged_list] + swapped_targets

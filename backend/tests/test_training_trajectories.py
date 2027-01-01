@@ -370,8 +370,10 @@ def test_sync_preserves_clip_metrics_on_loss_update_and_invalidates_dirty_and_do
             assert "clip_step0_delta" not in by_step3[400]
             assert by_step3[400]["clip_nn_mean"] == pytest.approx(0.78)
 
-            # 4) Inserting a brand-new intermediate checkpoint (step 300, no samples) invalidates
-            #    step 400's clip_step_delta because its immediate predecessor changed.
+            # 4) Inserting a brand-new weights-only checkpoint (step 300, no samples) leaves
+            #    step 400's clip_step_delta intact (previous *sampled* step is still 200).
+            #    Replacing step 200's sample while step 300 is weights-only DOES drop step 400's
+            #    clip_step_delta, and adding a sample at step 300 also drops step 400's delta.
             async with env.Session() as db:
                 ckpt_400 = (
                     await db.execute(
@@ -388,8 +390,36 @@ def test_sync_preserves_clip_metrics_on_loss_update_and_invalidates_dirty_and_do
             assert sync4.status_code == 200, sync4.text
             assert sync4.json()["diff"]["checkpoints_added"] == 1
             by_step4 = {c["step"]: c["metrics_json"] for c in sync4.json()["run"]["checkpoints"]}
-            assert "clip_step_delta" not in by_step4[400]
+            assert by_step4[400]["clip_step_delta"] == pytest.approx(0.09)
             assert by_step4[400]["clip_nn_mean"] == pytest.approx(0.78)
+
+            # Replacing step 200 across weights-only step 300 clears step 400's clip_step_delta.
+            _write_image(sample_200, color=(90, 20, 210))
+            future_ns2 = sample_200.stat().st_mtime_ns + 5_000_000_000
+            os.utime(sample_200, ns=(future_ns2, future_ns2))
+            sync5 = await env.client.post(f"{API}/training-runs/{run_id}/sync")
+            assert sync5.status_code == 200, sync5.text
+            by_step5 = {c["step"]: c["metrics_json"] for c in sync5.json()["run"]["checkpoints"]}
+            assert "clip_step_delta" not in by_step5[400]
+            assert by_step5[400]["clip_nn_mean"] == pytest.approx(0.78)
+
+            # Restore delta on step 400, then add a sample at step 300 -> step 400 drops delta.
+            async with env.Session() as db:
+                ckpt_400 = (
+                    await db.execute(
+                        select(TrainingCheckpoint).where(
+                            TrainingCheckpoint.run_id == run_id, TrainingCheckpoint.step == 400
+                        )
+                    )
+                ).scalar_one()
+                ckpt_400.metrics_json = {"val_loss": 0.30, "clip_nn_mean": 0.78, "clip_step_delta": 0.09}
+                await db.commit()
+            _write_image(run_dir / "samples" / "1700000250__000000300_0.jpg", color=(200, 180, 40))
+            sync6 = await env.client.post(f"{API}/training-runs/{run_id}/sync")
+            assert sync6.status_code == 200, sync6.text
+            by_step6 = {c["step"]: c["metrics_json"] for c in sync6.json()["run"]["checkpoints"]}
+            assert "clip_step_delta" not in by_step6[400]
+            assert by_step6[400]["clip_nn_mean"] == pytest.approx(0.78)
 
     run(scenario())
 
@@ -497,7 +527,7 @@ def test_compute_checkpoint_trajectories_exact_math_and_edge_cases():
     v2_5 = {"s200-0": 6.8, "s200-1": 7.2, "s400-0": 7.9}
 
     res = compute_checkpoint_trajectories_sync(
-        samples, sample_vecs, corpus, laion_scores=laion, v2_5_scores=v2_5, all_steps=[0, 200, 400]
+        samples, sample_vecs, corpus, laion_scores=laion, v2_5_scores=v2_5, sampled_steps=[0, 200, 400]
     )
 
     assert res[0] == {
@@ -541,12 +571,17 @@ def test_compute_checkpoint_trajectories_exact_math_and_edge_cases():
     }
     assert "clip_inter_prompt_sim" not in res[400]
 
-    # Sample-less intermediate step 300 in all_steps prevents step 400 from computing clip_step_delta vs 200.
-    res_gap = compute_checkpoint_trajectories_sync(
-        samples, sample_vecs, corpus, all_steps=[0, 200, 300, 400]
+    # Default sampled_steps (ignoring weights-only checkpoints) always computes step delta vs previous sampled step.
+    res_weights_gap = compute_checkpoint_trajectories_sync(samples, sample_vecs, corpus)
+    assert res_weights_gap[200]["clip_step_delta"] == 0.2
+    assert res_weights_gap[400]["clip_step_delta"] == 0.4
+
+    # An intermediate *sampled* step whose samples failed embedding blocks step 400 from bridging over it.
+    res_unembedded_gap = compute_checkpoint_trajectories_sync(
+        samples, sample_vecs, corpus, sampled_steps=[0, 200, 300, 400]
     )
-    assert "clip_step_delta" not in res_gap[400]
-    assert res_gap[400]["clip_step0_delta"] == 1.0
+    assert "clip_step_delta" not in res_unembedded_gap[400]
+    assert res_unembedded_gap[400]["clip_step0_delta"] == 1.0
 
     # Empty corpus omits clip_style_mean and clip_memorization_gap; missing step 0 omits clip_step0_delta.
     res_no_corpus = compute_checkpoint_trajectories_sync(
@@ -557,6 +592,26 @@ def test_compute_checkpoint_trajectories_exact_math_and_edge_cases():
     assert "clip_step0_delta" not in res_no_corpus[200]
     assert "clip_step0_delta" not in res_no_corpus[400]
     assert res_no_corpus[400]["clip_step_delta"] == 0.4
+
+
+def test_trajectories_corpus_centroid_normalization_and_multi_sample_per_prompt():
+    # Two orthogonal corpus vectors: centroid is (1/sqrt(2), 1/sqrt(2), 0...); unnormalized
+    # average would have norm 1/sqrt(2) and halve dot products.
+    corpus = np.stack([_basis_vec(0), _basis_vec(1)])
+    diag = (_basis_vec(0) + _basis_vec(1)) / math.sqrt(2.0)
+
+    # Step 0 has two samples for prompt 0: e0 and e1 -> normalized prompt vector is diag.
+    # Step 500 has one sample for prompt 0: diag -> step delta must be 0.0 (would be ~0.293 if only e0 were used).
+    samples = [
+        TrajectorySampleInput("s0a", 0, 0, nn_cosine=0.7),
+        TrajectorySampleInput("s0b", 0, 0, nn_cosine=0.7),
+        TrajectorySampleInput("s500", 500, 0, nn_cosine=0.8),
+    ]
+    sample_vecs = np.stack([_basis_vec(0), _basis_vec(1), diag])
+    res = compute_checkpoint_trajectories_sync(samples, sample_vecs, corpus)
+    assert res[500]["clip_style_mean"] == pytest.approx(1.0, abs=1e-4)
+    assert res[500]["clip_step_delta"] == pytest.approx(0.0, abs=1e-4)
+    assert res[500]["clip_step0_delta"] == pytest.approx(0.0, abs=1e-4)
 
 
 def test_filter_raced_trajectories_skips_raced_and_drops_dependent_deltas():
@@ -577,3 +632,8 @@ def test_filter_raced_trajectories_skips_raced_and_drops_dependent_deltas():
     assert r200[0] == raw[0]
     assert 200 not in r200
     assert r200[400] == {"clip_nn_mean": 0.8, "clip_step0_delta": 0.3}
+
+    # Raced step 300 inserted between 200 and 400 invalidates 400's clip_step_delta even if absent from trajectories.
+    r300 = filter_raced_trajectories(raw, [0, 200, 300, 400], {300})
+    assert r300[200]["clip_step_delta"] == 0.2
+    assert "clip_step_delta" not in r300[400]

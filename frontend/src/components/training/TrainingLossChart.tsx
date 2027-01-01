@@ -5,11 +5,24 @@ import type {
   TrainingLossSummary, TrainingRunDetail, TrainingRunSummary,
 } from "../../types/training";
 import {
-  buildXAxisMeta, computeAxisBounds, computeClippedYBounds, computeEmaValues,
-  computeLrBounds, defaultSmoothingForCount, EMA_BETA, findSecondaryMetricKeys,
-  getXAxisAvailability, hasLossStd, nearestPointByX, resolveCheckpointX,
-  resolveXValue, shouldUseRightAxis, validLossPoints,
-  type LossSmoothingMode, type LossXAxisMeta, type LossXAxisMode,
+  buildXAxisMeta,
+  computeAxisBounds,
+  computeClippedYBounds,
+  computeEmaValues,
+  computeLrBounds,
+  defaultSmoothingForCount,
+  EMA_BETA,
+  findSecondaryMetricKeys,
+  getXAxisAvailability,
+  hasLossStd,
+  nearestPointByX,
+  resolveCheckpointX,
+  resolveXValue,
+  shouldUseRightAxis,
+  validLossPoints,
+  type LossSmoothingMode,
+  type LossXAxisMeta,
+  type LossXAxisMode,
 } from "../../utils/trainingChartMath";
 import LossChartToolbar from "./LossChartToolbar";
 import LossCurvePlot, {
@@ -87,13 +100,20 @@ export default function TrainingLossChart({
   const smoothing: LossSmoothingMode = smoothingChoice ?? defaultSmoothingForCount(minPoints);
 
   const xAxisAvail = useMemo(
-    () => getXAxisAvailability(series.map((s) => ({
-      points: s.points, hyperparams: s.hyperparams, datasetSummary: s.datasetSummary, trainer: s.run.trainer,
-    }))),
+    () =>
+      getXAxisAvailability(
+        series.map((s) => ({
+          points: s.points,
+          hyperparams: s.hyperparams,
+          datasetSummary: s.datasetSummary,
+          trainer: s.run.trainer,
+        })),
+      ),
     [series],
   );
   const xAxisMode: LossXAxisMode = xAxisAvail[xAxisChoice].available ? xAxisChoice : "steps";
-  const epochsApprox = xAxisMode === "epochs" && series.some((s) => s.xMeta.epochSource === "computed");
+  const epochsApprox =
+    xAxisMode === "epochs" && series.some((s) => s.xMeta.epochSource === "computed");
 
   useEffect(() => {
     const el = svgWrapRef.current;
@@ -150,9 +170,15 @@ export default function TrainingLossChart({
       }
       const activeStep = s.slot === "A" ? stepA : stepB;
       const activeCk = activeStep !== null ? s.checkpoints.find((ck) => ck.step === activeStep) : undefined;
-      const activeGuideX = activeStep === null
-        ? null
-        : resolveCheckpointX({ step: activeStep, epoch: activeCk?.epoch ?? null }, s.points, xAxisMode, s.xMeta);
+      const activeGuideX =
+        activeStep === null
+          ? null
+          : resolveCheckpointX(
+              { step: activeStep, epoch: activeCk?.epoch ?? null },
+              s.points,
+              xAxisMode,
+              s.xMeta,
+            );
       return { s, resolvedPts, checkpoints, activeGuideX };
     });
 
@@ -167,14 +193,25 @@ export default function TrainingLossChart({
     );
     const yBounds = useRight ? primaryOnlyBounds : computeClippedYBounds(primaryYValues, clipSpikes, secondaryYValues);
     const secAxisBounds = useRight ? computeAxisBounds(secondaryYValues) : null;
-    const emaClamp = clipSpikes && yBounds.clipped ? { min: yBounds.clipMin, max: yBounds.clipMax } : null;
+    const emaClamp =
+      clipSpikes && yBounds.clipped
+        ? { min: yBounds.clipMin, max: yBounds.clipMax }
+        : null;
 
     const plotted: PlottedLossSeries[] = prepped.map(({ s, resolvedPts, checkpoints, activeGuideX }) => {
-      const smoothed = smoothing === "raw"
-        ? null
-        : computeEmaValues(resolvedPts.map((r) => r.point), EMA_BETA[smoothing], emaClamp);
+      const smoothed =
+        smoothing === "raw"
+          ? null
+          : computeEmaValues(
+              resolvedPts.map((r) => r.point),
+              EMA_BETA[smoothing],
+              emaClamp,
+            );
       const points: PlottedLossPoint[] = resolvedPts.map(({ point, x }, idx) => ({
-        point, x, rawLoss: point.loss, smoothedLoss: smoothed ? smoothed[idx] : point.loss,
+        point,
+        x,
+        rawLoss: point.loss,
+        smoothedLoss: smoothed ? smoothed[idx] : point.loss,
       }));
       return { slot: s.slot, runName: s.run.name, points, checkpoints, activeGuideX };
     });
@@ -242,12 +279,25 @@ export default function TrainingLossChart({
               />
               <div ref={svgWrapRef} className="w-full">
                 <LossCurvePlot
-                  series={plottedSeries} chartW={chartW} xAxisMode={xAxisMode} epochsApprox={epochsApprox}
-                  smoothing={smoothing} bounds={bounds} secondaryKey={secondaryKey} secondaryOn={secondaryOn}
-                  secondaryOnRightAxis={secondaryOnRightAxis} secondaryBounds={secondaryBounds}
-                  showStdBand={stdBandActive} showLr={lrActive} lrBounds={lrBounds}
-                  stepA={stepA} stepB={stepB} hoverX={hoverX} hovered={hovered}
-                  onHoverXChange={setHoverX} onSelectCheckpointStep={onSelectCheckpointStep}
+                  series={plottedSeries}
+                  chartW={chartW}
+                  xAxisMode={xAxisMode}
+                  epochsApprox={epochsApprox}
+                  smoothing={smoothing}
+                  bounds={bounds}
+                  secondaryKey={secondaryKey}
+                  secondaryOn={secondaryOn}
+                  secondaryOnRightAxis={secondaryOnRightAxis}
+                  secondaryBounds={secondaryBounds}
+                  showStdBand={stdBandActive}
+                  showLr={lrActive}
+                  lrBounds={lrBounds}
+                  stepA={stepA}
+                  stepB={stepB}
+                  hoverX={hoverX}
+                  hovered={hovered}
+                  onHoverXChange={setHoverX}
+                  onSelectCheckpointStep={onSelectCheckpointStep}
                 />
               </div>
             </div>

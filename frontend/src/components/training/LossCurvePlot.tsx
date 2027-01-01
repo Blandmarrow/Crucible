@@ -1,11 +1,19 @@
 import { useId, type PointerEvent } from "react";
 import type { TrainingCheckpoint, TrainingLossPoint } from "../../types/training";
 import {
-  buildPoly, formatLr, formatMetricValue, formatXAxisValue, LOSS_SLOT_STYLES,
-  type AxisBounds, type LossSmoothingMode, type LossXAxisMode, type LrBounds,
+  buildPoly,
+  formatLr,
+  formatMetricValue,
+  formatXAxisValue,
+  LOSS_SLOT_STYLES,
+  type AxisBounds,
+  type LossSmoothingMode,
+  type LossXAxisMode,
+  type LrBounds,
 } from "../../utils/trainingChartMath";
 import LossCheckpointDots, {
-  type ActiveGuideLine, type PositionedCheckpointDot,
+  type ActiveGuideLine,
+  type PositionedCheckpointDot,
 } from "./LossCheckpointDots";
 import { LossSeriesOverlays, StdBandOverlay } from "./LossCurveOverlays";
 
@@ -65,7 +73,11 @@ const Y_FRACS = [0, 0.33, 0.66, 1] as const;
 const X_FRACS = [0, 0.25, 0.5, 0.75, 1] as const;
 
 function clientToSvg(
-  svg: SVGSVGElement, clientX: number, clientY: number, chartW: number, chartH: number,
+  svg: SVGSVGElement,
+  clientX: number,
+  clientY: number,
+  chartW: number,
+  chartH: number,
 ) {
   const ctm = svg.getScreenCTM?.();
   if (ctm) {
@@ -84,9 +96,25 @@ function clientToSvg(
 }
 
 export default function LossCurvePlot({
-  series, chartW, xAxisMode, epochsApprox = false, smoothing, bounds,
-  secondaryKey, secondaryOn, secondaryOnRightAxis, secondaryBounds, showStdBand,
-  showLr, lrBounds, stepA, stepB, hoverX, hovered, onHoverXChange, onSelectCheckpointStep,
+  series,
+  chartW,
+  xAxisMode,
+  epochsApprox = false,
+  smoothing,
+  bounds,
+  secondaryKey,
+  secondaryOn,
+  secondaryOnRightAxis,
+  secondaryBounds,
+  showStdBand,
+  showLr,
+  lrBounds,
+  stepA,
+  stepB,
+  hoverX,
+  hovered,
+  onHoverXChange,
+  onSelectCheckpointStep,
 }: LossCurvePlotProps) {
   const rawId = useId();
   const clipId = `loss-plot-clip-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
@@ -129,7 +157,8 @@ export default function LossCurvePlot({
     s.checkpoints.map(({ checkpoint, x, lossMean }) => {
       const cx = xOf(x);
       const rawCy = yOf(lossMean);
-      const clipped: "high" | "low" | null = rawCy < PAD.t ? "high" : rawCy > PAD.t + PLOT_H ? "low" : null;
+      const clipped: "high" | "low" | null =
+        rawCy < PAD.t ? "high" : rawCy > PAD.t + PLOT_H ? "low" : null;
       const cy = Math.min(PAD.t + PLOT_H, Math.max(PAD.t, rawCy));
       return { slot: s.slot, runName: s.runName, checkpoint, cx, cy, lossMean, clipped };
     }),
@@ -150,10 +179,13 @@ export default function LossCurvePlot({
 
   return (
     <svg
-      viewBox={`0 0 ${chartW} ${chartH}`} className="training-loss-svg"
+      viewBox={`0 0 ${chartW} ${chartH}`}
+      className="training-loss-svg"
       style={showApproxAxis ? { height: `${chartH}px` } : undefined}
-      role="group" aria-label="Training loss curve comparison"
-      onPointerMove={handlePointerMove} onPointerLeave={() => onHoverXChange(null)}
+      role="group"
+      aria-label="Training loss curve comparison"
+      onPointerMove={handlePointerMove}
+      onPointerLeave={() => onHoverXChange(null)}
     >
       <defs>
         <clipPath id={clipId}>
@@ -195,7 +227,15 @@ export default function LossCurvePlot({
       ))}
 
       {showApproxAxis && (
-        <text data-testid="training-loss-epochs-approx" x={PAD.l + plotW / 2} y={chartH - 3} textAnchor="middle" fill="var(--fg-dim)" fontFamily={SVG_FONT} fontSize="10">
+        <text
+          data-testid="training-loss-epochs-approx"
+          x={PAD.l + plotW / 2}
+          y={chartH - 3}
+          textAnchor="middle"
+          fill="var(--fg-dim)"
+          fontFamily={SVG_FONT}
+          fontSize="10"
+        >
           Epochs (approx.)
         </text>
       )}
@@ -228,8 +268,13 @@ export default function LossCurvePlot({
       </g>
 
       <LossCheckpointDots
-        dots={positionedDots} guides={activeGuides} padTop={PAD.t} plotHeight={PLOT_H}
-        stepA={stepA} stepB={stepB} mapPointerToSvg={mapPointerToSvg}
+        dots={positionedDots}
+        guides={activeGuides}
+        padTop={PAD.t}
+        plotHeight={PLOT_H}
+        stepA={stepA}
+        stepB={stepB}
+        mapPointerToSvg={mapPointerToSvg}
         onSelectCheckpointStep={onSelectCheckpointStep}
       />
 
@@ -241,8 +286,13 @@ export default function LossCurvePlot({
             if (cy < PAD.t || cy > PAD.t + PLOT_H) return null;
             return (
               <circle
-                key={`h-${s.slot}`} cx={xOf(item.x)} cy={cy} r="4.5"
-                fill={LOSS_SLOT_STYLES[s.slot].color} stroke="var(--fg)" strokeWidth="1.5"
+                key={`h-${s.slot}`}
+                cx={xOf(item.x)}
+                cy={cy}
+                r="4.5"
+                fill={LOSS_SLOT_STYLES[s.slot].color}
+                stroke="var(--fg)"
+                strokeWidth="1.5"
               />
             );
           })}

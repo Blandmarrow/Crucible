@@ -1,10 +1,21 @@
 import type { TrainingLossPoint } from "../types/training";
 export {
-  buildXAxisMeta, formatReadoutX, formatXAxisValue, getXAxisAvailability,
-  LOSS_X_AXIS_OPTIONS, resolveCheckpointX, resolveDatasetImageCount,
-  resolveSamplesPerStep, resolveXValue,
-  type EpochKnot, type EpochSource, type LossXAxisMeta, type LossXAxisMode,
-  type XAxisAvailability, type XAxisModeStatus, type XAxisSeriesInput,
+  buildXAxisMeta,
+  formatReadoutX,
+  formatXAxisValue,
+  getXAxisAvailability,
+  LOSS_X_AXIS_OPTIONS,
+  resolveCheckpointX,
+  resolveDatasetImageCount,
+  resolveSamplesPerStep,
+  resolveXValue,
+  type EpochKnot,
+  type EpochSource,
+  type LossXAxisMeta,
+  type LossXAxisMode,
+  type XAxisAvailability,
+  type XAxisModeStatus,
+  type XAxisSeriesInput,
 } from "./trainingChartAxis";
 
 export type LossSmoothingMode = "raw" | "ema60" | "ema85" | "ema95";
@@ -265,7 +276,10 @@ export function computeClippedYBounds(
     const secMin = Math.min(...finiteSecondary);
     const secMax = Math.max(...finiteSecondary);
     const allNonNeg = rawMin >= 0 && secMin >= 0;
-    const secPad = Math.max((Math.max(maxLoss, secMax) - Math.min(minLoss, secMin)) * 0.06, 0.004);
+    const secPad = Math.max(
+      (Math.max(maxLoss, secMax) - Math.min(minLoss, secMin)) * 0.06,
+      0.004,
+    );
     if (secMin < minLoss) minLoss = allNonNeg ? Math.max(0, secMin - secPad) : secMin - secPad;
     if (secMax > maxLoss) maxLoss = secMax + secPad;
   }

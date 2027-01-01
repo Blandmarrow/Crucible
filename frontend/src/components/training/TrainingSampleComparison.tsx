@@ -3,7 +3,11 @@ import { AlertTriangle, Search } from "lucide-react";
 import type { RunDetailFetchState } from "../../hooks/useTrainingPageState";
 import type { CheckpointVerdict, TrainingRunDetail, TrainingRunSummary, TrainingSample } from "../../types/training";
 import { aggregateHotCulprits } from "../../utils/trainingDiff";
-import { buildPromptComparisonRows, buildStepPromptGroups, buildZoomSampleItems } from "../../utils/trainingSampleGroups";
+import {
+  buildPromptComparisonRows,
+  buildStepPromptGroups,
+  buildZoomSampleItems,
+} from "../../utils/trainingSampleGroups";
 import CheckpointNotesPanel from "./CheckpointNotesPanel";
 import HotCulpritsStrip from "./HotCulpritsStrip";
 import SampleCompareView, { SampleDetailErrorNote, SampleEmptyNote } from "./SampleCompareView";
@@ -72,7 +76,9 @@ export default function TrainingSampleComparison(p: Props) {
         (row) =>
           (!p.flaggedOnly || row.sampleA?.nn_flagged || row.sampleB?.nn_flagged) &&
           (!searchLower ||
-            `${row.promptTextA} ${row.promptTextB} prompt #${row.promptIndex}`.toLowerCase().includes(searchLower)),
+            `${row.promptTextA} ${row.promptTextB} prompt #${row.promptIndex}`
+              .toLowerCase()
+              .includes(searchLower)),
       ),
     [ckA, ckB, p.flaggedOnly, searchLower],
   );
@@ -97,7 +103,10 @@ export default function TrainingSampleComparison(p: Props) {
       return aggregateHotCulprits(entries, p.deletingRunId);
     }
     if (!p.stepRun) return [];
-    return aggregateHotCulprits([{ detail: p.stepDetail, runId: p.stepRun.id, runName: p.stepRun.name }], p.deletingRunId);
+    return aggregateHotCulprits(
+      [{ detail: p.stepDetail, runId: p.stepRun.id, runName: p.stepRun.name }],
+      p.deletingRunId,
+    );
   }, [p.compareMode, p.runA, p.detailA, p.runB, p.detailB, p.stepRun, p.stepDetail, p.deletingRunId]);
 
   const zoomItems = useMemo(
@@ -113,13 +122,29 @@ export default function TrainingSampleComparison(p: Props) {
         stepCheckpoints: p.stepDetail?.checkpoints,
         stepGroups,
       }),
-    [p.compareMode, p.runA?.name, p.runB?.name, p.stepRun?.name, p.stepDetail?.checkpoints, ckA, ckB, comparisonRows, stepGroups],
+    [
+      p.compareMode,
+      p.runA?.name,
+      p.runB?.name,
+      p.stepRun?.name,
+      p.stepDetail?.checkpoints,
+      ckA,
+      ckB,
+      comparisonRows,
+      stepGroups,
+    ],
   );
 
   const zoomIndex = zoomKey ? zoomItems.findIndex((item) => item.key === zoomKey) : -1;
   const activeZoom = zoomIndex >= 0 ? zoomItems[zoomIndex] : null;
-  const openCompareZoom = (key: string) => { setPinnedSteps({ stepA: p.stepA, stepB: p.stepB }); setZoomKey(key); };
-  const closeZoom = () => { setZoomKey(null); setPinnedSteps(null); };
+  const openCompareZoom = (key: string) => {
+    setPinnedSteps({ stepA: p.stepA, stepB: p.stepB });
+    setZoomKey(key);
+  };
+  const closeZoom = () => {
+    setZoomKey(null);
+    setPinnedSteps(null);
+  };
 
   if (zoomKey !== null && zoomIndex === -1) {
     setZoomKey(null);
@@ -185,8 +210,10 @@ export default function TrainingSampleComparison(p: Props) {
             ) : (
               <>
                 <CheckpointNotesPanel
-                  runId={p.stepDetail.id} checkpoints={p.stepDetail.checkpoints}
-                  activeSteps={activeNotesSteps} onSave={p.onSaveCheckpointNotes}
+                  runId={p.stepDetail.id}
+                  checkpoints={p.stepDetail.checkpoints}
+                  activeSteps={activeNotesSteps}
+                  onSave={p.onSaveCheckpointNotes}
                   onUpdateVerdict={p.onUpdateCheckpointVerdict}
                 />
                 <HotCulpritsStrip culprits={hotCulprits} onInspectCulprit={p.onInspectCulprit} />
@@ -217,15 +244,21 @@ export default function TrainingSampleComparison(p: Props) {
 
       {activeZoom && (
         <SampleZoomModal
-          sample={activeZoom.sample} checkpoint={activeZoom.checkpoint}
-          label={activeZoom.label} badge={activeZoom.badge}
-          pairedSample={activeZoom.pairedSample} pairedBadge={activeZoom.pairedBadge}
-          pairedDeleting={isDeleting(activeZoom.pairedSample ?? null)} deleting={isDeleting(activeZoom.sample)}
-          index={zoomIndex} total={zoomItems.length}
+          sample={activeZoom.sample}
+          checkpoint={activeZoom.checkpoint}
+          label={activeZoom.label}
+          badge={activeZoom.badge}
+          pairedSample={activeZoom.pairedSample}
+          pairedBadge={activeZoom.pairedBadge}
+          pairedDeleting={isDeleting(activeZoom.pairedSample ?? null)}
+          deleting={isDeleting(activeZoom.sample)}
+          index={zoomIndex}
+          total={zoomItems.length}
           onNavigate={(nextIdx) => setZoomKey(zoomItems[nextIdx]?.key ?? null)}
           onSaveCheckpointNotes={p.onSaveCheckpointNotes}
           onUpdateCheckpointVerdict={p.onUpdateCheckpointVerdict}
-          onClose={closeZoom} onInspectCulprit={p.onInspectCulprit}
+          onClose={closeZoom}
+          onInspectCulprit={p.onInspectCulprit}
         />
       )}
     </section>

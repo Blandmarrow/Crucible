@@ -64,6 +64,15 @@ export default function TrainingRunsTable({
             const bestStep = run.best_checkpoint_step;
             const extraSweetSpots = Math.max(0, (run.sweet_spot_steps?.length ?? 0) - 1);
 
+            const bestTitle =
+              bestStep != null
+                ? extraSweetSpots > 0
+                  ? `Sweet spots: ${run.sweet_spot_steps
+                      .map((s) => `@${s.toLocaleString()}`)
+                      .join(", ")} — jump to @${bestStep.toLocaleString()}`
+                  : `Jump to best checkpoint @${bestStep.toLocaleString()}`
+                : undefined;
+
             return (
               <tr key={run.id}>
                 <td>
@@ -85,11 +94,7 @@ export default function TrainingRunsTable({
                         type="button"
                         className="training-best-pill"
                         data-testid={`run-best-pill-${run.id}`}
-                        title={
-                          extraSweetSpots > 0
-                            ? `Sweet spots: ${run.sweet_spot_steps.map((s) => `@${s.toLocaleString()}`).join(", ")} — jump to @${bestStep.toLocaleString()}`
-                            : `Jump to best checkpoint @${bestStep.toLocaleString()}`
-                        }
+                        title={bestTitle}
                         onClick={() => onJumpToCheckpoint(run.id, bestStep)}
                       >
                         <span>★ Best: @{bestStep.toLocaleString()}</span>
@@ -147,7 +152,13 @@ export default function TrainingRunsTable({
                     onOpenClipCheck={onOpenClipCheck}
                     onOpenEdit={onOpenEdit}
                   />
-                  <button type="button" className="btn sm ghost danger" onClick={() => onOpenDelete(run.id)}>Delete</button>
+                  <button
+                    type="button"
+                    className="btn sm ghost danger"
+                    onClick={() => onOpenDelete(run.id)}
+                  >
+                    Delete
+                  </button>
                 </td>
               </tr>
             );

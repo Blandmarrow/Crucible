@@ -83,7 +83,11 @@ export default function LossChartToolbar({
         </div>
         <div className="row-flex gap-2">
           {lrScaled && (
-            <span className="training-lr-scaled-caption mono" data-testid="training-loss-lr-scaled-legend" title={lrTitle}>
+            <span
+              className="training-lr-scaled-caption mono"
+              data-testid="training-loss-lr-scaled-legend"
+              title={lrTitle}
+            >
               LR (scaled)
             </span>
           )}
@@ -130,7 +134,12 @@ export default function LossChartToolbar({
           {lrScaled ? "LR (scaled)" : "LR"}
         </button>
 
-        <div className="seg training-seg-sm" role="group" aria-label="Loss chart X-axis" data-testid="training-loss-xaxis">
+        <div
+          className="seg training-seg-sm"
+          role="group"
+          aria-label="Loss chart X-axis"
+          data-testid="training-loss-xaxis"
+        >
           {LOSS_X_AXIS_OPTIONS.map((opt) => (
             <button
               key={opt.value} type="button" aria-pressed={xAxisMode === opt.value}
@@ -146,10 +155,19 @@ export default function LossChartToolbar({
         {secondaryKey && (
           <div className="inline-flex items-center gap-1.5 text-[11px] text-fg-mute select-none ml-auto">
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
-              <input type="checkbox" className="checkbox" checked={showSecondary} onChange={(e) => onToggleSecondary(e.target.checked)} />
+              <input
+                type="checkbox"
+                className="checkbox"
+                checked={showSecondary}
+                onChange={(e) => onToggleSecondary(e.target.checked)}
+              />
               <span className="inline-flex items-center gap-1" aria-hidden="true">
                 {secondarySlots.map((s) => (
-                  <span key={s.slot} className="training-loss-swatch-dashed" style={{ borderTopColor: LOSS_SLOT_STYLES[s.slot].secondaryColor }} />
+                  <span
+                    key={s.slot}
+                    className="training-loss-swatch-dashed"
+                    style={{ borderTopColor: LOSS_SLOT_STYLES[s.slot].secondaryColor }}
+                  />
                 ))}
               </span>
               <span>{secondaryKeys.length > 1 ? "Show" : `Show ${secondaryKey} (${secondarySuffix})`}</span>

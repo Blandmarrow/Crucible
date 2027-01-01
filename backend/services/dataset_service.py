@@ -18,6 +18,7 @@ from backend.database import indexed_by, utcnow
 from backend.licenses import PROVENANCE_FIELDS, copy_provenance, merge_provenance
 from backend.media_types import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from backend.models import Dataset, DatasetVersion, Image, ImageLabel, StyleSimilarityRun, Video, VersionImageState
+from backend.services.caption_hygiene import sync_negation_flag
 from backend.services.caption_service import _write_txt_sidecar, apply_imported_caption
 from backend.services.duplicate_service import carry_duplicate_flags
 from backend.services.attribute_service import (
@@ -2757,6 +2758,7 @@ async def duplicate_dataset(
                     **caption_match_columns(state.caption_match),
                     **copy_provenance(state),
                 )
+                sync_negation_flag(new_img, state.caption_text)
                 db.add(new_img)
                 # Read off the mirror rather than off any live image: this branch
                 # rebuilds the dataset as the snapshot recorded it.

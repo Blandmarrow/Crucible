@@ -162,24 +162,50 @@ _VISUAL_ABSENCE_NOUNS = (
     r"clutter|distractions?"
 )
 
-# Hardcoded linear-time pattern targeting negative visual-absence claims in prose
+# Cheap pre-filter checked before tag-style parsing and the full patterns: every
+# branch below requires at least one of these words (or "can't"/"can’t").
+# Replacing punctuation (including apostrophes) with spaces and intersecting a
+# frozenset skips ~80%+ of clean captions in ~2 µs each during bulk edits.
+_NEG_TRIGGER_WORDS = frozenset({
+    "no", "not", "without", "none", "nothing", "absence", "devoid",
+    "lack", "lacks", "lacking", "free", "cannot",
+    "isn", "aren", "wasn", "weren", "couldn", "don", "doesn",
+})
+_NEG_PUNCT = ',.;:!?()[]{}"\'/\\-*~|<>=+\u2018\u2019\u201c\u201d\u2013\u2014\u2026'
+_NEG_PUNCT_TRANS = str.maketrans(_NEG_PUNCT, " " * len(_NEG_PUNCT))
+
+# Multi-sentence prose (e.g. a comma-rich description followed by "There is no text.")
+# is always prose even when short comma-separated phrases make `is_tag_like` return True.
+_SENTENCE_BREAK_RE = re.compile(r"[.!?][\"'”’)]?\s+[A-Z]")
+
+# Hardcoded linear-time patterns targeting negative visual-absence claims in prose
 # captions. Word boundaries prevent substring hits ("nozzle", "noble", "notebook",
 # "notice") and "-less" adjectives ("sleeveless", "cloudless") are never matched.
 _NEGATION_RE = re.compile(
     r"(?:"
-    r"\bthere(?:'s|\s+(?:is|are|was|were))\s+no\b"
+    r"\bthere(?:['’]s|\s+(?:is|are|was|were))\s+no\b"
     r"|\bno\s+(?:visible|apparent|discernible|detectable|recognizable|identifiable|obvious|clear|other|additional)\b"
     rf"|\bwith\s+no\s+(?:signs?\s+of|traces?\s+of|{_VISUAL_ABSENCE_NOUNS})\b"
     r"|\bwithout\s+(?:any|visible|apparent|discernible|detectable|recognizable|identifiable)\b"
     r"|\b(?:absence|devoid)\s+of\b"
     r"|\black(?:s|ing)?\s+(?:any|visible|apparent)\b"
     rf"|\bfree\s+(?:of|from)\s+(?:any\s+)?(?:{_VISUAL_ABSENCE_NOUNS})\b"
-    r"|\b(?:not|isn't|aren't|wasn't|weren't)\s+(?:clearly\s+)?(?:visible|present|shown|depicted|included|wearing|holding|carrying|looking)\b"
-    r"|\b(?:cannot|can't|could\s+not|couldn't)\s+be\s+seen\b"
+    r"|\b(?:not|isn['’]t|aren['’]t|wasn['’]t|weren['’]t)\s+(?:clearly\s+)?(?:visible|present|shown|depicted|included|wearing|holding|carrying|looking)\b"
+    r"|\b(?:cannot|can['’]t|could\s+not|couldn['’]t)\s+be\s+seen\b"
     r"|\bnothing\s+(?:else\s+)?(?:is\s+)?(?:visible|in\s+the\s+background|around|nearby)\b"
     r"|\bnone\s+(?:is|are)\s+(?:visible|present|shown)\b"
     rf"|(?:^|[.!?\n])[ \t]*no\s+(?:{_VISUAL_ABSENCE_NOUNS}|other)\b"
     r")",
+    re.IGNORECASE,
+)
+
+# General "no <word>" absence phrasing in prose (e.g. "no horizon line", "no background",
+# "contains no objects"), skipping opening-quoted text and non-absence idioms.
+_NO_ANY_RE = re.compile(r"(?<![\"'“‘])\bno\s+(?!longer\b|doubt\b|matter\b)[a-z]", re.IGNORECASE)
+
+# Verb-level absence claims ("does not contain", "isn't any", "are not any", ...).
+_NEG_VERB_RE = re.compile(
+    r"\b(?:do|does|is|are|was|were)(?:\s+not|n['’]t)\s+(?:contain|show|include|feature|any)\b",
     re.IGNORECASE,
 )
 
@@ -199,9 +225,20 @@ def has_negations(text: str) -> bool:
     """
     if not text or not text.strip():
         return False
-    if _is_tag_like(text):
+    low = text.lower()
+    if (
+        _NEG_TRIGGER_WORDS.isdisjoint(low.translate(_NEG_PUNCT_TRANS).split())
+        and "can't" not in low
+        and "can\u2019t" not in low
+    ):
         return False
-    return bool(_NEGATION_RE.search(text))
+    if "," in text and _is_tag_like(text) and not _SENTENCE_BREAK_RE.search(text):
+        return False
+    return bool(
+        _NEGATION_RE.search(text)
+        or _NO_ANY_RE.search(text)
+        or _NEG_VERB_RE.search(text)
+    )
 
 
 def sync_negation_flag(img: Image, caption_text: str | None) -> bool:

@@ -8,7 +8,7 @@ from typing import Literal
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select, update as sa_update
+from sqlalchemy import case, func, select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
@@ -517,34 +517,34 @@ class CaptionPreviewOut(BaseModel):
 
 @router.post("/preview", response_model=CaptionPreviewOut)
 async def caption_preview(body: CaptionPreviewRequest, db: AsyncSession = Depends(get_db)):
-    """Counts for a caption job's scope, through the builder a start uses (SQL `count`)."""
+    """Counts for a caption job's scope, through the builder a start uses (single-pass SQL)."""
     if await db.get(Dataset, body.dataset_id) is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
-    out = {"images": 0, "uncaptioned": 0, "answered_no": 0}
-    for key, only_empty, cm in (
-        ("images", False, None),
-        ("uncaptioned", True, None),
-        ("answered_no", False, "no"),
-    ):
-        query = _caption_scope_stmt(
-            func.count(Image.id),
-            dataset_id=body.dataset_id,
-            image_ids=body.image_ids,
-            subfolder=body.subfolder,
-            min_aesthetic_score=body.min_aesthetic_score,
-            exclude_flags=body.exclude_flags,
-            only_empty=only_empty,
-            caption_match=cm,
-        )
-        for chunk in _caption_id_chunks(body.image_ids):
-            out[key] += (await db.execute(query if chunk is None else query.where(Image.id.in_(chunk)))).scalar_one()
+    query = _caption_scope_stmt(
+        func.count(Image.id),
+        func.coalesce(func.sum(case((Image.caption_text == "", 1), else_=0)), 0),
+        func.coalesce(func.sum(case((caption_match_clause("no"), 1), else_=0)), 0),
+        dataset_id=body.dataset_id,
+        image_ids=body.image_ids,
+        subfolder=body.subfolder,
+        min_aesthetic_score=body.min_aesthetic_score,
+        exclude_flags=body.exclude_flags,
+        only_empty=False,
+        caption_match=None,
+    )
+    images = uncaptioned = answered_no = 0
+    for chunk in _caption_id_chunks(body.image_ids):
+        row = (await db.execute(query if chunk is None else query.where(Image.id.in_(chunk)))).one()
+        images += int(row[0])
+        uncaptioned += int(row[1])
+        answered_no += int(row[2])
     if body.caption_match == "no":
-        queued = out["answered_no"]
+        queued = answered_no
     elif not body.overwrite and body.delimiter_mode == "overwrite":
-        queued = out["uncaptioned"]
+        queued = uncaptioned
     else:
-        queued = out["images"]
-    return CaptionPreviewOut(**out, queued=queued)
+        queued = images
+    return CaptionPreviewOut(images=images, uncaptioned=uncaptioned, answered_no=answered_no, queued=queued)
 
 
 async def start_caption_job(

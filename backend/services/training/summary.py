@@ -38,20 +38,23 @@ _SUMMARY_COL_NAMES: tuple[str, ...] = (
     "width",
     "height",
     "caption_text",
+    "aesthetic_model",
     *(col for _, col in _SCORE_FIELDS),
 )
 
 
 def _aggregate_rows(
     rows: Sequence[Any],
-) -> tuple[int, int, dict[str, Any], dict[str, float], dict[str, int]]:
-    """Aggregate counts, resolution summary, and score means over image/state rows."""
+) -> tuple[int, int, dict[str, Any], dict[str, float], dict[str, int], str | None, dict[str, int]]:
+    """Aggregate counts, resolution summary, score means, and aesthetic model breakdown."""
     captioned_count = 0
     short_sides: list[int] = []
     long_sides: list[int] = []
     aspect_buckets = {"portrait": 0, "square": 0, "landscape": 0}
     score_sums: dict[str, float] = {k: 0.0 for k, _ in _SCORE_FIELDS}
     score_counts: dict[str, int] = {k: 0 for k, _ in _SCORE_FIELDS}
+    aesthetic_model_counts: dict[str, int] = {}
+    unknown_aesthetic_count = 0
 
     for row in rows:
         if (row.caption_text or "").strip():
@@ -71,6 +74,13 @@ def _aggregate_rows(
             if val is not None:
                 score_sums[key] += float(val)
                 score_counts[key] += 1
+        if getattr(row, "aesthetic_score", None) is not None:
+            raw_model = getattr(row, "aesthetic_model", None)
+            model_name = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else None
+            if model_name is not None:
+                aesthetic_model_counts[model_name] = aesthetic_model_counts.get(model_name, 0) + 1
+            else:
+                unknown_aesthetic_count += 1
 
     resolution: dict[str, Any] = {
         "min_short_side": min(short_sides) if short_sides else None,
@@ -87,7 +97,22 @@ def _aggregate_rows(
         if score_counts[key] > 0
     }
     score_coverage = {key: score_counts[key] for key, _ in _SCORE_FIELDS if score_counts[key] > 0}
-    return len(rows), captioned_count, resolution, score_means, score_coverage
+    ordered_model_counts = dict(sorted(aesthetic_model_counts.items()))
+    if not ordered_model_counts:
+        aesthetic_model: str | None = None
+    elif len(ordered_model_counts) == 1 and unknown_aesthetic_count == 0:
+        aesthetic_model = next(iter(ordered_model_counts))
+    else:
+        aesthetic_model = "mixed"
+    return (
+        len(rows),
+        captioned_count,
+        resolution,
+        score_means,
+        score_coverage,
+        aesthetic_model,
+        ordered_model_counts,
+    )
 
 
 async def _load_live_attribute_counts(
@@ -210,7 +235,15 @@ async def build_dataset_summary(
         rows = (await db.execute(select(*image_cols).where(Image.dataset_id == dataset_id))).all()
         attr_counts, axis_count = await _load_live_attribute_counts(db, dataset_id)
 
-    image_count, captioned_count, resolution, score_means, score_coverage = _aggregate_rows(rows)
+    (
+        image_count,
+        captioned_count,
+        resolution,
+        score_means,
+        score_coverage,
+        aesthetic_model,
+        aesthetic_model_counts,
+    ) = _aggregate_rows(rows)
     numbers: dict[str, Any] = {
         "source": source,
         "image_count": image_count,
@@ -219,11 +252,14 @@ async def build_dataset_summary(
         "resolution": resolution,
         "score_means": score_means,
         "score_coverage": score_coverage,
+        "aesthetic_model": aesthetic_model,
         "target_resolution": ds.target_resolution,
         "caption_token_limit": ds.caption_token_limit,
         "version_dirty": export_row.version_dirty if export_row is not None else None,
         "export_kind": export_row.export_kind if export_row is not None else None,
     }
+    if aesthetic_model_counts:
+        numbers["aesthetic_model_counts"] = aesthetic_model_counts
     if export_image_count is not None:
         numbers["export_image_count"] = export_image_count
         missing_live = max(0, export_image_count - image_count)

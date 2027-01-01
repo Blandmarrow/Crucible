@@ -26,6 +26,8 @@ from backend.services.analyst_tools.training_hyperparams import fmt_num
 
 TRAINING_SHEET_SAMPLES_MAX = 16
 _GRID_2X2_LABELS = ("A1", "B1", "A2", "B2")
+_HOT_CULPRIT_MIN_COS = 0.85
+_HOT_CULPRITS_MAX = 5
 
 __all__ = [
     "TRAINING_SHEET_SAMPLES_MAX",
@@ -90,9 +92,10 @@ async def _emit_memorization_samples(
     *,
     multi_run: bool,
 ) -> None:
-    """Emit interleaved top memorization samples, deduplicated culprit filenames, and
-    prompts given once per `prompt_index`."""
+    """Emit Top-5 Hot Culprits rollup, interleaved top memorization samples, deduplicated
+    culprit filenames, and prompts given once per `prompt_index`."""
     per_run_top: list[tuple[str, list[Any]]] = []
+    culprit_acc: dict[str, list[Any]] = {}
     for run_label, run_row, samples in run_entries:
         if run_row.memorization_checked_at is None:
             per_run_top.append((run_label, []))
@@ -104,12 +107,37 @@ async def _emit_memorization_samples(
             if flagged else sorted(scored, key=lambda s: (-float(s.nn_cosine), s.step, s.prompt_index))[:3]
         )
         per_run_top.append((run_label, top_samples))
+        for s in samples:
+            cid = s.nn_image_id
+            if not cid:
+                continue
+            cos = float(s.nn_cosine) if (s.nn_cosine is not None and math.isfinite(float(s.nn_cosine))) else None
+            if not s.nn_flagged and (cos is None or cos < _HOT_CULPRIT_MIN_COS):
+                continue
+            rec = culprit_acc.get(cid)
+            if rec is None:
+                rec = [0, -1.0, 0, []]  # [hit_count, peak_cos, flag_count, run_labels]
+                culprit_acc[cid] = rec
+            rec[0] += 1
+            if cos is not None and cos > rec[1]:
+                rec[1] = cos
+            if s.nn_flagged:
+                rec[2] += 1
+            if run_label not in rec[3]:
+                rec[3].append(run_label)
 
+    hot_culprits = sorted(
+        culprit_acc.items(),
+        key=lambda kv: (-kv[1][0], -kv[1][1], kv[0]),
+    )[:_HOT_CULPRITS_MAX]
     all_top = [s for _, tops in per_run_top for s in tops]
-    if not all_top:
+    if not all_top and not hot_culprits:
         return
 
-    nn_ids = list(dict.fromkeys(s.nn_image_id for s in all_top if s.nn_image_id))
+    nn_ids = list(dict.fromkeys([
+        *(s.nn_image_id for s in all_top if s.nn_image_id),
+        *(cid for cid, _ in hot_culprits),
+    ]))
     live_map = (
         {iid: fname or "" for iid, fname in (await db.execute(
             select(Image.id, Image.filename).where(Image.dataset_id == ds.id, Image.id.in_(nn_ids))
@@ -120,6 +148,36 @@ async def _emit_memorization_samples(
     nn_nums = await analyst_refs.number_images(db, ctx.chat_id, live_ordered) if live_ordered else {}
     shown_nn_files: set[int] = set()
     prompts_by_idx: dict[int, list[tuple[str, str]]] = {}
+
+    checked_run_count = sum(1 for _, run_row, _ in run_entries if run_row.memorization_checked_at is not None)
+    culprit_file_pairs: list[str] = []
+    for rank, (cid, (hits, peak_cos, flag_cnt, run_lbls)) in enumerate(hot_culprits, 1):
+        cos_part = f" max {peak_cos:.3f}" if peak_cos >= 0 else ""
+        flag_part = f" ({flag_cnt} flagged)" if flag_cnt > 0 else ""
+        runs_part = (
+            f" [{','.join(run_lbls)}]"
+            if checked_run_count > 1 and len(run_lbls) < checked_run_count
+            else ""
+        )
+        nn_num = nn_nums.get(cid)
+        if nn_num is not None:
+            items.append(ContextItem(
+                "numbers",
+                f"[[image:{nn_num}]] {hits}×{cos_part}{flag_part}{runs_part}",
+                own=True,
+                prefix=f"Hot culprit #{rank}: ",
+            ))
+            fname = live_map.get(cid, "")
+            if fname and nn_num not in shown_nn_files:
+                shown_nn_files.add(nn_num)
+                culprit_file_pairs.append(f"[[image:{nn_num}]]={base_name(fname)}")
+        else:
+            items.append(ContextItem(
+                "numbers",
+                f"deleted image {hits}×{cos_part}{flag_part}{runs_part}",
+                own=True,
+                prefix=f"Hot culprit #{rank}: ",
+            ))
 
     for row_tuple in zip_longest(*(tops for _, tops in per_run_top)):
         for (run_label, _), s in zip(per_run_top, row_tuple):
@@ -139,10 +197,13 @@ async def _emit_memorization_samples(
             ))
             if nn_num is not None and nn_num not in shown_nn_files and live_map.get(s.nn_image_id or ""):
                 shown_nn_files.add(nn_num)
-                items.append(ContextItem("file_names", base_name(live_map[s.nn_image_id]), prefix=f"Culprit [[image:{nn_num}]]: "))
+                culprit_file_pairs.append(f"[[image:{nn_num}]]={base_name(live_map[s.nn_image_id])}")
             pt = (s.prompt_text or "").strip()
             if pt:
                 prompts_by_idx.setdefault(s.prompt_index, []).append((run_label, pt))
+
+    if culprit_file_pairs:
+        items.append(ContextItem("file_names", ", ".join(culprit_file_pairs), prefix="Culprit files: "))
 
     for pidx in sorted(prompts_by_idx):
         unique_texts = list(dict.fromkeys(pt for _, pt in prompts_by_idx[pidx]))

@@ -6,14 +6,15 @@ Documentation Map near the end; load only the ones a task needs.
 
 ## Working here
 
-**Milestone (2026-12-31):** M1–M3, M5, M6 (ComfyUI automation, PR #110), M7's style port,
+**Milestone (2027-01-01):** M1–M3, M5, M6 (ComfyUI automation, PR #110), M7's style port,
 M9 (scale and data safety, decisions 13 and 15), M10 (job throughput, decision 14), M11
 (but for #48), M12 (the dataset analyst, PR #271), Decision 25 (analyst sets and loop
 reliability), M13 (Autonomous Analyst & Dataset Attributes, Phases 1–4 + UI Placement
-Passes A & B), Pre-M14 Settings & Pipeline Hardening (decision 28, Passes 1–3), and
-**M14** (LoRA Training Iteration Loop, Phases 5a–5c) are done. Next steps are tracked in
-`docs/dev/roadmap.md`; older parked work (M4 on `feat/m4-rating-port`, M7 Stage 3,
-M9/M10 deferred items) lives under `docs/dev/roadmap.md` § Later.
+Passes A & B), Pre-M14 Settings & Pipeline Hardening (decision 28, Passes 1–3), **M14**
+(LoRA Training Iteration Loop, Phases 5a–5c), and **M14.1** (Training Telemetry, Analytics &
+UI Pass, Batches 0–3) are done. Next steps are tracked in `docs/dev/roadmap.md`; older
+parked work (M4 on `feat/m4-rating-port`, M7 Stage 3, M9/M10 deferred items) lives under
+`docs/dev/roadmap.md` § Later.
 
 ## Commands
 
@@ -210,7 +211,7 @@ substantial edit.
 | `docs/dev/statistics-panels.md` | Working on `HistPanel`, `FilteredImagesModal` or the Stats page's panels — the on-demand `score-values` lists, editable edges, the half-open click-through rule, the Detections & Masks and Licenses panels | ~1750 |
 | `docs/dev/labels.md` | **Start here for anything labels** — the label vocabulary and the `/labels` router, a label filter or export narrowing, labels across snapshots, copies and derivatives, the Settings Labels tab, `LabelsBulkModal` and the detail-view label hotkeys; its § Where things live table routes from a code path to the file in `docs/dev/labels/` that owns it | ~350 (+ details) |
 | `docs/dev/attributes.md` | Working on dataset attributes (`attribute_axes`, `image_attributes`, `attribute_service.py`, `routers/attributes.py`), the shared vision batching contract (`vision_batching.py`), the resumable batch tagger (`attribute_tagger.py`, calibration + disagreement matrix, `tag_run_id`, `LlmUsage` `source="batch_job"` isolation), the pure-NumPy MRV quota solver (`quota_solver.py`, immutable child-set backfill, `save-as-label`), Analyst attribute tools/guides, or frontend Attributes/Quota UI | ~3350 |
-| `docs/dev/training.md` | **Start here for LoRA training runs (M14 Phases 5a–5c)** — `routers/training.py`, `services/training/`, `.training_runs/`, CLIP memorization, Analyst training tools, `TrainingPage` UI; its § Where things live table routes to `docs/dev/training/` | ~400 (+ details) |
+| `docs/dev/training.md` | **Start here for LoRA training runs (M14 & M14.1)** — `routers/training.py`, `services/training/`, `.training_runs/`, CLIP memorization & trajectories, Analyst training tools, `TrainingPage` UI; its § Where things live table routes to `docs/dev/training/` | ~450 (+ details) |
 | `docs/dev/analyst.md` | **Start here for anything on the dataset analyst (M12)** — the health report (`health_service.py`, its findings and `FilterSpec`, the card badge, dismissals, the snapshot delta), dataset and app-wide notes, the `goal`/`target_resolution` fields, `HealthPage`, the analyst chat (`build_context`, sending, budgets, the shared provider limit, `ChatPage` and `chatStore`, note proposals, Settings → Analyst, tool calls and the per-model tool-call probe, the read-only tools and their privacy filter, image and filter numbers and their chips, actions with their confirm, snapshot and Undo, images in the chat, Plan-and-Run Auto Mode and `propose_plan`), the caption check, look for and content groups; its § Invariants holds its two rules, and its § Where things live table routes from a code path to the file in `docs/dev/analyst/` that owns it | ~2900 (+ details) |
 | `docs/dev/image-filters.md` | Adding or changing a `GET /images/` filter param — plus `GET /images/count` and `/images/ids` and the `ImageFilterParams` model all three share | ~2250 |
 | `docs/dev/settings.md` | Working on `SettingsPage`, a new app-wide setting or secret, `threshold_service.py` or `secrets_service.py` — the DB-over-`.env` secret precedence and the `HF_TOKEN` projection | ~3400 |

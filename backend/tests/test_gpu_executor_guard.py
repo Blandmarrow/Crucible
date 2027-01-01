@@ -62,6 +62,10 @@ ML_CPU_DISPATCHES = {
 # Rule B's exemptions: callables in a GPU module that run on the CPU.
 CPU_CALLEES_IN_TORCH_MODULES = {
     "tag_embedder.cluster_texts_sync": "numpy agglomerative clustering over stored vectors",
+    "aesthetic_scorer.score_clip_embeddings_laion_cpu": (
+        "CPU-only 5-layer AestheticMLP(768) inference over cached CLIP embeddings "
+        "(0 MB VRAM, never touches CUDA)"
+    ),
 }
 
 # Rule B counts a module as GPU code when it imports torch. These reach the

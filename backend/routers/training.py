@@ -264,6 +264,7 @@ async def start_memorization_check(
             run_id,
             threshold=req.threshold,
             force_reembed=req.force_reembed,
+            score_aesthetic_v2_5=req.score_aesthetic_v2_5,
             label=req.label,
         )
     except Exception as exc:

@@ -1,6 +1,7 @@
 import functools
 import inspect
 import logging
+import math
 import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -397,3 +398,73 @@ async def score_images_batch(
         job_id=job_id, progress=progress,
         message="Scoring image", failure="Aesthetic scoring", log=logger,
     )
+
+
+_LAION_WEIGHTS_FILENAME = "laion_aesthetic_sac_logos_ava1_l14.pth"
+_CPU_LAION_MLP_LOCK = threading.Lock()
+_CPU_LAION_MLP_CACHE: tuple[Path, int, AestheticMLP] | None = None
+
+
+def _get_cpu_laion_mlp(weights_path: Path, *, download_if_missing: bool) -> AestheticMLP | None:
+    """Load and cache CPU-only `AestheticMLP(768)` keyed by `(path, mtime_ns)`."""
+    global _CPU_LAION_MLP_CACHE
+    if not weights_path.is_file():
+        if not download_if_missing:
+            return None
+        download_weights(weights_path)
+        if not weights_path.is_file():
+            return None
+
+    mtime_ns = weights_path.stat().st_mtime_ns
+    with _CPU_LAION_MLP_LOCK:
+        cached = _CPU_LAION_MLP_CACHE
+        if cached is not None and cached[0] == weights_path and cached[1] == mtime_ns:
+            return cached[2]
+        mlp = AestheticMLP(768)
+        state = torch.load(weights_path, map_location="cpu", weights_only=True)
+        mlp.load_state_dict(state)
+        mlp.eval()
+        _CPU_LAION_MLP_CACHE = (weights_path, mtime_ns, mlp)
+        return mlp
+
+
+def score_clip_embeddings_laion_cpu(
+    embeddings: np.ndarray,
+    *,
+    download_if_missing: bool = False,
+) -> list[float | None] | None:
+    """Score cached 768-d CLIP ViT-L/14 embeddings with the LAION MLP strictly on CPU.
+
+    Allocates 0 MB VRAM and never touches CUDA. Returns `None` when weights are not
+    cached locally and `download_if_missing=False`. Clamps finite outputs to
+    `[1.0, 10.0]` rounded to 3 decimals, and returns `None` per invalid/zero row.
+    """
+    from backend.config import settings
+
+    arr = np.asarray(embeddings, dtype=np.float32)
+    if arr.ndim != 2 or arr.shape[1] != 768:
+        raise ValueError(f"Expected (N, 768) CLIP embeddings, got shape {arr.shape}")
+
+    weights_path = settings.models_cache_dir / _LAION_WEIGHTS_FILENAME
+    mlp = _get_cpu_laion_mlp(weights_path, download_if_missing=download_if_missing)
+    if mlp is None:
+        return None
+    if arr.shape[0] == 0:
+        return []
+
+    norms = np.linalg.norm(arr, axis=1)
+    valid = np.isfinite(norms) & (norms > 0.0) & np.isfinite(arr).all(axis=1)
+    out: list[float | None] = [None] * arr.shape[0]
+    if not valid.any():
+        return out
+
+    unit = np.ascontiguousarray(arr[valid] / norms[valid, None], dtype=np.float32)
+    tensor = torch.from_numpy(unit)
+    with torch.no_grad():
+        preds = mlp(tensor).reshape(-1).tolist()
+
+    for idx, raw in zip(np.flatnonzero(valid).tolist(), preds):
+        fval = float(raw)
+        if math.isfinite(fval):
+            out[idx] = round(max(1.0, min(10.0, fval)), 3)
+    return out

@@ -341,3 +341,12 @@ files; make all 9 backend structural guard tests subpackage-safe; exempt `fronte
 [decision 1](#1-documentation-architecture) and
 [decision 2](#2-claudemd-budget-and-hub-routing). Full record:
 [decisions/29-code-architecture.md](decisions/29-code-architecture.md).
+
+## 30. Dual aesthetic scoring and M14.1 Batch 3 scope
+
+**Decided** (2027-01-01, by the user): training CLIP checks run zero-VRAM CPU LAION
+aesthetic scoring automatically (`download_if_missing=False`) plus opt-in GPU Aesthetic V2.5
+(`score_aesthetic_v2_5`, pre-checked for V2.5-scored datasets) with strict scorer-matched
+dataset baselines on `CLIP Trajectory`, and skip T3-4 (CLIP image–text adherence) and T4-1
+(`.safetensors` L2 weight norms) out of M14.1 scope. Full record:
+[decisions/30-training-dual-aesthetic-and-scope.md](decisions/30-training-dual-aesthetic-and-scope.md).

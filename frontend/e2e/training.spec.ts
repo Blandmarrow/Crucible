@@ -705,7 +705,7 @@ test('Selective import race, Sync warnings, unchecked CLIP badge/filter, and CLI
     await clipDialog.getByLabel('Job label (optional)').fill('E2E CLIP check')
     await clipDialog.getByRole('button', { name: 'Run CLIP check' }).click()
     await expect(clipDialog).toHaveCount(0)
-    expect(clipBody).toEqual({ threshold: 0.92, force_reembed: true, label: 'E2E CLIP check' })
+    expect(clipBody).toEqual({ threshold: 0.92, force_reembed: true, score_aesthetic_v2_5: false, label: 'E2E CLIP check' })
     await page.unroute('**/api/v1/training-runs/*/memorization-check')
 
     // Simulate a run checked earlier whose sample was replaced (unchecked_sample_count=1, flagged=0):

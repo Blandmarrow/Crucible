@@ -51,6 +51,8 @@
     --on-accent: #03130d;
     /* The legacy .badge-orange hue, a fourth status colour beside warn. */
     --orange: #e07a3a;
+    /* Distinct violet hue for secondary-axis overlays (e.g. CLIP Aesthetic curve). */
+    --violet: #b482f0;
     /* Inset highlight on the primary button. */
     --btn-primary-shadow: 0 1px 0 rgba(255,255,255,.2) inset, 0 1px 0 rgba(0,0,0,.4);
 
@@ -97,6 +99,7 @@
     --good: #03664a;
     --good-bg: rgba(4,120,87,.14);
     --orange: #8f4310;
+    --violet: #6b3fa0;
 
     --btn-primary-shadow: 0 1px 0 rgba(255,255,255,.3) inset, 0 1px 1px rgba(0,0,0,.12);
     --shadow-sm: 0 1px 2px rgba(0,0,0,.10);

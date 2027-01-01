@@ -38,7 +38,7 @@ A model a job is using must not be released under it: `unload` runs `del entry.m
 | Caption pipeline | Per step, closed **before** the step's `evict_all`, which would otherwise skip the model it is there to free. |
 | `quality_score` | Per stage (each `score_*`/`extract_*` call). A whole-job lease would stop LRU freeing `aesthetic` while `dino` loads and raise peak VRAM. All released before the job's `finally` auto-unload. |
 | Manual box, mask refine, `embed-references`, tag consolidation | Around the inference call only. |
-| `training_memorization` (`services/training/memorization.py`) | Loads `"aesthetic"` and holds `lease(entry)` across `extract_clip_embeddings_batch` for unembedded training samples, releasing before the `finally` auto-unload. |
+| `training_memorization` (`services/training/memorization.py`, `sample_scoring.py`) | Loads `"aesthetic"` and holds `lease(entry)` across `extract_clip_embeddings_batch` for unembedded training samples, releasing before the `finally` auto-unload. When `score_aesthetic_v2_5` is set, also loads `"aesthetic_v2_5"` and holds `lease(entry)` across `score_images_batch(..., model="v2_5")`, releasing before its `finally` auto-unload. |
 | Upscaler | Per-image lease inside `_sync_lock` (`_acquire_locked`/`_release_lease`), wrapped in a job-long `upscaler_gpu_scope(model_path)` that pins `upscale:{path}` in `_pinned_models`, holds a `llm_server` GPU claim (and exclusive hold if Strata unloaded), stamps `entry.exclusive_reason`, and restores Strata on exit if no models remain resident. |
 
 Internal callers never see the refusal as a failure: `evict_all`, the scoring job's `finally` and `POST /quality/models/unload` all catch `ModelInUseError` per id, skip that id and report it as `in_use`.

@@ -159,6 +159,7 @@ class MemorizationCheckRequest(BaseModel):
 
     threshold: float = Field(default=DEFAULT_MEMORIZATION_THRESHOLD, gt=0.0, le=1.0)
     force_reembed: bool = False
+    score_aesthetic_v2_5: bool = False
     label: str | None = Field(default=None, max_length=200)
 
 

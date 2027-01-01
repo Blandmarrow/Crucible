@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { datasetsApi } from "../api/datasets";
+import { jobsApi } from "../api/jobs";
 import { trainingApi, trainingRunDetailKey, trainingRunsKey } from "../api/training";
 import { TERMINAL_JOB_STATUSES } from "../constants/jobs";
 import { useJobStore } from "../store/jobStore";
@@ -28,7 +29,10 @@ type ActiveModal =
   | { kind: "rawConfig" | "edit" | "clipCheck" | "delete"; runId: string }
   | null;
 
-export function useTrainingPageState(datasetId: string | undefined) {
+export function useTrainingPageState(
+  datasetId: string | undefined,
+  pageRef: RefObject<HTMLDivElement | null>,
+) {
   const activeJobs = useJobStore((s) => s.activeJobs);
 
   const [runsOpen, setRunsOpen] = useState(true);
@@ -43,7 +47,6 @@ export function useTrainingPageState(datasetId: string | undefined) {
 
   const closeModal = useCallback(() => setActiveModal(null), []);
   const prevDatasetId = useRef(datasetId);
-  const pageRef = useRef<HTMLDivElement | null>(null);
 
   const datasetQuery = useQuery({
     queryKey: ["dataset", datasetId], queryFn: () => datasetsApi.get(datasetId!),
@@ -213,8 +216,31 @@ export function useTrainingPageState(datasetId: string | undefined) {
       }
       seenTerminalClipJobs.current.add(jobId);
       invalidateForDataset(datasetId, undefined, true);
-      if (p.status === "completed") toast.success("CLIP memorization check complete", { id: `clip-${jobId}` });
-      else if (p.status === "failed") toast.error(p.message ? `CLIP check failed: ${p.message}` : "CLIP check failed", { id: `clip-${jobId}` });
+      if (p.status === "completed") {
+        const toastId = `clip-${jobId}`;
+        jobsApi
+          .get(jobId)
+          .then((job) => {
+            const r = (job.result_data ?? {}) as {
+              failed_count?: number;
+              failure_summary?: string | null;
+            };
+            const failed = Number(r.failed_count ?? 0);
+            if (failed > 0) {
+              const summary = r.failure_summary || `${failed} sample(s) could not be scored`;
+              toast(`CLIP check finished with problems: ${summary} (see Logs)`, {
+                id: toastId,
+                icon: "⚠️",
+                duration: 10000,
+              });
+            } else {
+              toast.success("CLIP memorization check complete", { id: toastId });
+            }
+          })
+          .catch(() => toast.success("CLIP memorization check complete", { id: toastId }));
+      } else if (p.status === "failed") {
+        toast.error(p.message ? `CLIP check failed: ${p.message}` : "CLIP check failed", { id: `clip-${jobId}` });
+      }
     });
   }, [activeJobs, datasetId, invalidateForDataset]);
 
@@ -258,7 +284,7 @@ export function useTrainingPageState(datasetId: string | undefined) {
         target.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
     },
-    [defaultAId, defaultBId, runById],
+    [defaultAId, defaultBId, pageRef, runById],
   );
   const onSwapRuns = useCallback(() => {
     setSelection((s) => ({ ...s, compareAId: compareBId, compareBId: compareAId, stepA: stepB, stepB: stepA }));
@@ -272,7 +298,6 @@ export function useTrainingPageState(datasetId: string | undefined) {
   const openClipCheck = openModal("clipCheck");
 
   return {
-    pageRef,
     dataset: datasetQuery.data, runs,
     isLoading: runsQuery.isLoading, isError: runsQuery.isError,
     error: runsQuery.error, refetchRuns: runsQuery.refetch,

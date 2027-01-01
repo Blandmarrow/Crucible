@@ -12,9 +12,12 @@ from __future__ import annotations
 
 from itertools import zip_longest
 import math
+import re
 from collections.abc import Sequence
 from typing import Any
 
+from backend.models.training import TRAINING_CHECKPOINT_VERDICTS
+from backend.services.training.types import is_clip_metric_key
 from backend.services.analyst_context import (
     TOOL_RESULT_MAX_CHARS,
     ContextItem,
@@ -38,7 +41,16 @@ from backend.services.analyst_tools.training_samples import (
 )
 
 _VALID_CORPUS_SOURCES = frozenset({"export", "version", "live"})
-_STANDARD_METRIC_PREFIXES = ("loss", "val_loss", "lr", "epoch")
+_VALID_AESTHETIC_MODELS = frozenset({"laion", "v2_5", "mixed"})
+_VALID_VERDICTS = frozenset(TRAINING_CHECKPOINT_VERDICTS)
+_SAFE_METRIC_KEY_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
+_STANDARD_METRIC_PREFIXES = (
+    "loss", "val_loss", "lr", "epoch",
+    "grad_norm", "grad/", "grad_",
+    "ema_loss",
+    "timestep/", "t_bucket_",
+    "clip_", "laion_aesthetic_", "v2_5_aesthetic_",
+)
 
 CHECKPOINTS_SHOWN_MAX = 20
 LOSS_CURVE_POINTS_MAX = 12
@@ -51,6 +63,7 @@ __all__ = [
     "emit_checkpoint_rows_interleaved",
     "emit_checkpoint_summary",
     "emit_checkpoints",
+    "emit_clip_trajectory_summary",
     "emit_diff_dataset_summary",
     "emit_diff_hyperparams",
     "emit_loss_curve",
@@ -69,6 +82,41 @@ __all__ = [
 ]
 
 
+def _is_finite_num(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
+def _fmt_duration(total_sec: float) -> str:
+    sec = max(0, round(total_sec))
+    if sec < 60:
+        return f"{sec}s"
+    if sec < 3600:
+        mins, rem = divmod(sec, 60)
+        return f"{mins}m {rem}s" if rem else f"{mins}m"
+    hours, rem = divmod(sec, 3600)
+    mins = rem // 60
+    return f"{hours}h {mins}m" if mins else f"{hours}h"
+
+
+def _fmt_pace(sec_per_step: float) -> str:
+    if sec_per_step >= 1.0:
+        return f"{sec_per_step:.1f}s/it"
+    if sec_per_step >= 0.01:
+        return f"{sec_per_step:.2f}s/it"
+    return f"{sec_per_step:.3g}s/it"
+
+
+def _safe_aesthetic_model(val: Any) -> str | None:
+    if val is None:
+        return None
+    if isinstance(val, str):
+        stripped = val.strip()
+        if not stripped:
+            return None
+        return stripped if stripped in _VALID_AESTHETIC_MODELS else "custom"
+    return "custom"
+
+
 def fmt_lr(val: float) -> str:
     return f"{val:.3g}" if math.isfinite(val) else "n/a"
 
@@ -85,6 +133,7 @@ def _build_training_run_items(
     sample_stats: dict[str, tuple[int, int]],
     parent_names: dict[str, str],
     version_names: dict[str, str],
+    sweet_spot_steps_by_run: dict[str, list[int]] | None = None,
 ) -> list[ContextItem]:
     ckpt_cnt, min_step, max_step = ckpt_stats.get(r.id, (0, None, None))
     samp_cnt, unchecked_cnt = sample_stats.get(r.id, (0, 0))
@@ -126,6 +175,13 @@ def _build_training_run_items(
         block.append(ContextItem("identity", parent_names[r.parent_run_id], prefix=f"Run {r.id} parent: "))
     if r.version_id and r.version_id in version_names:
         block.append(ContextItem("identity", version_names[r.version_id], prefix=f"Run {r.id} snapshot: "))
+    sweet_steps = (sweet_spot_steps_by_run or {}).get(r.id)
+    if sweet_steps:
+        block.append(ContextItem(
+            "notes",
+            ", ".join(f"step {int(s)}" for s in sweet_steps),
+            prefix=f"Run {r.id} sweet-spot steps: ",
+        ))
     if (r.notes or "").strip():
         block.append(ContextItem("notes", snippet(r.notes, 160), prefix=f"Run {r.id} notes: "))
     return block
@@ -157,6 +213,7 @@ def pack_training_run_list(
     sample_stats: dict[str, tuple[int, int]],
     parent_names: dict[str, str],
     version_names: dict[str, str],
+    sweet_spot_steps_by_run: dict[str, list[int]] | None = None,
 ) -> tuple[list[ContextItem], str | None]:
     """Pack whole training-run item blocks to `tool_result_budget` so `render_tool_result`
     never cuts a run mid-entry, returning `(items, error)`."""
@@ -171,6 +228,7 @@ def pack_training_run_list(
             sample_stats=sample_stats,
             parent_names=parent_names,
             version_names=version_names,
+            sweet_spot_steps_by_run=sweet_spot_steps_by_run,
         )
         block_chars = 0
         for item in block:
@@ -252,6 +310,9 @@ def emit_single_dataset_summary(items: list[ContextItem], summary: dict[str, Any
         bits.append(f"token limit {nums['caption_token_limit']}")
     if nums.get("version_dirty") is True:
         bits.append("snapshot dirty")
+    am = _safe_aesthetic_model(nums.get("aesthetic_model"))
+    if am is not None:
+        bits.append(f"aesthetic model {am}")
     if axis_cnt > 0:
         bits.append(f"{axis_cnt} attribute axes")
     items.append(ContextItem("numbers", "Frozen dataset stats: " + ", ".join(bits) + ".", own=True))
@@ -314,6 +375,11 @@ def emit_diff_dataset_summary(
             diffs.append(f"{label} {fmt_num(v1) if v1 is not None else 'none'} -> {fmt_num(v2) if v2 is not None else 'none'}")
     if ax1 != ax2:
         diffs.append(f"attribute_axes {ax1} -> {ax2}")
+    if "aesthetic_model" in n1 and "aesthetic_model" in n2:
+        am1 = _safe_aesthetic_model(n1.get("aesthetic_model"))
+        am2 = _safe_aesthetic_model(n2.get("aesthetic_model"))
+        if am1 != am2:
+            diffs.append(f"aesthetic_model {am1 or 'none'} -> {am2 or 'none'}")
     r1 = n1.get("resolution") if isinstance(n1.get("resolution"), dict) else {}
     r2 = n2.get("resolution") if isinstance(n2.get("resolution"), dict) else {}
     if r1.get("median_short_side") != r2.get("median_short_side"):
@@ -354,14 +420,82 @@ def format_loss_summary_brief(summary: dict[str, Any] | None) -> str | None:
     if not isinstance(summary, dict):
         return None
     parts: list[str] = []
-    if isinstance(summary.get("min_loss"), (int, float)):
-        at = f" @ step {summary['min_loss_step']}" if isinstance(summary.get("min_loss_step"), int) else ""
+    if _is_finite_num(summary.get("min_loss")):
+        min_step = summary.get("min_loss_step")
+        at = f" @ step {min_step}" if isinstance(min_step, int) and not isinstance(min_step, bool) else ""
         parts.append(f"min {fmt_num(summary['min_loss'])}{at}")
-    if isinstance(summary.get("final_loss"), (int, float)):
+    if _is_finite_num(summary.get("final_loss")):
         parts.append(f"final {fmt_num(summary['final_loss'])}")
-    if isinstance(summary.get("total_steps"), int) and summary["total_steps"] > 0:
-        parts.append(f"{summary['total_steps']} pts")
+    total_pts = summary.get("total_steps")
+    if isinstance(total_pts, int) and not isinstance(total_pts, bool) and total_pts > 0:
+        parts.append(f"{total_pts} pts")
+    pace_raw = summary.get("sec_per_step_recent")
+    if not (_is_finite_num(pace_raw) and float(pace_raw) > 0):
+        pace_raw = summary.get("sec_per_step_median")
+    if _is_finite_num(pace_raw) and float(pace_raw) > 0:
+        parts.append(_fmt_pace(float(pace_raw)))
+    elapsed = summary.get("elapsed_sec")
+    if _is_finite_num(elapsed) and float(elapsed) > 0:
+        parts.append(f"elapsed {_fmt_duration(float(elapsed))}")
     return ", ".join(parts) if parts else None
+
+
+def emit_clip_trajectory_summary(
+    items: list[ContextItem], run_label: str, ckpts: Sequence[Any],
+) -> None:
+    """Emit a compact 1-line CLIP/aesthetic trajectory summary under `numbers` (`own=True`)
+    when any checkpoint carries CLIP or aesthetic metrics."""
+    def _series(key: str) -> list[tuple[int, float]]:
+        pts: list[tuple[int, float]] = []
+        for c in ckpts:
+            mj = getattr(c, "metrics_json", None)
+            if isinstance(mj, dict) and _is_finite_num(mj.get(key)):
+                pts.append((int(c.step), float(mj[key])))
+        return pts
+
+    segs: list[str] = []
+    style = _series("clip_style_mean")
+    if len(style) >= 2:
+        peak_st, peak_v = max(style, key=lambda x: x[1])
+        tail = f" (peak {peak_v:.2f} @step {peak_st})" if peak_v > style[-1][1] + 1e-6 else ""
+        segs.append(f"style {style[0][1]:.2f}->{style[-1][1]:.2f} (steps {style[0][0]}–{style[-1][0]}){tail}")
+    elif style:
+        segs.append(f"style {style[0][1]:.2f} @step {style[0][0]}")
+
+    nn_max = _series("clip_nn_max")
+    if nn_max:
+        peak_st, peak_v = max(nn_max, key=lambda x: x[1])
+        segs.append(f"max-NN peak {peak_v:.3f} @step {peak_st}")
+    else:
+        nn_mean = _series("clip_nn_mean")
+        if nn_mean:
+            peak_st, peak_v = max(nn_mean, key=lambda x: x[1])
+            segs.append(f"mean-NN peak {peak_v:.3f} @step {peak_st}")
+
+    inter = _series("clip_inter_prompt_sim")
+    if len(inter) >= 2:
+        peak_st, peak_v = max(inter, key=lambda x: x[1])
+        tail = f" (peak {peak_v:.2f} @step {peak_st})" if peak_v > inter[-1][1] + 1e-6 else ""
+        segs.append(f"inter-prompt sim {inter[0][1]:.2f}->{inter[-1][1]:.2f} (steps {inter[0][0]}–{inter[-1][0]}){tail}")
+    elif inter:
+        segs.append(f"inter-prompt sim {inter[0][1]:.2f} @step {inter[0][0]}")
+
+    drift = _series("clip_step0_delta")
+    if len(drift) >= 2:
+        segs.append(f"step-0 drift {drift[0][1]:.2f}->{drift[-1][1]:.2f} (steps {drift[0][0]}–{drift[-1][0]})")
+    elif drift:
+        segs.append(f"step-0 drift {drift[0][1]:.2f} @step {drift[0][0]}")
+
+    for key, label in (("v2_5_aesthetic_mean", "V2.5 aesthetic"), ("laion_aesthetic_mean", "LAION aesthetic")):
+        aes = _series(key)
+        if not aes:
+            continue
+        lo = min(v for _, v in aes)
+        hi = max(v for _, v in aes)
+        segs.append(f"{label} {lo:.2f}" if abs(hi - lo) < 1e-6 else f"{label} {lo:.2f}–{hi:.2f}")
+
+    if segs:
+        items.append(ContextItem("numbers", f"CLIP trajectory ({run_label}): " + ", ".join(segs) + ".", own=True))
 
 
 def emit_loss_curve(items: list[ContextItem], run_label: str, curve: list[dict[str, Any]] | None) -> None:
@@ -437,13 +571,26 @@ def _emit_one_checkpoint_row(
     items.append(ContextItem("numbers", row_head + ", ".join(bits), own=True))
     step_tag = f"{run_label} step {c.step}" if show_label else f"step {c.step}"
     if isinstance(c.metrics_json, dict) and c.metrics_json:
-        custom_bits = [f"{k}={fmt_num(v)}" for k, v in sorted(c.metrics_json.items()) if isinstance(v, (int, float))]
-        if custom_bits:
-            all_std = all(
-                _SAFE_KEY_RE.match(str(k)) and str(k).lower().startswith(_STANDARD_METRIC_PREFIXES)
-                for k in c.metrics_json
-            )
-            items.append(ContextItem("numbers", f"{step_tag} metrics: " + ", ".join(custom_bits), own=all_std))
+        std_bits: list[str] = []
+        unk_bits: list[str] = []
+        for k, v in sorted(c.metrics_json.items(), key=lambda kv: str(kv[0])):
+            if not _is_finite_num(v):
+                continue
+            ks = str(k)
+            if is_clip_metric_key(ks):
+                continue
+            pair = f"{ks}={fmt_num(v)}"
+            if _SAFE_METRIC_KEY_RE.match(ks) and ks.lower().startswith(_STANDARD_METRIC_PREFIXES):
+                std_bits.append(pair)
+            else:
+                unk_bits.append(pair)
+        if std_bits:
+            items.append(ContextItem("numbers", f"{step_tag} metrics: " + ", ".join(std_bits), own=True))
+        if unk_bits:
+            items.append(ContextItem("numbers", ", ".join(unk_bits), prefix=f"{step_tag} custom metrics: "))
+    verdict = getattr(c, "verdict", None)
+    if isinstance(verdict, str) and verdict in _VALID_VERDICTS:
+        items.append(ContextItem("notes", verdict, prefix=f"{step_tag} verdict: "))
     if (c.notes or "").strip():
         items.append(ContextItem("notes", c.notes.strip(), prefix=f"{step_tag} note: "))
 

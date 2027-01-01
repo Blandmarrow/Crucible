@@ -14,6 +14,14 @@ Splits executed before 2026-11-14 are in
 
 ## January 2027
 
+One dev split ran on 2027-01-01 on `feat/m14-1-batch3-trajectories-analyst` ahead of
+documenting the M14.1 Batch 3 Analyst training fields: `docs/dev/analyst/tool-registry.md`
+(3,541 words, over the 3,500-word dev budget) → `docs/dev/analyst/tool-summary-table.md`
+(1,809 words, 52%, moving the 22-tool reference table and `§ Adding a tool`), leaving
+`docs/dev/analyst/tool-registry.md` at 1,881 words (54%). The queued seam held cleanly
+inside the `docs/dev/analyst/` hub family (`docs/dev/analyst.md` updated, zero `CLAUDE.md`
+impact).
+
 One user split ran on 2027-01-01 on `feat/m14-1-batch2-verdicts-telemetry` ahead of fixing
 M14.1 Batch 2 review doc findings: `docs/training.md` (3,116 words, over the 2,500-word
 user budget) → `docs/training-inspection.md` (1,559 words, 62%, moving `§ Loss curve and

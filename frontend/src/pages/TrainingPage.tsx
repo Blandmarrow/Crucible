@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { AlertTriangle, ArrowRight, MessageSquare, Plus } from "lucide-react";
 import JobProgressBar from "../components/common/JobProgressBar";
 import PageGuide from "../components/common/PageGuide";
@@ -35,7 +35,8 @@ export default function TrainingPage() {
   const openChatBeside = useOpenChatBeside();
   const openBeside = useOpenBeside();
   const paneNav = usePaneNavigate();
-  const state = useTrainingPageState(datasetId);
+  const pageRef = useRef<HTMLDivElement | null>(null);
+  const state = useTrainingPageState(datasetId, pageRef);
 
   const handleInspectCulprit = useCallback(
     (imageId: string) => {
@@ -80,7 +81,7 @@ export default function TrainingPage() {
   const clipJob = state.activeClipJob;
 
   return (
-    <div ref={state.pageRef} data-testid="training-page" style={PAGE_SCROLL_STYLE}>
+    <div ref={pageRef} data-testid="training-page" style={PAGE_SCROLL_STYLE}>
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         <div className="page-h" style={{ marginBottom: 4 }}>
           <div>
@@ -291,7 +292,12 @@ export default function TrainingPage() {
         />
       )}
       {state.clipCheckRun && (
-        <ClipCheckModal run={state.clipCheckRun} onClose={state.closeModal} onStarted={state.handleClipCheckStarted} />
+        <ClipCheckModal
+          key={state.clipCheckRun.id}
+          run={state.clipCheckRun}
+          onClose={state.closeModal}
+          onStarted={state.handleClipCheckStarted}
+        />
       )}
       {state.deleteRun && (
         <DeleteRunConfirmModal

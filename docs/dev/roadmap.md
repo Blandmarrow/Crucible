@@ -18,18 +18,21 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
 
 ## Next session (updated 2027-01-01)
 
-1. **Review & merge M14.1 Batch 2 (`feat/m14-1-batch2-verdicts-telemetry`, PR #342):** Batch 2
-   (checkpoint verdicts + batched `best_checkpoint_step`/`current_step`, `wall_time`
-   pace/progress/ETA, uniform bucket `loss_std` + `±σ band`, widened metrics + Right
-   Y-axis/`LR (scaled)`, opt-in 60s Auto-sync, review fixes 1–19, and the `docs/training.md`
-   split into `docs/training-inspection.md`) is open in PR #342 and ready to merge once CI passes.
-2. **Cut `v1.11.0` (optional):** Cut `v1.11.0` via the `release` skill whenever ready.
-3. **Start M14.1 Batch 3 (Sync merge fix, CLIP & Aesthetic trajectories, mode collapse &
-   Analyst):** Implement
-   [training-m14-1-plan/README.md](training-m14-1-plan/README.md#batch-3--sync-merge-fix-clip--aesthetic-v25--laion-trajectories-mode-collapse--analyst)
-   and archive the transient plan folder once shipped.
+1. **Merge M14.1 Batch 3 (PR #343, `feat/m14-1-batch3-trajectories-analyst`):** Batch 3
+   (two-pass immutable Sync `metrics_json` merge/invalidation, pure-NumPy CLIP & mode-collapse
+   trajectories, CPU LAION + opt-in GPU Aesthetic V2.5 scoring with `dataset_summary_json`
+   scorer guard, `CLIP Trajectory` chart tab, Analyst verdicts/pace/trajectories/Hot Culprits
+   with 256-combo privacy matrix, review fixes 1–21, docs, and M14.1 archive closeout) passed
+   local GPU smoke verification and is ready to merge once CI is green.
+2. **Cut `v1.11.0` (optional):** Cut `v1.11.0` via the `release` skill whenever ready (include
+   a note that runs checked before this version gain curves after a new CLIP Check and runs
+   imported before it have no recorded dataset scorer).
+3. **Pick the next milestone:** M14.1 is complete and archived in
+   [m14-1-training-telemetry.md](roadmap-archive/m14-1-training-telemetry.md); choose the next
+   priority with the user before opening a new plan folder.
 
-Earlier handoffs: [roadmap-archive/handoff-2026-12-31.md](roadmap-archive/handoff-2026-12-31.md),
+Earlier handoffs: [roadmap-archive/handoff-2027-01-01.md](roadmap-archive/handoff-2027-01-01.md),
+[roadmap-archive/handoff-2026-12-31.md](roadmap-archive/handoff-2026-12-31.md),
 [roadmap-archive/handoff-2026-12-30.md](roadmap-archive/handoff-2026-12-30.md),
 [roadmap-archive/handoff-2026-12-28.md](roadmap-archive/handoff-2026-12-28.md),
 [roadmap-archive/pre-m14-settings-pipeline-hardening.md](roadmap-archive/pre-m14-settings-pipeline-hardening.md).
@@ -38,37 +41,8 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-31.md](roadmap-archive/handof
 
 ### Active milestones
 
-**M14.1 — Training Telemetry, Analytics & UI Pass**
-([design & batch plan](training-m14-1-plan/README.md); skips T3-4 and T4-1):
-
-- [x] **Batch 0 — Behavior-preserving SLOC pre-splits (PR #340):**
-  Extract backend (`loss_stats`, `trajectories`, `training_samples`) and frontend
-  (`trainingChartMath`, `useTrainingMutations`, `TrainingRunCard`, `TrainingRunsTable`,
-  `TrainingRunBadges`, `SampleZoomModal`) helpers with zero behavior change
-  ([details](training-m14-1-plan/README.md#batch-0--behavior-preserving-sloc-pre-splits)).
-- [x] **Batch 1 — UI quick wins (frontend only, zero migration; PR #341):** T1-1 collapsible A→B diff
-  strip, T1-2 clickable chart dots ↔ sample linking, T1-3 EMA (`0.85` default) / spike clip /
-  LR / X-axis controls, T1-4 Hot Culprits strip, T1-5 Hold-Space A/B flicker & 50/50 culprit
-  split ([details](training-m14-1-plan/README.md#batch-1--surface-existing-data--inspection-ux-frontend-only-zero-migration)).
-- [x] **Batch 2 — Verdicts, live pace/ETA & loss telemetry (PR #342):** T4-2 1-column `verdict`
-  migration (`a4d7e2b9c5f1`) + batched `best_checkpoint_step`/`current_step` + verdict pills/chart markers, T2-1 `wall_time`
-  pause-clamped pace/progress/ETA, T2-2 uniform bucket `loss_std` (fixing single-step
-  min-pinning) + `±σ band`, T2-3 widened extra metrics + auto right Y-axis (`LR (scaled)`), T2-4 opt-in 60s Auto-sync,
-  and all review fixes + `docs/training.md` split
-  ([details](training-m14-1-plan/README.md#batch-2--checkpoint-verdicts-live-paceeta--loss-telemetry)).
-- [ ] **Batch 3 — Sync merge fix, CLIP & Aesthetic (V2.5 + LAION) trajectories, mode collapse
-  & Analyst:** Two-pass immutable `sync.py` `metrics_json` merge/invalidation, pure-NumPy
-  CLIP drift + centroid + `clip_inter_prompt_sim` mode collapse, CPU LAION default + GPU
-  Aesthetic V2.5 matching option with `dataset_summary_json` scorer guard, `CLIP Trajectory`
-  chart tab, Analyst tools/guides/256-combo privacy tests, and `docs/training-inspection.md` updates
-  ([details](training-m14-1-plan/README.md#batch-3--sync-merge-fix-clip--aesthetic-v25--laion-trajectories-mode-collapse--analyst)).
-
-Previous milestone **M14 — LoRA Training Iteration Loop** (Pre-M14 code splits + Phases
-5a–5c) landed on 2026-12-31 and is archived in
-[m14-lora-training-loop.md](roadmap-archive/m14-lora-training-loop.md). Older milestones
-M13 and Pre-M14 Settings & Pipeline Hardening are archived in
-[m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md) and
-[pre-m14-settings-pipeline-hardening.md](roadmap-archive/pre-m14-settings-pipeline-hardening.md).
+None right now — choose the next milestone with the user before opening a new plan folder (see
+**Landed** below for archived milestones).
 
 ## Waiting
 
@@ -138,6 +112,7 @@ items here are unlikely to be built soon and may be cut. Long entries live in
 
 | Date | Shipped | Key links |
 |---|---|---|
+| 2027-01-01 | **M14.1 — Training Telemetry, Analytics & UI Pass (Batches 0–3, PRs #340–#343)**: SLOC pre-splits, A→B diff strip, clickable chart dots, EMA (`0.85`) / spike clip / LR / X-axis controls, Hot Culprits strip & Hold-Space peek/culprit split, checkpoint verdicts (`a4d7e2b9c5f1`) & `★ Best: @step`, `wall_time` pace/progress/ETA, uniform bucket `loss_std` + `±σ band`, widened 16-key metrics + Right Y-axis (`LR (scaled)`), opt-in 60s Auto-sync, two-pass immutable Sync `metrics_json` merge/invalidation, pure-NumPy CLIP & mode-collapse (`clip_inter_prompt_sim`) trajectories, CPU LAION + opt-in GPU Aesthetic V2.5 scoring with scorer-matched baseline guard, `CLIP Trajectory` chart tab, and Analyst verdicts/pace/trajectories/Hot Culprits with 256-combo privacy matrix | [m14-1-training-telemetry.md](roadmap-archive/m14-1-training-telemetry.md), [training.md](training.md) |
 | 2026-12-31 | **Automated model capability probes (`feat/auto-model-probes`)**: `model_probes.py` orchestrator with waiter-counted coalescing/cancellation, one-click **Check all** (`POST /providers/{id}/probe-all`, `ProviderCapabilities`), check-on-first-use at Step 0 for vision jobs (`caption_check`, `look_for`, `attribute_tag`, `visual_audit`) and turn start for Analyst Chat (with in-memory hold-off on inconclusive 502s), `probe_seq` live cache refresh, and per-option confirmed card pinning (`option_pins`) | [llm-providers.md](llm-providers.md), [sending.md](analyst/sending.md), [images.md](analyst/images.md), [attributes.md](attributes.md) |
 | 2026-12-31 | **M14 — LoRA Training Iteration Loop (Pre-M14 code splits + Phases 5a–5c)**: SQLite training run/checkpoint/sample schema, read-only AI-Toolkit & GenericFolder importers, native `loss_log.db` & CSV loss parsing, `.crucible-export.json` auto-linking, idempotent Sync/Refresh, CLIP nearest-neighbor memorization check, Analyst training tools (`list_training_runs`, `compare_training_runs`, `view_training_samples`, `get_guide("training")`), and `Training` page UI (`+1` under Ship & Iterate, 7-site routing, preview-first import, SVG loss curves, sample comparison, user guide & E2E) | [m14-lora-training-loop.md](roadmap-archive/m14-lora-training-loop.md), [training.md](training.md), [panes-routing.md](panes-routing.md) |
 | 2026-12-30 | **Code architecture guardrails (v1.1)** ([decision 29](decisions/29-code-architecture.md)): SLOC role caps & `+25` hotfix buffer, 83-file monotonic baseline (`scripts/code-health-baseline.json`), CI `--fail-on-shrink` + `--check-baseline-diff`, 3 `IMPORT_RULES` (+ `test_router_import_guard.py`), 9 subpackage-safe backend guard tests, and seeded pre-M14 split queue | [code-architecture.md](code-architecture.md), [decision 29](decisions/29-code-architecture.md) |
@@ -156,11 +131,11 @@ items here are unlikely to be built soon and may be cut. Long entries live in
 | 2026-12-21 | **v1.7.1**: relocatable installs, in-place `venv` repair, startup dataset-path relocation, pre-migration DB backups, single-instance Windows launcher guard | — |
 | 2026-12-20 | **v1.7.0** (PRs #275–#288): Windows Portable Zip & WPF launcher, custom content groups, keyboard shortcuts, Analyst 44-filter expansion, `? Guide` onboarding, scale pass 2 | — |
 
-### Archive index (October to December 2026)
+### Archive index (October 2026 to January 2027)
 
 - **Consolidated pre-v1.7.0 summary:**
   [landed-2026-10-to-12.md](roadmap-archive/landed-2026-10-to-12.md).
-- **Milestones (M1–M14):**
+- **Milestones (M1–M14.1):**
   [m1-drift-check-upgrade.md](roadmap-archive/m1-drift-check-upgrade.md),
   [m2-claude-md.md](roadmap-archive/m2-claude-md.md),
   [m3-split-queue.md](roadmap-archive/m3-split-queue.md),
@@ -174,7 +149,8 @@ items here are unlikely to be built soon and may be cut. Long entries live in
   [m12-dataset-analyst-followups.md](roadmap-archive/m12-dataset-analyst-followups.md),
   [m13-autonomous-analyst.md](roadmap-archive/m13-autonomous-analyst.md),
   [pre-m14-settings-pipeline-hardening.md](roadmap-archive/pre-m14-settings-pipeline-hardening.md),
-  [m14-lora-training-loop.md](roadmap-archive/m14-lora-training-loop.md).
+  [m14-lora-training-loop.md](roadmap-archive/m14-lora-training-loop.md),
+  [m14-1-training-telemetry.md](roadmap-archive/m14-1-training-telemetry.md).
 - **Executed doc splits:**
   [splits-executed.md](roadmap-archive/splits-executed.md),
   [splits-executed-2026-12.md](roadmap-archive/splits-executed-2026-12.md),
@@ -202,4 +178,5 @@ items here are unlikely to be built soon and may be cut. Long entries live in
   [handoff-2026-12-27.md](roadmap-archive/handoff-2026-12-27.md),
   [handoff-2026-12-28.md](roadmap-archive/handoff-2026-12-28.md),
   [handoff-2026-12-30.md](roadmap-archive/handoff-2026-12-30.md),
-  [handoff-2026-12-31.md](roadmap-archive/handoff-2026-12-31.md).
+  [handoff-2026-12-31.md](roadmap-archive/handoff-2026-12-31.md),
+  [handoff-2027-01-01.md](roadmap-archive/handoff-2027-01-01.md).

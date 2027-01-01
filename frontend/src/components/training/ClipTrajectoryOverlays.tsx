@@ -83,6 +83,10 @@ export function ClipTrajectoryAxesAndLines({
     ).map((lbl) => [lbl.anchorKey, lbl]),
   );
 
+  const hoverLineX = hoverStep !== null ? xOf(hoverStep) : null;
+  const showHoverLine =
+    hoverLineX !== null && hoverLineX >= padL - 0.5 && hoverLineX <= chartW - padR + 0.5;
+
   return (
     <>
       <g data-testid="clip-trajectory-left-axis">
@@ -216,11 +220,11 @@ export function ClipTrajectoryAxesAndLines({
         );
       })}
 
-      {hoverStep !== null && (
+      {showHoverLine && hoverLineX !== null && (
         <line
-          x1={xOf(hoverStep)}
+          x1={hoverLineX}
           y1={padT}
-          x2={xOf(hoverStep)}
+          x2={hoverLineX}
           y2={padT + plotH}
           stroke="var(--line-2)"
           strokeDasharray="3 3"

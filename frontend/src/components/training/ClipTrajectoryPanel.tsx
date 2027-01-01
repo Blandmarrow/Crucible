@@ -48,7 +48,6 @@ export interface ClipTrajectoryPanelProps {
 const DEFAULT_CHART_W = 760;
 const MIN_CHART_W = 420;
 const DEFAULT_CHART_H = 210;
-const MIN_EXPANDED_CHART_H = 340;
 const STEP_EPS = 1e-6;
 
 function extractSampledSteps(checkpoints: ReadonlyArray<TrainingCheckpoint> | undefined): number[] | undefined {
@@ -79,7 +78,7 @@ export default function ClipTrajectoryPanel({
   const distinctRunB = runB && runB.id !== runA?.id ? runB : null;
   const [hoverStep, setHoverStep] = useState<number | null>(null);
   const [chartW, setChartW] = useState(DEFAULT_CHART_W);
-  const [chartH, setChartH] = useState(expanded ? MIN_EXPANDED_CHART_H : DEFAULT_CHART_H);
+  const [chartH, setChartH] = useState(DEFAULT_CHART_H);
   const svgWrapRef = useRef<HTMLDivElement | null>(null);
 
   const seriesA = useMemo<TrajectorySeries | null>(() => {
@@ -137,7 +136,7 @@ export default function ClipTrajectoryPanel({
       const w = Math.round(rect.width);
       if (w > 0) setChartW(Math.max(MIN_CHART_W, w));
       if (expanded) {
-        setChartH(Math.max(MIN_EXPANDED_CHART_H, Math.round(rect.height)));
+        setChartH(Math.max(DEFAULT_CHART_H, Math.round(rect.height)));
       } else {
         setChartH(DEFAULT_CHART_H);
       }
@@ -278,8 +277,6 @@ export default function ClipTrajectoryPanel({
     });
   }, [hoverStep, visibleSeries, activeRange, xBounds]);
 
-  const effectiveChartH = expanded ? Math.max(MIN_EXPANDED_CHART_H, chartH) : DEFAULT_CHART_H;
-
   if (!hasAnyTrajectory) {
     return (
       <div
@@ -333,7 +330,7 @@ export default function ClipTrajectoryPanel({
             <ClipTrajectoryPlot
               series={visibleSeries}
               chartW={chartW}
-              chartH={expanded ? effectiveChartH : undefined}
+              chartH={expanded ? chartH : undefined}
               xBounds={xBounds}
               fullXBounds={fullXBounds}
               xRange={activeRange}

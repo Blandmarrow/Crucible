@@ -152,6 +152,13 @@ export default function ClipTrajectoryPlot({
     return gx >= PAD.l - 0.5 && gx <= chartW - padR + 0.5 ? [{ slot: s.slot, x: gx }] : [];
   });
 
+  const handlePointerDown = (e: PointerEvent<SVGSVGElement>) => {
+    zoom.onPointerDown(e);
+    if (xRange !== null && ((e.button === 0 && e.shiftKey) || e.button === 1)) {
+      if (hoverStep !== null) onHoverStepChange(null);
+    }
+  };
+
   const handlePointerMove = (e: PointerEvent<SVGSVGElement>) => {
     zoom.onPointerMove(e);
     if (zoom.isBrushing || zoom.isPanning) {
@@ -182,7 +189,7 @@ export default function ClipTrajectoryPlot({
       data-testid="clip-trajectory-svg"
       role="group"
       aria-label="CLIP and aesthetic trajectory chart"
-      onPointerDown={zoom.onPointerDown}
+      onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={zoom.onPointerUp}
       onPointerCancel={zoom.onPointerCancel}

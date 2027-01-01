@@ -14,6 +14,17 @@ Splits executed before 2026-11-14 are in
 
 ## January 2027
 
+One dev split ran on 2027-01-01 on `feat/caption-hygiene-and-verify-loop` ahead of fixing
+review doc findings: `docs/dev/captioning/jobs.md` (3,794 words, over the 3,500-word dev
+budget) → `docs/dev/captioning/execution.md` (1,765 words, 50%, moving `§ Requests in
+flight`, `§ Job queuing`, `§ Which job the CaptioningPage panel shows`, and `§ The page's
+two modes`), leaving `docs/dev/captioning/jobs.md` at 2,108 words (60%). The queued seam
+held cleanly inside the `docs/dev/captioning/` hub family (`docs/dev/captioning.md` and
+inbound pointers across `docs/dev/analyst/`, `docs/dev/captioning/failures.md`,
+`docs/dev/llm-providers.md`, `docs/dev/shared-utilities.md`,
+`docs/dev/frontend/storage-keys.md`, and `docs/dev/decisions/` updated; `CLAUDE.md`
+refreshed `captioning.md` to `~600`).
+
 One dev split ran on 2027-01-01 on `feat/m14-1-batch3-trajectories-analyst` ahead of
 documenting the M14.1 Batch 3 Analyst training fields: `docs/dev/analyst/tool-registry.md`
 (3,541 words, over the 3,500-word dev budget) → `docs/dev/analyst/tool-summary-table.md`

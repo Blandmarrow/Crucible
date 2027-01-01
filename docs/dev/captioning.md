@@ -15,7 +15,8 @@ detail page is `docs/dev/image-detail.md`.
 
 | File | Covers |
 |---|---|
-| [jobs.md](captioning/jobs.md) | A caption job: the post-processing and merge fields on `CaptionJobRequest` and `PipelineStep` (delimiter modes, refusal stripping, rename-on-caption), `caption_hygiene.py` and `has_negations`, `{previous_caption}` and built-in **Verify & Prune** presets, requests in flight (`InOrderCalls`, Max concurrent requests), job queuing, which job `CaptioningPage`'s progress panel shows, the page's Write and Check modes with `POST /captioning/preview` and `caption_match="no"`, sidecar writes off the event loop |
+| [jobs.md](captioning/jobs.md) | A caption job's text pipeline: post-processing and merge fields on `CaptionJobRequest` and `PipelineStep` (delimiter modes, refusal stripping, rename-on-caption), `caption_hygiene.py` and `has_negations`, `{previous_caption}` and built-in **Verify & Prune** presets, sidecar writes off the event loop |
+| [execution.md](captioning/execution.md) | Caption execution & `CaptioningPage`: requests in flight (`InOrderCalls`, Max concurrent requests), job queuing, which job `CaptioningPage`'s progress panel shows, the page's Write and Check modes with `POST /captioning/preview` and `caption_match="no"` |
 | [failures.md](captioning/failures.md) | How a job reports a failure: `failure_summary` and `result_data`, `_failure_headline`, what a failed or cancelled job counts in `done_items`, the empty-caption guard, HTTP 429, the Ollama timeout |
 | [model-picker.md](captioning/model-picker.md) | Which models a picker offers and a request accepts: the registry's `kind`/`description`, `GET /captioning/models`, `_caption_backend`'s 422 (the silent no-op), `captionBackend` and `takesPrompt`, why `modelType` is the wrong gate |
 | [editor.md](captioning/editor.md) | `ImageDetailPage`'s caption panel: the token counter, the image-keyed draft, Generate with AI and Fix mode, the Other captions panel (`similar-captions`), Check tags (`/booru/check`) and the synonym card — `canTakeTags`, `replaceTag`, `replaceSpan` |
@@ -30,10 +31,10 @@ not a see-also, and says which part of the code it owns.
 
 | Editing… | Read |
 |---|---|
-| `backend/routers/captioning.py` | `docs/dev/captioning/jobs.md`; + `docs/dev/captioning/failures.md` for the two loop tails and `_failure_headline`; + `docs/dev/captioning/model-picker.md` for `GET /captioning/models` and `_caption_backend` |
+| `backend/routers/captioning.py` | `docs/dev/captioning/jobs.md` (post-processing, scope, `{previous_caption}`); + `docs/dev/captioning/execution.md` for `InOrderCalls` and `/preview`; + `docs/dev/captioning/failures.md` for the two loop tails and `_failure_headline`; + `docs/dev/captioning/model-picker.md` for `GET /captioning/models` and `_caption_backend` |
 | `backend/services/caption_hygiene.py` | `docs/dev/captioning/jobs.md` (text-hygiene helpers, `_resolve_prompt`, `has_negations`, `sync_negation_flag`) |
 | `backend/services/caption_service.py` | `docs/dev/captioning/jobs.md` |
-| `backend/utils.py` (`InOrderCalls`) | `docs/dev/captioning/jobs.md` § Requests in flight |
+| `backend/utils.py` (`InOrderCalls`) | `docs/dev/captioning/execution.md` § Requests in flight |
 | `backend/ml/openai_compat_captioner.py` | `docs/dev/llm-providers.md`; + `docs/dev/captioning/failures.md` for timeouts, HTTP 429 and empty replies |
 | `backend/ml/ollama_captioner.py` | `docs/dev/captioning/failures.md` § Ollama timeout |
 | `backend/ml/wd14_tagger.py` | `docs/dev/captioning/model-picker.md` for `_VARIANTS`' descriptions; + `docs/dev/models/registry.md` for its cache |
@@ -45,7 +46,7 @@ not a see-also, and says which part of the code it owns.
 
 | Editing… | Read |
 |---|---|
-| `frontend/src/pages/CaptioningPage.tsx`, `frontend/src/components/captioning/` | `docs/dev/captioning/jobs.md` for the scope rules, the progress panel and § The page's two modes; + `docs/dev/captioning/model-picker.md` for its picker (`StepModelPicker`); + `docs/dev/analyst/caption-check-panel.md` for Check mode |
+| `frontend/src/pages/CaptioningPage.tsx`, `frontend/src/components/captioning/` | `docs/dev/captioning/execution.md` for the progress panel and § The page's two modes; + `docs/dev/captioning/jobs.md` for post-processing and scope rules; + `docs/dev/captioning/model-picker.md` for its picker (`StepModelPicker`); + `docs/dev/analyst/caption-check-panel.md` for Check mode |
 | `frontend/src/constants/captionModels.ts` | `docs/dev/captioning/model-picker.md`; + `docs/dev/captioning/jobs.md` for `withPreviousCaption`, `VERIFY_PRUNE_PROMPT`, and `BUILT_IN_PROMPT_PRESETS`; + `docs/dev/captioning/editor.md` for `buildFixPrompt` |
 | `frontend/src/constants/captionStyles.ts` (the caption style table) | `docs/dev/frontend/constants.md` § `constants/captionStyles.ts` |
 | `frontend/src/pages/ImageDetailPage.tsx` (its caption panel) | `docs/dev/captioning/editor.md`; + `docs/dev/captioning/model-picker.md` for the AI section's picker |

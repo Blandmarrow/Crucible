@@ -5,7 +5,7 @@ deletion) and the per-provider concurrency limiter shared with caption jobs. The
 that checks budgets and takes a slot is [sending.md](sending.md), the `llm_usage` table and
 settings are [chat.md](chat.md), mid-turn budget stops between tool rounds are
 [tool-loop.md](tool-loop.md), the captioning side of the shared limit is
-[../captioning/jobs.md](../captioning/jobs.md), and the family hub is
+[../captioning/execution.md](../captioning/execution.md), and the family hub is
 [../analyst.md](../analyst.md).
 
 ## Where things live
@@ -75,7 +75,7 @@ caption check, Look For, attribute batch tagging (`attribute_tagger.py`), visual
 prompt generation (`prompt_generator`: one-shot
 `generate_prompts`, background `generate_prompts_job`, `generate_outline`, and
 `RewriteSession`). A job's `InOrderCalls` bound is unchanged and still sets its own window
-(`docs/dev/captioning/jobs.md` § Requests in flight).
+(`docs/dev/captioning/execution.md` § Requests in flight).
 
 - **Two priority tiers (`INTERACTIVE = 0` over `BACKGROUND = 1`).** Interactive calls
   (Analyst chat, UI probes, one-shot `/comfy/generate-prompts`) always wake ahead of queued

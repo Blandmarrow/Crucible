@@ -99,7 +99,7 @@
        folded last (`docs/dev/analyst/ui.md` § The layout).
     4. **The Captioning page has Write and Check modes**, with foldable sections, preset
        chips above the prompt and never behind a fold of their own, and a run rail
-       (`docs/dev/captioning/jobs.md` § The page's two modes).
+       (`docs/dev/captioning/execution.md` § The page's two modes).
     5. **Check captions takes captioning's scope options** plus "Answered no", and starts
        from the gallery's selection bar and the image detail page
        (`docs/dev/analyst/caption-check-job.md` § The job; the entry points,

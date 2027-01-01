@@ -27,7 +27,7 @@ estimate is a count before the start and a time left while running.
   the side being `MEASURED_SIDE`. A heuristic, since servers spell one model many ways; it
   marks a recommendation and decides nothing.
 - **`CheckCaptionsMode`** (`frontend/src/components/captioning/`) is `CaptioningPage`'s
-  Check mode (review-pass step 4; the page's layout is `docs/dev/captioning/jobs.md`
+  Check mode (review-pass step 4; the page's layout is `docs/dev/captioning/execution.md`
   § The page's two modes). It holds its own job state; the page hands it the selection and
   the "Which images" filters, which both modes share (the user's ruling of 2026-12-09).
   Its provider and model come from `CheckModelPicker` and the `useCheckChoice` hook, below.

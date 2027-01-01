@@ -94,10 +94,21 @@ export function validLossPoints(
   return curve?.filter((p) => Number.isFinite(p.step) && Number.isFinite(p.loss)) ?? [];
 }
 
-export function formatLr(lr: number | undefined): string | null {
+export function formatLr(lr: number | undefined, step?: number): string | null {
   if (lr == null || !Number.isFinite(lr)) return null;
   if (lr === 0) return "0";
-  return Math.abs(lr) < 0.01 ? lr.toExponential(2).replace(/\.?0+e/, "e") : lr.toPrecision(3);
+  const abs = Math.abs(lr);
+  const hasStep = step != null && Number.isFinite(step) && step > 0;
+  if (abs < 0.01) {
+    const digits = hasStep
+      ? Math.min(6, Math.max(2, Math.floor(Math.log10(abs)) - Math.floor(Math.log10(step))))
+      : 2;
+    return lr.toExponential(digits).replace(/\.?0+e/, "e");
+  }
+  const sig = hasStep
+    ? Math.min(7, Math.max(3, Math.floor(Math.log10(abs)) - Math.floor(Math.log10(step)) + 1))
+    : 3;
+  return lr.toPrecision(sig);
 }
 
 export function formatMetricValue(val: number | undefined, span?: number): string {

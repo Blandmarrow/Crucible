@@ -1,4 +1,5 @@
 import { Info } from "lucide-react";
+import type { ChartXRange } from "../../utils/trainingChartZoom";
 import {
   ALL_CLIP_CURVES,
   CLIP_LEFT_CURVES,
@@ -15,6 +16,7 @@ import {
   type TrajectorySeries,
 } from "../../utils/trainingTrajectoryMath";
 import { getVerdictLabel } from "../../utils/trainingVerdicts";
+import ChartZoomControls from "./ChartZoomControls";
 
 export interface HoveredTrajectoryItem {
   series: TrajectorySeries;
@@ -35,6 +37,9 @@ export interface ClipTrajectoryToolbarProps {
   onScorerChange: (scorer: AestheticScorer) => void;
   aestheticActive: boolean;
   baselineResolution: AestheticBaselineResolution;
+  xRange?: ChartXRange | null;
+  fullXBounds?: { minStep: number; maxStep: number };
+  onZoomChange?: (next: ChartXRange | null) => void;
 }
 
 export interface ClipTrajectoryReadoutProps {
@@ -103,8 +108,11 @@ export function ClipTrajectoryReadout({
           );
         })
       ) : (
-        <span className="text-fg-dim">
-          Hover chart to inspect CLIP &amp; aesthetic trajectory · click verdict checkpoint markers to jump samples
+        <span
+          className="text-fg-dim"
+          title="Hover to inspect · drag horizontally to zoom · Shift-drag or middle-drag to pan · Ctrl/Alt+wheel (or wheel in expanded dialog) to zoom · double-click to reset"
+        >
+          Hover to inspect · drag to zoom · click checkpoint markers to jump samples
         </span>
       )}
     </div>
@@ -125,6 +133,9 @@ export default function ClipTrajectoryToolbar({
   onScorerChange,
   aestheticActive,
   baselineResolution,
+  xRange = null,
+  fullXBounds,
+  onZoomChange,
 }: ClipTrajectoryToolbarProps) {
   const showScorerSwitcher = scorerAvail.hasV25 && scorerAvail.hasLaion;
   const aestheticCurveEnabled = enabledCurves.aesthetic;
@@ -259,6 +270,17 @@ export default function ClipTrajectoryToolbar({
             </button>
           );
         })}
+        {onZoomChange && fullXBounds && (
+          <ChartZoomControls
+            xRange={xRange ?? null}
+            fullMinX={fullXBounds.minStep}
+            fullMaxX={fullXBounds.maxStep}
+            xAxisMode="steps"
+            minSpan={1}
+            testIdPrefix="clip-trajectory"
+            onZoomChange={onZoomChange}
+          />
+        )}
       </div>
 
       {missingRunSlot && (

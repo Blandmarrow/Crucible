@@ -68,6 +68,7 @@ interface ModalBehavior {
 
 export function useModalBehavior({ onClose, label, closeOnBackdrop = false, autoFocus = true }: Options): ModalBehavior {
   const panelRef = useRef<HTMLDivElement>(null);
+  const backdropMouseDownRef = useRef(false);
 
   // Captured during the first render, which is the only moment it is still the
   // element that opened the modal: React applies `autoFocus` during commit, so
@@ -149,13 +150,23 @@ export function useModalBehavior({ onClose, label, closeOnBackdrop = false, auto
   return {
     overlayProps: {
       onClick: closeOnBackdrop
-        ? (e: MouseEvent<HTMLDivElement>) => { if (e.target === e.currentTarget) onClose(); }
+        ? (e: MouseEvent<HTMLDivElement>) => {
+            const startedOnBackdrop = backdropMouseDownRef.current;
+            backdropMouseDownRef.current = false;
+            if (startedOnBackdrop && e.target === e.currentTarget) onClose();
+          }
         : undefined,
       // A press on the backdrop otherwise blurs whatever was focused inside the
       // panel, and Escape — handled on the panel — would stop working until the
       // user clicked back in. Suppressing the default focus change keeps it.
-      // The click event still fires, so backdrop-close is unaffected.
-      onMouseDown: (e: MouseEvent<HTMLDivElement>) => { if (e.target === e.currentTarget) e.preventDefault(); },
+      // Recording whether the press started directly on the backdrop also keeps
+      // drags that begin inside the panel and release over the overlay from
+      // dismissing the dialog.
+      onMouseDown: (e: MouseEvent<HTMLDivElement>) => {
+        const onBackdrop = e.target === e.currentTarget;
+        backdropMouseDownRef.current = onBackdrop;
+        if (onBackdrop) e.preventDefault();
+      },
     },
     panelProps: {
       ref: panelRef,

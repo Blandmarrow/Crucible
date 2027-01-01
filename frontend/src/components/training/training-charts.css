@@ -120,13 +120,15 @@
 }
 
 .training-loss-readout {
-  min-height: 20px;
+  min-height: 38px;
   display: flex;
   align-items: center;
+  align-content: center;
   flex-wrap: wrap;
-  gap: 6px 14px;
+  gap: 4px 14px;
   margin-bottom: 4px;
   font-size: 11px;
+  line-height: 1.4;
   color: var(--fg-mute);
 }
 
@@ -136,6 +138,7 @@
   display: block;
   touch-action: none;
   cursor: crosshair;
+  user-select: none;
 }
 
 .training-ck-dot-btn {
@@ -282,4 +285,138 @@
   color: var(--fg-mute);
   background: color-mix(in srgb, var(--warn-bg) 55%, var(--surface-1));
   border: 1px solid color-mix(in srgb, var(--warn) 34%, transparent);
+}
+
+/* ── Chart zoom, brush overlay, and expanded modal layout ── */
+.dialog.training-chart-modal,
+.training-chart-modal {
+  width: 94vw;
+  max-width: min(1600px, 96vw);
+  height: min(88vh, 900px);
+  max-height: 92vh;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.training-chart-modal-header {
+  flex-shrink: 0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.training-chart-modal-header h3 {
+  margin: 0;
+}
+
+.training-chart-modal-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.training-chart-modal-slot {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.training-loss-wrap.is-expanded {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.training-loss-wrap.is-expanded .training-loss-readout {
+  height: 40px;
+  min-height: 40px;
+  flex-shrink: 0;
+  overflow-y: auto;
+}
+
+.training-chart-svg-stage {
+  width: 100%;
+  min-width: 0;
+}
+.training-chart-svg-stage.is-expanded {
+  flex: 1 0 214px;
+  min-height: 214px;
+  width: 100%;
+  overflow: hidden;
+}
+
+.training-chart-brush {
+  pointer-events: none;
+}
+.training-chart-brush-fill {
+  fill: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.training-chart-brush-edge {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 2;
+}
+:root[data-theme="light"] .training-chart-brush-fill {
+  fill: color-mix(in srgb, var(--accent-text) 16%, transparent);
+}
+:root[data-theme="light"] .training-chart-brush-edge {
+  stroke: var(--accent-text);
+}
+
+.training-chart-zoom-controls {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.training-zoom-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 26px;
+  padding: 0 7px;
+}
+
+.training-zoom-window {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface-1));
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
+  white-space: nowrap;
+}
+:root[data-theme="light"] .training-zoom-window {
+  background: color-mix(in srgb, var(--accent-text) 10%, var(--surface-1));
+  border-color: color-mix(in srgb, var(--accent-text) 34%, transparent);
+}
+
+.training-chart-svg-zoomed {
+  user-select: none;
+}
+.training-chart-svg-panning {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.training-chart-inline-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--r);
+  background: var(--surface-2);
+  border: 1px dashed var(--line-2);
+  color: var(--fg-mute);
+  font-size: 12px;
 }

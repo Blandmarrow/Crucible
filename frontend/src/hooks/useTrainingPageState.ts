@@ -324,6 +324,7 @@ export function useTrainingPageState(
       onOpenEdit: openModal("edit"), onOpenDelete: openModal("delete"),
     },
     lossChartProps: {
+      datasetId,
       runA, runB, detailA, detailB, stepA, stepB, onSelectCheckpointStep,
       open: lossOpen, onToggleOpen: () => setLossOpen((v) => !v),
     },

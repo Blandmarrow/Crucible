@@ -1,5 +1,6 @@
-import { useId, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
-import { LOSS_SLOT_STYLES } from "../../utils/trainingChartMath";
+import { useId, useRef, type PointerEvent } from "react";
+import { useChartZoom } from "../../hooks/useChartZoom";
+import { buildLinearFractions, buildNiceTicks, type ChartXRange } from "../../utils/trainingChartZoom";
 import { clientToSvg, computeAdaptiveHitRadii } from "../../utils/trainingSvgMath";
 import {
   CLIP_AESTHETIC_CURVE,
@@ -13,18 +14,22 @@ import {
   type ClipCurveId,
   type ThresholdLine,
   type TrajectoryAxisBounds,
-  type TrajectoryCheckpointPoint,
   type TrajectorySeries,
 } from "../../utils/trainingTrajectoryMath";
-import { getVerdictLabel } from "../../utils/trainingVerdicts";
+import ChartZoomOverlay from "./ChartZoomOverlay";
 import { TrajectoryCurveLine } from "./ClipTrajectoryCurves";
+import { ClipTrajectoryDots, type PositionedTrajectoryDot } from "./ClipTrajectoryDots";
 import { ClipTrajectoryAxesAndLines } from "./ClipTrajectoryOverlays";
-import { VerdictMarkerShape } from "./trainingMarkerShapes";
 
 export interface ClipTrajectoryPlotProps {
   series: ReadonlyArray<TrajectorySeries>;
   chartW: number;
+  chartH?: number;
   xBounds: { minStep: number; maxStep: number };
+  fullXBounds?: { minStep: number; maxStep: number };
+  xRange?: ChartXRange | null;
+  onZoomChange?: (next: ChartXRange | null) => void;
+  allowBareWheel?: boolean;
   leftBounds: TrajectoryAxisBounds;
   rightBounds: TrajectoryAxisBounds;
   enabledCurves: Record<ClipCurveId, boolean>;
@@ -39,28 +44,21 @@ export interface ClipTrajectoryPlotProps {
   onSelectCheckpointStep: (slot: "A" | "B", step: number) => void;
 }
 
-interface PositionedTrajectoryDot {
-  slot: "A" | "B";
-  runName: string;
-  point: TrajectoryCheckpointPoint;
-  cx: number;
-  cy: number;
-  anchorColor: string;
-  anchorText: string;
-}
-
-const CHART_H = 210;
+const DEFAULT_CHART_H = 210;
 const PAD = { l: 48, t: 14, b: 26 };
 const CLIP_PAD = 4;
-const PLOT_H = CHART_H - PAD.t - PAD.b;
+const STEP_EPS = 1e-6;
 const SVG_FONT = "Geist Mono, ui-monospace, monospace";
-const Y_FRACS = [0, 1 / 3, 2 / 3, 1] as const;
-const X_FRACS = [0, 0.25, 0.5, 0.75, 1] as const;
 
 export default function ClipTrajectoryPlot({
   series,
   chartW,
+  chartH,
   xBounds,
+  fullXBounds,
+  xRange = null,
+  onZoomChange,
+  allowBareWheel = false,
   leftBounds,
   rightBounds,
   enabledCurves,
@@ -76,23 +74,54 @@ export default function ClipTrajectoryPlot({
 }: ClipTrajectoryPlotProps) {
   const rawId = useId();
   const clipId = `clip-traj-plot-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const svgRef = useRef<SVGSVGElement | null>(null);
+
+  const effectiveH = chartH ?? DEFAULT_CHART_H;
+  const plotH = Math.max(120, effectiveH - PAD.t - PAD.b);
   const padR = aestheticActive ? 56 : 16;
   const plotW = Math.max(1, chartW - PAD.l - padR);
   const xSpan = xBounds.maxStep - xBounds.minStep || 1;
   const leftSpan = leftBounds.max - leftBounds.min || 0.1;
   const rightSpan = rightBounds.max - rightBounds.min || 1;
+  const fullBounds = fullXBounds ?? xBounds;
+
+  const zoom = useChartZoom({
+    svgRef,
+    chartW,
+    chartH: effectiveH,
+    padL: PAD.l,
+    plotW,
+    viewMinX: xBounds.minStep,
+    viewMaxX: xBounds.maxStep,
+    fullMinX: fullBounds.minStep,
+    fullMaxX: fullBounds.maxStep,
+    xRange: xRange ?? null,
+    onZoomChange,
+    minSpan: 1,
+    allowBareWheel: Boolean(allowBareWheel),
+    enabled: Boolean(onZoomChange),
+  });
 
   const xOf = (step: number) => PAD.l + ((step - xBounds.minStep) / xSpan) * plotW;
-  const yLeftOf = (v: number) => PAD.t + (1 - (v - leftBounds.min) / leftSpan) * PLOT_H;
-  const yRightOf = (v: number) => PAD.t + (1 - (v - rightBounds.min) / rightSpan) * PLOT_H;
+  const yLeftOf = (v: number) => PAD.t + (1 - (v - leftBounds.min) / leftSpan) * plotH;
+  const yRightOf = (v: number) => PAD.t + (1 - (v - rightBounds.min) / rightSpan) * plotH;
 
-  const leftTicks = Y_FRACS.map((t) => leftBounds.min + t * leftSpan);
-  const rightTicks = Y_FRACS.map((t) => rightBounds.min + t * rightSpan);
-  const xTicks = X_FRACS.map((t) => xBounds.minStep + t * xSpan);
+  const yFracs = buildLinearFractions(effectiveH >= 320 ? 6 : 4);
+  const leftTicks = yFracs.map((t) => leftBounds.min + t * leftSpan);
+  const rightTicks = yFracs.map((t) => rightBounds.min + t * rightSpan);
+  const { ticks: xTicks, step: xTickStep } = buildNiceTicks(
+    xBounds.minStep,
+    xBounds.maxStep,
+    chartW >= 900 ? 7 : 5,
+    { integerOnly: true },
+  );
   const isSecondaryStyle = (slot: "A" | "B") => series.length > 1 && slot === "B";
 
+  const minDotStep = xBounds.minStep - STEP_EPS;
+  const maxDotStep = xBounds.maxStep + STEP_EPS;
   const rawDots: PositionedTrajectoryDot[] = series.flatMap((s) =>
     s.points.flatMap((pt) => {
+      if (pt.step < minDotStep || pt.step > maxDotStep) return [];
       const anchor = resolveCheckpointAnchor(pt, enabledCurves, aestheticActive ? activeScorer : null);
       if (!anchor) return [];
       const cy = anchor.axis === "left" ? yLeftOf(anchor.value) : yRightOf(anchor.value);
@@ -103,7 +132,7 @@ export default function ClipTrajectoryPlot({
           runName: s.run.name,
           point: pt,
           cx: xOf(pt.step),
-          cy: Math.min(PAD.t + PLOT_H, Math.max(PAD.t, cy)),
+          cy: Math.min(PAD.t + plotH, Math.max(PAD.t, cy)),
           anchorColor: anchor.color,
           anchorText: `${anchor.curveId} ${valText}`,
         },
@@ -124,55 +153,60 @@ export default function ClipTrajectoryPlot({
     const activeStep = s.slot === "A" ? stepA : stepB;
     if (activeStep === null) return [];
     const gx = xOf(activeStep);
-    return gx >= PAD.l && gx <= chartW - padR ? [{ slot: s.slot, x: gx }] : [];
+    return gx >= PAD.l - 0.5 && gx <= chartW - padR + 0.5 ? [{ slot: s.slot, x: gx }] : [];
   });
 
+  const handlePointerDown = (e: PointerEvent<SVGSVGElement>) => {
+    zoom.onPointerDown(e);
+    const target = e.target as Element | null;
+    if (
+      e.pointerType !== "touch" &&
+      !target?.closest(".training-ck-dot-btn") &&
+      xRange !== null &&
+      ((e.button === 0 && e.shiftKey) || e.button === 1) &&
+      hoverStep !== null
+    ) {
+      onHoverStepChange(null);
+    }
+  };
+
   const handlePointerMove = (e: PointerEvent<SVGSVGElement>) => {
-    const pt = clientToSvg(e.currentTarget, e.clientX, e.clientY, chartW, CHART_H);
+    zoom.onPointerMove(e);
+    if (zoom.isBrushing || zoom.isPanning) {
+      if (hoverStep !== null) onHoverStepChange(null);
+      return;
+    }
+    const pt = clientToSvg(e.currentTarget, e.clientX, e.clientY, chartW, effectiveH);
     if (!pt) return;
     const ratio = Math.min(1, Math.max(0, (pt.x - PAD.l) / plotW));
     onHoverStepChange(xBounds.minStep + ratio * xSpan);
   };
 
-  const handleDotClick = (e: MouseEvent<SVGGElement>, dot: PositionedTrajectoryDot) => {
-    e.stopPropagation();
-    const svg = e.currentTarget.ownerSVGElement;
-    if (e.detail > 0 && svg) {
-      const pt = clientToSvg(svg, e.clientX, e.clientY, chartW, CHART_H);
-      if (pt) {
-        let best = dot;
-        let bestDist = Math.hypot(dot.cx - pt.x, dot.cy - pt.y);
-        for (const cand of dots) {
-          const dist = Math.hypot(cand.cx - pt.x, cand.cy - pt.y);
-          if (dist + 0.01 < bestDist) {
-            best = cand;
-            bestDist = dist;
-          }
-        }
-        onSelectCheckpointStep(best.slot, best.point.step);
-        return;
-      }
-    }
-    onSelectCheckpointStep(dot.slot, dot.point.step);
-  };
-
-  const handleDotKeyDown = (e: KeyboardEvent<SVGGElement>, slot: "A" | "B", step: number) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      e.stopPropagation();
-      onSelectCheckpointStep(slot, step);
-    }
-  };
+  const svgClassName = [
+    "training-loss-svg",
+    "training-clip-svg",
+    zoom.isPanning ? "training-chart-svg-panning" : "",
+    xRange != null ? "training-chart-svg-zoomed" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <svg
-      viewBox={`0 0 ${chartW} ${CHART_H}`}
-      className="training-loss-svg training-clip-svg"
+      ref={svgRef}
+      viewBox={`0 0 ${chartW} ${effectiveH}`}
+      style={{ height: `${effectiveH}px` }}
+      className={svgClassName}
       data-testid="clip-trajectory-svg"
       role="group"
       aria-label="CLIP and aesthetic trajectory chart"
+      onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
+      onPointerUp={zoom.onPointerUp}
+      onPointerCancel={zoom.onPointerCancel}
       onPointerLeave={() => onHoverStepChange(null)}
+      onMouseDown={zoom.onMouseDown}
+      onDoubleClick={zoom.onDoubleClick}
     >
       <defs>
         <clipPath id={clipId}>
@@ -180,28 +214,29 @@ export default function ClipTrajectoryPlot({
             x={PAD.l - CLIP_PAD}
             y={PAD.t - CLIP_PAD}
             width={plotW + CLIP_PAD * 2}
-            height={PLOT_H + CLIP_PAD * 2}
+            height={plotH + CLIP_PAD * 2}
           />
         </clipPath>
       </defs>
 
       <ClipTrajectoryAxesAndLines
         chartW={chartW}
-        chartH={CHART_H}
+        chartH={effectiveH}
         padL={PAD.l}
         padT={PAD.t}
         padR={padR}
-        plotH={PLOT_H}
+        plotH={plotH}
         svgFont={SVG_FONT}
         leftTicks={leftTicks}
         rightTicks={rightTicks}
         xTicks={xTicks}
+        xTickStep={xTickStep}
         aestheticActive={aestheticActive}
         activeScorer={activeScorer}
         seriesCount={series.length}
         thresholds={thresholds}
         baselines={baselines}
-        hoverStep={hoverStep}
+        hoverStep={zoom.isBrushing || zoom.isPanning ? null : hoverStep}
         xOf={xOf}
         yLeftOf={yLeftOf}
         yRightOf={yRightOf}
@@ -252,69 +287,30 @@ export default function ClipTrajectoryPlot({
         })}
       </g>
 
-      <g>
-        {activeGuides.map((guide) => (
-          <line
-            key={`guide-${guide.slot}`}
-            data-testid={`clip-active-guide-${guide.slot}`}
-            x1={guide.x}
-            y1={PAD.t}
-            x2={guide.x}
-            y2={PAD.t + PLOT_H}
-            stroke={LOSS_SLOT_STYLES[guide.slot].color}
-            strokeOpacity="0.55"
-            strokeWidth="1.25"
-            strokeDasharray="4 3"
-            pointerEvents="none"
-          />
-        ))}
-        {dots.map((dot, idx) => {
-          const secondary = isSecondaryStyle(dot.slot);
-          const activeStep = dot.slot === "A" ? stepA : stepB;
-          const isActive = activeStep !== null && dot.point.step === activeStep;
-          const verdictLabel = getVerdictLabel(dot.point.checkpoint.verdict);
-          const verdictPart = verdictLabel ? ` · ${verdictLabel}` : "";
-          const ariaLabel = `Jump ${dot.slot} (${dot.runName}) samples to step ${dot.point.step}, ${dot.anchorText}${verdictPart}`;
-          return (
-            <g
-              key={`${dot.slot}-${dot.point.checkpoint.id}`}
-              role="button"
-              tabIndex={0}
-              className="training-ck-dot-btn"
-              data-testid={`clip-ck-${dot.slot}-${dot.point.step}`}
-              data-verdict={dot.point.checkpoint.verdict ?? "unrated"}
-              data-marker-style={secondary ? "hollow" : "filled"}
-              aria-label={ariaLabel}
-              aria-pressed={isActive}
-              onClick={(e) => handleDotClick(e, dot)}
-              onKeyDown={(e) => handleDotKeyDown(e, dot.slot, dot.point.step)}
-            >
-              <title>{`${dot.runName} @ step ${dot.point.step} · ${dot.anchorText}${verdictPart} — click to jump samples`}</title>
-              <circle cx={dot.cx} cy={dot.cy} r={hitRadii[idx]} fill="transparent" />
-              {isActive && (
-                <circle
-                  data-testid={`clip-active-halo-${dot.slot}`}
-                  cx={dot.cx}
-                  cy={dot.cy}
-                  r="8"
-                  fill="none"
-                  stroke={LOSS_SLOT_STYLES[dot.slot].color}
-                  strokeWidth="1.75"
-                  strokeOpacity="0.9"
-                />
-              )}
-              <VerdictMarkerShape
-                verdict={dot.point.checkpoint.verdict}
-                cx={dot.cx}
-                cy={dot.cy}
-                isActive={isActive}
-                dotColor={dot.anchorColor}
-                hollow={secondary}
-              />
-            </g>
-          );
-        })}
-      </g>
+      <ClipTrajectoryDots
+        dots={dots}
+        hitRadii={hitRadii}
+        activeGuides={activeGuides}
+        seriesCount={series.length}
+        stepA={stepA}
+        stepB={stepB}
+        chartW={chartW}
+        chartH={effectiveH}
+        padT={PAD.t}
+        plotH={plotH}
+        onSelectCheckpointStep={onSelectCheckpointStep}
+      />
+
+      {zoom.brush !== null && (
+        <ChartZoomOverlay
+          startX={zoom.brush.startX}
+          endX={zoom.brush.currentX}
+          plotLeft={PAD.l}
+          plotRight={chartW - padR}
+          plotTop={PAD.t}
+          plotHeight={plotH}
+        />
+      )}
     </svg>
   );
 }

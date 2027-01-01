@@ -7,6 +7,8 @@ import {
   LOSS_SMOOTHING_OPTIONS, LOSS_X_AXIS_OPTIONS,
   type LossSmoothingMode, type LossXAxisMode, type XAxisAvailability,
 } from "../../utils/trainingChartMath";
+import type { ChartXRange } from "../../utils/trainingChartZoom";
+import ChartZoomControls from "./ChartZoomControls";
 import type { HoveredLossItem } from "./LossCurvePlot";
 
 export interface LossLegendSeries {
@@ -42,6 +44,9 @@ export interface LossChartToolbarProps {
   secondaryOnRightAxis: boolean;
   onToggleSecondary: (checked: boolean) => void;
   onSelectSecondary: (key: string) => void;
+  xRange?: ChartXRange | null;
+  fullXBounds?: { minX: number; maxX: number };
+  onZoomChange?: (range: ChartXRange | null) => void;
   hovered: ReadonlyArray<HoveredLossItem>;
 }
 
@@ -50,7 +55,7 @@ export default function LossChartToolbar({
   hasStd, stdBandActive, onToggleStdBand, hasLr, lrActive, lrScaled, onToggleLr,
   xAxisMode, xAxisAvail, epochsApprox, onXAxisChange, secondaryKeys, secondaryKey,
   secondarySlots, showSecondary, secondaryOn, secondaryOnRightAxis,
-  onToggleSecondary, onSelectSecondary, hovered,
+  onToggleSecondary, onSelectSecondary, xRange, fullXBounds, onZoomChange, hovered,
 }: LossChartToolbarProps) {
   const isSmoothed = smoothing !== "raw";
   const lrTitle = !hasLr
@@ -152,6 +157,17 @@ export default function LossChartToolbar({
           ))}
         </div>
 
+        {onZoomChange && fullXBounds && (
+          <ChartZoomControls
+            xRange={xRange ?? null}
+            fullMinX={fullXBounds.minX}
+            fullMaxX={fullXBounds.maxX}
+            xAxisMode={xAxisMode}
+            testIdPrefix="training-loss"
+            onZoomChange={onZoomChange}
+          />
+        )}
+
         {secondaryKey && (
           <div className="inline-flex items-center gap-1.5 text-[11px] text-fg-mute select-none ml-auto">
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -214,8 +230,11 @@ export default function LossChartToolbar({
             );
           })
         ) : (
-          <span className="text-fg-dim">
-            Hover chart to inspect step, loss, and learning rate · click checkpoint dots to jump samples
+          <span
+            className="text-fg-dim"
+            title="Hover to inspect · drag horizontally to zoom · Shift-drag or middle-drag to pan · Ctrl/Alt+wheel (or wheel in expanded dialog) to zoom · double-click to reset"
+          >
+            Hover to inspect · drag to zoom · click checkpoint dots to jump samples
           </span>
         )}
       </div>

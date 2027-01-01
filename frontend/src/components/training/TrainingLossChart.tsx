@@ -27,7 +27,6 @@ import LossCurvePlot, { type HoveredLossItem } from "./LossCurvePlot";
 import "./training-charts.css";
 
 type ChartTab = "loss" | "clip";
-type KeyedZoomState = { key: string; range: ChartXRange | null };
 
 export interface TrainingLossChartProps {
   runA: TrainingRunSummary | null;
@@ -44,7 +43,6 @@ export interface TrainingLossChartProps {
 const DEFAULT_CHART_W = 760;
 const MIN_CHART_W = 420;
 const DEFAULT_CHART_H = 196;
-const MIN_EXPANDED_CHART_H = 340;
 const RANGE_EPS = 1e-6;
 
 export default function TrainingLossChart({
@@ -64,8 +62,8 @@ export default function TrainingLossChart({
     DEFAULT_ENABLED_CLIP_CURVES,
   );
   const [clipScorerChoice, setClipScorerChoice] = useState<AestheticScorer | null>(null);
-  const [lossZoomState, setLossZoomState] = useState<KeyedZoomState>({ key: "", range: null });
-  const [clipZoomState, setClipZoomState] = useState<KeyedZoomState>({ key: "", range: null });
+  const [lossZoom, setLossZoom] = useState<ChartXRange | null>(null);
+  const [clipZoom, setClipZoom] = useState<ChartXRange | null>(null);
   const [hoverX, setHoverX] = useState<number | null>(null);
   const [chartW, setChartW] = useState(DEFAULT_CHART_W);
   const [chartH, setChartH] = useState(DEFAULT_CHART_H);
@@ -116,12 +114,18 @@ export default function TrainingLossChart({
   const epochsApprox =
     xAxisMode === "epochs" && series.some((s) => s.xMeta.epochSource === "computed");
 
-  const lossZoomKey = `${runA?.id ?? ""}|${distinctRunB?.id ?? ""}|${xAxisMode}`;
-  const clipZoomKey = `${runA?.id ?? ""}|${distinctRunB?.id ?? ""}|${clipScopeChoice}`;
-  const lossZoom = lossZoomState.key === lossZoomKey ? lossZoomState.range : null;
-  const clipZoom = clipZoomState.key === clipZoomKey ? clipZoomState.range : null;
-  const setLossZoom = (range: ChartXRange | null) => setLossZoomState({ key: lossZoomKey, range });
-  const setClipZoom = (range: ChartXRange | null) => setClipZoomState({ key: clipZoomKey, range });
+  const lossResetKey = `${runA?.id ?? ""}|${distinctRunB?.id ?? ""}|${xAxisMode}`;
+  const clipResetKey = `${runA?.id ?? ""}|${distinctRunB?.id ?? ""}|${clipScopeChoice}`;
+  const [prevLossResetKey, setPrevLossResetKey] = useState(lossResetKey);
+  const [prevClipResetKey, setPrevClipResetKey] = useState(clipResetKey);
+  if (prevLossResetKey !== lossResetKey) {
+    setPrevLossResetKey(lossResetKey);
+    if (lossZoom !== null) setLossZoom(null);
+  }
+  if (prevClipResetKey !== clipResetKey) {
+    setPrevClipResetKey(clipResetKey);
+    if (clipZoom !== null) setClipZoom(null);
+  }
 
   useEffect(() => {
     const el = svgWrapRef.current;
@@ -131,7 +135,7 @@ export default function TrainingLossChart({
       const w = Math.round(rect.width);
       if (w > 0) setChartW(Math.max(MIN_CHART_W, w));
       if (expanded) {
-        setChartH(Math.max(MIN_EXPANDED_CHART_H, Math.round(rect.height)));
+        setChartH(Math.max(DEFAULT_CHART_H, Math.round(rect.height) - (epochsApprox ? 14 : 0)));
       } else {
         setChartH(DEFAULT_CHART_H);
       }
@@ -141,7 +145,7 @@ export default function TrainingLossChart({
     const observer = new ResizeObserver(syncSize);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [open, expanded, activeTab, hasSeries, runA?.id, runB?.id]);
+  }, [open, expanded, activeTab, hasSeries, epochsApprox, runA?.id, runB?.id]);
 
   const secondaryKeys = useMemo(() => findSecondaryMetricKeys(series), [series]);
   const secondaryKey = secondaryKeys.includes(selectedSecondary) ? selectedSecondary : (secondaryKeys[0] ?? null);
@@ -184,12 +188,20 @@ export default function TrainingLossChart({
     if (!open && !expanded) onToggleOpen();
   };
 
-  const expandedLossChartH = epochsApprox ? Math.max(MIN_EXPANDED_CHART_H, chartH - 14) : chartH;
+  const handleXAxisChange = (mode: LossXAxisMode) => {
+    setXAxisChoice(mode);
+    setLossZoom(null);
+  };
+  const handleClipScopeChange = (scope: ClipScopeMode) => {
+    setClipScopeChoice(scope);
+    setClipZoom(null);
+  };
+
   const chartContent =
     activeTab === "clip" ? (
       <ClipTrajectoryPanel
         runA={runA} runB={runB} detailA={detailA} detailB={detailB} stepA={stepA} stepB={stepB}
-        scopeChoice={clipScopeChoice} onScopeChange={setClipScopeChoice}
+        scopeChoice={clipScopeChoice} onScopeChange={handleClipScopeChange}
         enabledCurves={clipEnabledCurves}
         onToggleCurve={(id) => setClipEnabledCurves((cur) => ({ ...cur, [id]: !cur[id] }))}
         scorerChoice={clipScorerChoice} onScorerChange={setClipScorerChoice}
@@ -207,7 +219,7 @@ export default function TrainingLossChart({
           clipSpikes={clipSpikes} onToggleClipSpikes={() => setClipSpikes((v) => !v)}
           hasStd={hasStd} stdBandActive={stdBandActive} onToggleStdBand={() => setShowStdBand((v) => !v)}
           hasLr={hasLr} lrActive={lrActive} lrScaled={lrScaled} onToggleLr={() => setShowLr((v) => !v)}
-          xAxisMode={xAxisMode} xAxisAvail={xAxisAvail} epochsApprox={epochsApprox} onXAxisChange={setXAxisChoice}
+          xAxisMode={xAxisMode} xAxisAvail={xAxisAvail} epochsApprox={epochsApprox} onXAxisChange={handleXAxisChange}
           secondaryKeys={secondaryKeys} secondaryKey={secondaryKey} secondarySlots={secondarySlots}
           showSecondary={showSecondary} secondaryOn={secondaryOn} secondaryOnRightAxis={secondaryOnRightAxis}
           onToggleSecondary={setShowSecondary}
@@ -217,7 +229,7 @@ export default function TrainingLossChart({
         />
         <div ref={svgWrapRef} className={`training-chart-svg-stage${expanded ? " is-expanded" : ""}`}>
           <LossCurvePlot
-            series={plottedSeries} chartW={chartW} chartH={expanded ? expandedLossChartH : undefined}
+            series={plottedSeries} chartW={chartW} chartH={expanded ? chartH : undefined}
             xAxisMode={xAxisMode} epochsApprox={epochsApprox} smoothing={smoothing}
             bounds={bounds} fullXBounds={fullXBounds} xRange={activeLossRange}
             onZoomChange={setLossZoom} allowBareWheel={expanded}

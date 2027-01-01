@@ -38,7 +38,7 @@ When one or more images are selected, the selection bar opens below the grid wit
 
 ### Reading image cards
 
-- **Top overlays** — Selection checkbox (top-left) and quality-flag cluster (top-right) for NSFW, AI artifacts, duplicate, blurry, watermark, near-uniform, **Gate-rejected**, and **Stale scores**.
+- **Top overlays** — Selection checkbox (top-left) and quality-flag cluster (top-right) for NSFW, AI artifacts, Negative phrasing, duplicate, blurry, watermark, near-uniform, **Gate-rejected**, and **Stale scores**.
 - **Bottom overlays** — Amber **Stale** attribute pill (bottom-left) when any structured attribute on the image is stale, aesthetic score (bottom-right), and a thin **style match meter** along the bottom edge showing the image's style-similarity percentile within this dataset ([reading the score](style-similarity.md#reading-the-score)). Unscored images show no meter, and you can hide it in **Settings → Gallery**.
 - **Card footer** — Filename, optional license badge (off by default in **Settings → Gallery**), generation-info button when metadata is present, dimensions, optional 1-line compact attribute tag summary above the caption (on by default when the dataset has attribute axes; toggleable in **Settings → Gallery** and hidden on 0-axis datasets), and caption. Click any card to open [Image Detail](image-detail.md), **`Alt+click`** (or right-click → **Open beside**) to open it in split view without disrupting `Shift+click` selection, or right-click for **Open**, **Open beside**, and **Select / Deselect**.
 

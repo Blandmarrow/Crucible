@@ -19,7 +19,7 @@ Three export formats are supported, all sharing the same filtering and processin
 - **Minimum aesthetic score** — require images to meet or exceed a chosen aesthetic score (`Aesthetic ≥`).
 - **Has caption** — export captioned images only.
 - **Labels** — filter to images matching **Any** or **All** selected labels, or choose **Unlabeled only** to export images with no labels (shown when the dataset has labels; see [Labels](labels.md)).
-- **Exclude flagged** — drop images carrying selected quality flags: Blurry, Noisy, Near-uniform, Watermarked, Duplicate, NSFW, AI artifacts, and **Gate-rejected** (**Gate-rejected** is excluded by default).
+- **Exclude flagged** — drop images carrying selected quality flags: Blurry, Noisy, Near-uniform, Watermarked, Duplicate, NSFW, AI artifacts, Negative phrasing, and **Gate-rejected** (**Gate-rejected** is excluded by default).
 - **Minimum style similarity** — require images to meet or exceed a style similarity score (`Style similarity ≥`).
 - **License filters** — **Commercial-use only**, **Exclude unlicensed images**, and **Specific licenses** filter on each image's effective license (its own value or its dataset default). **Specific licenses** includes any custom free-text licenses recorded in the dataset. **Commercial-use only** is conservative: unknown licenses are treated as not permitted → [details](licenses.md#the-license-vocabulary).
 - **Exclude no-derivatives** — drops CC BY-ND images, since an export ships resized, cropped, or re-encoded copies. Only licenses known to be no-derivatives are dropped, so custom free-text licenses remain; the preview counts them so you can review before building → [details](licenses.md#export).

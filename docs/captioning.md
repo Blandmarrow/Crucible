@@ -49,9 +49,9 @@ Unlike other quality flags, scoring never sets **AI artifacts**. It appears alon
 
 ### The Negative phrasing flag
 
-Whenever a prose caption contains visual-absence statements (such as `"no visible architecture"`, `"there are no people"`, or `"without any text"`), Crucible flags the image with **Negative phrasing** (`has_negations`). Tag-style captions are skipped automatically so Danbooru and WD14 tag lists like `no humans` or `no_shoes` stay clean.
+When a prose caption contains negative visual-absence wording (such as `"no visible architecture"`, `"no background"`, `"there are no people"`, `"does not contain any text"`, or `"without any distractions"`), Crucible flags the image with **Negative phrasing** (`has_negations`). Tag-style captions are skipped automatically so Danbooru and WD14 tag lists like `no humans` or `no_shoes` stay clean.
 
-The flag updates automatically on every caption write, manual or bulk edit, and import, and backfills existing captions once on upgrade. It surfaces as a **Captions with negative phrasing** warning on [Health](analyst.md#what-it-checks) and appears in dataset flag counts, gallery filters, and **Skip images flagged as** → [details](reading-scores.md#quality-flags).
+The flag updates automatically on every caption write, manual or bulk edit, import, snapshot restore, and snapshot duplicate, and backfills existing captions and snapshots once on upgrade. It surfaces as a **Captions with negative phrasing** warning on [Health](analyst.md#what-it-checks) and appears on Image Detail, dataset flag counts, gallery filters, and **Skip images flagged as** → [details](reading-scores.md#quality-flags).
 
 ## Delimiter mode
 
@@ -71,7 +71,7 @@ With **Overwrite** and *Uncaptioned only* scope, already-captioned images are sk
 
 These controls live in the **Which images** section. **Check captions** uses the same section with its own scope choices and shared filters, so any flag skipped in one mode is skipped in the other. The gallery's **Caption** action ignores these filters — it always captions the exact images you selected, using its delimiter mode to replace or join existing captions.
 
-- **Scope**: Choose *Uncaptioned only*, *Answered "no"* (re-captions images whose current [caption check](caption-check.md) answered `"no"`, while keeping your subfolder, minimum aesthetic score, and skip-flag filters active), *Selected*, or *Re-caption all*. Each choice shows how many images will be processed. Because gallery selections clear on page reload, choosing *Selected* with nothing selected blocks **Run captioning** (and **Run Detection**) with a note instead of running on the whole dataset. Select images in the gallery first, then open **Captioning** from the sidebar.
+- **Scope**: Choose *Uncaptioned only*, *Answered "no"* (re-captions images whose current [caption check](caption-check.md) answered `"no"`, while keeping your subfolder, minimum aesthetic score, and skip-flag filters active), *Selected*, or *Re-caption all*. Each choice shows how many images will be processed. Because gallery selections clear on page reload, choosing *Selected* with nothing selected blocks **Run captioning** (and **Run Detection**) with a note instead of running on the whole dataset. A custom prompt containing `{previous_caption}` also blocks **Run captioning** under *Uncaptioned only* with **Overwrite**, because those images have no caption yet. Florence-2 **Run Detection** uses *Selected* or runs on the whole dataset/subfolder (ignoring *Uncaptioned only* and min aesthetic score), and is disabled under *Answered "no"*. Select images in the gallery first, then open **Captioning** from the sidebar.
 - **Subfolder**: Limit the run to one subfolder (shown when subfolders exist). Ignored when **Scope** is *Selected*.
 - **Min aesthetic score**: Skip images below this score (requires aesthetic scoring first).
 - **Skip images flagged as**: Click any quality flag to exclude matching images — blurry, noisy, near-uniform, watermarked, duplicate, NSFW, AI artifacts, Negative phrasing, or Gate-rejected.
@@ -97,7 +97,7 @@ Save and reuse named combinations of style and custom prompt text without retypi
 
 On the **Captioning** page, the **Presets** row above the prompt box displays built-in presets alongside one chip per saved preset:
 
-- **Verify & Prune** *(built-in `audit` chip)*: loads a delete-only verification prompt using `{previous_caption}` to remove unsupported details and negative phrasing from an existing caption, enables **Include current caption** (or **Include previous caption** in a pipeline step), and sets **Temperature** to `0` for OpenAI-compatible models when **Disable thinking** is checked (leaving temperature untouched while thinking is on). Built-in chips are read-only and cannot be deleted.
+- **Verify & Prune** *(built-in `audit` chip)*: loads an audit prompt using `{previous_caption}` to remove unsupported details and negative phrasing and fix unambiguous visible errors without inventing new details. Because the prompt already places `{previous_caption}`, it leaves **Include current/previous caption** unchecked (so it never leaks into other presets). For OpenAI-compatible models, leaving **Temperature** blank with **Disable thinking** checked sends temperature `0` at run time (without saving `0` into your defaults) and reverts to the model default whenever thinking is on or you switch presets. Built-in chips are read-only and cannot be deleted.
 - Click any saved chip to load its style and prompt while keeping your selected model. A toast confirms `Loaded "name"`.
 - Click **+ Save current as preset**, type a name in **Preset name…**, and click **OK** or press Enter. Click **Cancel** or press Esc to close without saving. Inside a pipeline step, this button stays grayed out until you pick a model for that step.
 - Click the **×** on a saved chip to delete the preset immediately (no confirmation prompt).

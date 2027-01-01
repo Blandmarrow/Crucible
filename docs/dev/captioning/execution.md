@@ -38,7 +38,12 @@ The frontend tracks all submitted job IDs in `submittedJobIds: string[]`; `submi
 caption check a page of its own: its panel had been stacked under Live progress on an
 already crowded page. Both stay mounted and the hidden one gets the
 `hidden` attribute, so a job either follows is still followed while the other shows; the
-mode is `CAPTIONING_MODE_KEY`, per browser. Check mode is `CheckCaptionsMode`
+mode is `CAPTIONING_MODE_KEY`, per browser. External callers (`useFindingActions`,
+`CaptionCheckButton`) open Captioning through `frontend/src/utils/captioningIntent.ts`
+(`requestCaptioningOpen`), which updates `CAPTIONING_MODE_KEY`, stores an optional one-shot
+Write scope (used by `caption_mismatch`'s Fix button to pick *Answered "no"*), and dispatches
+`CAPTIONING_MODE_EVENT` so an already-mounted Captioning pane in split view switches mode
+and scope immediately without remounting. Check mode is `CheckCaptionsMode`
 (`docs/dev/analyst/caption-check-panel.md` § The panel). The rest of this section is Write mode.
 
 - **Fold sections.** The settings are `FoldSection`s whose open state is
@@ -58,14 +63,19 @@ mode is `CAPTIONING_MODE_KEY`, per browser. Check mode is `CheckCaptionsMode`
   `CAPTIONING_FILTERS_PREFIX` blob, read by both (the user's ruling of 2026-12-09).
 - **The tag threshold and object detection are always drawn**, dimmed and disabled unless
   the model is `wd14:` or `florence2*`. Target resolution keeps its old rule: hidden in a
-  pipeline, where each extra step has its own.
+  pipeline, where each extra step has its own. Florence-2 **Run Detection** also disables
+  under `detectBlockedReason` (empty *Selected* or *Answered "no"*, since detection runs on
+  *Selected* or the whole dataset/subfolder and does not filter by `caption_match`).
+  `SamplingReasoningFields` uses `step={0.1}` on its temperature input so spinner clicks
+  move by `0.1` while free-typed decimals like `0.05` still parse normally.
 - **The run rail's count is `POST /captioning/preview`.** `_caption_scope_stmt` and
   `_caption_id_chunks` in `routers/captioning.py` build the scope for `/run`, `/pipeline`
-  and `/preview` alike, so the count is what Run queues: `CaptionPreviewOut` returns
-  `images`, `uncaptioned`, `answered_no`, and `queued`, where `queued` is `answered_no`
-  when `caption_match == "no"` (forcing `only_empty=False` so mismatched captions are
-  always queued), else `uncaptioned` when `not overwrite and delimiter_mode == "overwrite"`,
-  else `images`. The page sends its own `overwrite`, `caption_match`, and step 1's mode, so
+  and `/preview` alike, so the count is what Run queues: `/preview` computes `images`,
+  `uncaptioned`, and `answered_no` in a **single SQL pass** (`COUNT` + conditional `SUM(CASE …)`
+  per chunk) rather than three separate scans, and derives `queued` (`answered_no` when
+  `caption_match == "no"`, forcing `only_empty=False` so mismatched captions are always
+  queued; else `uncaptioned` when `not overwrite and delimiter_mode == "overwrite"`; else
+  `images`). The page sends its own `overwrite`, `caption_match`, and step 1's mode, so
   the same call serves a pipeline and the Write-mode *Answered "no"* scope radio. It calls
   once over the dataset (whose counts populate the options) and once over the selection,
   debounced. Each option shows what Run would queue with it (Uncaptioned only counts every

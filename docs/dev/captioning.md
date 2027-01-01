@@ -46,8 +46,8 @@ not a see-also, and says which part of the code it owns.
 
 | Editing… | Read |
 |---|---|
-| `frontend/src/pages/CaptioningPage.tsx`, `frontend/src/components/captioning/` | `docs/dev/captioning/execution.md` for the progress panel and § The page's two modes; + `docs/dev/captioning/jobs.md` for post-processing and scope rules; + `docs/dev/captioning/model-picker.md` for its picker (`StepModelPicker`); + `docs/dev/analyst/caption-check-panel.md` for Check mode |
-| `frontend/src/constants/captionModels.ts` | `docs/dev/captioning/model-picker.md`; + `docs/dev/captioning/jobs.md` for `withPreviousCaption`, `VERIFY_PRUNE_PROMPT`, and `BUILT_IN_PROMPT_PRESETS`; + `docs/dev/captioning/editor.md` for `buildFixPrompt` |
+| `frontend/src/pages/CaptioningPage.tsx`, `frontend/src/components/captioning/`, `frontend/src/utils/captioningIntent.ts` | `docs/dev/captioning/execution.md` for the progress panel and § The page's two modes; + `docs/dev/captioning/jobs.md` for post-processing and scope rules; + `docs/dev/captioning/model-picker.md` for its picker (`StepModelPicker`); + `docs/dev/analyst/caption-check-panel.md` for Check mode |
+| `frontend/src/constants/captionModels.ts` | `docs/dev/captioning/model-picker.md`; + `docs/dev/captioning/jobs.md` for `withPreviousCaption`, `VERIFY_PRUNE_PROMPT`, `BUILT_IN_PROMPT_PRESETS`, and `effectiveStepTemperature`; + `docs/dev/captioning/editor.md` for `buildFixPrompt` |
 | `frontend/src/constants/captionStyles.ts` (the caption style table) | `docs/dev/frontend/constants.md` § `constants/captionStyles.ts` |
 | `frontend/src/pages/ImageDetailPage.tsx` (its caption panel) | `docs/dev/captioning/editor.md`; + `docs/dev/captioning/model-picker.md` for the AI section's picker |
 | `frontend/src/components/caption/OtherCaptionsPanel.tsx`, `CheckTagsPanel.tsx`, `SynonymCard.tsx` | `docs/dev/captioning/editor.md`, the section named after the component |

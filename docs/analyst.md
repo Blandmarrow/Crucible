@@ -49,7 +49,7 @@ Health checks images only; videos are excluded.
 | Images with no caption | Warning | Any image has an empty caption |
 | Very short captions | Info | A caption has 1 to 4 tokens |
 | Captions over the token limit | Warning | A caption reaches the dataset's token limit (default 77, where CLIP truncates). If unset, the card explains how to raise it, and the analyst can suggest a limit |
-| Captions that may not match their images | Warning | A [caption check](caption-check.md) asked a vision model whether the caption matches the image and got a "no". Appears only after running a caption check; its Fix button opens **Captioning** in **Write captions** mode |
+| Captions that may not match their images | Warning | A [caption check](caption-check.md) asked a vision model whether the caption matches the image and got a "no". Appears only after running a caption check; its Fix button opens **Captioning** in **Write captions** mode with **Scope** set to *Answered "no"* (including when Captioning is already open in split view) |
 | Captions not checked against their images | Info | A caption check has run, but some captioned images remain unchecked or were edited since; its Fix button opens **Captioning** in **Check captions** mode |
 | Captions with negative phrasing | Warning | A prose caption contains visual-absence wording (such as `"no visible architecture"` or `"there are no people"`), tag-style captions are skipped, and the image is not in a `rejects` folder; its Fix button opens **Captioning** in **Write captions** mode ([details](captioning.md#the-negative-phrasing-flag)) |
 | Below the target resolution | Warning | Short side is below your target resolution (default 1024 px) |

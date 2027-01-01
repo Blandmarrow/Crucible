@@ -11,7 +11,7 @@ export interface VerdictMarkerShapeProps {
   hollow?: boolean;
 }
 
-export function starPoints(cx: number, cy: number, outerR: number, innerR: number): string {
+function starPoints(cx: number, cy: number, outerR: number, innerR: number): string {
   const pts: string[] = [];
   for (let i = 0; i < 10; i += 1) {
     const angle = -Math.PI / 2 + (i * Math.PI) / 5;
@@ -21,56 +21,19 @@ export function starPoints(cx: number, cy: number, outerR: number, innerR: numbe
   return pts.join(" ");
 }
 
-export function trianglePoints(cx: number, cy: number, r: number): string {
+function trianglePoints(cx: number, cy: number, r: number): string {
   const topY = cy - r;
   const botY = cy + r * 0.78;
   const halfW = r * 0.96;
   return `${cx.toFixed(1)},${topY.toFixed(1)} ${(cx + halfW).toFixed(1)},${botY.toFixed(1)} ${(cx - halfW).toFixed(1)},${botY.toFixed(1)}`;
 }
 
-export function crossPath(cx: number, cy: number, d: number): string {
+function crossPath(cx: number, cy: number, d: number): string {
   const x1 = (cx - d).toFixed(1);
   const x2 = (cx + d).toFixed(1);
   const y1 = (cy - d).toFixed(1);
   const y2 = (cy + d).toFixed(1);
   return `M${x1} ${y1}L${x2} ${y2}M${x2} ${y1}L${x1} ${y2}`;
-}
-
-export function clientToSvgPoint(
-  svg: SVGSVGElement,
-  clientX: number,
-  clientY: number,
-  chartW: number,
-  chartH: number,
-): { x: number; y: number } | null {
-  const ctm = svg.getScreenCTM?.();
-  if (ctm) {
-    const pt = svg.createSVGPoint();
-    pt.x = clientX;
-    pt.y = clientY;
-    const mapped = pt.matrixTransform(ctm.inverse());
-    return { x: mapped.x, y: mapped.y };
-  }
-  const rect = svg.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return null;
-  return {
-    x: ((clientX - rect.left) / rect.width) * chartW,
-    y: ((clientY - rect.top) / rect.height) * chartH,
-  };
-}
-
-export function computeAdaptiveHitRadii(
-  dots: ReadonlyArray<{ cx: number; cy: number }>,
-): number[] {
-  return dots.map((dot, idx) => {
-    let minDist = Infinity;
-    for (let j = 0; j < dots.length; j += 1) {
-      if (j === idx) continue;
-      const d = Math.hypot(dot.cx - dots[j].cx, dot.cy - dots[j].cy);
-      if (d < minDist) minDist = d;
-    }
-    return Number.isFinite(minDist) ? Math.max(4, Math.min(10, minDist * 0.5)) : 10;
-  });
 }
 
 export function VerdictMarkerShape({

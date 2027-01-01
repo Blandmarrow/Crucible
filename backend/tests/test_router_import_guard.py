@@ -219,6 +219,7 @@ ISOLATED_MODULES = (
     "backend.services.training.loss_parser",
     "backend.services.training.loss_stats",
     "backend.services.training.memorization",
+    "backend.services.training.memorization_matching",
     "backend.services.training.queries",
     "backend.services.training.sample_scoring",
     "backend.services.training.sanitize",

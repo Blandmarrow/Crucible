@@ -1,5 +1,6 @@
 import { useId, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
-import { buildPoly, LOSS_SLOT_STYLES } from "../../utils/trainingChartMath";
+import { LOSS_SLOT_STYLES } from "../../utils/trainingChartMath";
+import { clientToSvg, computeAdaptiveHitRadii } from "../../utils/trainingSvgMath";
 import {
   CLIP_AESTHETIC_CURVE,
   CLIP_LEFT_CURVES,
@@ -16,11 +17,8 @@ import {
   type TrajectorySeries,
 } from "../../utils/trainingTrajectoryMath";
 import { getVerdictLabel } from "../../utils/trainingVerdicts";
-import {
-  clientToSvgPoint,
-  computeAdaptiveHitRadii,
-  VerdictMarkerShape,
-} from "./trainingMarkerShapes";
+import { TrajectoryCurveLine } from "./ClipTrajectoryCurves";
+import { VerdictMarkerShape } from "./trainingMarkerShapes";
 
 export interface ClipTrajectoryPlotProps {
   series: ReadonlyArray<TrajectorySeries>;
@@ -50,17 +48,6 @@ interface PositionedTrajectoryDot {
   anchorText: string;
 }
 
-interface CurveLineProps {
-  testId: string;
-  slot: "A" | "B";
-  scorer?: AestheticScorer;
-  color: string;
-  strokeWidth: string;
-  pts: ReadonlyArray<{ step: number; val: number }>;
-  xOf: (step: number) => number;
-  yOf: (val: number) => number;
-}
-
 const CHART_H = 210;
 const PAD = { l: 48, t: 14, b: 26 };
 const PLOT_H = CHART_H - PAD.t - PAD.b;
@@ -70,38 +57,6 @@ const X_FRACS = [0, 0.25, 0.5, 0.75, 1] as const;
 
 function formatRightTick(val: number): string {
   return Math.abs(val - Math.round(val)) < 0.05 ? String(Math.round(val)) : val.toFixed(1);
-}
-
-function TrajectoryCurveLine({ testId, slot, scorer, color, strokeWidth, pts, xOf, yOf }: CurveLineProps) {
-  if (pts.length === 0) return null;
-  const isB = slot === "B";
-  const lineStyle = isB ? "dashed" : "solid";
-  if (pts.length === 1) {
-    return (
-      <circle
-        data-testid={testId} data-slot={slot} data-scorer={scorer} data-line-style={lineStyle}
-        cx={xOf(pts[0].step)} cy={yOf(pts[0].val)} r="3.2"
-        fill={isB ? "var(--surface-2)" : color} stroke={color} strokeWidth="1.6"
-      />
-    );
-  }
-  return (
-    <g>
-      <polyline
-        data-testid={testId} data-slot={slot} data-scorer={scorer} data-line-style={lineStyle}
-        fill="none" stroke={color} strokeWidth={strokeWidth} strokeDasharray={isB ? "6 4" : undefined}
-        strokeLinejoin="round" strokeLinecap="round"
-        points={buildPoly(pts, (p) => xOf(p.step), (p) => yOf(p.val))}
-      />
-      {pts.map((p) => (
-        <circle
-          key={p.step} cx={xOf(p.step)} cy={yOf(p.val)} r={isB ? "2.4" : "2.1"}
-          fill={isB ? "var(--surface-2)" : color} stroke={color} strokeWidth={isB ? "1.3" : "0.6"}
-          pointerEvents="none"
-        />
-      ))}
-    </g>
-  );
 }
 
 export default function ClipTrajectoryPlot({
@@ -155,7 +110,7 @@ export default function ClipTrajectoryPlot({
   });
 
   const handlePointerMove = (e: PointerEvent<SVGSVGElement>) => {
-    const pt = clientToSvgPoint(e.currentTarget, e.clientX, e.clientY, chartW, CHART_H);
+    const pt = clientToSvg(e.currentTarget, e.clientX, e.clientY, chartW, CHART_H);
     if (!pt) return;
     const ratio = Math.min(1, Math.max(0, (pt.x - PAD.l) / plotW));
     onHoverStepChange(xBounds.minStep + ratio * xSpan);
@@ -165,7 +120,7 @@ export default function ClipTrajectoryPlot({
     e.stopPropagation();
     const svg = e.currentTarget.ownerSVGElement;
     if (e.detail > 0 && svg) {
-      const pt = clientToSvgPoint(svg, e.clientX, e.clientY, chartW, CHART_H);
+      const pt = clientToSvg(svg, e.clientX, e.clientY, chartW, CHART_H);
       if (pt) {
         let best = dot;
         let bestDist = Math.hypot(dot.cx - pt.x, dot.cy - pt.y);

@@ -11,6 +11,7 @@ import {
   type LossXAxisMode,
   type LrBounds,
 } from "../../utils/trainingChartMath";
+import { clientToSvg } from "../../utils/trainingSvgMath";
 import LossCheckpointDots, {
   type ActiveGuideLine,
   type PositionedCheckpointDot,
@@ -71,29 +72,6 @@ const PLOT_H = CHART_H - PAD.t - PAD.b;
 const SVG_FONT = "Geist Mono, ui-monospace, monospace";
 const Y_FRACS = [0, 0.33, 0.66, 1] as const;
 const X_FRACS = [0, 0.25, 0.5, 0.75, 1] as const;
-
-function clientToSvg(
-  svg: SVGSVGElement,
-  clientX: number,
-  clientY: number,
-  chartW: number,
-  chartH: number,
-) {
-  const ctm = svg.getScreenCTM?.();
-  if (ctm) {
-    const pt = svg.createSVGPoint();
-    pt.x = clientX;
-    pt.y = clientY;
-    const mapped = pt.matrixTransform(ctm.inverse());
-    return { x: mapped.x, y: mapped.y };
-  }
-  const rect = svg.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return null;
-  return {
-    x: ((clientX - rect.left) / rect.width) * chartW,
-    y: ((clientY - rect.top) / rect.height) * chartH,
-  };
-}
 
 export default function LossCurvePlot({
   series,

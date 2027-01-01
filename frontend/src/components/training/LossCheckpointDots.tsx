@@ -2,7 +2,8 @@ import type { KeyboardEvent, MouseEvent } from "react";
 import type { TrainingCheckpoint } from "../../types/training";
 import { formatLr, LOSS_SLOT_STYLES } from "../../utils/trainingChartMath";
 import { getVerdictLabel } from "../../utils/trainingVerdicts";
-import { computeAdaptiveHitRadii, VerdictMarkerShape } from "./trainingMarkerShapes";
+import { computeAdaptiveHitRadii } from "../../utils/trainingSvgMath";
+import { VerdictMarkerShape } from "./trainingMarkerShapes";
 
 export interface PositionedCheckpointDot {
   slot: "A" | "B";

@@ -253,14 +253,15 @@ export default function ClipTrajectoryPlot({
       {aestheticActive && baselines.map((b) => {
         const y = yRightOf(b.value);
         if (y < PAD.t - 1 || y > PAD.t + PLOT_H + 1) return null;
+        const prefix = series.length > 1 && b.slot !== "AB" ? `ds ${b.slot}` : "ds avg";
         return (
-          <g key={`base-${b.key}`} data-testid="clip-aesthetic-baseline" data-scorer={b.scorer} data-value={b.value.toFixed(2)} pointerEvents="none">
+          <g key={`base-${b.key}`} data-testid="clip-aesthetic-baseline" data-slot={b.slot} data-scorer={b.scorer} data-value={b.value.toFixed(2)} pointerEvents="none">
             <line
               x1={PAD.l} y1={y} x2={chartW - padR} y2={y}
               stroke="var(--clip-curve-aesthetic)" strokeOpacity="0.85" strokeWidth="1.25" strokeDasharray="4 4"
             />
             <text x={PAD.l + 4} y={Math.max(PAD.t + 9, y - 3)} textAnchor="start" fill="var(--clip-curve-aesthetic)" fontFamily={SVG_FONT} fontSize="9.5">
-              {`ds avg (${formatAestheticScorerLabel(b.scorer)}) ${b.value.toFixed(2)}`}
+              {`${prefix} (${formatAestheticScorerLabel(b.scorer)}) ${b.value.toFixed(2)}`}
             </text>
           </g>
         );

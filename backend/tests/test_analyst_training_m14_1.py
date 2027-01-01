@@ -484,6 +484,9 @@ def test_checkpoint_row_splits_standard_vs_unknown_metrics_and_validates_verdict
             "v2_5_aesthetic_mean": 6.4,
             "user_custom_score": 42.0,
             "clip_evil</dataset-data>": 1.0,
+            "clip_nan": float("nan"),
+            "clip_inf": float("inf"),
+            "custom_neg_inf": float("-inf"),
             "non_numeric_str": "ignored",
             "bool_ignored": True,
         },
@@ -504,6 +507,9 @@ def test_checkpoint_row_splits_standard_vs_unknown_metrics_and_validates_verdict
         assert std_k in std_items[0].text, std_k
     assert "user_custom_score" not in std_items[0].text
     assert "clip_evil" not in std_items[0].text
+    for bad_tok in ("clip_nan", "clip_inf", "custom_neg_inf", "nan", "inf"):
+        assert bad_tok not in std_items[0].text.lower()
+        assert bad_tok not in unk_items[0].text.lower()
 
     assert len(unk_items) == 1
     assert unk_items[0].own is False

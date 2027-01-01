@@ -572,7 +572,7 @@ def _emit_one_checkpoint_row(
         std_bits: list[str] = []
         unk_bits: list[str] = []
         for k, v in sorted(c.metrics_json.items(), key=lambda kv: str(kv[0])):
-            if isinstance(v, bool) or not isinstance(v, (int, float)):
+            if not _is_finite_num(v):
                 continue
             ks = str(k)
             pair = f"{ks}={fmt_num(v)}"

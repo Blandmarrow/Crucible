@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertCircle, Check, Copy, ShieldAlert, X } from "lucide-react";
 import { trainingApi, trainingRunDetailKey } from "../../api/training";
@@ -109,12 +109,27 @@ export function ClipCheckModal({
 }) {
   const uid = useId();
   const datasetUsesV25 = run.dataset_summary_json?.numbers?.aesthetic_model === "v2_5";
-  const [threshold, setThreshold] = useState<number>(run.memorization_threshold ?? 0.92);
+  const defaultThreshold = run.memorization_threshold ?? 0.92;
+  const [threshold, setThreshold] = useState<number>(defaultThreshold);
   const [forceReembed, setForceReembed] = useState(false);
   const [scoreAestheticV25, setScoreAestheticV25] = useState(datasetUsesV25);
   const [label, setLabel] = useState("");
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setScoreAestheticV25(datasetUsesV25);
+  }, [run.id, datasetUsesV25]);
+
+  useEffect(() => {
+    setThreshold(defaultThreshold);
+  }, [run.id, defaultThreshold]);
+
+  useEffect(() => {
+    setForceReembed(false);
+    setLabel("");
+    setError(null);
+  }, [run.id]);
 
   const corpusSourceHint = run.export_id
     ? "Export corpus (frozen export image set)"

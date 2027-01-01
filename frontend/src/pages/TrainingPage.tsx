@@ -291,7 +291,12 @@ export default function TrainingPage() {
         />
       )}
       {state.clipCheckRun && (
-        <ClipCheckModal run={state.clipCheckRun} onClose={state.closeModal} onStarted={state.handleClipCheckStarted} />
+        <ClipCheckModal
+          key={state.clipCheckRun.id}
+          run={state.clipCheckRun}
+          onClose={state.closeModal}
+          onStarted={state.handleClipCheckStarted}
+        />
       )}
       {state.deleteRun && (
         <DeleteRunConfirmModal

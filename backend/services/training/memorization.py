@@ -40,6 +40,7 @@ from backend.models import (
 from backend.services.training import storage
 from backend.services.training.sample_scoring import (
     compute_and_persist_trajectories,
+    detect_raced_additions,
     score_samples_laion_cpu_optional,
     score_samples_v2_5_gpu,
 )
@@ -504,6 +505,7 @@ async def run_memorization_check_job(
         )
 
         v2_5_scores: dict[str, float] | None = None
+        v2_5_failed = 0
         if score_aesthetic_v2_5 and valid_samples:
             async def _v2_5_progress(done: int, total: int) -> None:
                 pct = 82.0 + min(done / max(total, 1), 1.0) * 15.0
@@ -516,6 +518,21 @@ async def run_memorization_check_job(
                 db, run, dataset_folder, valid_samples, job_id=job_id, progress=_v2_5_progress,
             )
             job_queue.raise_if_cancelled(job_id)
+            v2_5_failed = max(0, len(valid_samples) - len(v2_5_scores))
+            if not v2_5_scores:
+                job_row = await db.get(BackgroundJob, job_id)
+                if job_row is not None:
+                    job_row.result_data = {
+                        **(job_row.result_data or {}),
+                        "run_id": run_id,
+                        "v2_5_aesthetic_scored": 0,
+                        "v2_5_aesthetic_failed": v2_5_failed,
+                    }
+                    await db.commit()
+                raise RuntimeError(
+                    f"Aesthetic V2.5 scoring failed: none of the {len(valid_samples)} sample(s) "
+                    f"could be scored with Aesthetic V2.5 ({v2_5_failed} failed)"
+                )
 
         def _sample_cond(sample_id: str, snap: tuple[str, str, int | None]):
             rel, fname, mtime = snap
@@ -560,6 +577,15 @@ async def run_memorization_check_job(
             if (res.rowcount or 0) == 0:
                 raced_steps.add(sample.step)
 
+        raced_steps.update(
+            await detect_raced_additions(
+                db,
+                run_id,
+                all_ckpt_steps,
+                {s.id: s.step for s in samples},
+            )
+        )
+
         trajectories_updated, laion_aesthetic_scored, v2_5_aesthetic_scored = (
             await compute_and_persist_trajectories(
                 db,
@@ -600,6 +626,7 @@ async def run_memorization_check_job(
             "max_cosine": max_cosine,
             "laion_aesthetic_scored": laion_aesthetic_scored,
             "v2_5_aesthetic_scored": v2_5_aesthetic_scored,
+            "v2_5_aesthetic_failed": v2_5_failed,
             "trajectories_updated": trajectories_updated,
         }
 

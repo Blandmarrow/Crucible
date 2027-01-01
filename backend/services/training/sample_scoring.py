@@ -41,6 +41,7 @@ _NON_V2_5_CLIP_PREFIXES: tuple[str, ...] = ("clip_", "laion_aesthetic_")
 
 __all__ = [
     "compute_and_persist_trajectories",
+    "detect_raced_additions",
     "persist_checkpoint_trajectories",
     "score_samples_laion_cpu_optional",
     "score_samples_v2_5_gpu",
@@ -160,7 +161,49 @@ async def score_samples_v2_5_gpu(
             fval = float(raw)
             if math.isfinite(fval):
                 scored[sample_id] = fval
+    if len(scored) < len(valid_paths):
+        logger.warning(
+            "training.sample_scoring: Aesthetic V2.5 scoring failed for %d/%d sample(s) (run %s, job %s)",
+            len(valid_paths) - len(scored),
+            len(valid_paths),
+            run.id,
+            job_id,
+        )
     return scored
+
+
+async def detect_raced_additions(
+    db: AsyncSession,
+    run_id: str,
+    known_ckpt_steps: Collection[int],
+    known_sample_steps: Mapping[str, int],
+) -> set[int]:
+    """Return checkpoint steps raced by concurrent Sync insertions or step reassignments."""
+    raced: set[int] = set()
+    known_steps = {int(s) for s in known_ckpt_steps}
+    current_ckpt_steps = (
+        await db.execute(
+            select(TrainingCheckpoint.step).where(TrainingCheckpoint.run_id == run_id)
+        )
+    ).scalars().all()
+    for step in current_ckpt_steps:
+        if int(step) not in known_steps:
+            raced.add(int(step))
+
+    current_samples = (
+        await db.execute(
+            select(TrainingSample.id, TrainingSample.step).where(TrainingSample.run_id == run_id)
+        )
+    ).all()
+    for sid, step in current_samples:
+        cur_step = int(step)
+        prev_step = known_sample_steps.get(sid)
+        if prev_step is None:
+            raced.add(cur_step)
+        elif prev_step != cur_step:
+            raced.add(cur_step)
+            raced.add(prev_step)
+    return raced
 
 
 async def persist_checkpoint_trajectories(
@@ -170,13 +213,16 @@ async def persist_checkpoint_trajectories(
     raced_steps: Collection[int],
     *,
     clear_v2_5: bool,
+    known_ckpt_steps: Collection[int] | None = None,
+    known_sample_steps: Mapping[str, int] | None = None,
 ) -> int:
     """Persist computed trajectory metrics onto `TrainingCheckpoint.metrics_json`.
 
-    Skips steps in `raced_steps`, clears dependent `clip_step0_delta` /
-    `clip_step_delta` on downstream checkpoints, and merges immutably (preserving
-    existing `v2_5_aesthetic_*` keys on untouched steps when `clear_v2_5=False`).
-    Returns the count of checkpoint rows whose `metrics_json` changed.
+    Skips steps in `raced_steps` (including any concurrent checkpoint/sample
+    additions detected against `known_ckpt_steps` / `known_sample_steps`), clears
+    dependent `clip_step0_delta` / `clip_step_delta` on downstream checkpoints,
+    and merges immutably (preserving existing `v2_5_aesthetic_*` keys on untouched
+    steps when `clear_v2_5=False`). Returns the count of updated checkpoint rows.
     """
     ckpts = list(
         (
@@ -192,8 +238,26 @@ async def persist_checkpoint_trajectories(
 
     all_steps = [ckpt.step for ckpt in ckpts]
     raced = {int(s) for s in raced_steps}
-    filtered = filter_raced_trajectories(trajectories, all_steps, raced)
-    prev_by_step = {all_steps[i]: all_steps[i - 1] for i in range(1, len(all_steps))}
+    if known_ckpt_steps is not None:
+        raced.update(set(all_steps) - {int(s) for s in known_ckpt_steps})
+    if known_sample_steps is not None:
+        current_samples = (
+            await db.execute(
+                select(TrainingSample.id, TrainingSample.step).where(TrainingSample.run_id == run_id)
+            )
+        ).all()
+        for sid, step in current_samples:
+            cur_step = int(step)
+            prev_step = known_sample_steps.get(sid)
+            if prev_step is None:
+                raced.add(cur_step)
+            elif prev_step != cur_step:
+                raced.add(cur_step)
+                raced.add(prev_step)
+
+    ordered_steps = sorted(set(all_steps) | raced)
+    filtered = filter_raced_trajectories(trajectories, ordered_steps, raced)
+    prev_by_step = {ordered_steps[i]: ordered_steps[i - 1] for i in range(1, len(ordered_steps))}
     step0_raced = 0 in raced
     write_clear_prefixes = CLIP_METRIC_PREFIXES if clear_v2_5 else _NON_V2_5_CLIP_PREFIXES
 

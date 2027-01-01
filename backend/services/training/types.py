@@ -55,9 +55,14 @@ CLIP_METRIC_PREFIXES: tuple[str, ...] = (
 _CLIP_METRIC_KEY_SET: frozenset[str] = frozenset(CLIP_METRIC_KEYS)
 
 
+def _normalize_metric_key(key: str) -> str:
+    """Normalize a metric key for case-, whitespace-, and `/`-insensitive matching."""
+    return str(key).strip().lower().replace("/", "_")
+
+
 def is_clip_metric_key(key: str) -> bool:
-    """True when `key` is a CLIP trajectory or aesthetic metric key (case-insensitive)."""
-    low = str(key).lower()
+    """True when `key` is a CLIP trajectory or aesthetic metric key (case/slash-insensitive)."""
+    low = _normalize_metric_key(key)
     return low in _CLIP_METRIC_KEY_SET or any(low.startswith(prefix) for prefix in CLIP_METRIC_PREFIXES)
 
 
@@ -91,14 +96,15 @@ def merge_clip_metrics(
 ) -> dict[str, Any] | None:
     """Return a new checkpoint `metrics_json` clearing selected prefixes/keys and merging `new_clip`.
 
-    Never mutates `existing` or `new_clip`. Prefix and key matching is case-insensitive.
+    Never mutates `existing` or `new_clip`. Prefix and key matching is case-insensitive
+    and normalizes surrounding whitespace and `/` delimiters to `_`.
     """
-    norm_prefixes = tuple(str(p).lower() for p in clear_prefixes)
-    norm_clear_keys = {str(k).lower() for k in clear_keys}
+    norm_prefixes = tuple(_normalize_metric_key(p) for p in clear_prefixes)
+    norm_clear_keys = {_normalize_metric_key(k) for k in clear_keys}
     merged: dict[str, Any] = {}
     if isinstance(existing, Mapping):
         for k, v in existing.items():
-            low = str(k).lower()
+            low = _normalize_metric_key(k)
             if low in norm_clear_keys or any(low.startswith(p) for p in norm_prefixes):
                 continue
             merged[k] = v

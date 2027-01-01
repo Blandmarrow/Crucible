@@ -474,8 +474,10 @@ test('CLIP Trajectory aesthetic switcher: strict dataset baseline match vs non-c
 
   try {
     const dirV25 = path.join(tmpRoot, 'run-v25')
+    const dirV25B = path.join(tmpRoot, 'run-v25-b')
     const dirMixed = path.join(tmpRoot, 'run-mixed')
     writeBatch3AiToolkitRun(dirV25, `b3-v25-${stamp}`, [500, 1000, 2000])
+    writeBatch3AiToolkitRun(dirV25B, `b3-v25b-${stamp}`, [500, 1000, 2000])
     writeBatch3AiToolkitRun(dirMixed, `b3-mixed-${stamp}`, [500, 1000, 2000])
 
     const resMixed = await request.post(`/api/v1/datasets/${ds.id}/training-runs`, {
@@ -483,6 +485,12 @@ test('CLIP Trajectory aesthetic switcher: strict dataset baseline match vs non-c
     })
     expect(resMixed.status(), await resMixed.text()).toBe(201)
     const runMixed = (await resMixed.json()) as { id: string }
+
+    const resV25B = await request.post(`/api/v1/datasets/${ds.id}/training-runs`, {
+      data: { trainer: 'aitoolkit', source_dir: dirV25B, name: `b3-v25b-${stamp}` },
+    })
+    expect(resV25B.status(), await resV25B.text()).toBe(201)
+    const runV25B = (await resV25B.json()) as { id: string }
 
     const resV25 = await request.post(`/api/v1/datasets/${ds.id}/training-runs`, {
       data: { trainer: 'aitoolkit', source_dir: dirV25, name: `b3-v25-${stamp}` },
@@ -495,6 +503,11 @@ test('CLIP Trajectory aesthetic switcher: strict dataset baseline match vs non-c
         metricsByStep: RUN_A_METRICS,
         datasetAestheticModel: 'v2_5',
         datasetAestheticMean: 6.42,
+      },
+      [runV25B.id]: {
+        metricsByStep: RUN_B_METRICS,
+        datasetAestheticModel: 'v2_5',
+        datasetAestheticMean: 7.15,
       },
       [runMixed.id]: {
         metricsByStep: RUN_B_METRICS,
@@ -533,6 +546,26 @@ test('CLIP Trajectory aesthetic switcher: strict dataset baseline match vs non-c
     await page.getByTestId('clip-aesthetic-scorer-v2_5').click()
     await expect(page.getByTestId('clip-aesthetic-baseline')).toHaveCount(0)
     await expect(page.getByTestId('clip-trajectory-aesthetic-disclaimer')).toContainText('mixes LAION and Aesthetic V2.5')
+
+    // Scope A vs B with A matching (v2_5) and B mismatched (mixed): labels baseline as A and prefixes disclaimer with Run B.
+    await page.getByTestId('clip-scope-AB').click()
+    const singleAbBase = page.getByTestId('clip-aesthetic-baseline')
+    await expect(singleAbBase).toHaveCount(1)
+    await expect(singleAbBase).toHaveAttribute('data-slot', 'A')
+    await expect(singleAbBase).toContainText('ds A (V2.5) 6.42')
+    await expect(page.getByTestId('clip-trajectory-aesthetic-baseline-legend')).toContainText('Dataset A (V2.5) 6.42')
+    await expect(page.getByTestId('clip-trajectory-aesthetic-disclaimer')).toContainText('Run B:')
+    await expect(page.getByTestId('clip-trajectory-aesthetic-disclaimer')).toContainText('mixes LAION and Aesthetic V2.5')
+
+    // Scope A vs B with two distinct matching baselines: renders distinct ds A and ds B labels.
+    await cmp.getByLabel('Run B').selectOption(runV25B.id)
+    const dualBases = page.getByTestId('clip-aesthetic-baseline')
+    await expect(dualBases).toHaveCount(2)
+    await expect(dualBases.nth(0)).toHaveAttribute('data-slot', 'A')
+    await expect(dualBases.nth(0)).toContainText('ds A (V2.5) 6.42')
+    await expect(dualBases.nth(1)).toHaveAttribute('data-slot', 'B')
+    await expect(dualBases.nth(1)).toContainText('ds B (V2.5) 7.15')
+    await expect(page.getByTestId('clip-trajectory-aesthetic-disclaimer')).toHaveCount(0)
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true })
   }
@@ -567,10 +600,27 @@ test('ClipCheckModal: Aesthetic V2.5 checkbox auto-checks for v2_5 datasets and 
     expect(rV25.status(), await rV25.text()).toBe(201)
     const runV25 = (await rV25.json()) as { id: string }
 
-    await installTrajectoryRouteOverlays(page, ds.id, {
-      [runV25.id]: { metricsByStep: {}, datasetAestheticModel: 'v2_5', datasetAestheticMean: 6.5 },
-      [runLaion.id]: { metricsByStep: {}, datasetAestheticModel: 'laion', datasetAestheticMean: 5.8 },
+    const rTrigger = await request.post(`/api/v1/datasets/${ds.id}/training-runs`, {
+      data: { trainer: 'generic', status: 'notes_only', name: `b3-trigger-${stamp}` },
     })
+    expect(rTrigger.status(), await rTrigger.text()).toBe(201)
+    const runTrigger = (await rTrigger.json()) as { id: string }
+
+    const modalOverlays: Record<string, RunOverlayConfig> = {
+      [runV25.id]: {
+        metricsByStep: {},
+        datasetAestheticModel: 'v2_5',
+        datasetAestheticMean: 6.5,
+        memorizationThreshold: 0.88,
+      },
+      [runLaion.id]: {
+        metricsByStep: {},
+        datasetAestheticModel: 'laion',
+        datasetAestheticMean: 5.8,
+        memorizationThreshold: 0.95,
+      },
+    }
+    await installTrajectoryRouteOverlays(page, ds.id, modalOverlays)
 
     const capturedBodies: Array<{ runId: string; body: Record<string, unknown> }> = []
     await page.route('**/api/v1/training-runs/*/memorization-check', async (route) => {
@@ -584,7 +634,7 @@ test('ClipCheckModal: Aesthetic V2.5 checkbox auto-checks for v2_5 datasets and 
 
     await page.goto(`/datasets/${ds.id}/training`)
 
-    // V2.5 dataset run: checkbox auto-checked by default, submits score_aesthetic_v2_5: true.
+    // V2.5 dataset run: checkbox auto-checked & threshold 0.88 by default, submits score_aesthetic_v2_5: true.
     const cardV25 = page.locator('article.training-run-card').filter({ hasText: nameV25 })
     await cardV25.getByRole('button', { name: 'CLIP Check' }).click()
     const v25Dialog = page.getByRole('dialog', { name: `CLIP memorization check — ${nameV25}` })
@@ -593,6 +643,7 @@ test('ClipCheckModal: Aesthetic V2.5 checkbox auto-checks for v2_5 datasets and 
     await expect(v25Dialog).toContainText('0 MB VRAM')
     const v25Cb = v25Dialog.getByTestId('clip-check-v25-checkbox')
     await expect(v25Cb).toBeChecked()
+    await expect(v25Dialog.getByLabel(/Flag threshold/)).toHaveValue('0.88')
     await v25Dialog.getByRole('button', { name: 'Run CLIP check' }).click()
     await expect(v25Dialog).toHaveCount(0)
 
@@ -603,27 +654,41 @@ test('ClipCheckModal: Aesthetic V2.5 checkbox auto-checks for v2_5 datasets and 
     await v25Dialog.getByRole('button', { name: 'Run CLIP check' }).click()
     await expect(v25Dialog).toHaveCount(0)
 
-    // LAION dataset run: checkbox unchecked by default -> submits false, then checking submits true.
+    // LAION dataset run: checkbox unchecked & threshold 0.95 -> submits false.
     const cardLaion = page.locator('article.training-run-card').filter({ hasText: nameLaion })
     await cardLaion.getByRole('button', { name: 'CLIP Check' }).click()
     const laionDialog = page.getByRole('dialog', { name: `CLIP memorization check — ${nameLaion}` })
     await expect(laionDialog).toBeVisible()
     const laionCb = laionDialog.getByTestId('clip-check-v25-checkbox')
     await expect(laionCb).not.toBeChecked()
+    await expect(laionDialog.getByLabel(/Flag threshold/)).toHaveValue('0.95')
     await laionDialog.getByRole('button', { name: 'Run CLIP check' }).click()
     await expect(laionDialog).toHaveCount(0)
 
+    // Live prop refresh while ClipCheckModal stays mounted resets scoreAestheticV25 & threshold (Finding 3).
     await cardLaion.getByRole('button', { name: 'CLIP Check' }).click()
     await expect(laionDialog).toBeVisible()
-    await laionCb.check()
+    await expect(laionCb).not.toBeChecked()
+    await expect(laionDialog.getByLabel(/Flag threshold/)).toHaveValue('0.95')
+    modalOverlays[runLaion.id] = {
+      ...modalOverlays[runLaion.id],
+      datasetAestheticModel: 'v2_5',
+      memorizationThreshold: 0.87,
+    }
+    const trigRes = await request.post(`/api/v1/training-runs/${runTrigger.id}/memorization-check`, {
+      data: { threshold: 0.92 },
+    })
+    expect(trigRes.status(), await trigRes.text()).toBe(200)
+    await expect(laionCb).toBeChecked()
+    await expect(laionDialog.getByLabel(/Flag threshold/)).toHaveValue('0.87')
     await laionDialog.getByRole('button', { name: 'Run CLIP check' }).click()
     await expect(laionDialog).toHaveCount(0)
 
     expect(capturedBodies).toHaveLength(4)
-    expect(capturedBodies[0]).toMatchObject({ runId: runV25.id, body: { score_aesthetic_v2_5: true } })
+    expect(capturedBodies[0]).toMatchObject({ runId: runV25.id, body: { score_aesthetic_v2_5: true, threshold: 0.88 } })
     expect(capturedBodies[1]).toMatchObject({ runId: runV25.id, body: { score_aesthetic_v2_5: false } })
-    expect(capturedBodies[2]).toMatchObject({ runId: runLaion.id, body: { score_aesthetic_v2_5: false } })
-    expect(capturedBodies[3]).toMatchObject({ runId: runLaion.id, body: { score_aesthetic_v2_5: true } })
+    expect(capturedBodies[2]).toMatchObject({ runId: runLaion.id, body: { score_aesthetic_v2_5: false, threshold: 0.95 } })
+    expect(capturedBodies[3]).toMatchObject({ runId: runLaion.id, body: { score_aesthetic_v2_5: true, threshold: 0.87 } })
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true })
   }

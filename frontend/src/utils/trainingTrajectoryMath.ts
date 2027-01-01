@@ -225,8 +225,9 @@ export function resolveAestheticBaseline(
   scorer: AestheticScorer | null,
 ): AestheticBaselineResolution {
   if (!scorer || seriesList.length === 0) return { baselines: [], disclaimer: null };
+  const multiSeries = seriesList.length > 1;
   const rawBaselines: Array<{ slot: "A" | "B"; value: number }> = [];
-  let disclaimer: string | null = null;
+  const disclaimers: string[] = [];
 
   for (const s of seriesList) {
     const mean = s.datasetSummary?.numbers?.score_means?.aesthetic;
@@ -234,11 +235,13 @@ export function resolveAestheticBaseline(
     const dsModel = s.datasetSummary?.numbers?.aesthetic_model ?? null;
     if ((scorer === "v2_5" && dsModel === "v2_5") || (scorer === "laion" && dsModel === "laion")) {
       rawBaselines.push({ slot: s.slot, value: mean });
-    } else if (!disclaimer) {
-      disclaimer = buildMismatchDisclaimer(scorer, dsModel);
+    } else {
+      const msg = buildMismatchDisclaimer(scorer, dsModel);
+      disclaimers.push(multiSeries ? `Run ${s.slot}: ${msg}` : msg);
     }
   }
 
+  const disclaimer = disclaimers.length > 0 ? disclaimers.join(" ") : null;
   const tag = formatAestheticScorerLabel(scorer);
   if (rawBaselines.length === 2 && Math.abs(rawBaselines[0].value - rawBaselines[1].value) < 0.005) {
     const avg = rawBaselines[0].value;
@@ -251,7 +254,7 @@ export function resolveAestheticBaseline(
     baselines: rawBaselines.map((b) => ({
       key: b.slot,
       slot: b.slot,
-      label: rawBaselines.length > 1
+      label: multiSeries
         ? `Dataset ${b.slot} (${tag}) ${b.value.toFixed(2)}`
         : `Dataset avg (${tag}) ${b.value.toFixed(2)}`,
       value: b.value,

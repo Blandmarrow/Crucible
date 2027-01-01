@@ -198,14 +198,29 @@ def test_clip_metric_keys_and_immutable_merge_helpers():
         assert is_clip_metric_key(key) is True
         assert is_clip_metric_key(key.upper()) is True
     assert is_clip_metric_key("CLIP_Custom_Future") is True
-    assert is_clip_metric_key("LAION_Aesthetic_P90") is True
+    assert is_clip_metric_key("LAION_AESTHETIC_P90") is True
     assert is_clip_metric_key("V2_5_Aesthetic_Std") is True
+    # Slash-delimited and whitespace-padded hostile variants are normalized and caught (Finding 1).
+    assert is_clip_metric_key("clip/nn_max") is True
+    assert is_clip_metric_key("  CLIP/custom  ") is True
+    assert is_clip_metric_key("LAION_AESTHETIC/mean") is True
+    assert is_clip_metric_key("v2_5_aesthetic/min") is True
     assert is_clip_metric_key("val_loss") is False
     assert is_clip_metric_key("grad_norm") is False
+    assert is_clip_metric_key("loss/loss") is False
+    assert is_clip_metric_key("grad/unet") is False
 
-    # merge_loss_metrics preserves CLIP keys, replaces old loss keys, strips hostile CSV keys, never mutates.
+    # merge_loss_metrics preserves CLIP keys, replaces old loss keys, strips hostile CSV/slash keys, never mutates.
     existing = {"val_loss": 0.4, "old_loss": 0.9, "clip_nn_max": 0.85, "v2_5_aesthetic_mean": 6.4}
-    parsed = {"val_loss": 0.3, "grad_norm": 1.2, "CLIP_NN_MAX": 0.11, "laion_aesthetic_mean": 9.9}
+    parsed = {
+        "val_loss": 0.3,
+        "grad/unet": 1.2,
+        "CLIP_NN_MAX": 0.11,
+        "clip/nn_mean": 0.22,
+        "LAION_AESTHETIC/mean": 9.9,
+        "v2_5_aesthetic/min": 8.8,
+        "laion_aesthetic_mean": 9.9,
+    }
     existing_snap = dict(existing)
     parsed_snap = dict(parsed)
     merged = merge_loss_metrics(existing, parsed)
@@ -213,19 +228,19 @@ def test_clip_metric_keys_and_immutable_merge_helpers():
         "clip_nn_max": 0.85,
         "v2_5_aesthetic_mean": 6.4,
         "val_loss": 0.3,
-        "grad_norm": 1.2,
+        "grad/unet": 1.2,
     }
     assert merged is not existing
     assert existing == existing_snap
     assert parsed == parsed_snap
-    assert merge_loss_metrics(None, {"clip_nn_max": 0.99, "V2_5_AESTHETIC_MIN": 5.0}) is None
+    assert merge_loss_metrics(None, {"clip/nn_max": 0.99, "V2_5_AESTHETIC/MIN": 5.0}) is None
 
-    # merge_clip_metrics clears prefixes/keys case-insensitively and preserves non-CLIP + unselected prefixes.
+    # merge_clip_metrics clears prefixes/keys case- and slash-insensitively and preserves non-CLIP + unselected prefixes.
     base = {
         "val_loss": 0.3,
         "clip_nn_max": 0.8,
-        "CLIP_STEP0_DELTA": 0.2,
-        "laion_aesthetic_mean": 5.5,
+        "clip/step0_delta": 0.2,
+        "LAION_AESTHETIC/mean": 5.5,
         "v2_5_aesthetic_mean": 6.8,
     }
     base_snap = dict(base)
@@ -246,10 +261,10 @@ def test_clip_metric_keys_and_immutable_merge_helpers():
     assert dropped_deltas == {
         "val_loss": 0.3,
         "clip_nn_max": 0.8,
-        "laion_aesthetic_mean": 5.5,
+        "LAION_AESTHETIC/mean": 5.5,
         "v2_5_aesthetic_mean": 6.8,
     }
-    assert merge_clip_metrics({"clip_nn_max": 0.7}, None) is None
+    assert merge_clip_metrics({"clip/nn_max": 0.7}, None) is None
 
 
 # ── Group B: Import sanitization & Sync two-pass merge / invalidation ─────────
@@ -261,13 +276,15 @@ def test_make_checkpoint_row_sanitizes_hostile_clip_keys():
         loss_mean=0.25,
         metrics_json={
             "val_loss": 0.21,
+            "loss/ema": 0.19,
             "clip_nn_max": 0.99,
-            "LAION_AESTHETIC_MEAN": 8.8,
-            "v2_5_aesthetic_min": 7.7,
+            "clip/nn_mean": 0.91,
+            "LAION_AESTHETIC/mean": 8.8,
+            "v2_5_aesthetic/min": 7.7,
         },
     )
     row = _make_checkpoint_row("run-1", ckpt, utcnow())
-    assert row.metrics_json == {"val_loss": 0.21}
+    assert row.metrics_json == {"val_loss": 0.21, "loss/ema": 0.19}
     assert row.metrics_json is not ckpt.metrics_json
 
 
@@ -293,35 +310,11 @@ def test_sync_preserves_clip_metrics_on_loss_update_and_invalidates_dirty_and_do
             async with env.Session() as db:
                 ckpts = {
                     c.step: c
-                    for c in (
-                        await db.execute(
-                            select(TrainingCheckpoint).where(TrainingCheckpoint.run_id == run_id)
-                        )
-                    ).scalars()
+                    for c in (await db.execute(select(TrainingCheckpoint).where(TrainingCheckpoint.run_id == run_id))).scalars()
                 }
-                ckpts[0].metrics_json = {
-                    "val_loss": 0.4,
-                    "clip_nn_mean": 0.50,
-                    "clip_step0_delta": 0.0,
-                    "laion_aesthetic_mean": 5.5,
-                    "v2_5_aesthetic_mean": 6.2,
-                }
-                ckpts[200].metrics_json = {
-                    "val_loss": 0.35,
-                    "clip_nn_mean": 0.70,
-                    "clip_step0_delta": 0.15,
-                    "clip_step_delta": 0.15,
-                    "laion_aesthetic_mean": 6.0,
-                    "v2_5_aesthetic_mean": 6.7,
-                }
-                ckpts[400].metrics_json = {
-                    "val_loss": 0.30,
-                    "clip_nn_mean": 0.78,
-                    "clip_step0_delta": 0.25,
-                    "clip_step_delta": 0.10,
-                    "laion_aesthetic_mean": 6.3,
-                    "v2_5_aesthetic_mean": 7.1,
-                }
+                ckpts[0].metrics_json = {"val_loss": 0.4, "clip_nn_mean": 0.50, "clip_step0_delta": 0.0, "laion_aesthetic_mean": 5.5, "v2_5_aesthetic_mean": 6.2}
+                ckpts[200].metrics_json = {"val_loss": 0.35, "clip_nn_mean": 0.70, "clip_step0_delta": 0.15, "clip_step_delta": 0.15, "laion_aesthetic_mean": 6.0, "v2_5_aesthetic_mean": 6.7}
+                ckpts[400].metrics_json = {"val_loss": 0.30, "clip_nn_mean": 0.78, "clip_step0_delta": 0.25, "clip_step_delta": 0.10, "laion_aesthetic_mean": 6.3, "v2_5_aesthetic_mean": 7.1}
                 await db.commit()
 
             # 1) Loss-only Sync (unchanged samples): preserves ALL CLIP/aesthetic keys, updates val_loss,
@@ -424,31 +417,18 @@ def test_dataset_summary_aesthetic_model_detection_across_scopes(tmp_path: Path)
             ds_id = ds["id"]
 
             async with env.Session() as db:
-                img_v25_1 = Image(
-                    dataset_id=ds_id, filename="a.png", original_filename="a.png",
-                    file_path="/fake/a.png", width=512, height=512,
-                    aesthetic_score=7.2, aesthetic_model="v2_5",
-                )
-                img_v25_2 = Image(
-                    dataset_id=ds_id, filename="b.png", original_filename="b.png",
-                    file_path="/fake/b.png", width=512, height=512,
-                    aesthetic_score=6.8, aesthetic_model="v2_5",
-                )
-                img_laion = Image(
-                    dataset_id=ds_id, filename="c.png", original_filename="c.png",
-                    file_path="/fake/c.png", width=512, height=512,
-                    aesthetic_score=6.1, aesthetic_model="laion",
-                )
-                img_unknown = Image(
-                    dataset_id=ds_id, filename="d.png", original_filename="d.png",
-                    file_path="/fake/d.png", width=512, height=512,
-                    aesthetic_score=5.9, aesthetic_model=None,
-                )
-                img_unscored = Image(
-                    dataset_id=ds_id, filename="e.png", original_filename="e.png",
-                    file_path="/fake/e.png", width=512, height=512,
-                    aesthetic_score=None, aesthetic_model="laion",
-                )
+                def _img(fname: str, score: float | None, model: str | None) -> Image:
+                    return Image(
+                        dataset_id=ds_id, filename=fname, original_filename=fname,
+                        file_path=f"/fake/{fname}", width=512, height=512,
+                        aesthetic_score=score, aesthetic_model=model,
+                    )
+
+                img_v25_1 = _img("a.png", 7.2, "v2_5")
+                img_v25_2 = _img("b.png", 6.8, "v2_5")
+                img_laion = _img("c.png", 6.1, "laion")
+                img_unknown = _img("d.png", 5.9, None)
+                img_unscored = _img("e.png", None, "laion")
                 db.add_all([img_v25_1, img_v25_2, img_laion, img_unknown, img_unscored])
                 await db.flush()
 
@@ -888,50 +868,59 @@ def test_persist_checkpoint_trajectories_preserves_v2_5_when_clear_false_and_han
     run(scenario())
 
 
+async def _seed_traj_run(
+    env,
+    ds: dict,
+    name: str,
+    specs: list[tuple[int, int, np.ndarray]],
+    ckpt_metrics: dict[int, dict[str, float]] | None = None,
+    *,
+    status: str = "completed",
+) -> tuple[str, dict[int, str], list[str]]:
+    ds_folder = Path(ds["folder_path"])
+    async with env.Session() as db:
+        db.add(Image(
+            dataset_id=ds["id"], filename=f"{name}_ref.png", original_filename=f"{name}_ref.png",
+            file_path=f"/fake/{name}_ref.png", clip_embedding=_to_blob(_basis_vec(0)),
+        ))
+        tr_run = TrainingRun(dataset_id=ds["id"], name=name, trainer="aitoolkit", status=status)
+        db.add(tr_run)
+        await db.flush()
+        steps = sorted({st for st, _, _ in specs} | set((ckpt_metrics or {}).keys()))
+        ckpts: dict[int, TrainingCheckpoint] = {}
+        for st in steps:
+            ck = TrainingCheckpoint(
+                run_id=tr_run.id, step=st, metrics_json=dict((ckpt_metrics or {}).get(st, {})),
+            )
+            db.add(ck)
+            ckpts[st] = ck
+        await db.flush()
+        sample_ids: list[str] = []
+        for st, p_idx, vec in specs:
+            rel = f".training_runs/{tr_run.id}/samples/step_{st:09d}_{p_idx:03d}.png"
+            _write_image(ds_folder / rel)
+            s = TrainingSample(
+                run_id=tr_run.id, checkpoint_id=ckpts[st].id, step=st, prompt_index=p_idx,
+                prompt_text=f"prompt {p_idx}", rel_path=rel,
+                source_filename=f"s_{st}_{p_idx}.png", source_mtime_ns=100,
+                clip_embedding=_to_blob(vec),
+            )
+            db.add(s)
+            await db.flush()
+            sample_ids.append(s.id)
+        await db.commit()
+        return tr_run.id, {st: ck.id for st, ck in ckpts.items()}, sample_ids
+
+
 def test_memorization_check_http_v2_5_and_trajectories_end_to_end(tmp_path: Path, monkeypatch):
     async def scenario():
         async with api_env(tmp_path) as env:
             ds = await env.create_dataset("m14-1-e2e")
-            ds_folder = Path(ds["folder_path"])
-
-            async with env.Session() as db:
-                img = Image(
-                    dataset_id=ds["id"], filename="ref.png", original_filename="ref.png",
-                    file_path="/fake/ref.png", clip_embedding=_to_blob(_basis_vec(0)),
-                )
-                db.add(img)
-                await db.flush()
-
-                tr_run = TrainingRun(dataset_id=ds["id"], name="traj-e2e", trainer="aitoolkit", status="completed")
-                db.add(tr_run)
-                await db.flush()
-
-                c0 = TrainingCheckpoint(run_id=tr_run.id, step=0, metrics_json={"val_loss": 0.5})
-                c200 = TrainingCheckpoint(run_id=tr_run.id, step=200, metrics_json={"val_loss": 0.25})
-                db.add_all([c0, c200])
-                await db.flush()
-
-                specs = [
-                    (c0, 0, 0, _basis_vec(1)),
-                    (c0, 0, 1, _basis_vec(2)),
-                    (c200, 200, 0, _cos_vec(0.6, 0, 1)),
-                    (c200, 200, 1, _cos_vec(0.6, 0, 2)),
-                ]
-                samples: list[TrainingSample] = []
-                for ckpt, st, p_idx, vec in specs:
-                    rel = f".training_runs/{tr_run.id}/samples/step_{st:09d}_{p_idx:03d}.png"
-                    _write_image(ds_folder / rel)
-                    s = TrainingSample(
-                        run_id=tr_run.id, checkpoint_id=ckpt.id, step=st, prompt_index=p_idx,
-                        prompt_text=f"prompt {p_idx}", rel_path=rel,
-                        source_filename=f"s_{st}_{p_idx}.png",
-                        clip_embedding=_to_blob(vec),
-                    )
-                    db.add(s)
-                    samples.append(s)
-                await db.commit()
-                run_id = tr_run.id
-                sample_ids = [s.id for s in samples]
+            run_id, _, sample_ids = await _seed_traj_run(
+                env, ds, "traj-e2e",
+                [(0, 0, _basis_vec(1)), (0, 1, _basis_vec(2)), (200, 0, _cos_vec(0.6, 0, 1)), (200, 1, _cos_vec(0.6, 0, 2))],
+                {0: {"val_loss": 0.5}, 200: {"val_loss": 0.25}},
+            )
 
             async def _fake_laion(vecs: np.ndarray):
                 assert vecs.shape == (4, DIM)
@@ -948,16 +937,11 @@ def test_memorization_check_http_v2_5_and_trajectories_end_to_end(tmp_path: Path
                 json={"threshold": 0.92, "score_aesthetic_v2_5": True},
             )
             assert resp.status_code == 200, resp.text
-            job_id = resp.json()["job_id"]
-
-            finished = await wait_for_job(env, job_id)
+            finished = await wait_for_job(env, resp.json()["job_id"])
             assert finished["status"] == "completed", finished
             assert finished["config"]["score_aesthetic_v2_5"] is True
-
             rd = finished["result_data"]
-            assert rd["laion_aesthetic_scored"] == 4
-            assert rd["v2_5_aesthetic_scored"] == 4
-            assert rd["trajectories_updated"] == 2
+            assert (rd["laion_aesthetic_scored"], rd["v2_5_aesthetic_scored"], rd["trajectories_updated"]) == (4, 4, 2)
 
             detail = (await env.client.get(f"{API}/training-runs/{run_id}")).json()
             by_step = {c["step"]: c["metrics_json"] for c in detail["checkpoints"]}
@@ -968,7 +952,6 @@ def test_memorization_check_http_v2_5_and_trajectories_end_to_end(tmp_path: Path
             assert by_step[0]["laion_aesthetic_min"] == pytest.approx(5.2, abs=1e-3)
             assert by_step[0]["v2_5_aesthetic_mean"] == pytest.approx(6.25, abs=1e-3)
             assert by_step[0]["v2_5_aesthetic_min"] == pytest.approx(6.0, abs=1e-3)
-
             assert by_step[200]["val_loss"] == pytest.approx(0.25)
             assert by_step[200]["clip_style_mean"] == pytest.approx(0.6, abs=2e-3)
             assert by_step[200]["clip_inter_prompt_sim"] == pytest.approx(0.36, abs=2e-3)
@@ -985,49 +968,14 @@ def test_memorization_job_tracks_raced_steps_and_clears_downstream_deltas(tmp_pa
     async def scenario():
         async with api_env(tmp_path) as env:
             ds = await env.create_dataset("m14-1-race-traj")
-            ds_folder = Path(ds["folder_path"])
-
-            async with env.Session() as db:
-                img = Image(
-                    dataset_id=ds["id"], filename="ref.png", original_filename="ref.png",
-                    file_path="/fake/ref.png", clip_embedding=_to_blob(_basis_vec(0)),
-                )
-                db.add(img)
-                await db.flush()
-
-                tr_run = TrainingRun(dataset_id=ds["id"], name="race-traj", trainer="aitoolkit")
-                db.add(tr_run)
-                await db.flush()
-
-                c0 = TrainingCheckpoint(run_id=tr_run.id, step=0, metrics_json={"val_loss": 0.4})
-                c200 = TrainingCheckpoint(
-                    run_id=tr_run.id, step=200,
-                    metrics_json={"val_loss": 0.2, "clip_step0_delta": 0.99, "clip_step_delta": 0.99},
-                )
-                db.add_all([c0, c200])
-                await db.flush()
-
-                rel0 = f".training_runs/{tr_run.id}/samples/step_000000000_000.png"
-                rel200 = f".training_runs/{tr_run.id}/samples/step_000000200_000.png"
-                _write_image(ds_folder / rel0)
-                _write_image(ds_folder / rel200)
-                s0 = TrainingSample(
-                    run_id=tr_run.id, checkpoint_id=c0.id, step=0, prompt_index=0,
-                    rel_path=rel0, source_filename="old0.png", source_mtime_ns=100,
-                    clip_embedding=_to_blob(_basis_vec(1)),
-                )
-                s200 = TrainingSample(
-                    run_id=tr_run.id, checkpoint_id=c200.id, step=200, prompt_index=0,
-                    rel_path=rel200, source_filename="s200.png", source_mtime_ns=100,
-                    clip_embedding=_to_blob(_cos_vec(0.6, 0, 1)),
-                )
-                db.add_all([s0, s200])
-                await db.commit()
-                run_id = tr_run.id
-                s0_id = s0.id
+            run_id, _, sample_ids = await _seed_traj_run(
+                env, ds, "race-traj",
+                [(0, 0, _basis_vec(1)), (200, 0, _cos_vec(0.6, 0, 1))],
+                {0: {"val_loss": 0.4}, 200: {"val_loss": 0.2, "clip_step0_delta": 0.99, "clip_step_delta": 0.99}},
+            )
+            s0_id = sample_ids[0]
 
             async def _racy_laion(vecs: np.ndarray):
-                # Simulate Sync replacing step 0's sample mid-job before conditional UPDATE runs.
                 async with env.Session() as sync_db:
                     row = await sync_db.get(TrainingSample, s0_id)
                     assert row is not None
@@ -1037,23 +985,119 @@ def test_memorization_job_tracks_raced_steps_and_clears_downstream_deltas(tmp_pa
                 return [5.5, 6.8]
 
             monkeypatch.setattr(memorization, "score_samples_laion_cpu_optional", _racy_laion)
-
             async with env.Session() as db:
                 job = await memorization.enqueue_memorization_check(db, run_id)
-
             finished = await wait_for_job(env, job.id)
             assert finished["status"] == "completed", finished
-            assert finished["result_data"]["laion_aesthetic_scored"] == 1
-            assert finished["result_data"]["trajectories_updated"] == 1
+            assert (finished["result_data"]["laion_aesthetic_scored"], finished["result_data"]["trajectories_updated"]) == (1, 1)
 
-            detail = (await env.client.get(f"{API}/training-runs/{run_id}")).json()
-            by_step = {c["step"]: c["metrics_json"] for c in detail["checkpoints"]}
-            # Step 0 raced -> untouched (no CLIP metrics written)
+            by_step = {c["step"]: c["metrics_json"] for c in (await env.client.get(f"{API}/training-runs/{run_id}")).json()["checkpoints"]}
             assert by_step[0] == {"val_loss": 0.4}
-            # Step 200 wrote non-delta metrics and cleared stale clip_step0_delta / clip_step_delta
-            assert "clip_step0_delta" not in by_step[200]
-            assert "clip_step_delta" not in by_step[200]
+            assert "clip_step0_delta" not in by_step[200] and "clip_step_delta" not in by_step[200]
             assert by_step[200]["clip_style_mean"] == pytest.approx(0.6, abs=2e-3)
             assert by_step[200]["laion_aesthetic_mean"] == pytest.approx(6.8, abs=1e-3)
+
+    run(scenario())
+
+
+def test_memorization_job_detects_concurrent_sync_additions(tmp_path: Path, monkeypatch):
+    """Concurrent Sync inserting a new sample on an existing step OR a new intermediate
+    checkpoint step during scoring marks those steps raced and drops invalid downstream deltas."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("m14-1-race-additions")
+            base_specs = [(0, 0, _basis_vec(1)), (200, 0, _cos_vec(0.6, 0, 1)), (400, 0, _basis_vec(0))]
+            base_metrics = {
+                0: {"val_loss": 0.5},
+                200: {"val_loss": 0.3, "clip_nn_mean": 0.42},
+                400: {"val_loss": 0.2, "clip_step_delta": 0.77},
+            }
+
+            # Case 1: concurrent Sync adds a new sample to existing step 200.
+            run_id_a, ckpts_a, _ = await _seed_traj_run(env, ds, "race-add-sample", base_specs, base_metrics)
+
+            async def _sync_adds_sample(vecs: np.ndarray):
+                async with env.Session() as sync_db:
+                    sync_db.add(TrainingSample(
+                        run_id=run_id_a, checkpoint_id=ckpts_a[200], step=200, prompt_index=1,
+                        rel_path=f".training_runs/{run_id_a}/samples/step_000000200_001.png",
+                        source_filename="s_200_1.png", source_mtime_ns=200,
+                    ))
+                    await sync_db.commit()
+                return [5.5, 6.2, 7.1]
+
+            monkeypatch.setattr(memorization, "score_samples_laion_cpu_optional", _sync_adds_sample)
+            async with env.Session() as db:
+                job_a = await memorization.enqueue_memorization_check(db, run_id_a)
+            fin_a = await wait_for_job(env, job_a.id)
+            assert fin_a["status"] == "completed" and fin_a["result_data"]["laion_aesthetic_scored"] == 2
+            by_a = {c["step"]: c["metrics_json"] for c in (await env.client.get(f"{API}/training-runs/{run_id_a}")).json()["checkpoints"]}
+            assert by_a[200] == {"val_loss": 0.3, "clip_nn_mean": 0.42}
+            assert "clip_step_delta" not in by_a[400]
+            assert by_a[400]["clip_style_mean"] == pytest.approx(1.0, abs=2e-3)
+            assert by_a[400]["clip_step0_delta"] == pytest.approx(1.0, abs=2e-3)
+
+            # Case 2: concurrent Sync inserts an intermediate checkpoint at step 300 between 200 and 400.
+            run_id_b, _, _ = await _seed_traj_run(env, ds, "race-add-ckpt", base_specs, base_metrics)
+
+            async def _sync_adds_ckpt(vecs: np.ndarray):
+                async with env.Session() as sync_db:
+                    sync_db.add(TrainingCheckpoint(run_id=run_id_b, step=300, metrics_json={"val_loss": 0.25}))
+                    await sync_db.commit()
+                return [5.5, 6.2, 7.1]
+
+            monkeypatch.setattr(memorization, "score_samples_laion_cpu_optional", _sync_adds_ckpt)
+            async with env.Session() as db:
+                job_b = await memorization.enqueue_memorization_check(db, run_id_b)
+            assert (await wait_for_job(env, job_b.id))["status"] == "completed"
+            by_b = {c["step"]: c["metrics_json"] for c in (await env.client.get(f"{API}/training-runs/{run_id_b}")).json()["checkpoints"]}
+            assert by_b[200]["clip_step_delta"] == pytest.approx(0.2, abs=2e-3)
+            assert by_b[300] == {"val_loss": 0.25}
+            assert "clip_step_delta" not in by_b[400]
+            assert by_b[400]["clip_style_mean"] == pytest.approx(1.0, abs=2e-3)
+            assert by_b[400]["clip_step0_delta"] == pytest.approx(1.0, abs=2e-3)
+
+    run(scenario())
+
+
+def test_memorization_job_v2_5_all_fail_and_partial_fail(tmp_path: Path, monkeypatch):
+    """PM-023: V2.5 all-fail records `v2_5_aesthetic_failed` in `job.result_data` and fails
+    the job with RuntimeError; partial-fail completes and records the failed count."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("m14-1-v25-fail")
+            run_id, _, s_ids = await _seed_traj_run(
+                env, ds, "v25-fail",
+                [(200, 0, _basis_vec(1)), (200, 1, _basis_vec(2))],
+                {200: {"val_loss": 0.3}},
+            )
+
+            async def _fake_laion(vecs: np.ndarray):
+                return [5.5, 6.0]
+
+            async def _all_fail_v25(db, run_obj, folder, valid_samples, *, job_id=None, progress=None):
+                return {}
+
+            monkeypatch.setattr(memorization, "score_samples_laion_cpu_optional", _fake_laion)
+            monkeypatch.setattr(memorization, "score_samples_v2_5_gpu", _all_fail_v25)
+            async with env.Session() as db:
+                job_fail = await memorization.enqueue_memorization_check(db, run_id, score_aesthetic_v2_5=True)
+            fin_fail = await wait_for_job(env, job_fail.id)
+            assert fin_fail["status"] == "failed" and "Aesthetic V2.5" in (fin_fail["error_msg"] or "")
+            assert fin_fail["result_data"]["v2_5_aesthetic_scored"] == 0
+            assert fin_fail["result_data"]["v2_5_aesthetic_failed"] == 2
+            detail_fail = (await env.client.get(f"{API}/training-runs/{run_id}")).json()
+            assert detail_fail["memorization_checked_at"] is None
+            assert detail_fail["checkpoints"][0]["metrics_json"] == {"val_loss": 0.3}
+
+            async def _partial_v25(db, run_obj, folder, valid_samples, *, job_id=None, progress=None):
+                return {s_ids[0]: 7.25}
+
+            monkeypatch.setattr(memorization, "score_samples_v2_5_gpu", _partial_v25)
+            async with env.Session() as db:
+                job_part = await memorization.enqueue_memorization_check(db, run_id, score_aesthetic_v2_5=True)
+            fin_part = await wait_for_job(env, job_part.id)
+            assert fin_part["status"] == "completed", fin_part
+            assert (fin_part["result_data"]["v2_5_aesthetic_scored"], fin_part["result_data"]["v2_5_aesthetic_failed"]) == (1, 1)
 
     run(scenario())

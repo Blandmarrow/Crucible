@@ -10,6 +10,12 @@
   --training-lr-b: color-mix(in srgb, var(--info) 72%, var(--fg-mute));
   --training-band-a: color-mix(in srgb, var(--accent) 20%, transparent);
   --training-band-b: color-mix(in srgb, var(--info) 22%, transparent);
+  --clip-curve-style: var(--accent);
+  --clip-curve-max-nn: var(--bad);
+  --clip-curve-collapse: var(--orange);
+  --clip-curve-step0: var(--info);
+  --clip-curve-stepd: color-mix(in srgb, var(--info) 55%, var(--fg-mute));
+  --clip-curve-aesthetic: var(--warn);
   position: relative;
   background: var(--surface-2);
   border: 1px solid var(--line);
@@ -25,6 +31,12 @@
   --training-lr-b: var(--info);
   --training-band-a: color-mix(in srgb, var(--accent-text) 18%, transparent);
   --training-band-b: color-mix(in srgb, var(--info) 20%, transparent);
+  --clip-curve-style: var(--accent-text);
+  --clip-curve-max-nn: var(--bad);
+  --clip-curve-collapse: var(--orange);
+  --clip-curve-step0: var(--info);
+  --clip-curve-stepd: color-mix(in srgb, var(--info) 45%, var(--fg-dim));
+  --clip-curve-aesthetic: var(--warn);
 }
 
 .training-loss-legend {
@@ -143,4 +155,108 @@
 .training-ck-dot-btn:focus-visible .training-ck-dot-ring {
   stroke: var(--info);
   stroke-width: 2.7;
+}
+
+/* ── M14.1 Batch 3: CLIP Trajectory chart controls, swatches, and disclaimer ── */
+.training-clip-svg {
+  height: 210px;
+}
+
+.training-clip-slot-swatch {
+  position: relative;
+  display: inline-block;
+  width: 18px;
+  height: 8px;
+  flex-shrink: 0;
+}
+.training-clip-slot-swatch.is-a::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  border-top: 2px solid var(--fg);
+  transform: translateY(-50%);
+}
+.training-clip-slot-swatch.is-a::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fg);
+  transform: translate(-50%, -50%);
+}
+.training-clip-slot-swatch.is-b::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  border-top: 2px dashed var(--fg-mute);
+  transform: translateY(-50%);
+}
+.training-clip-slot-swatch.is-b::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  border: 1.5px solid var(--fg-mute);
+  transform: translate(-50%, -50%);
+}
+
+.training-clip-curve-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.training-clip-curve-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.training-clip-baseline-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--clip-curve-aesthetic);
+  background: var(--warn-bg);
+  border: 1px solid color-mix(in srgb, var(--warn) 38%, transparent);
+  white-space: nowrap;
+}
+
+.training-clip-baseline-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 0;
+  border-top: 2px dashed var(--clip-curve-aesthetic);
+  flex-shrink: 0;
+}
+
+.training-clip-disclaimer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding: 4px 9px;
+  border-radius: var(--r-sm);
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--fg-mute);
+  background: color-mix(in srgb, var(--warn-bg) 55%, var(--surface-1));
+  border: 1px solid color-mix(in srgb, var(--warn) 34%, transparent);
 }

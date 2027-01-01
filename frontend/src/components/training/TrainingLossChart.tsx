@@ -25,11 +25,14 @@ import {
   type LossXAxisMeta,
   type LossXAxisMode,
 } from "../../utils/trainingChartMath";
+import ClipTrajectoryPanel from "./ClipTrajectoryPanel";
 import LossChartToolbar from "./LossChartToolbar";
 import LossCurvePlot, {
   type HoveredLossItem, type PlottedCheckpointMarker, type PlottedLossPoint, type PlottedLossSeries,
 } from "./LossCurvePlot";
 import "./training-charts.css";
+
+type ChartTab = "loss" | "clip";
 
 interface LossSeries {
   slot: "A" | "B";
@@ -60,6 +63,7 @@ const MIN_CHART_W = 420;
 export default function TrainingLossChart({
   runA, runB, detailA, detailB, stepA, stepB, onSelectCheckpointStep, open, onToggleOpen,
 }: TrainingLossChartProps) {
+  const [activeTab, setActiveTab] = useState<ChartTab>("loss");
   const [showSecondary, setShowSecondary] = useState(false);
   const [selectedSecondary, setSelectedSecondary] = useState("");
   const [clipSpikes, setClipSpikes] = useState(false);
@@ -128,7 +132,7 @@ export default function TrainingLossChart({
     const observer = new ResizeObserver(syncWidth);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [open, hasSeries, runA?.id, runB?.id]);
+  }, [open, activeTab, hasSeries, runA?.id, runB?.id]);
 
   const secondaryKeys = useMemo(() => findSecondaryMetricKeys(series), [series]);
   const secondaryKey = secondaryKeys.includes(selectedSecondary) ? selectedSecondary : (secondaryKeys[0] ?? null);
@@ -248,14 +252,39 @@ export default function TrainingLossChart({
     });
   }, [hoverX, plottedSeries]);
 
+  const selectTab = (tab: ChartTab) => {
+    setActiveTab(tab);
+    if (!open) onToggleOpen();
+  };
+
   return (
     <section className="panel" data-testid="training-loss-panel">
       <div className="panel-h justify-between flex-wrap gap-2.5">
-        <div className="row-flex">
+        <div className="row-flex gap-2.5 flex-wrap">
           <button type="button" className="training-panel-toggle" aria-expanded={open} onClick={onToggleOpen}>
             {open ? <ChevronDown className="w-3.5 h-3.5 text-fg-dim" /> : <ChevronRight className="w-3.5 h-3.5 text-fg-dim" />}
-            <h3>Loss Curve Comparison</h3>
+            <h3>{activeTab === "loss" ? "Loss Curve Comparison" : "CLIP Trajectory"}</h3>
           </button>
+          <div className="seg training-seg-sm" role="tablist" aria-label="Training chart mode" data-testid="training-chart-tabs">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "loss"}
+              data-testid="training-chart-tab-loss"
+              onClick={() => selectTab("loss")}
+            >
+              Loss
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "clip"}
+              data-testid="training-chart-tab-clip"
+              onClick={() => selectTab("clip")}
+            >
+              CLIP Trajectory
+            </button>
+          </div>
           <span className="mono text-[11px] text-fg-dim">Run A vs Run B · click checkpoint markers to jump samples</span>
         </div>
         <div className="row-flex gap-1.5">
@@ -269,7 +298,17 @@ export default function TrainingLossChart({
 
       {open && (
         <div className="panel-b" data-testid="training-loss-chart">
-          {series.length === 0 ? (
+          {activeTab === "clip" ? (
+            <ClipTrajectoryPanel
+              runA={runA}
+              runB={runB}
+              detailA={detailA}
+              detailB={detailB}
+              stepA={stepA}
+              stepB={stepB}
+              onSelectCheckpointStep={onSelectCheckpointStep}
+            />
+          ) : series.length === 0 ? (
             <div className="py-5 px-4 text-center text-fg-mute text-[12.5px]">
               Neither selected run has a loss curve yet. Import an AI-Toolkit run (<span className="mono">loss_log.db</span>) or attach a CSV loss log when importing a Generic Folder run.
             </div>

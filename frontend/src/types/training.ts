@@ -41,6 +41,8 @@ export interface TrainingDatasetSummaryNumbers {
   resolution?: TrainingDatasetSummaryResolution;
   score_means?: Record<string, number>;
   score_coverage?: Record<string, number>;
+  aesthetic_model?: "laion" | "v2_5" | "mixed" | string | null;
+  aesthetic_model_counts?: Record<string, number>;
   target_resolution?: number | null;
   caption_token_limit?: number | null;
   version_dirty?: boolean | null;
@@ -212,6 +214,7 @@ export interface TrainingCheckpointUpdate {
 export interface MemorizationCheckRequest {
   threshold?: number;
   force_reembed?: boolean;
+  score_aesthetic_v2_5?: boolean;
   label?: string | null;
 }
 

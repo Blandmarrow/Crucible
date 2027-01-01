@@ -108,8 +108,10 @@ export function ClipCheckModal({
   onStarted: (jobId: string, runName: string) => void;
 }) {
   const uid = useId();
+  const datasetUsesV25 = run.dataset_summary_json?.numbers?.aesthetic_model === "v2_5";
   const [threshold, setThreshold] = useState<number>(run.memorization_threshold ?? 0.92);
   const [forceReembed, setForceReembed] = useState(false);
+  const [scoreAestheticV25, setScoreAestheticV25] = useState(datasetUsesV25);
   const [label, setLabel] = useState("");
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -127,6 +129,7 @@ export function ClipCheckModal({
       const res = await trainingApi.startMemorizationCheck(run.id, {
         threshold,
         force_reembed: forceReembed,
+        score_aesthetic_v2_5: scoreAestheticV25,
         label: label.trim() || null,
       });
       onStarted(res.job_id, run.name);
@@ -178,6 +181,25 @@ export function ClipCheckModal({
             <span className="font-medium text-fg">Force re-embed training samples (ignore cached sample CLIP vectors)</span>
             <span className="block text-fg-mute text-[11px]">
               Recompute CLIP embeddings for training samples instead of reusing stored sample vectors.
+            </span>
+          </span>
+        </label>
+
+        <label className="flex items-start gap-2 cursor-pointer text-xs">
+          <input
+            type="checkbox"
+            className="checkbox mt-0.5"
+            data-testid="clip-check-v25-checkbox"
+            checked={scoreAestheticV25}
+            onChange={(e) => setScoreAestheticV25(e.target.checked)}
+          />
+          <span>
+            <span className="font-medium text-fg">Also score samples with Aesthetic V2.5 (GPU)</span>
+            <span className="block text-fg-mute text-[11px]">
+              CPU LAION aesthetic scoring runs automatically (0 MB VRAM). Enable V2.5 for a second GPU pass
+              {datasetUsesV25
+                ? " — pre-checked to match this run's V2.5-scored dataset."
+                : " to compare checkpoints on the Aesthetic V2.5 scale."}
             </span>
           </span>
         </label>

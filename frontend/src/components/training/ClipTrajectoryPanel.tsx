@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TrainingCheckpoint, TrainingRunDetail, TrainingRunSummary } from "../../types/training";
+import { clampZoomRange, type ChartXRange } from "../../utils/trainingChartZoom";
 import {
   chooseDefaultAestheticScorer,
   CLIP_LEFT_CURVES,
@@ -16,6 +17,7 @@ import {
   type AestheticScorer,
   type ClipCurveId,
   type ClipScopeMode,
+  type TrajectoryCheckpointPoint,
   type TrajectorySeries,
 } from "../../utils/trainingTrajectoryMath";
 import ClipTrajectoryPlot from "./ClipTrajectoryPlot";
@@ -38,10 +40,16 @@ export interface ClipTrajectoryPanelProps {
   scorerChoice: AestheticScorer | null;
   onScorerChange: (scorer: AestheticScorer) => void;
   onSelectCheckpointStep: (slot: "A" | "B", step: number) => void;
+  expanded?: boolean;
+  xRange?: ChartXRange | null;
+  onZoomChange?: (next: ChartXRange | null) => void;
 }
 
 const DEFAULT_CHART_W = 760;
 const MIN_CHART_W = 420;
+const DEFAULT_CHART_H = 210;
+const MIN_EXPANDED_CHART_H = 340;
+const STEP_EPS = 1e-6;
 
 function extractSampledSteps(checkpoints: ReadonlyArray<TrainingCheckpoint> | undefined): number[] | undefined {
   if (!checkpoints || checkpoints.length === 0) return undefined;
@@ -64,10 +72,14 @@ export default function ClipTrajectoryPanel({
   scorerChoice,
   onScorerChange,
   onSelectCheckpointStep,
+  expanded = false,
+  xRange = null,
+  onZoomChange,
 }: ClipTrajectoryPanelProps) {
   const distinctRunB = runB && runB.id !== runA?.id ? runB : null;
   const [hoverStep, setHoverStep] = useState<number | null>(null);
   const [chartW, setChartW] = useState(DEFAULT_CHART_W);
+  const [chartH, setChartH] = useState(expanded ? MIN_EXPANDED_CHART_H : DEFAULT_CHART_H);
   const svgWrapRef = useRef<HTMLDivElement | null>(null);
 
   const seriesA = useMemo<TrajectorySeries | null>(() => {
@@ -120,16 +132,22 @@ export default function ClipTrajectoryPanel({
   useEffect(() => {
     const el = svgWrapRef.current;
     if (!el) return;
-    const syncWidth = () => {
-      const w = Math.round(el.getBoundingClientRect().width);
+    const syncSize = () => {
+      const rect = el.getBoundingClientRect();
+      const w = Math.round(rect.width);
       if (w > 0) setChartW(Math.max(MIN_CHART_W, w));
+      if (expanded) {
+        setChartH(Math.max(MIN_EXPANDED_CHART_H, Math.round(rect.height)));
+      } else {
+        setChartH(DEFAULT_CHART_H);
+      }
     };
-    syncWidth();
+    syncSize();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(syncWidth);
+    const observer = new ResizeObserver(syncSize);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [hasAnyTrajectory, visibleSeries.length, runA?.id, distinctRunB?.id]);
+  }, [expanded, hasAnyTrajectory, visibleSeries.length, runA?.id, distinctRunB?.id]);
 
   const scorerAvail = useMemo(() => detectAvailableScorers(visibleSeries), [visibleSeries]);
   const defaultScorer = useMemo(
@@ -181,24 +199,52 @@ export default function ClipTrajectoryPanel({
     [enabledCurves.max_nn, curveHasData.max_nn, visibleSeries],
   );
 
-  const { xBounds, leftBounds, rightBounds } = useMemo(() => {
-    const leftVals: number[] = [];
-    const rightVals: number[] = [];
-    for (const s of visibleSeries) {
-      for (const pt of s.points) {
+  const fullXBounds = useMemo(() => computeStepXBounds(visibleSeries), [visibleSeries]);
+  const activeRange = useMemo(
+    () => clampZoomRange(xRange, fullXBounds.minStep, fullXBounds.maxStep, 1),
+    [xRange, fullXBounds.minStep, fullXBounds.maxStep],
+  );
+  const xBounds = useMemo(
+    () => (activeRange ? { minStep: activeRange.min, maxStep: activeRange.max } : fullXBounds),
+    [activeRange, fullXBounds],
+  );
+
+  const { leftBounds, rightBounds } = useMemo(() => {
+    const minS = xBounds.minStep - STEP_EPS;
+    const maxS = xBounds.maxStep + STEP_EPS;
+    const allPoints = visibleSeries.flatMap((s) => s.points);
+    const inRange = activeRange
+      ? allPoints.filter((pt) => pt.step >= minS && pt.step <= maxS)
+      : allPoints;
+    const sourcePoints = inRange.length > 0 ? inRange : allPoints;
+
+    const collectLeft = (pts: ReadonlyArray<TrajectoryCheckpointPoint>) => {
+      const vals: number[] = [];
+      for (const pt of pts) {
         for (const curve of CLIP_LEFT_CURVES) {
           if (!enabledCurves[curve.id]) continue;
           const v = getLeftCurveValue(pt, curve.id);
-          if (v !== null) leftVals.push(v);
-        }
-        if (aestheticActive && activeScorer) {
-          const av = getAestheticValue(pt, activeScorer);
-          if (av !== null) rightVals.push(av);
+          if (v !== null) vals.push(v);
         }
       }
-    }
+      return vals;
+    };
+    const collectRight = (pts: ReadonlyArray<TrajectoryCheckpointPoint>) => {
+      if (!aestheticActive || !activeScorer) return [];
+      const vals: number[] = [];
+      for (const pt of pts) {
+        const av = getAestheticValue(pt, activeScorer);
+        if (av !== null) vals.push(av);
+      }
+      return vals;
+    };
+
+    let leftVals = collectLeft(sourcePoints);
+    if (leftVals.length === 0 && sourcePoints !== allPoints) leftVals = collectLeft(allPoints);
+    let rightVals = collectRight(sourcePoints);
+    if (rightVals.length === 0 && sourcePoints !== allPoints) rightVals = collectRight(allPoints);
+
     return {
-      xBounds: computeStepXBounds(visibleSeries),
       leftBounds: computeClipLeftYBounds(
         leftVals,
         thresholds.map((t) => t.value),
@@ -208,15 +254,31 @@ export default function ClipTrajectoryPanel({
         baselineResolution.baselines.map((b) => b.value),
       ),
     };
-  }, [visibleSeries, enabledCurves, aestheticActive, activeScorer, thresholds, baselineResolution.baselines]);
+  }, [
+    visibleSeries,
+    activeRange,
+    xBounds,
+    enabledCurves,
+    aestheticActive,
+    activeScorer,
+    thresholds,
+    baselineResolution.baselines,
+  ]);
 
   const hovered = useMemo<HoveredTrajectoryItem[]>(() => {
     if (hoverStep === null) return [];
+    const minS = xBounds.minStep - STEP_EPS;
+    const maxS = xBounds.maxStep + STEP_EPS;
     return visibleSeries.flatMap((s) => {
-      const point = findNearestTrajectoryPoint(s.points, hoverStep);
+      const scoped = activeRange
+        ? s.points.filter((pt) => pt.step >= minS && pt.step <= maxS)
+        : s.points;
+      const point = findNearestTrajectoryPoint(scoped.length > 0 ? scoped : s.points, hoverStep);
       return point ? [{ series: s, point }] : [];
     });
-  }, [hoverStep, visibleSeries]);
+  }, [hoverStep, visibleSeries, activeRange, xBounds]);
+
+  const effectiveChartH = expanded ? Math.max(MIN_EXPANDED_CHART_H, chartH) : DEFAULT_CHART_H;
 
   if (!hasAnyTrajectory) {
     return (
@@ -232,7 +294,10 @@ export default function ClipTrajectoryPanel({
   }
 
   return (
-    <div className="training-loss-wrap" data-testid="training-clip-trajectory">
+    <div
+      className={`training-loss-wrap${expanded ? " is-expanded" : ""}`}
+      data-testid="training-clip-trajectory"
+    >
       <ClipTrajectoryToolbar
         scope={scope}
         hasDistinctB={distinctRunB !== null}
@@ -247,6 +312,9 @@ export default function ClipTrajectoryPanel({
         onScorerChange={onScorerChange}
         aestheticActive={aestheticActive}
         baselineResolution={baselineResolution}
+        fullXBounds={fullXBounds}
+        xRange={activeRange}
+        onZoomChange={onZoomChange}
       />
 
       {visibleSeries.length === 0 ? (
@@ -258,11 +326,19 @@ export default function ClipTrajectoryPanel({
         </div>
       ) : (
         <>
-          <div ref={svgWrapRef} className="w-full">
+          <div
+            ref={svgWrapRef}
+            className={expanded ? "training-chart-svg-stage is-expanded" : "w-full"}
+          >
             <ClipTrajectoryPlot
               series={visibleSeries}
               chartW={chartW}
+              chartH={expanded ? effectiveChartH : undefined}
               xBounds={xBounds}
+              fullXBounds={fullXBounds}
+              xRange={activeRange}
+              onZoomChange={onZoomChange}
+              allowBareWheel={Boolean(expanded)}
               leftBounds={leftBounds}
               rightBounds={rightBounds}
               enabledCurves={enabledCurves}

@@ -75,4 +75,11 @@ deletes its entry below and adds a paragraph to the top of that record.
 - **Why here:** `docs/dev/captioning/jobs.md` reached 3,508 / 3,500 words; moving concurrency, queuing, and `CaptioningPage` UI/mode mechanics into a sibling file inside the `docs/dev/captioning/` hub family leaves `jobs.md` (~1,850 words, ~53%) focused on post-processing, `{previous_caption}`, artifacts/gates, and sidecar writes, and the new file (~1,650 words, ~47%) on execution and UI, both under 60% of budget without touching `CLAUDE.md`
 - **Watch for:** update `docs/dev/captioning.md`'s hub table and `Where things live` rows (`InOrderCalls`, `CaptioningPage.tsx`), and check inbound `§ Requests in flight` / `§ The page's two modes` pointers in `docs/dev/llm-providers.md`, `docs/dev/settings.md`, and `docs/dev/analyst/caption-check-panel.md`
 
+## docs/training-inspection.md
+
+- **Moves:** § Checkpoint Sample Comparison (~460 words), § CLIP memorization check (413 words), and § Working with the Dataset Analyst (303 words)
+- **New file:** docs/training-samples-clip.md
+- **Why here:** `docs/training-inspection.md` reached 2,551 / 2,500 words after documenting chart zoom/pan, touch, Escape, and Auto-sync behavior; moving sample comparison, CLIP memorization checks, and Analyst training tools into a sibling user guide leaves `docs/training-inspection.md` (~1,370 words, ~55%) focused on A→B diffing, Loss curves, and CLIP trajectories, and the new file (~1,180 words, ~47%) on sample review, memorization, and Analyst workflows — both under 60% of budget
+- **Watch for:** register the new user doc in `README.md`, `docs/features.md`, `docs/training.md`, `frontend/src/constants/docsCatalog.ts`, and `docs/dev/training.md`, and check inbound anchor links to `docs/training-inspection.md` across `docs/` and `docs/dev/training/`
+
 

@@ -19,6 +19,7 @@ import {
   type LossXAxisMeta,
   type LossXAxisMode,
 } from "./trainingChartMath";
+import { clampZoomRange, type ChartXRange } from "./trainingChartZoom";
 
 export interface LossChartSeriesInput {
   slot: "A" | "B";
@@ -62,6 +63,7 @@ export interface BuildPlottedLossChartParams {
   stdBandActive: boolean;
   stepA: number | null;
   stepB: number | null;
+  xRange?: ChartXRange | null;
 }
 
 export function buildPlottedLossChart({
@@ -74,32 +76,33 @@ export function buildPlottedLossChart({
   stdBandActive,
   stepA,
   stepB,
+  xRange,
 }: BuildPlottedLossChartParams) {
   const allX: number[] = [];
-  const primaryYValues: number[] = [];
-  const secondaryYValues: number[] = [];
-  const lrValues: number[] = [];
+  const fullPrimaryYValues: number[] = [];
+  const fullSecondaryYValues: number[] = [];
+  const fullLrValues: number[] = [];
 
   const prepped = series.map((s) => {
     const resolvedPts: Array<{ point: TrainingLossPoint; x: number }> = [];
     const widenForBand = stdBandActive && !clipSpikes && seriesHasLossStd(s.points);
     for (const point of s.points) {
-      if (typeof point.lr === "number" && Number.isFinite(point.lr)) lrValues.push(point.lr);
+      if (typeof point.lr === "number" && Number.isFinite(point.lr)) fullLrValues.push(point.lr);
       const x = resolveXValue(point.step, point.epoch, xAxisMode, s.xMeta);
       if (x === null) continue;
       allX.push(x);
-      primaryYValues.push(point.loss);
+      fullPrimaryYValues.push(point.loss);
       if (
         widenForBand &&
         typeof point.loss_std === "number" &&
         Number.isFinite(point.loss_std) &&
         point.loss_std >= 0
       ) {
-        primaryYValues.push(point.loss + point.loss_std, point.loss - point.loss_std);
+        fullPrimaryYValues.push(point.loss + point.loss_std, point.loss - point.loss_std);
       }
       if (secondaryOn && secondaryKey) {
         const v = point[secondaryKey];
-        if (typeof v === "number" && Number.isFinite(v)) secondaryYValues.push(v);
+        if (typeof v === "number" && Number.isFinite(v)) fullSecondaryYValues.push(v);
       }
       resolvedPts.push({ point, x });
     }
@@ -109,7 +112,7 @@ export function buildPlottedLossChart({
       const x = resolveCheckpointX(ck, s.points, xAxisMode, s.xMeta);
       if (x !== null) {
         allX.push(x);
-        if (!clipSpikes) primaryYValues.push(ck.loss_mean);
+        if (!clipSpikes) fullPrimaryYValues.push(ck.loss_mean);
         checkpoints.push({ checkpoint: ck, x, lossMean: ck.loss_mean });
       }
     }
@@ -124,25 +127,84 @@ export function buildPlottedLossChart({
             xAxisMode,
             s.xMeta,
           );
-    return { s, resolvedPts, checkpoints, activeGuideX };
+    return { s, resolvedPts, checkpoints, activeGuideX, widenForBand };
   });
 
-  const primaryOnlyBounds = computeClippedYBounds(primaryYValues, clipSpikes);
-  const secRange = secondaryYValues.length
-    ? { min: Math.min(...secondaryYValues), max: Math.max(...secondaryYValues) }
+  const fullMinX = allX.length ? Math.min(0, ...allX) : 0;
+  const rawMaxX = allX.length ? Math.max(...allX) : 100;
+  const fullMaxX = rawMaxX > fullMinX ? rawMaxX : fullMinX + 1;
+
+  const activeRange = clampZoomRange(xRange, fullMinX, fullMaxX);
+  const viewMinX = activeRange ? activeRange.min : fullMinX;
+  const viewMaxX = activeRange ? activeRange.max : fullMaxX;
+  const eps = Math.max((viewMaxX - viewMinX) * 1e-6, 1e-9);
+  const inView = (x: number) => x >= viewMinX - eps && x <= viewMaxX + eps;
+
+  // Decide right-axis placement on full-series ranges so zooming never flips axes.
+  const fullPrimaryBounds = computeClippedYBounds(fullPrimaryYValues, clipSpikes);
+  const fullSecRange = fullSecondaryYValues.length
+    ? { min: Math.min(...fullSecondaryYValues), max: Math.max(...fullSecondaryYValues) }
     : null;
   const useRight =
     secondaryOn &&
     shouldUseRightAxis(
       secondaryKey,
-      primaryYValues.length ? { min: primaryOnlyBounds.clipMin, max: primaryOnlyBounds.clipMax } : null,
-      secRange,
+      fullPrimaryYValues.length ? { min: fullPrimaryBounds.clipMin, max: fullPrimaryBounds.clipMax } : null,
+      fullSecRange,
     );
-  const yBounds = useRight ? primaryOnlyBounds : computeClippedYBounds(primaryYValues, clipSpikes, secondaryYValues);
-  const secAxisBounds = useRight ? computeAxisBounds(secondaryYValues) : null;
+  const fullYBounds = useRight
+    ? fullPrimaryBounds
+    : computeClippedYBounds(fullPrimaryYValues, clipSpikes, fullSecondaryYValues);
+
+  let effectivePrimaryY = fullPrimaryYValues;
+  let effectiveSecondaryY = fullSecondaryYValues;
+  let effectiveLr = fullLrValues;
+
+  if (activeRange !== null) {
+    const visiblePrimaryY: number[] = [];
+    const visibleSecondaryY: number[] = [];
+    const visibleLr: number[] = [];
+    for (const { resolvedPts, checkpoints, widenForBand } of prepped) {
+      for (const { point, x } of resolvedPts) {
+        if (!inView(x)) continue;
+        visiblePrimaryY.push(point.loss);
+        if (
+          widenForBand &&
+          typeof point.loss_std === "number" &&
+          Number.isFinite(point.loss_std) &&
+          point.loss_std >= 0
+        ) {
+          visiblePrimaryY.push(point.loss + point.loss_std, point.loss - point.loss_std);
+        }
+        if (secondaryOn && secondaryKey) {
+          const v = point[secondaryKey];
+          if (typeof v === "number" && Number.isFinite(v)) visibleSecondaryY.push(v);
+        }
+        if (typeof point.lr === "number" && Number.isFinite(point.lr)) visibleLr.push(point.lr);
+      }
+      if (!clipSpikes) {
+        for (const ck of checkpoints) {
+          if (inView(ck.x)) visiblePrimaryY.push(ck.lossMean);
+        }
+      }
+    }
+    if (visiblePrimaryY.length > 0) effectivePrimaryY = visiblePrimaryY;
+    if (visibleSecondaryY.length > 0) effectiveSecondaryY = visibleSecondaryY;
+    if (visibleLr.length > 0) effectiveLr = visibleLr;
+  }
+
+  const yBounds =
+    activeRange === null
+      ? fullYBounds
+      : useRight
+        ? computeClippedYBounds(effectivePrimaryY, clipSpikes)
+        : computeClippedYBounds(effectivePrimaryY, clipSpikes, effectiveSecondaryY);
+  const secAxisBounds = useRight ? computeAxisBounds(effectiveSecondaryY) : null;
+
+  // Keep EMA clamp anchored to full-series bounds so zoomed EMA matches unzoomed EMA continuously.
   const emaClamp =
-    clipSpikes && yBounds.clipped
-      ? { min: yBounds.clipMin, max: yBounds.clipMax }
+    clipSpikes && fullYBounds.clipped
+      ? { min: fullYBounds.clipMin, max: fullYBounds.clipMax }
       : null;
 
   const plotted: PlottedLossSeriesData[] = prepped.map(({ s, resolvedPts, checkpoints, activeGuideX }) => {
@@ -160,16 +222,24 @@ export function buildPlottedLossChart({
       rawLoss: point.loss,
       smoothedLoss: smoothed ? smoothed[idx] : point.loss,
     }));
-    return { slot: s.slot, runName: s.run.name, points, checkpoints, activeGuideX };
+    const visibleCheckpoints =
+      activeRange === null ? checkpoints : checkpoints.filter((ck) => inView(ck.x));
+    return {
+      slot: s.slot,
+      runName: s.run.name,
+      points,
+      checkpoints: visibleCheckpoints,
+      activeGuideX,
+    };
   });
 
-  const minX = allX.length ? Math.min(0, ...allX) : 0;
-  const rawMaxX = allX.length ? Math.max(...allX) : 100;
   return {
     plottedSeries: plotted,
-    bounds: { minX, maxX: rawMaxX > minX ? rawMaxX : minX + 1, ...yBounds },
+    bounds: { minX: viewMinX, maxX: viewMaxX, ...yBounds },
+    fullXBounds: { minX: fullMinX, maxX: fullMaxX },
+    isZoomed: activeRange !== null,
     secondaryOnRightAxis: useRight && secAxisBounds !== null,
     secondaryBounds: secAxisBounds,
-    lrBounds: computeLrBounds(lrValues),
+    lrBounds: computeLrBounds(effectiveLr),
   };
 }

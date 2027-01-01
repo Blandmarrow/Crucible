@@ -353,12 +353,20 @@ async def _compare_training_runs(
         assert other is not None
         emit_diff_dataset_summary(items, other.dataset_summary_json, run.dataset_summary_json)
 
-    # 4. Run notes and sweet-spot verdict steps (notes-only, non-own).
+    # 4. Run notes and all checkpoint verdict steps (notes-only, non-own) so verdicts
+    #    on checkpoints outside the 20-row sample still reach the Analyst.
+    _verdict_labels = (
+        ("sweet_spot", "sweet-spot"),
+        ("underfit", "underfit"),
+        ("overcooked", "overcooked"),
+        ("artifacted", "artifacted"),
+    )
     for lbl, r in labeled_runs:
-        sweet_steps = [int(c.step) for c in ckpts_by_run[r.id] if c.verdict == "sweet_spot"]
-        if sweet_steps:
-            prefix = f"{lbl} sweet-spot steps: " if multi_run else "Sweet-spot steps: "
-            items.append(ContextItem("notes", ", ".join(f"step {s}" for s in sweet_steps), prefix=prefix))
+        for verdict_key, verdict_name in _verdict_labels:
+            v_steps = [int(c.step) for c in ckpts_by_run[r.id] if c.verdict == verdict_key]
+            if v_steps:
+                prefix = f"{lbl} {verdict_name} steps: " if multi_run else f"Run {verdict_name} steps: "
+                items.append(ContextItem("notes", ", ".join(f"step {s}" for s in v_steps), prefix=prefix))
         if (r.notes or "").strip():
             prefix = f"{lbl} notes: " if multi_run else "Run notes: "
             items.append(ContextItem("notes", r.notes.strip(), prefix=prefix))
@@ -372,26 +380,28 @@ async def _compare_training_runs(
     for lbl, r in labeled_runs:
         _emit_flagged_by_step(items, lbl, r, samples_by_run[r.id])
 
-    # 7. Compact hyperparam diff (multi-run) before checkpoints; single-run hyperparams
-    #    come after checkpoints & top memorization samples so flat configs never crowd them out.
+    # 7. Compact hyperparam diff (multi-run) before culprits & checkpoints; single-run
+    #    hyperparams come last so flat configs never crowd out culprits or checkpoints.
     if multi_run:
         assert other is not None
         emit_diff_hyperparams(items, other.parsed_hyperparams_json, run.parsed_hyperparams_json)
 
-    # 8. Interleaved checkpoint rows.
+    # 8. Interleaved top memorization samples, Hot Culprits, and deduplicated prompts
+    #    BEFORE checkpoint rows so culprits always survive default tool-result caps.
+    await _emit_memorization_samples(
+        db, ds, ctx, items,
+        [(lbl, r, samples_by_run[r.id]) for lbl, r in labeled_runs],
+        multi_run=multi_run,
+    )
+
+    # 9. Interleaved checkpoint rows (loss/grad/lr/custom metrics; CLIP keys are
+    #    already summarized in the upfront CLIP trajectory line).
     if args.include_checkpoints:
         emit_checkpoint_rows_interleaved(
             items,
             [(lbl, ckpts_by_run[r.id], sample_counts_by_run_step[r.id]) for lbl, r in labeled_runs],
             multi_run=multi_run,
         )
-
-    # 9. Interleaved top memorization samples, deduplicated culprits, and deduplicated prompts.
-    await _emit_memorization_samples(
-        db, ds, ctx, items,
-        [(lbl, r, samples_by_run[r.id]) for lbl, r in labeled_runs],
-        multi_run=multi_run,
-    )
 
     if not multi_run:
         emit_single_hyperparams(items, run.parsed_hyperparams_json)

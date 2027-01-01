@@ -149,29 +149,34 @@ async def _emit_memorization_samples(
     shown_nn_files: set[int] = set()
     prompts_by_idx: dict[int, list[tuple[str, str]]] = {}
 
-    for cid, (hits, peak_cos, flag_cnt, run_lbls) in hot_culprits:
+    checked_run_count = sum(1 for _, run_row, _ in run_entries if run_row.memorization_checked_at is not None)
+    culprit_file_pairs: list[str] = []
+    for rank, (cid, (hits, peak_cos, flag_cnt, run_lbls)) in enumerate(hot_culprits, 1):
         cos_part = f" max {peak_cos:.3f}" if peak_cos >= 0 else ""
         flag_part = f" ({flag_cnt} flagged)" if flag_cnt > 0 else ""
-        runs_part = f" [{','.join(run_lbls)}]" if multi_run and len(run_lbls) < len(run_entries) else ""
+        runs_part = (
+            f" [{','.join(run_lbls)}]"
+            if checked_run_count > 1 and len(run_lbls) < checked_run_count
+            else ""
+        )
         nn_num = nn_nums.get(cid)
         if nn_num is not None:
-            fname = live_map.get(cid, "")
-            if fname:
-                shown_nn_files.add(nn_num)
             items.append(ContextItem(
                 "numbers",
                 f"[[image:{nn_num}]] {hits}×{cos_part}{flag_part}{runs_part}",
                 own=True,
-                prefix="Hot culprit: ",
-                label=base_name(fname) if fname else "",
-                label_category="file_names" if fname else None,
+                prefix=f"Hot culprit #{rank}: ",
             ))
+            fname = live_map.get(cid, "")
+            if fname and nn_num not in shown_nn_files:
+                shown_nn_files.add(nn_num)
+                culprit_file_pairs.append(f"[[image:{nn_num}]]={base_name(fname)}")
         else:
             items.append(ContextItem(
                 "numbers",
                 f"deleted image {hits}×{cos_part}{flag_part}{runs_part}",
                 own=True,
-                prefix="Hot culprit: ",
+                prefix=f"Hot culprit #{rank}: ",
             ))
 
     for row_tuple in zip_longest(*(tops for _, tops in per_run_top)):
@@ -192,10 +197,13 @@ async def _emit_memorization_samples(
             ))
             if nn_num is not None and nn_num not in shown_nn_files and live_map.get(s.nn_image_id or ""):
                 shown_nn_files.add(nn_num)
-                items.append(ContextItem("file_names", base_name(live_map[s.nn_image_id]), prefix=f"Culprit [[image:{nn_num}]]: "))
+                culprit_file_pairs.append(f"[[image:{nn_num}]]={base_name(live_map[s.nn_image_id])}")
             pt = (s.prompt_text or "").strip()
             if pt:
                 prompts_by_idx.setdefault(s.prompt_index, []).append((run_label, pt))
+
+    if culprit_file_pairs:
+        items.append(ContextItem("file_names", ", ".join(culprit_file_pairs), prefix="Culprit files: "))
 
     for pidx in sorted(prompts_by_idx):
         unique_texts = list(dict.fromkeys(pt for _, pt in prompts_by_idx[pidx]))

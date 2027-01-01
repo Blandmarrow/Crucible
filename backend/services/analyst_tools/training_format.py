@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from backend.models.training import TRAINING_CHECKPOINT_VERDICTS
+from backend.services.training.types import is_clip_metric_key
 from backend.services.analyst_context import (
     TOOL_RESULT_MAX_CHARS,
     ContextItem,
@@ -374,10 +375,11 @@ def emit_diff_dataset_summary(
             diffs.append(f"{label} {fmt_num(v1) if v1 is not None else 'none'} -> {fmt_num(v2) if v2 is not None else 'none'}")
     if ax1 != ax2:
         diffs.append(f"attribute_axes {ax1} -> {ax2}")
-    am1 = _safe_aesthetic_model(n1.get("aesthetic_model"))
-    am2 = _safe_aesthetic_model(n2.get("aesthetic_model"))
-    if am1 != am2:
-        diffs.append(f"aesthetic_model {am1 or 'none'} -> {am2 or 'none'}")
+    if "aesthetic_model" in n1 and "aesthetic_model" in n2:
+        am1 = _safe_aesthetic_model(n1.get("aesthetic_model"))
+        am2 = _safe_aesthetic_model(n2.get("aesthetic_model"))
+        if am1 != am2:
+            diffs.append(f"aesthetic_model {am1 or 'none'} -> {am2 or 'none'}")
     r1 = n1.get("resolution") if isinstance(n1.get("resolution"), dict) else {}
     r2 = n2.get("resolution") if isinstance(n2.get("resolution"), dict) else {}
     if r1.get("median_short_side") != r2.get("median_short_side"):
@@ -456,7 +458,7 @@ def emit_clip_trajectory_summary(
     if len(style) >= 2:
         peak_st, peak_v = max(style, key=lambda x: x[1])
         tail = f" (peak {peak_v:.2f} @step {peak_st})" if peak_v > style[-1][1] + 1e-6 else ""
-        segs.append(f"style {style[0][1]:.2f}->{style[-1][1]:.2f}{tail}")
+        segs.append(f"style {style[0][1]:.2f}->{style[-1][1]:.2f} (steps {style[0][0]}–{style[-1][0]}){tail}")
     elif style:
         segs.append(f"style {style[0][1]:.2f} @step {style[0][0]}")
 
@@ -474,13 +476,13 @@ def emit_clip_trajectory_summary(
     if len(inter) >= 2:
         peak_st, peak_v = max(inter, key=lambda x: x[1])
         tail = f" (peak {peak_v:.2f} @step {peak_st})" if peak_v > inter[-1][1] + 1e-6 else ""
-        segs.append(f"inter-prompt sim {inter[0][1]:.2f}->{inter[-1][1]:.2f}{tail}")
+        segs.append(f"inter-prompt sim {inter[0][1]:.2f}->{inter[-1][1]:.2f} (steps {inter[0][0]}–{inter[-1][0]}){tail}")
     elif inter:
         segs.append(f"inter-prompt sim {inter[0][1]:.2f} @step {inter[0][0]}")
 
     drift = _series("clip_step0_delta")
     if len(drift) >= 2:
-        segs.append(f"step-0 drift {drift[0][1]:.2f}->{drift[-1][1]:.2f}")
+        segs.append(f"step-0 drift {drift[0][1]:.2f}->{drift[-1][1]:.2f} (steps {drift[0][0]}–{drift[-1][0]})")
     elif drift:
         segs.append(f"step-0 drift {drift[0][1]:.2f} @step {drift[0][0]}")
 
@@ -575,6 +577,8 @@ def _emit_one_checkpoint_row(
             if not _is_finite_num(v):
                 continue
             ks = str(k)
+            if is_clip_metric_key(ks):
+                continue
             pair = f"{ks}={fmt_num(v)}"
             if _SAFE_METRIC_KEY_RE.match(ks) and ks.lower().startswith(_STANDARD_METRIC_PREFIXES):
                 std_bits.append(pair)

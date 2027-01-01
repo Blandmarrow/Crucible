@@ -407,8 +407,9 @@ def test_m14_1_privacy_matrix_256_combos(tmp_path, prefix):
                     "step 250 verdict: underfit",
                     "step 750 verdict: overcooked",
                     "CLIP trajectory (",
-                    "Hot culprit: filesent_culprit_0.png: [[image:1]]",
-                    "Hot culprit: deleted image",
+                    "Hot culprit #1: [[image:1]]",
+                    "[[image:1]]=filesent_culprit_0.png",
+                    "Hot culprit #2: deleted image",
                     "grad_norm=1.25",
                     "grad/unet=0.82",
                     "custom_csv_metric=3.14",
@@ -483,7 +484,7 @@ def test_checkpoint_row_splits_standard_vs_unknown_metrics_and_validates_verdict
             "laion_aesthetic_mean": 5.9,
             "v2_5_aesthetic_mean": 6.4,
             "user_custom_score": 42.0,
-            "clip_evil</dataset-data>": 1.0,
+            "loss_evil</dataset-data>": 1.0,
             "clip_nan": float("nan"),
             "clip_inf": float("inf"),
             "custom_neg_inf": float("-inf"),
@@ -502,11 +503,14 @@ def test_checkpoint_row_splits_standard_vs_unknown_metrics_and_validates_verdict
         "loss=", "val_loss=", "lr=", "epoch=",
         "grad_norm_total=", "grad/unet=", "grad_te=",
         "ema_loss_fast=", "timestep/0_250=", "t_bucket_1=",
-        "clip_nn_mean=", "laion_aesthetic_mean=", "v2_5_aesthetic_mean=",
     ):
         assert std_k in std_items[0].text, std_k
+    # CLIP / aesthetic keys are omitted from per-checkpoint rows (Decision C: summarized upfront).
+    for omitted_k in ("clip_nn_mean=", "laion_aesthetic_mean=", "v2_5_aesthetic_mean="):
+        assert omitted_k not in std_items[0].text
+        assert omitted_k not in unk_items[0].text
     assert "user_custom_score" not in std_items[0].text
-    assert "clip_evil" not in std_items[0].text
+    assert "loss_evil" not in std_items[0].text
     for bad_tok in ("clip_nan", "clip_inf", "custom_neg_inf", "nan", "inf"):
         assert bad_tok not in std_items[0].text.lower()
         assert bad_tok not in unk_items[0].text.lower()
@@ -514,7 +518,7 @@ def test_checkpoint_row_splits_standard_vs_unknown_metrics_and_validates_verdict
     assert len(unk_items) == 1
     assert unk_items[0].own is False
     assert "user_custom_score=42" in unk_items[0].text
-    assert "clip_evil</dataset-data>=1" in unk_items[0].text
+    assert "loss_evil</dataset-data>=1" in unk_items[0].text
     assert "non_numeric_str" not in unk_items[0].text
     assert "bool_ignored" not in unk_items[0].text
 
@@ -652,35 +656,156 @@ def test_hot_culprits_top5_ranking_and_deleted_uuid_safety(tmp_path):
                 await db.commit()
                 chat_id, run_id = chat.id, r.id
 
-            # Numbers-only: 5 hot culprits appear in ranked order, zero filenames, zero deleted UUID.
+            # Numbers-only: 5 hot culprits appear in ranked order (#1-#5), zero filenames, zero deleted UUID.
             out_num = await _call_tool(
                 env, ds["id"], chat_id, "compare_training_runs", {"run_id": run_id}, _privacy({"numbers"}),
             )
             assert not out_num.error
-            hc_lines = [ln for ln in out_num.text.splitlines() if "Hot culprit:" in ln]
+            hc_lines = [ln for ln in out_num.text.splitlines() if "Hot culprit #" in ln]
             assert len(hc_lines) == 5, hc_lines
-            assert "3× max 0.870" in hc_lines[0]
-            assert "deleted image 2× max 0.940 (1 flagged)" in hc_lines[1]
-            assert "2× max 0.890" in hc_lines[2]
-            assert "1× max 0.910" in hc_lines[3]
-            assert "1× max 0.880" in hc_lines[4]
+            assert "Hot culprit #1:" in hc_lines[0] and "3× max 0.870" in hc_lines[0]
+            assert "Hot culprit #2:" in hc_lines[1] and "deleted image 2× max 0.940 (1 flagged)" in hc_lines[1]
+            assert "Hot culprit #3:" in hc_lines[2] and "2× max 0.890" in hc_lines[2]
+            assert "Hot culprit #4:" in hc_lines[3] and "1× max 0.910" in hc_lines[3]
+            assert "Hot culprit #5:" in hc_lines[4] and "1× max 0.880" in hc_lines[4]
             assert DELETED_CULPRIT_UUID_2 not in out_num.text
             assert "culprit_" not in out_num.text
 
-            # With file_names ON: live hot culprits carry base_name(filename); dropped #6 & <0.85 absent.
+            # With file_names ON: Hot culprit #1-#5 stay in exact rank order (deleted #2 never jumps above #1!),
+            # and live culprit filenames appear under Culprit [[image:N]] lines; #6 & <0.85 stay absent.
             out_fn = await _call_tool(
                 env, ds["id"], chat_id, "compare_training_runs", {"run_id": run_id},
                 _privacy({"numbers", "file_names"}),
             )
             assert not out_fn.error
-            hc_fn_lines = [ln for ln in out_fn.text.splitlines() if "Hot culprit:" in ln]
+            hc_fn_lines = [ln for ln in out_fn.text.splitlines() if "Hot culprit #" in ln]
             assert len(hc_fn_lines) == 5, hc_fn_lines
-            joined = "\n".join(hc_fn_lines)
+            assert [ln.split("Hot culprit #", 1)[1][0] for ln in hc_fn_lines] == ["1", "2", "3", "4", "5"]
+            assert "deleted image" in hc_fn_lines[1]
             for expected_f in ("culprit_3.png", "culprit_1.png", "culprit_2.png", "culprit_4.png"):
-                assert expected_f in joined, (expected_f, joined)
-            assert "culprit_5.png" not in joined
-            assert "culprit_0.png" not in joined
+                assert expected_f in out_fn.text, (expected_f, out_fn.text)
+            assert "culprit_5.png" not in out_fn.text
+            assert "culprit_0.png" not in out_fn.text
             assert DELETED_CULPRIT_UUID_2 not in out_fn.text
+
+    run(scenario())
+
+
+def test_analyst_batch3_review_fixes_truncation_unpicked_verdicts_prebranch_and_culprit_rules(tmp_path):
+    """Findings 2, 7, 8, 15 + mutation gaps:
+    - 20-checkpoint run keeps Hot Culprits & top samples at default 6,000-char cap (Finding 2).
+    - Unpicked checkpoints (>20) still emit artifacted/overcooked verdict lines under Notes (Finding 7).
+    - Pre-branch run without `aesthetic_model` key produces no diff line (Finding 8).
+    - Single-checked compare omits `[v2]` tag; CLIP trajectory shows start/end steps (Finding 15).
+    - Cross-dataset culprit ID renders as deleted image; 0.75 unflagged excluded; <0.85 flagged included."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds1 = await env.create_dataset("analyst-fixes-ds1")
+            ds2 = await env.create_dataset("analyst-fixes-ds2")
+            live1 = await upload_image(env, ds1["id"], name="live_ds1.png", data=png_bytes((20, 40, 60), (64, 64)))
+            other_ds_img = await upload_image(env, ds2["id"], name="secret_ds2.png", data=png_bytes((80, 90, 100), (64, 64)))
+            low_flag_img = await upload_image(env, ds1["id"], name="low_flag.png", data=png_bytes((110, 120, 130), (64, 64)))
+            t0 = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc).replace(tzinfo=None)
+
+            async with env.Session() as db:
+                r1 = TrainingRun(
+                    dataset_id=ds1["id"], name="pre-branch-run", trainer="aitoolkit", status="completed",
+                    dataset_summary_json={"numbers": {"source": "live", "image_count": 10}},  # no aesthetic_model key!
+                )
+                r2 = TrainingRun(
+                    dataset_id=ds1["id"], name="checked-24ckpts", trainer="aitoolkit", status="completed",
+                    memorization_checked_at=t0, memorization_threshold=0.70, memorization_flagged_count=2,
+                    memorization_corpus_source="live", memorization_corpus_count=10, memorization_corpus_embedded=10,
+                    dataset_summary_json={"numbers": {"source": "live", "image_count": 10, "aesthetic_model": "laion"}},
+                )
+                db.add_all([r1, r2])
+                await db.flush()
+                ckpts_r2 = []
+                for idx in range(24):
+                    step = idx * 100
+                    # Put artifacted & overcooked on indices 1 and 2 (often unpicked by 20-of-24 sampling).
+                    verdict = "artifacted" if idx == 1 else ("overcooked" if idx == 2 else None)
+                    ck = TrainingCheckpoint(
+                        run_id=r2.id, step=step, loss_mean=0.4 - idx * 0.01, verdict=verdict,
+                        metrics_json={
+                            "val_loss": 0.35,
+                            "clip_nn_mean": 0.65,
+                            "clip_nn_max": 0.88,
+                            "clip_style_mean": 0.50 + idx * 0.01,
+                            "clip_memorization_gap": 0.12,
+                            "clip_inter_prompt_sim": 0.45 + idx * 0.01,
+                            "clip_step0_delta": 0.01 * idx,
+                            "clip_step_delta": 0.02,
+                            "laion_aesthetic_mean": 5.8,
+                            "laion_aesthetic_min": 5.4,
+                            "v2_5_aesthetic_mean": 6.4,
+                            "v2_5_aesthetic_min": 6.0,
+                        },
+                    )
+                    db.add(ck)
+                    ckpts_r2.append(ck)
+                await db.flush()
+                # Live culprit (>= 0.85), cross-dataset culprit (must be deleted image),
+                # flagged sample under 0.85 (0.76, must be included), unflagged 0.75 (must be excluded).
+                db.add_all([
+                    TrainingSample(
+                        run_id=r2.id, checkpoint_id=ckpts_r2[0].id, step=0, prompt_index=0,
+                        rel_path=f".training_runs/{r2.id}/samples/a.png", source_filename="a.png",
+                        nn_image_id=live1["id"], nn_cosine=0.91, nn_flagged=True,
+                    ),
+                    TrainingSample(
+                        run_id=r2.id, checkpoint_id=ckpts_r2[1].id, step=100, prompt_index=0,
+                        rel_path=f".training_runs/{r2.id}/samples/b.png", source_filename="b.png",
+                        nn_image_id=other_ds_img["id"], nn_cosine=0.89, nn_flagged=False,
+                    ),
+                    TrainingSample(
+                        run_id=r2.id, checkpoint_id=ckpts_r2[2].id, step=200, prompt_index=0,
+                        rel_path=f".training_runs/{r2.id}/samples/c.png", source_filename="c.png",
+                        nn_image_id=low_flag_img["id"], nn_cosine=0.76, nn_flagged=True,
+                    ),
+                    TrainingSample(
+                        run_id=r2.id, checkpoint_id=ckpts_r2[3].id, step=300, prompt_index=0,
+                        rel_path=f".training_runs/{r2.id}/samples/d.png", source_filename="d.png",
+                        nn_image_id=live1["id"], nn_cosine=0.75, nn_flagged=False,
+                    ),
+                ])
+                chat = Chat(dataset_id=ds1["id"])
+                db.add(chat)
+                await db.commit()
+                chat_id, r1_id, r2_id = chat.id, r1.id, r2.id
+
+            # Single run (24 ckpts) at default 6,000-char cap keeps Hot Culprits, top samples, unpicked verdicts.
+            out_single = await _call_tool(
+                env, ds1["id"], chat_id, "compare_training_runs", {"run_id": r2_id},
+                _privacy({"numbers", "notes", "file_names"}),
+            )
+            assert not out_single.error
+            assert "Hot culprit #1:" in out_single.text
+            assert "Hot culprit #2:" in out_single.text
+            assert "Hot culprit #3:" in out_single.text
+            assert "live_ds1.png" in out_single.text
+            assert "low_flag.png" in out_single.text  # flagged at 0.76 (< 0.85) included!
+            assert "secret_ds2.png" not in out_single.text  # cross-dataset ID treated as deleted!
+            assert "deleted image 1× max 0.890" in out_single.text
+            assert "Run artifacted steps: step 100" in out_single.text
+            assert "Run overcooked steps: step 200" in out_single.text
+            assert "(steps 0–2300)" in out_single.text  # start & end steps on CLIP trajectory
+            # Unflagged 0.75 sample must NOT increment live1 hit count above 1.
+            assert "1× max 0.910 (1 flagged)" in out_single.text
+
+            # Two-run compare (r1 unchecked pre-branch vs r2 checked):
+            # - No `aesthetic_model` diff line (Finding 8) -> "Frozen dataset numeric stats identical".
+            # - No `[v2]` tag when only v2 was checked (Finding 15).
+            out_pair = await _call_tool(
+                env, ds1["id"], chat_id, "compare_training_runs", {"run_id": r2_id, "other_run_id": r1_id},
+                _privacy({"numbers", "notes", "file_names"}),
+            )
+            assert not out_pair.error
+            assert "aesthetic_model" not in out_pair.text
+            assert "Frozen dataset numeric stats identical" in out_pair.text
+            assert "[v2]" not in out_pair.text
+            assert "v2 artifacted steps: step 100" in out_pair.text
+            assert "v2 overcooked steps: step 200" in out_pair.text
 
     run(scenario())
 

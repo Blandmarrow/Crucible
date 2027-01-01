@@ -18,4 +18,3 @@
   - **Always-on GPU V2.5 during every CLIP check:** adds an extra GPU model load and seconds of VRAM pressure even for users who never enabled V2.5 or are running on low-VRAM hardware.
   - **Plotting a dataset baseline across mismatched or mixed scorers:** creates false "above/below dataset quality" signals due to incompatible model scales.
 - **How it's verified:** `backend/tests/test_training_trajectories.py`, `backend/tests/test_training_scoring_jobs.py`, `frontend/e2e/training-batch3.spec.ts`, `frontend/e2e/training-batch3-fixes.spec.ts`, and local RTX 5090 GPU smoke parity checks (CPU LAION 5.3125 vs GPU 5.3145; V2.5 4.4105 vs 4.4105).
-

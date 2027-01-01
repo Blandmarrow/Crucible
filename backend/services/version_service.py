@@ -61,6 +61,7 @@ from backend.services.attribute_service import (
     dataset_attributes_by_image,
     set_attributes_from_snapshot,
 )
+from backend.services.caption_hygiene import sync_negation_flag
 from backend.services.detection_service import (
     canonical_detections, detections_by_image, set_detections,
 )
@@ -2058,6 +2059,7 @@ async def restore_snapshot(
             # (e.g. restoring a recaption trial's pre-trial snapshot).
             img.captioned_at = ver.created_at
         img.quality_flags = dict(state.quality_flags or {})
+        sync_negation_flag(img, state.caption_text)
         img.flag_thresholds = dict(state.flag_thresholds) if state.flag_thresholds else None
         img.filename = state.filename
         img.original_filename = state.original_filename
@@ -2405,6 +2407,9 @@ async def restore_snapshot(
                 else:
                     for key, value in (p.pre_pixel or {}).items():
                         setattr(p.img, key, value)
+                    # `pre_pixel` restored pre-restore `quality_flags` while `caption_text`
+                    # kept the snapshot's text, so re-sync the caption-derived flag.
+                    sync_negation_flag(p.img, state.caption_text)
                     if p.detections_written:
                         await set_detections(db, {p.img.id: p.pre_detections or []})
                     if p.attributes_written:

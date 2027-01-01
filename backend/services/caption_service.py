@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import utcnow
 from backend.models import Image
+from backend.services.caption_hygiene import sync_negation_flag
 from backend.services.image_scope import flag_exclusions
 from backend.utils import chunked, normalize_subfolder
 
@@ -165,6 +166,19 @@ def remove_trigger(text: str, word: str) -> str:
     return replace_words(text, word, "")
 
 
+def apply_imported_caption(img: Image, text: str, *, captioned_by: str = "import") -> None:
+    """Assign an imported or generated caption onto an ORM ``Image`` row and sync its flags.
+
+    Preserves the ORM assignment on ``img.caption_text`` (so SQLAlchemy's
+    ``caption_token_count`` and ``caption_hash`` listeners fire), stamps
+    ``captioned_by`` / ``captioned_at``, and syncs ``quality_flags["has_negations"]``.
+    """
+    img.caption_text = text
+    img.captioned_by = captioned_by
+    img.captioned_at = utcnow()
+    sync_negation_flag(img, text)
+
+
 def apply_caption_edits(
     images: Iterable[Image], transform: Callable[[Image], str | None],
 ) -> list[tuple[Image, str, str]]:
@@ -183,6 +197,7 @@ def apply_caption_edits(
         img.caption_text = after
         img.captioned_at = now
         _maybe_clear_ai_artifact(img, after)
+        sync_negation_flag(img, after)
         changes.append((img, before, after))
     return changes
 
@@ -223,6 +238,7 @@ async def set_caption(
         flags = dict(img.quality_flags or {})
         flags["has_ai_artifacts"] = has_ai_artifacts
         img.quality_flags = flags
+    sync_negation_flag(img, caption_text)
 
     await asyncio.get_running_loop().run_in_executor(
         None, _write_txt_sidecar, img.file_path, caption_text
@@ -311,6 +327,7 @@ async def bulk_edit_captions(
             img.captioned_by = ""
             img.captioned_at = None
             _maybe_clear_ai_artifact(img, "")
+            sync_negation_flag(img, "")
             sidecars.append((img.file_path, ""))  # deletes the .txt
             affected += 1
         await _write_sidecars_async(sidecars)
@@ -379,6 +396,7 @@ async def find_replace_captions(
             img = img_map[img_id]
             img.caption_text = new_text
             _maybe_clear_ai_artifact(img, new_text)
+            sync_negation_flag(img, new_text)
             sidecars.append((img.file_path, new_text))
             updated += 1
         await _write_sidecars_async(sidecars)
@@ -392,6 +410,7 @@ async def find_replace_captions(
         if new != old:
             img.caption_text = new
             _maybe_clear_ai_artifact(img, new)
+            sync_negation_flag(img, new)
             sidecars.append((img.file_path, new))
             updated += 1
     await _write_sidecars_async(sidecars)

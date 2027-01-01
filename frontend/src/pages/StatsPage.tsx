@@ -14,6 +14,7 @@ import { OTHER_LICENSES_KEY, licenseInfo } from "../constants/licenses";
 import { aestheticModelLabel } from "../constants/aestheticModels";
 import PageGuide from "../components/common/PageGuide";
 import LicenseBadge from "../components/common/LicenseBadge";
+import QualityFlagIcon from "../components/common/QualityFlagIcon";
 import { useJobStore } from "../store/jobStore";
 import { STATS_FILTERS_PREFIX } from "../constants/storage";
 import { loadPersisted, datasetScopedKey } from "../utils/persistentState";
@@ -68,22 +69,15 @@ const SCORE_GUIDE = [
 ];
 
 const FLAG_DEFS = [
-  { key: "blurry",      flag: "is_blurry",     label: "Blurry",       cls: "warn",
-    icon: <><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.5"/></> },
-  { key: "noisy",       flag: "is_noisy",      label: "Noisy",        cls: "warn",
-    icon: <><path d="M3 8h1.5M5.5 5v1M8 4v1M10.5 5v1M12.5 8h-1.5M10.5 11v-1M8 12v-1M5.5 11v-1"/></> },
-  { key: "uniform",     flag: "is_uniform",    label: "Near-uniform", cls: "info",
-    icon: <><rect x="3" y="3" width="10" height="10" rx="1"/></> },
-  { key: "watermarked", flag: "has_watermark", label: "Watermarked",  cls: "bad",
-    icon: <><path d="M3 6h10M3 9h7"/></> },
-  { key: "duplicate",   flag: "is_duplicate",  label: "Duplicate",    cls: "info",
-    icon: <><rect x="2.5" y="2.5" width="9" height="9" rx="1"/><rect x="5.5" y="5.5" width="8" height="8" rx="1"/></> },
-  { key: "nsfw",        flag: "is_nsfw",          label: "NSFW",         cls: "bad",
-    icon: <><path d="M2 2l12 12M6.5 6.5A3.5 3.5 0 0 0 4.5 9.5M9.5 9.5A3.5 3.5 0 0 0 11.5 6.5M3 4C1.5 5.5 1 7 1 8s.5 2.5 2 4M13 4c1.5 1.5 2 3 2 4s-.5 2.5-2 4"/></> },
-  { key: "ai_artifacts", flag: "has_ai_artifacts", label: "AI artifacts", cls: "warn",
-    icon: <><circle cx="8" cy="8" r="5.5"/><path d="M5.5 7.5C5.5 6.4 6.4 5.5 7.5 5.5h1C9.6 5.5 10.5 6.4 10.5 7.5c0 .8-.5 1.5-1.2 1.8L9 9.5V11"/><circle cx="9" cy="12.5" r=".5" fill="currentColor" stroke="none"/></> },
-  { key: "gate_rejected", flag: "gate_rejected", label: "Gate-rejected", cls: "bad",
-    icon: <><circle cx="8" cy="8" r="5.5"/><path d="M4.5 11.5l7-7"/></> },
+  { key: "blurry",        flag: "is_blurry",        label: "Blurry",            cls: "warn" },
+  { key: "noisy",         flag: "is_noisy",         label: "Noisy",             cls: "warn" },
+  { key: "uniform",       flag: "is_uniform",       label: "Near-uniform",      cls: "info" },
+  { key: "watermarked",   flag: "has_watermark",    label: "Watermarked",       cls: "bad"  },
+  { key: "duplicate",     flag: "is_duplicate",     label: "Duplicate",         cls: "info" },
+  { key: "nsfw",          flag: "is_nsfw",          label: "NSFW",              cls: "bad"  },
+  { key: "ai_artifacts",  flag: "has_ai_artifacts", label: "AI artifacts",      cls: "warn" },
+  { key: "negations",     flag: "has_negations",    label: "Negative phrasing", cls: "warn" },
+  { key: "gate_rejected", flag: "gate_rejected",    label: "Gate-rejected",     cls: "bad"  },
 ];
 
 function flagHint(key: string, t: Thresholds): string {
@@ -1286,7 +1280,7 @@ export default function StatsPage() {
                   {hasFlags && <span className="badge dot warn">{totalFlagged.toLocaleString()} flagged</span>}
                 </div>
                 <div style={{ padding: "8px 14px 14px", display: "flex", flexDirection: "column", gap: 6 }}>
-                  {FLAG_DEFS.map(({ key, flag, label, cls, icon }) => {
+                  {FLAG_DEFS.map(({ key, flag, label, cls }) => {
                     const n = stats.quality_flag_counts[key] ?? 0;
                     const clickable = n > 0;
                     return (
@@ -1305,7 +1299,7 @@ export default function StatsPage() {
                         style={{ opacity: n === 0 ? 0.45 : 1, cursor: n === 0 ? "default" : "pointer" }}
                       >
                         <div className={`fc-icon ${cls}`}>
-                          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">{icon}</svg>
+                          <QualityFlagIcon flag={flag} size={12} />
                         </div>
                         <div>
                           <div className="fc-name">{label}</div>

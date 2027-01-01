@@ -25,7 +25,7 @@ There is no per-format callback: each of `export_kohya`, `export_aitoolkit`, and
 |---|---|---|
 | Aesthetic ≥ N | `aesthetic_min: float` | Excludes images where `aesthetic_score` is NULL or below threshold |
 | Has caption | `captioned_only: bool` | Excludes images with no `caption_text` |
-| Per-flag checkboxes (one per `FLAG_OPTIONS` entry — Blurry / Noisy / Near-uniform / Watermarked / Duplicate / NSFW / AI artifacts) | `exclude_flags: str` (comma-separated flag names, e.g. `"is_blurry,has_watermark"`) | Excludes images where any of the named keys in `quality_flags` JSON is truthy |
+| Per-flag checkboxes (one per `FLAG_OPTIONS` entry — Blurry / Noisy / Near-uniform / Watermarked / Duplicate / NSFW / AI artifacts / Negative phrasing / Gate-rejected) | `exclude_flags: str` (comma-separated flag names, e.g. `"is_blurry,has_watermark"`) | Excludes images where any of the named keys in `quality_flags` JSON is truthy |
 | Style similarity ≥ N | `style_sim_min: float` | Excludes images where `style_similarity_score` is NULL or below threshold |
 | Commercial-use only | `commercial_only: bool` | Excludes images whose effective license is not *known* to permit commercial use — `licenses.allows_commercial` treats `None` (unknown) as no |
 | Specific licenses | `license_filter: list[str] \| None` | Keeps only images whose effective license is in the list; `""` is a meaningful entry (no license recorded). An empty list normalizes to None ("no filter"), never "match nothing" |

@@ -194,6 +194,8 @@ def _health_counts_stmt(
             continue
         flagged = Image.quality_flags[flag_key].as_boolean() == True  # noqa: E712
         cols.append(func.coalesce(func.sum(case((flagged & outside, 1), else_=0)), 0).label(f"flag_{fid}"))
+    neg_flagged = Image.quality_flags["has_negations"].as_boolean() == True  # noqa: E712
+    cols.append(func.coalesce(func.sum(case((neg_flagged & outside, 1), else_=0)), 0).label("caption_negations"))
     # Out-of-date quality flag checks (Decision 25 Step 15), folded into this same
     # single pinned scan so Health stays at HEALTH_ENDPOINT_SCANS with zero extra I/O.
     t_obj = thresholds if thresholds is not None else SimpleNamespace(**THRESHOLD_DEFAULTS)
@@ -400,6 +402,16 @@ def _build_findings(
                 count=int(counts.captions_unchecked),
                 filter_spec=FilterSpec(caption_match="needs_check"),
                 fix=_fix("captioning", "Check captions"))
+    neg_count = int(getattr(counts, "caption_negations", 0) or 0)
+    if neg_count:
+        add(
+            id="caption_negations",
+            severity="warn",
+            title="Captions with negative phrasing",
+            count=neg_count,
+            filter_spec=FilterSpec(quality_flag="has_negations", in_rejects=False),
+            fix=_fix("captioning", "Re-caption or edit them"),
+        )
 
     # Resolution and aspect ratio
     if counts.below_target:

@@ -115,7 +115,10 @@ def test_the_request_has_the_fields_the_page_sends():
     src = (Path(__file__).parents[2] / "frontend" / "src" / "pages" / "CaptioningPage.tsx").read_text(encoding="utf-8")
     body = re.search(r"return captioningApi\.run\(\{(.*?)\n\s*\}\);", src, re.S).group(1)
     page = set(re.findall(r"(?:^\s*|\{\s*|,\s*)(\w+):", body, re.M))
-    page -= {"dataset_id", "image_ids", "subfolder", "min_aesthetic_score", "exclude_flags", "label"}
+    page -= {
+        "dataset_id", "image_ids", "subfolder", "caption_match",
+        "min_aesthetic_score", "exclude_flags", "label",
+    }
     s = parse_setup({"targetWidth": 512, "targetHeight": 512})
     ours = set(request_fields(s, "wd14:vit")) | set(request_fields(s, "openai_compat:p:m"))
     assert page == ours, f"the page sends {sorted(page - ours)} too; the action sends {sorted(ours - page)} too"
@@ -176,3 +179,10 @@ def test_the_request_keeps_the_setup_and_overrides_ruling_10s_five():
     assert request_fields(s, "wd14:vit")["wd14_threshold"] == 0.5
     # A size is sent only with both sides, as the page sends it.
     assert "target_width" not in request_fields(parse_setup({"targetWidth": 512}), "florence2_large")
+
+
+def test_request_fields_drops_previous_caption_prompt_for_uncaptioned_runs():
+    s = parse_setup({"customPrompt": "Audit this draft:\n\n{previous_caption}\n\nKeep only visible details."})
+    assert request_fields(s, "openai_compat:p:m")["custom_prompt"] == ""
+    clean = parse_setup({"customPrompt": "Describe the image."})
+    assert request_fields(clean, "openai_compat:p:m")["custom_prompt"] == "Describe the image."

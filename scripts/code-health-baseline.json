@@ -1,7 +1,7 @@
 {
   "backend/ml/model_manager.py": 1026,
   "backend/ml/prompt_generator.py": 691,
-  "backend/routers/captioning.py": 1426,
+  "backend/routers/captioning.py": 1374,
   "backend/routers/comfy.py": 2343,
   "backend/routers/detection.py": 1080,
   "backend/routers/images.py": 1728,

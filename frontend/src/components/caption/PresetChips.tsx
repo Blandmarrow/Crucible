@@ -1,15 +1,17 @@
 import { useState } from "react";
 import toast from "react-hot-toast";
 import type { PromptPreset } from "../../api/appData";
+import { BUILT_IN_PROMPT_PRESETS, type BuiltInPromptPreset } from "../../constants/captionModels";
 import { usePromptPresets } from "../../hooks/usePromptPresets";
 
 /** Saved caption prompt presets as a row of chips, placed directly above the prompt they
- *  fill (the user's ruling of 2026-12-09: never folded away). A chip loads its prompt and
- *  style; the one matching the current prompt and style shows pressed. Used by the
- *  Captioning page's step 1 and by each pipeline step card. */
-export default function PresetChips({ current, onLoad, saveBlockedReason }: {
+ *  fill (the user's ruling of 2026-12-09: never folded away). Built-in read-only presets
+ *  sit beside user-saved chips without a delete button. Used by the Captioning page's
+ *  step 1 and by each pipeline step card. */
+export default function PresetChips({ current, onLoad, onLoadBuiltIn, saveBlockedReason }: {
   current: { model: string; style: string; prompt: string };
   onLoad: (p: PromptPreset) => void;
+  onLoadBuiltIn?: (p: BuiltInPromptPreset) => void;
   /** Set when there is nothing worth saving yet (a step with no model). */
   saveBlockedReason?: string;
 }) {
@@ -29,6 +31,26 @@ export default function PresetChips({ current, onLoad, saveBlockedReason }: {
     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
         <span style={{ fontSize: 12, color: "var(--fg-mute)", marginRight: 4 }}>Presets</span>
+        {BUILT_IN_PROMPT_PRESETS.map((p) => {
+          const on = current.prompt === p.prompt;
+          return (
+            <span key={p.id} className={`chip${on ? " on" : ""}`}>
+              <button
+                type="button"
+                aria-pressed={on}
+                title="Built-in preset"
+                onClick={() => {
+                  if (onLoadBuiltIn) onLoadBuiltIn(p);
+                  else onLoad({ id: p.id, name: p.name, model: current.model, style: current.style, prompt: p.prompt });
+                  toast.success(`Loaded "${p.name}"`);
+                }}
+                className="chip-load"
+              >
+                {p.name} <span className="chip-sub">· {p.subtitle}</span>
+              </button>
+            </span>
+          );
+        })}
         {presets.length === 0 && (
           <span style={{ fontSize: 12, color: "var(--fg-dim)" }}>{emptyMessage}</span>
         )}

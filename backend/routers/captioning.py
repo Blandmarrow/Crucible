@@ -1,7 +1,6 @@
 import asyncio
 import contextlib
 import logging
-import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
@@ -9,18 +8,34 @@ from typing import Literal
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select, update as sa_update
+from sqlalchemy import case, func, select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
 from backend.database import get_db
-from backend.ml import ollama_captioner, yes_no_logprobs
+from backend.ml import ollama_captioner
 from backend.ml.model_manager import model_manager
 from backend.ml.openai_compat_captioner import CaptionResult
 from backend.models import BackgroundJob, Dataset, Image
 from backend.models.openai_provider import OpenAIProvider
 from backend.services import llm_limiter
 from backend.services.caption_check import check_options, preview_caption_check, start_caption_check
+from backend.services.caption_hygiene import (  # noqa: F401 — re-exported for existing tests
+    PREVIOUS_CAPTION,
+    _HEDGE_PREFIX_RE,
+    _REFUSAL_RE,
+    _THINKING_PREAMBLE_RE,
+    _UNDERSCORE_RE,
+    _has_hedges,
+    _has_thinking,
+    _has_underscores,
+    _merge_tags_ci,
+    _normalize_underscores,
+    _resolve_prompt,
+    _strip_hedges,
+    _strip_refusals,
+    _strip_thinking,
+)
 from backend.services.image_scope import flag_exclusions
 from backend.schemas.caption_check import (
     CaptionCheckPreviewOut,
@@ -37,6 +52,7 @@ from backend.utils import (
     ALLOWED_FLAG_KEYS,
     OUT_OF_TREE_MSG,
     InOrderCalls,
+    caption_match_clause,
     chunked,
     contained_path,
     normalize_subfolder,
@@ -279,110 +295,11 @@ async def _record_calls_started(job_id: str, started: int) -> None:
         logger.error("Could not record %d caption requests for job %s", started, job_id, exc_info=True)
 
 
-_REFUSAL_RE = re.compile(
-    r"(I(?:'m| am) (?:sorry|unable|not able)|I cannot|As an AI|I apologize|"
-    r"I can't|I won't be able to|[Ss]he (?:is|appears to be) (?:a |an )?(?:fictional|animated|2D|cartoon)|"
-    r"This (?:image |photo )?(?:appears|seems) to (?:be depicting|depict)|"
-    r"(?:The person|They) (?:appears|seems) to be (?:a |an )?(?:fictional|animated|2D|cartoon|real|identifiable))[^.!?]*[.!?]?",
-    re.IGNORECASE,
-)
-
-
-def _strip_refusals(text: str) -> str:
-    return _REFUSAL_RE.sub("", text).strip()
-
-
-# ── Thinking-block detection & stripping ──────────────────────────────────────
-
-# Matches a thinking preamble at the very start of the text (first line only)
-_THINKING_PREAMBLE_RE = re.compile(
-    r"^(?:Let me (?:think|analyze|consider|examine|look at)"
-    r"|I(?:'ll| will) (?:analyze|examine|describe|look at)"
-    r"|Alright[,.]?\s+(?:let(?:'s| me)|I(?:'ll| will)))",
-    re.IGNORECASE,
-)
-
-
-def _has_thinking(text: str) -> bool:
-    after = yes_no_logprobs.answer_after_thinking(text)
-    if after is None or after != text.strip():
-        return True
-    if "\n" in text:
-        preamble = text[: text.index("\n")].strip()
-        if _THINKING_PREAMBLE_RE.match(preamble):
-            return True
-    return False
-
-
-def _strip_thinking(text: str) -> str:
-    after = yes_no_logprobs.answer_after_thinking(text)
-    if after is None:
-        return ""
-    text = after
-    if "\n" in text:
-        preamble, _, rest = text.partition("\n")
-        if rest.strip() and _THINKING_PREAMBLE_RE.match(preamble.strip()):
-            text = rest.strip()
-    return text
-
-
-# ── Underscore normalisation (word_word → word word in prose) ─────────────────
-
-_UNDERSCORE_RE = re.compile(r"(?<=\w)_(?=\w)")
-
-
-def _has_underscores(text: str) -> bool:
-    return bool(_UNDERSCORE_RE.search(text))
-
-
-def _normalize_underscores(text: str) -> str:
-    return _UNDERSCORE_RE.sub(" ", text)
-
-
-# ── Hedging-phrase detection & stripping (phrase-level) ───────────────────────
-
-_HEDGE_PREFIX_RE = re.compile(
-    r"^(?:"
-    r"It (?:appears|seems)(?: to \w+\s*)?"
-    r"|It (?:looks|comes across) (?:like |as (?:if |though ))?"
-    r"|This (?:appears|seems)(?: to \w+\s*)?"
-    r"|This (?:looks|comes across) (?:like |as (?:if |though ))?"
-    r"|The (?:image|photo|picture|photograph) (?:appears|seems|looks)(?: to \w+\s*)?"
-    r"|(?:Possibly|Likely|Perhaps|Maybe|Presumably),?\s+"
-    r"|I (?:believe|think|would say),?\s+"
-    r"|It (?:could|might|may) be(?: that)?,?\s+"
-    r"|Looking at (?:this image|the image|this),?\s+"
-    r"|Upon (?:closer )?(?:inspection|examination),?\s+"
-    r")",
-    re.IGNORECASE,
-)
-
-
-def _has_hedges(text: str) -> bool:
-    for sentence in re.split(r"(?<=[.!?])\s+", text):
-        if _HEDGE_PREFIX_RE.match(sentence):
-            return True
-    return False
-
-
-def _strip_hedges(text: str) -> str:
-    def _process(sentence: str) -> str:
-        m = _HEDGE_PREFIX_RE.match(sentence)
-        if not m:
-            return sentence
-        remainder = sentence[m.end():].lstrip()
-        if not remainder:
-            return ""
-        return remainder[0].upper() + remainder[1:]
-
-    parts = re.split(r"(?<=[.!?])\s+", text)
-    return " ".join(s for s in (_process(p) for p in parts) if s)
-
-
 class CaptionJobRequest(BaseModel):
     dataset_id: str
     image_ids: list[str] | None = None
     subfolder: str | None = None
+    caption_match: Literal["no"] | None = None
     # Accepted ids are exactly the prefixes `_caption_backend` recognises — see there.
     model: str
     style: str = "detailed"
@@ -425,37 +342,6 @@ class CaptionJobRequest(BaseModel):
 
 
 _TAG_STYLES = frozenset({"tags", "booru", "danbooru", "e621", "rule34", "booru_like"})
-
-
-def _merge_tags_ci(primary: list[str], secondary: list[str]) -> list[str]:
-    """Merge two tag lists, deduplicating case-insensitively while preserving
-    the original casing of the first kept occurrence."""
-    seen: set[str] = set()
-    merged: list[str] = []
-    for t in primary:
-        key = t.lower()
-        if key not in seen:
-            seen.add(key)
-            merged.append(t)
-    for t in secondary:
-        key = t.lower()
-        if key not in seen:
-            seen.add(key)
-            merged.append(t)
-    return merged
-
-PREVIOUS_CAPTION = "{previous_caption}"
-
-
-def _resolve_prompt(template: str, previous: str) -> str:
-    """Fill `{previous_caption}` in a custom prompt with the image's caption.
-
-    The one rule both `/run` and every `/pipeline` step use: the placeholder becomes
-    the caption the image held when the job (or step) took its snapshot, and `""`
-    for an uncaptioned image. Only the prompt-taking backends (JoyCaption, Ollama,
-    OpenAI-compatible) receive the result; the others ignore custom prompts.
-    """
-    return template.replace(PREVIOUS_CAPTION, previous)
 
 
 def _backup_sidecar(image_path: str) -> None:
@@ -570,15 +456,19 @@ def _caption_scope_stmt(
     min_aesthetic_score: float | None,
     exclude_flags: list[str] | None,
     only_empty: bool,
+    caption_match: Literal["no"] | None = None,
 ):
     """The one scope query `/run`, `/pipeline` and `/preview` share, so a preview's count is
     what a start queues. The id filter itself is applied per chunk by the caller
     (`_caption_id_chunks`). **Falsy `image_ids` (`None` or `[]`) means the whole dataset**;
-    `subfolder` applies only then; `only_empty` keeps images with no caption."""
+    `subfolder` applies only then; `only_empty` keeps images with no caption; `caption_match`
+    targets captioned images matching a check verdict (forcing `only_empty=False`)."""
     query = select(*columns).where(Image.dataset_id == dataset_id)
     if not image_ids and subfolder is not None:
         query = query.where(Image.subfolder == normalize_subfolder(subfolder))
-    if only_empty:
+    if caption_match is not None:
+        query = query.where(caption_match_clause(caption_match))
+    elif only_empty:
         query = query.where(Image.caption_text == "")
     if min_aesthetic_score is not None:
         query = query.where(Image.aesthetic_score >= min_aesthetic_score)
@@ -602,6 +492,7 @@ class CaptionPreviewRequest(BaseModel):
     dataset_id: str
     image_ids: list[str] | None = None
     subfolder: str | None = None
+    caption_match: Literal["no"] | None = None
     min_aesthetic_score: float | None = None
     exclude_flags: list[str] | None = None
     overwrite: bool = False
@@ -620,29 +511,40 @@ class CaptionPreviewRequest(BaseModel):
 class CaptionPreviewOut(BaseModel):
     images: int  # the scope, whatever its captions
     uncaptioned: int  # of those, the ones with no caption
+    answered_no: int  # of those, the ones with a current caption-check "no" verdict
     queued: int  # what a start with the same fields would queue
 
 
 @router.post("/preview", response_model=CaptionPreviewOut)
 async def caption_preview(body: CaptionPreviewRequest, db: AsyncSession = Depends(get_db)):
-    """Counts for a caption job's scope, through the builder a start uses (SQL `count`)."""
+    """Counts for a caption job's scope, through the builder a start uses (single-pass SQL)."""
     if await db.get(Dataset, body.dataset_id) is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
-    out = {"images": 0, "uncaptioned": 0}
-    for key, only_empty in (("images", False), ("uncaptioned", True)):
-        query = _caption_scope_stmt(
-            func.count(Image.id),
-            dataset_id=body.dataset_id,
-            image_ids=body.image_ids,
-            subfolder=body.subfolder,
-            min_aesthetic_score=body.min_aesthetic_score,
-            exclude_flags=body.exclude_flags,
-            only_empty=only_empty,
-        )
-        for chunk in _caption_id_chunks(body.image_ids):
-            out[key] += (await db.execute(query if chunk is None else query.where(Image.id.in_(chunk)))).scalar_one()
-    only_empty = not body.overwrite and body.delimiter_mode == "overwrite"
-    return CaptionPreviewOut(**out, queued=out["uncaptioned"] if only_empty else out["images"])
+    query = _caption_scope_stmt(
+        func.count(Image.id),
+        func.coalesce(func.sum(case((Image.caption_text == "", 1), else_=0)), 0),
+        func.coalesce(func.sum(case((caption_match_clause("no"), 1), else_=0)), 0),
+        dataset_id=body.dataset_id,
+        image_ids=body.image_ids,
+        subfolder=body.subfolder,
+        min_aesthetic_score=body.min_aesthetic_score,
+        exclude_flags=body.exclude_flags,
+        only_empty=False,
+        caption_match=None,
+    )
+    images = uncaptioned = answered_no = 0
+    for chunk in _caption_id_chunks(body.image_ids):
+        row = (await db.execute(query if chunk is None else query.where(Image.id.in_(chunk)))).one()
+        images += int(row[0])
+        uncaptioned += int(row[1])
+        answered_no += int(row[2])
+    if body.caption_match == "no":
+        queued = answered_no
+    elif not body.overwrite and body.delimiter_mode == "overwrite":
+        queued = uncaptioned
+    else:
+        queued = images
+    return CaptionPreviewOut(images=images, uncaptioned=uncaptioned, answered_no=answered_no, queued=queued)
 
 
 async def start_caption_job(
@@ -671,7 +573,8 @@ async def start_caption_job(
         subfolder=body.subfolder,
         min_aesthetic_score=body.min_aesthetic_score,
         exclude_flags=body.exclude_flags,
-        only_empty=not body.overwrite and body.delimiter_mode == "overwrite",
+        only_empty=(body.caption_match != "no") and not body.overwrite and body.delimiter_mode == "overwrite",
+        caption_match=body.caption_match,
     )
     rows = []
     for chunk in _caption_id_chunks(body.image_ids):
@@ -1312,6 +1215,7 @@ class CaptionPipelineRequest(BaseModel):
     dataset_id: str
     image_ids: list[str] | None = None
     subfolder: str | None = None
+    caption_match: Literal["no"] | None = None
     steps: list[PipelineStep]
     # /run's rule, with step 1's `delimiter_mode` standing in for the request's: False
     # with an overwriting step 1 takes only images whose caption is empty; an append or
@@ -1369,7 +1273,8 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
         subfolder=body.subfolder,
         min_aesthetic_score=body.min_aesthetic_score,
         exclude_flags=body.exclude_flags,
-        only_empty=not body.overwrite and body.steps[0].delimiter_mode == "overwrite",
+        only_empty=(body.caption_match != "no") and not body.overwrite and body.steps[0].delimiter_mode == "overwrite",
+        caption_match=body.caption_match,
     )
     rows = []
     for chunk in _caption_id_chunks(body.image_ids):

@@ -29,6 +29,8 @@ Each image takes one short model call (two or three if an answer cuts off). Capt
 
 On an image's [detail page](image-detail.md), the result appears below the caption (for example, `Caption check: no (−2.31)`, where values below zero lean no). Editing the caption or pixels marks the answer **stale**, so the next check asks again. In the [Gallery](gallery.md#sorting), sorting by **Caption match ↑** puts the likeliest mismatches first (stale results still sort by their previous score).
 
+To re-caption `"no"` results directly, switch to **Write captions → Scope → Answered "no"** (see [Scope and filters](captioning.md#scope-and-filters)), and optionally click the built-in **Verify & Prune** chip in the [Prompt Preset Manager](captioning.md#prompt-preset-manager) to strip unsupported claims from each existing caption.
+
 You can also check smaller batches without opening the Captioning page:
 
 - **From the Gallery**: Select images and click **Check captions** on the selection bar. It reuses your last-picked model (click **Change** to switch) and skips current answers unless you check **Ask again**.

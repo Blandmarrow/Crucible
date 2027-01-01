@@ -69,6 +69,55 @@ export function withPreviousCaption(prompt: string, on: boolean): string {
   return prompt.trim() ? `${prompt}\n\n${PREVIOUS_CAPTION}` : REFINE_PROMPT;
 }
 
+export const VERIFY_PRUNE_PROMPT = [
+  "Here is an automated draft caption for this image. It may contain invented, misread, or unsupported details:",
+  "",
+  PREVIOUS_CAPTION,
+  "",
+  "Audit every claim against the image. Remove any object, action, text, colour, count, clothing detail, " +
+    "or background element that is not clearly visible, and remove negative statements about what is absent " +
+    "(such as 'no people' or 'no visible buildings'). Fix clearly wrong visible details only where the image " +
+    "makes the correction unambiguous. Do not invent new details, do not speculate, and keep accurate parts " +
+    "of the caption intact in the same style. Reply with the revised caption only.",
+].join("\n");
+
+export interface BuiltInPromptPreset {
+  id: string;
+  name: string;
+  subtitle: string;
+  prompt: string;
+  /** Default temperature applied at send time when thinking is disabled and the user left temperature blank. */
+  nonThinkingTemperature?: number;
+}
+
+export const BUILT_IN_PROMPT_PRESETS: readonly BuiltInPromptPreset[] = [
+  {
+    id: "builtin:verify-prune",
+    name: "Verify & Prune",
+    subtitle: "audit",
+    prompt: VERIFY_PRUNE_PROMPT,
+    nonThinkingTemperature: 0,
+  },
+];
+
+/**
+ * Effective temperature sent for an OpenAI-compatible step: keeps any explicit
+ * `userTemp` untouched; when blank and the prompt matches a built-in preset with
+ * `nonThinkingTemperature` while `disableThinking` is on, supplies that value at
+ * send time without mutating stored workflow state (preventing leaks into other
+ * presets, dialogs, or thinking-enabled runs).
+ */
+export function effectiveStepTemperature(
+  prompt: string,
+  disableThinking: boolean,
+  userTemp: number | null,
+): number | null {
+  if (userTemp !== null) return userTemp;
+  if (!disableThinking) return null;
+  const preset = BUILT_IN_PROMPT_PRESETS.find((p) => p.prompt === prompt);
+  return preset?.nonThinkingTemperature ?? null;
+}
+
 /**
  * The detail page's Fix mode prompt (#105): a fixed template around the user's note.
  * The backend fills `{previous_caption}` from the stored caption, which Fix saves first

@@ -89,7 +89,7 @@ export const FILTER_SPEC_KINDS: Record<keyof FilterSpec, Kind> = {
  *  outside them is a 400 from `GET /images/`, which would leave the gallery reading
  *  "No images found" with the chip still on. Checked here so such a link is refused. */
 export const QUALITY_FLAG_KEYS: readonly string[] = [
-  "is_blurry", "is_noisy", "is_uniform", "has_watermark", "is_duplicate", "is_nsfw", "has_ai_artifacts", "gate_rejected",
+  "is_blurry", "is_noisy", "is_uniform", "has_watermark", "is_duplicate", "is_nsfw", "has_ai_artifacts", "has_negations", "gate_rejected",
 ];
 const SCORE_FIELD_KEYS: readonly string[] = [
   "aesthetic_score", "blur_score", "noise_score", "uniformity_score", "watermark_score",

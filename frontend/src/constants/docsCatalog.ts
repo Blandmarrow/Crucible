@@ -113,6 +113,7 @@ export const DOC_NAV_GROUPS: readonly DocNavGroupDef[] = [
       "versioning",
       "export",
       "training",
+      "training-inspection",
     ],
   },
 ];

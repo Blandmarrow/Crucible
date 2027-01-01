@@ -18,11 +18,11 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
 
 ## Next session (updated 2027-01-01)
 
-1. **Open PR & merge M14.1 Batch 2 (`feat/m14-1-batch2-verdicts-telemetry`):** Batch 2
+1. **Review & merge M14.1 Batch 2 (`feat/m14-1-batch2-verdicts-telemetry`, PR #342):** Batch 2
    (checkpoint verdicts + batched `best_checkpoint_step`/`current_step`, `wall_time`
    pace/progress/ETA, uniform bucket `loss_std` + `±σ band`, widened metrics + Right
    Y-axis/`LR (scaled)`, opt-in 60s Auto-sync, review fixes 1–19, and the `docs/training.md`
-   split into `docs/training-inspection.md`) is ready for PR creation and merge.
+   split into `docs/training-inspection.md`) is open in PR #342 and ready to merge once CI passes.
 2. **Cut `v1.11.0` (optional):** Cut `v1.11.0` via the `release` skill whenever ready.
 3. **Start M14.1 Batch 3 (Sync merge fix, CLIP & Aesthetic trajectories, mode collapse &
    Analyst):** Implement
@@ -50,7 +50,7 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-31.md](roadmap-archive/handof
   strip, T1-2 clickable chart dots ↔ sample linking, T1-3 EMA (`0.85` default) / spike clip /
   LR / X-axis controls, T1-4 Hot Culprits strip, T1-5 Hold-Space A/B flicker & 50/50 culprit
   split ([details](training-m14-1-plan/README.md#batch-1--surface-existing-data--inspection-ux-frontend-only-zero-migration)).
-- [x] **Batch 2 — Verdicts, live pace/ETA & loss telemetry (`feat/m14-1-batch2-verdicts-telemetry`, ready for PR/merge):** T4-2 1-column `verdict`
+- [x] **Batch 2 — Verdicts, live pace/ETA & loss telemetry (PR #342):** T4-2 1-column `verdict`
   migration (`a4d7e2b9c5f1`) + batched `best_checkpoint_step`/`current_step` + verdict pills/chart markers, T2-1 `wall_time`
   pause-clamped pace/progress/ETA, T2-2 uniform bucket `loss_std` (fixing single-step
   min-pinning) + `±σ band`, T2-3 widened extra metrics + auto right Y-axis (`LR (scaled)`), T2-4 opt-in 60s Auto-sync,

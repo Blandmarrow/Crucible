@@ -32,6 +32,7 @@ export default function ChartExpandModal({
       <div
         className="dialog training-chart-modal"
         data-testid="training-chart-expand-modal"
+        data-allow-training-autosync="true"
         {...panelProps}
       >
         <div className="training-chart-modal-header flex items-center justify-between flex-wrap gap-2.5 mb-2.5">

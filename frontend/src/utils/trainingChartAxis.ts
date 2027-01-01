@@ -256,16 +256,48 @@ export function getXAxisAvailability(
   };
 }
 
-export function formatXAxisValue(val: number, mode: LossXAxisMode): string {
+function decimalsForStep(step: number): number {
+  if (!Number.isFinite(step) || step <= 0 || step >= 1) return 0;
+  return Math.min(6, Math.max(0, Math.ceil(-Math.log10(step) - 1e-9)));
+}
+
+export function formatXAxisValue(
+  val: number,
+  mode: LossXAxisMode,
+  step?: number,
+): string {
   if (!Number.isFinite(val)) return "—";
   const abs = Math.abs(val);
+  const hasStep = step != null && Number.isFinite(step) && step > 0;
   if (mode === "steps") {
-    return abs >= 100_000 ? `${trimZeros((val / 1000).toFixed(1))}k` : String(Math.round(val));
+    if (abs >= 100_000 && (!hasStep || step >= 100)) {
+      const d = hasStep ? Math.min(3, Math.max(1, decimalsForStep(step / 1000))) : 1;
+      return `${trimZeros((val / 1000).toFixed(d))}k`;
+    }
+    if (hasStep && step < 1) {
+      return trimZeros(val.toFixed(decimalsForStep(step)));
+    }
+    return String(Math.round(val));
   }
   if (mode === "samples") {
-    if (abs >= 1_000_000) return `${trimZeros((val / 1_000_000).toFixed(1))}M`;
-    if (abs >= 10_000) return `${trimZeros((val / 1000).toFixed(1))}k`;
+    if (abs >= 1_000_000) {
+      if (!hasStep) return `${trimZeros((val / 1_000_000).toFixed(1))}M`;
+      const d = decimalsForStep(step / 1_000_000);
+      if (d <= 3) return `${trimZeros((val / 1_000_000).toFixed(d))}M`;
+    }
+    if (abs >= 10_000) {
+      if (!hasStep) return `${trimZeros((val / 1000).toFixed(1))}k`;
+      const d = decimalsForStep(step / 1000);
+      if (d <= 2) return `${trimZeros((val / 1000).toFixed(d))}k`;
+      return Math.round(val).toLocaleString();
+    }
+    if (hasStep && step < 1) {
+      return trimZeros(val.toFixed(decimalsForStep(step)));
+    }
     return Math.round(val).toLocaleString();
+  }
+  if (hasStep) {
+    return trimZeros(val.toFixed(decimalsForStep(step)));
   }
   if (abs >= 100) return String(Math.round(val));
   return abs >= 10 ? trimZeros(val.toFixed(1)) : trimZeros(val.toFixed(2));

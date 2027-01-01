@@ -163,9 +163,10 @@ export function brushToZoomRange(
   );
 }
 
-function formatZoomStepValue(val: number): string {
+function formatZoomStepValue(val: number, span: number): string {
   if (!Number.isFinite(val)) return "—";
-  if (Math.abs(val) >= 100_000) return formatXAxisValue(val, "steps");
+  if (Math.abs(val) >= 100_000) return formatXAxisValue(val, "steps", span / 4);
+  if (span < 4 && span > 0) return formatXAxisValue(val, "steps", span / 4);
   return Math.round(val).toLocaleString();
 }
 
@@ -176,13 +177,15 @@ export function formatZoomWindow(
   if (!Number.isFinite(range.min) || !Number.isFinite(range.max)) return "—";
   const lo = Math.min(range.min, range.max);
   const hi = Math.max(range.min, range.max);
+  const span = hi - lo;
+  const stepHint = span > 0 ? span / 4 : undefined;
   if (xAxisMode === "steps") {
-    return `${formatZoomStepValue(lo)}–${formatZoomStepValue(hi)}`;
+    return `${formatZoomStepValue(lo, span)}–${formatZoomStepValue(hi, span)}`;
   }
   if (xAxisMode === "epochs") {
-    return `${formatXAxisValue(lo, "epochs")}–${formatXAxisValue(hi, "epochs")} ep`;
+    return `${formatXAxisValue(lo, "epochs", stepHint)}–${formatXAxisValue(hi, "epochs", stepHint)} ep`;
   }
-  return `${formatXAxisValue(lo, "samples")}–${formatXAxisValue(hi, "samples")}`;
+  return `${formatXAxisValue(lo, "samples", stepHint)}–${formatXAxisValue(hi, "samples", stepHint)}`;
 }
 
 export function buildLinearFractions(count: number): number[] {
@@ -191,4 +194,77 @@ export function buildLinearFractions(count: number): number[] {
   if (n <= 0) return [];
   if (n === 1) return [0];
   return Array.from({ length: n }, (_, i) => i / (n - 1));
+}
+
+export interface NiceTicksResult {
+  ticks: number[];
+  step: number;
+}
+
+function snapNiceStep(rawStep: number): number {
+  if (!Number.isFinite(rawStep) || rawStep <= 0) return 1;
+  const exp = Math.floor(Math.log10(rawStep));
+  const mag = Math.pow(10, exp);
+  const norm = rawStep / mag;
+  if (norm <= 1.5) return mag;
+  if (norm <= 3) return 2 * mag;
+  if (norm <= 7) return 5 * mag;
+  return 10 * mag;
+}
+
+function stepDownNice(step: number): number {
+  const exp = Math.floor(Math.log10(step));
+  const mag = Math.pow(10, exp);
+  const norm = Math.round(step / mag);
+  if (norm >= 5) return 2 * mag;
+  if (norm >= 2) return mag;
+  return 0.5 * mag;
+}
+
+export function buildNiceTicks(
+  min: number,
+  max: number,
+  targetCount: number,
+  opts?: { integerOnly?: boolean },
+): NiceTicksResult {
+  if (!Number.isFinite(min) || !Number.isFinite(max)) {
+    return { ticks: [], step: 1 };
+  }
+  const lo = Math.min(min, max);
+  const hi = Math.max(min, max);
+  const span = hi - lo;
+  if (span <= 0) return { ticks: [lo], step: 1 };
+
+  const desired = Math.max(2, Math.floor(targetCount));
+  let step = snapNiceStep(span / (desired - 1));
+  if (opts?.integerOnly && span >= 2 && step < 1) {
+    step = 1;
+  }
+
+  const collect = (s: number): number[] => {
+    const eps = Math.max(span * 1e-9, s * 1e-9);
+    const startIdx = Math.ceil((lo - eps) / s);
+    const endIdx = Math.floor((hi + eps) / s);
+    const out: number[] = [];
+    for (let k = startIdx; k <= endIdx && out.length < 32; k += 1) {
+      const val = Number((k * s).toPrecision(12));
+      out.push(Object.is(val, -0) ? 0 : val);
+    }
+    return out;
+  };
+
+  let ticks = collect(step);
+  let guard = 0;
+  while (ticks.length < 2 && guard < 4) {
+    const nextStep = stepDownNice(step);
+    if (opts?.integerOnly && span >= 2 && nextStep < 1) break;
+    step = nextStep;
+    ticks = collect(step);
+    guard += 1;
+  }
+
+  if (ticks.length < 2) {
+    return { ticks: [lo, hi], step: span };
+  }
+  return { ticks, step };
 }

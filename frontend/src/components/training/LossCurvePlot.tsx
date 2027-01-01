@@ -2,16 +2,13 @@ import { useId, useRef, type PointerEvent } from "react";
 import type { TrainingCheckpoint, TrainingLossPoint } from "../../types/training";
 import {
   buildPoly,
-  formatLr,
-  formatMetricValue,
-  formatXAxisValue,
   LOSS_SLOT_STYLES,
   type AxisBounds,
   type LossSmoothingMode,
   type LossXAxisMode,
   type LrBounds,
 } from "../../utils/trainingChartMath";
-import { buildLinearFractions, type ChartXRange } from "../../utils/trainingChartZoom";
+import { buildLinearFractions, buildNiceTicks, type ChartXRange } from "../../utils/trainingChartZoom";
 import { clientToSvg } from "../../utils/trainingSvgMath";
 import { useChartZoom } from "../../hooks/useChartZoom";
 import ChartZoomOverlay from "./ChartZoomOverlay";
@@ -19,6 +16,7 @@ import LossCheckpointDots, {
   type ActiveGuideLine,
   type PositionedCheckpointDot,
 } from "./LossCheckpointDots";
+import { LossCurveAxes, LossCurveHoverOverlay } from "./LossCurveAxes";
 import { LossSeriesOverlays, StdBandOverlay } from "./LossCurveOverlays";
 
 export interface PlottedLossPoint {
@@ -131,16 +129,22 @@ export default function LossCurvePlot({
       : PAD.t + plotH / 2;
 
   const yFracs = baseH >= 320 ? buildLinearFractions(6) : COMPACT_Y_FRACS;
-  const xFracs = buildLinearFractions(chartW >= 900 ? 7 : 5);
   const yTicks = yFracs.map((t) => bounds.minLoss + t * (bounds.maxLoss - bounds.minLoss));
-  const xTicks = xFracs.map((t) => bounds.minX + t * (bounds.maxX - bounds.minX));
+  const { ticks: xTicks, step: xTickStep } = buildNiceTicks(
+    bounds.minX,
+    bounds.maxX,
+    chartW >= 900 ? 7 : 5,
+    { integerOnly: xAxisMode === "steps" },
+  );
   const secTicks = secondaryBounds
     ? yFracs.map((t) => secondaryBounds.min + t * (secondaryBounds.max - secondaryBounds.min))
     : [];
   const secSpan = secondaryBounds ? secondaryBounds.max - secondaryBounds.min : undefined;
-  const lrTicks = lrBounds
-    ? yFracs.map((t) => lrBounds.minLr + t * (lrBounds.maxLr - lrBounds.minLr))
-    : [];
+  const lrTickResult = lrBounds
+    ? buildNiceTicks(lrBounds.minLr, lrBounds.maxLr, baseH >= 320 ? 6 : 4)
+    : null;
+  const lrTicks = lrTickResult?.ticks ?? [];
+  const lrTickStep = lrTickResult?.step;
   const decimals = bounds.maxLoss - bounds.minLoss < 0.02 ? 4 : 3;
   const isSmoothed = smoothing !== "raw";
 
@@ -183,7 +187,14 @@ export default function LossCurvePlot({
   });
 
   const handlePointerDown = (e: PointerEvent<SVGSVGElement>) => {
-    if (xRange !== null && ((e.button === 0 && e.shiftKey) || e.button === 1) && hoverX !== null) {
+    const target = e.target as Element | null;
+    if (
+      e.pointerType !== "touch" &&
+      !target?.closest(".training-ck-dot-btn") &&
+      xRange !== null &&
+      ((e.button === 0 && e.shiftKey) || e.button === 1) &&
+      hoverX !== null
+    ) {
       onHoverXChange(null);
     }
     zoom.onPointerDown(e);
@@ -246,52 +257,32 @@ export default function LossCurvePlot({
         </clipPath>
       </defs>
 
-      {yTicks.map((v, i) => (
-        <g key={`y-${i}`}>
-          <line x1={PAD.l} y1={yOf(v)} x2={chartW - padR} y2={yOf(v)} stroke="var(--line)" strokeDasharray="3 3" />
-          <text x={PAD.l - 6} y={yOf(v) + 3.5} textAnchor="end" fill="var(--fg-dim)" fontFamily={SVG_FONT} fontSize="10">
-            {v.toFixed(decimals)}
-          </text>
-        </g>
-      ))}
-
-      {secRightVisible ? (
-        <g data-testid="training-loss-right-axis" data-axis-metric={secondaryKey ?? undefined}>
-          {secTicks.map((v, i) => (
-            <text key={`sec-y-${i}`} x={chartW - padR + 6} y={yRightOf(v) + 3.5} textAnchor="start" fill="var(--fg-dim)" fontFamily={SVG_FONT} fontSize="10">
-              {formatMetricValue(v, secSpan)}
-            </text>
-          ))}
-        </g>
-      ) : lrVisible ? (
-        <g data-testid="training-loss-lr-axis">
-          {lrTicks.map((v, i) => (
-            <text key={`lr-y-${i}`} x={chartW - padR + 6} y={yLrOf(v) + 3.5} textAnchor="start" fill="var(--fg-dim)" fontFamily={SVG_FONT} fontSize="10">
-              {formatLr(v) ?? ""}
-            </text>
-          ))}
-        </g>
-      ) : null}
-
-      {xTicks.map((xVal, i) => (
-        <text key={`x-${i}`} x={xOf(xVal)} y={baseH - 7} textAnchor="middle" fill="var(--fg-dim)" fontFamily={SVG_FONT} fontSize="10">
-          {formatXAxisValue(xVal, xAxisMode)}
-        </text>
-      ))}
-
-      {showApproxAxis && (
-        <text
-          data-testid="training-loss-epochs-approx"
-          x={PAD.l + plotW / 2}
-          y={effectiveChartH - 3}
-          textAnchor="middle"
-          fill="var(--fg-dim)"
-          fontFamily={SVG_FONT}
-          fontSize="10"
-        >
-          Epochs (approx.)
-        </text>
-      )}
+      <LossCurveAxes
+        chartW={chartW}
+        baseH={baseH}
+        effectiveChartH={effectiveChartH}
+        padL={PAD.l}
+        padR={padR}
+        plotW={plotW}
+        svgFont={SVG_FONT}
+        yTicks={yTicks}
+        xTicks={xTicks}
+        xTickStep={xTickStep}
+        secTicks={secTicks}
+        lrTicks={lrTicks}
+        lrTickStep={lrTickStep}
+        decimals={decimals}
+        xAxisMode={xAxisMode}
+        showApproxAxis={showApproxAxis}
+        secRightVisible={secRightVisible}
+        secondaryKey={secondaryKey}
+        secSpan={secSpan}
+        lrVisible={lrVisible}
+        xOf={xOf}
+        yOf={yOf}
+        yRightOf={yRightOf}
+        yLrOf={yLrOf}
+      />
 
       <g clipPath={`url(#${clipId})`}>
         {showStdBand && series.map((s) => (
@@ -342,23 +333,14 @@ export default function LossCurvePlot({
         />
       )}
 
-      {hoverX !== null && !zoom.isBrushing && !zoom.isPanning && (showHoverCrosshair || visibleHoverDots.length > 0) && (
-        <g pointerEvents="none">
-          {showHoverCrosshair && hoverSvgX !== null && (
-            <line x1={hoverSvgX} y1={PAD.t} x2={hoverSvgX} y2={PAD.t + plotH} stroke="var(--line-2)" strokeDasharray="3 3" />
-          )}
-          {visibleHoverDots.map((dot) => (
-            <circle
-              key={`h-${dot.slot}`}
-              cx={dot.cx}
-              cy={dot.cy}
-              r="4.5"
-              fill={LOSS_SLOT_STYLES[dot.slot].color}
-              stroke="var(--fg)"
-              strokeWidth="1.5"
-            />
-          ))}
-        </g>
+      {hoverX !== null && !zoom.isBrushing && !zoom.isPanning && (
+        <LossCurveHoverOverlay
+          showHoverCrosshair={showHoverCrosshair}
+          hoverSvgX={hoverSvgX}
+          padT={PAD.t}
+          plotH={plotH}
+          visibleHoverDots={visibleHoverDots}
+        />
       )}
     </svg>
   );

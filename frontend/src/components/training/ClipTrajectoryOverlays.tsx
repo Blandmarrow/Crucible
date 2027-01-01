@@ -18,6 +18,7 @@ export interface ClipTrajectoryAxesProps {
   leftTicks: ReadonlyArray<number>;
   rightTicks: ReadonlyArray<number>;
   xTicks: ReadonlyArray<number>;
+  xTickStep?: number;
   aestheticActive: boolean;
   activeScorer: AestheticScorer | null;
   seriesCount: number;
@@ -33,6 +34,14 @@ function formatRightTick(val: number): string {
   return Math.abs(val - Math.round(val)) < 0.05 ? String(Math.round(val)) : val.toFixed(1);
 }
 
+function formatStepTick(val: number, step?: number): string {
+  if (step != null && Number.isFinite(step) && step > 0 && step < 1) {
+    const d = Math.min(4, Math.max(1, Math.ceil(-Math.log10(step) - 1e-9)));
+    return val.toFixed(d).replace(/\.?0+$/, "");
+  }
+  return Math.round(val).toLocaleString();
+}
+
 export function ClipTrajectoryAxesAndLines({
   chartW,
   chartH,
@@ -44,6 +53,7 @@ export function ClipTrajectoryAxesAndLines({
   leftTicks,
   rightTicks,
   xTicks,
+  xTickStep,
   aestheticActive,
   activeScorer,
   seriesCount,
@@ -142,7 +152,7 @@ export function ClipTrajectoryAxesAndLines({
           fontFamily={svgFont}
           fontSize="10"
         >
-          {Math.round(stepVal).toLocaleString()}
+          {formatStepTick(stepVal, xTickStep)}
         </text>
       ))}
 

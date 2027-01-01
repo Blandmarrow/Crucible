@@ -16,8 +16,16 @@ import {
 import { clientToSvg } from "../utils/trainingSvgMath";
 
 const BRUSH_ACTIVATION_PX = 6;
-const WHEEL_ZOOM_IN_FACTOR = 0.72;
+const WHEEL_ZOOM_SENSITIVITY = 0.0033;
+const WHEEL_MAX_DELTA_PX = 120;
+const WHEEL_LINE_PX = 16;
 const DOT_BUTTON_SELECTOR = ".training-ck-dot-btn";
+
+function normalizeWheelDeltaPx(e: WheelEvent, pageHeight: number): number {
+  if (e.deltaMode === 1) return e.deltaY * WHEEL_LINE_PX;
+  if (e.deltaMode === 2) return e.deltaY * Math.max(100, pageHeight);
+  return e.deltaY;
+}
 
 export interface ChartBrushSelection {
   startX: number;
@@ -124,12 +132,15 @@ export function useChartZoom(options: UseChartZoomOptions): UseChartZoomResult {
       if (e.deltaY === 0) return;
 
       e.preventDefault();
+      if (gestureRef.current !== null) return;
       const pt = clientToSvg(el, e.clientX, e.clientY, cfg.chartW, cfg.chartH);
       if (!pt) return;
 
       const ratio = Math.min(1, Math.max(0, (pt.x - cfg.padL) / cfg.plotW));
       const anchorX = cfg.viewMinX + ratio * (cfg.viewMaxX - cfg.viewMinX);
-      const factor = e.deltaY < 0 ? WHEEL_ZOOM_IN_FACTOR : 1 / WHEEL_ZOOM_IN_FACTOR;
+      const deltaPx = normalizeWheelDeltaPx(e, cfg.chartH || 400);
+      const clampedDelta = Math.max(-WHEEL_MAX_DELTA_PX, Math.min(WHEEL_MAX_DELTA_PX, deltaPx));
+      const factor = Math.exp(clampedDelta * WHEEL_ZOOM_SENSITIVITY);
       cfg.onZoomChange(
         zoomRangeAround(cfg.xRange, cfg.fullMinX, cfg.fullMaxX, anchorX, factor, cfg.minSpan),
       );
@@ -148,7 +159,7 @@ export function useChartZoom(options: UseChartZoomOptions): UseChartZoomResult {
       e.preventDefault();
       e.stopPropagation();
       const g = gestureRef.current;
-      if (g?.kind === "brushing" && svgRef.current) {
+      if (g && svgRef.current) {
         tryReleasePointerCapture(svgRef.current, g.pointerId);
       }
       gestureRef.current = null;
@@ -160,7 +171,10 @@ export function useChartZoom(options: UseChartZoomOptions): UseChartZoomResult {
 
   const onMouseDown = useCallback(
     (e: ReactMouseEvent<SVGSVGElement>) => {
-      if (e.button === 1 && isEnabled) e.preventDefault();
+      if (e.button !== 1 || !isEnabled) return;
+      const target = e.target as Element | null;
+      if (target?.closest(DOT_BUTTON_SELECTOR)) return;
+      e.preventDefault();
     },
     [isEnabled],
   );
@@ -168,7 +182,18 @@ export function useChartZoom(options: UseChartZoomOptions): UseChartZoomResult {
   const onPointerDown = useCallback(
     (e: ReactPointerEvent<SVGSVGElement>) => {
       if (!isEnabled) return;
+      if (e.pointerType === "touch") return;
+
+      if (gestureRef.current !== null) {
+        tryReleasePointerCapture(e.currentTarget, gestureRef.current.pointerId);
+        gestureRef.current = null;
+      }
+      setBrush(null);
+      setPanningActive(false);
+
       const target = e.target as Element | null;
+      if (target?.closest(DOT_BUTTON_SELECTOR)) return;
+
       const pt = clientToSvg(e.currentTarget, e.clientX, e.clientY, chartW, chartH);
       if (!pt) return;
 
@@ -186,8 +211,8 @@ export function useChartZoom(options: UseChartZoomOptions): UseChartZoomResult {
       }
 
       if (e.button === 0 && !e.shiftKey) {
-        if (target?.closest(DOT_BUTTON_SELECTOR)) return;
         if (pt.x < padL - 6 || pt.x > padL + plotW + 6) return;
+        trySetPointerCapture(e.currentTarget, e.pointerId);
         gestureRef.current = {
           kind: "brush-pending",
           pointerId: e.pointerId,
@@ -203,6 +228,21 @@ export function useChartZoom(options: UseChartZoomOptions): UseChartZoomResult {
     (e: ReactPointerEvent<SVGSVGElement>) => {
       const gesture = gestureRef.current;
       if (!gesture || gesture.pointerId !== e.pointerId) return;
+
+      if (gesture.kind === "panning") {
+        if (e.pointerType !== "touch" && (e.buttons & 1) === 0 && (e.buttons & 4) === 0) {
+          tryReleasePointerCapture(e.currentTarget, gesture.pointerId);
+          gestureRef.current = null;
+          setPanningActive(false);
+          setBrush(null);
+          return;
+        }
+      } else if (e.pointerType !== "touch" && (e.buttons & 1) === 0) {
+        tryReleasePointerCapture(e.currentTarget, gesture.pointerId);
+        gestureRef.current = null;
+        setBrush(null);
+        return;
+      }
 
       const pt = clientToSvg(e.currentTarget, e.clientX, e.clientY, chartW, chartH);
       if (!pt) return;
@@ -239,29 +279,22 @@ export function useChartZoom(options: UseChartZoomOptions): UseChartZoomResult {
       const gesture = gestureRef.current;
       if (!gesture || gesture.pointerId !== e.pointerId) return;
       gestureRef.current = null;
+      tryReleasePointerCapture(e.currentTarget, gesture.pointerId);
+      setBrush(null);
+      setPanningActive(false);
 
-      if (gesture.kind === "panning") {
-        tryReleasePointerCapture(e.currentTarget, e.pointerId);
-        setPanningActive(false);
-        return;
-      }
-
-      if (gesture.kind === "brushing") {
-        tryReleasePointerCapture(e.currentTarget, e.pointerId);
-        setBrush(null);
-        if (commit && onZoomChange) {
-          const pt = clientToSvg(e.currentTarget, e.clientX, e.clientY, chartW, chartH);
-          const endSvgX = pt ? clampPlotSvgX(pt.x) : gesture.currentSvgX;
-          onZoomChange(
-            brushToZoomRange(
-              svgXToDataX(gesture.startSvgX),
-              svgXToDataX(endSvgX),
-              fullMinX,
-              fullMaxX,
-              minSpan,
-            ),
-          );
-        }
+      if (gesture.kind === "brushing" && commit && onZoomChange) {
+        const pt = clientToSvg(e.currentTarget, e.clientX, e.clientY, chartW, chartH);
+        const endSvgX = pt ? clampPlotSvgX(pt.x) : gesture.currentSvgX;
+        onZoomChange(
+          brushToZoomRange(
+            svgXToDataX(gesture.startSvgX),
+            svgXToDataX(endSvgX),
+            fullMinX,
+            fullMaxX,
+            minSpan,
+          ),
+        );
       }
     },
     [chartH, chartW, clampPlotSvgX, fullMaxX, fullMinX, minSpan, onZoomChange, svgXToDataX],

@@ -230,8 +230,11 @@ export default function LossChartToolbar({
             );
           })
         ) : (
-          <span className="text-fg-dim">
-            Hover to inspect · drag to zoom · Shift/middle-drag to pan · double-click to reset · click checkpoint dots to jump samples
+          <span
+            className="text-fg-dim"
+            title="Hover to inspect · drag horizontally to zoom · Shift-drag or middle-drag to pan · Ctrl/Alt+wheel (or wheel in expanded dialog) to zoom · double-click to reset"
+          >
+            Hover to inspect · drag to zoom · click checkpoint dots to jump samples
           </span>
         )}
       </div>

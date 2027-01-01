@@ -1,6 +1,6 @@
 import { useId, useRef, type PointerEvent } from "react";
 import { useChartZoom } from "../../hooks/useChartZoom";
-import { buildLinearFractions, type ChartXRange } from "../../utils/trainingChartZoom";
+import { buildLinearFractions, buildNiceTicks, type ChartXRange } from "../../utils/trainingChartZoom";
 import { clientToSvg, computeAdaptiveHitRadii } from "../../utils/trainingSvgMath";
 import {
   CLIP_AESTHETIC_CURVE,
@@ -107,10 +107,14 @@ export default function ClipTrajectoryPlot({
   const yRightOf = (v: number) => PAD.t + (1 - (v - rightBounds.min) / rightSpan) * plotH;
 
   const yFracs = buildLinearFractions(effectiveH >= 320 ? 6 : 4);
-  const xFracs = buildLinearFractions(chartW >= 900 ? 7 : 5);
   const leftTicks = yFracs.map((t) => leftBounds.min + t * leftSpan);
   const rightTicks = yFracs.map((t) => rightBounds.min + t * rightSpan);
-  const xTicks = xFracs.map((t) => xBounds.minStep + t * xSpan);
+  const { ticks: xTicks, step: xTickStep } = buildNiceTicks(
+    xBounds.minStep,
+    xBounds.maxStep,
+    chartW >= 900 ? 7 : 5,
+    { integerOnly: true },
+  );
   const isSecondaryStyle = (slot: "A" | "B") => series.length > 1 && slot === "B";
 
   const minDotStep = xBounds.minStep - STEP_EPS;
@@ -154,8 +158,15 @@ export default function ClipTrajectoryPlot({
 
   const handlePointerDown = (e: PointerEvent<SVGSVGElement>) => {
     zoom.onPointerDown(e);
-    if (xRange !== null && ((e.button === 0 && e.shiftKey) || e.button === 1)) {
-      if (hoverStep !== null) onHoverStepChange(null);
+    const target = e.target as Element | null;
+    if (
+      e.pointerType !== "touch" &&
+      !target?.closest(".training-ck-dot-btn") &&
+      xRange !== null &&
+      ((e.button === 0 && e.shiftKey) || e.button === 1) &&
+      hoverStep !== null
+    ) {
+      onHoverStepChange(null);
     }
   };
 
@@ -219,6 +230,7 @@ export default function ClipTrajectoryPlot({
         leftTicks={leftTicks}
         rightTicks={rightTicks}
         xTicks={xTicks}
+        xTickStep={xTickStep}
         aestheticActive={aestheticActive}
         activeScorer={activeScorer}
         seriesCount={series.length}

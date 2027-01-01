@@ -1,12 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTrainingSessionStore } from "../store/trainingSessionStore";
 import type { TrainingRunSummary, TrainingSyncResponse } from "../types/training";
-import { hasOpenModal } from "../utils/keyboard";
 
 export const TRAINING_AUTO_SYNC_INTERVAL_MS = 60_000;
 
 function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
+function hasBlockingModal(): boolean {
+  if (typeof document === "undefined") return false;
+  const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+  for (const el of dialogs) {
+    if (el.getAttribute("data-allow-training-autosync") !== "true") return true;
+  }
+  return false;
 }
 
 export interface UseTrainingAutoSyncOptions {
@@ -116,7 +124,7 @@ export function useTrainingAutoSync({
         cur.deletingRunId !== null ||
         cur.hasActiveModal ||
         cur.hasActiveClipJob ||
-        hasOpenModal()
+        hasBlockingModal()
       ) {
         return;
       }
@@ -140,7 +148,7 @@ export function useTrainingAutoSync({
             live.deletingRunId !== null ||
             live.hasActiveModal ||
             live.hasActiveClipJob ||
-            hasOpenModal()
+            hasBlockingModal()
           ) {
             break;
           }

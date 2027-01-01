@@ -66,6 +66,35 @@ export interface BuildPlottedLossChartParams {
   xRange?: ChartXRange | null;
 }
 
+function samplePolylineInWindow<T>(
+  pts: ReadonlyArray<T>,
+  getX: (item: T) => number,
+  getY: (item: T) => number,
+  minX: number,
+  maxX: number,
+  eps: number,
+): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < pts.length; i += 1) {
+    const x = getX(pts[i]);
+    const y = getY(pts[i]);
+    if (x >= minX - eps && x <= maxX + eps && Number.isFinite(y)) out.push(y);
+    if (i === 0) continue;
+    const ax = getX(pts[i - 1]);
+    const ay = getY(pts[i - 1]);
+    if (!Number.isFinite(ay) || !Number.isFinite(y) || x === ax) continue;
+    const loX = Math.min(ax, x);
+    const hiX = Math.max(ax, x);
+    for (const edge of [minX, maxX]) {
+      if (loX < edge && hiX > edge) {
+        const interp = ay + ((edge - ax) / (x - ax)) * (y - ay);
+        if (Number.isFinite(interp)) out.push(interp);
+      }
+    }
+  }
+  return out;
+}
+
 export function buildPlottedLossChart({
   series,
   smoothing,
@@ -156,51 +185,6 @@ export function buildPlottedLossChart({
     ? fullPrimaryBounds
     : computeClippedYBounds(fullPrimaryYValues, clipSpikes, fullSecondaryYValues);
 
-  let effectivePrimaryY = fullPrimaryYValues;
-  let effectiveSecondaryY = fullSecondaryYValues;
-  let effectiveLr = fullLrValues;
-
-  if (activeRange !== null) {
-    const visiblePrimaryY: number[] = [];
-    const visibleSecondaryY: number[] = [];
-    const visibleLr: number[] = [];
-    for (const { resolvedPts, checkpoints, widenForBand } of prepped) {
-      for (const { point, x } of resolvedPts) {
-        if (!inView(x)) continue;
-        visiblePrimaryY.push(point.loss);
-        if (
-          widenForBand &&
-          typeof point.loss_std === "number" &&
-          Number.isFinite(point.loss_std) &&
-          point.loss_std >= 0
-        ) {
-          visiblePrimaryY.push(point.loss + point.loss_std, point.loss - point.loss_std);
-        }
-        if (secondaryOn && secondaryKey) {
-          const v = point[secondaryKey];
-          if (typeof v === "number" && Number.isFinite(v)) visibleSecondaryY.push(v);
-        }
-        if (typeof point.lr === "number" && Number.isFinite(point.lr)) visibleLr.push(point.lr);
-      }
-      if (!clipSpikes) {
-        for (const ck of checkpoints) {
-          if (inView(ck.x)) visiblePrimaryY.push(ck.lossMean);
-        }
-      }
-    }
-    if (visiblePrimaryY.length > 0) effectivePrimaryY = visiblePrimaryY;
-    if (visibleSecondaryY.length > 0) effectiveSecondaryY = visibleSecondaryY;
-    if (visibleLr.length > 0) effectiveLr = visibleLr;
-  }
-
-  const yBounds =
-    activeRange === null
-      ? fullYBounds
-      : useRight
-        ? computeClippedYBounds(effectivePrimaryY, clipSpikes)
-        : computeClippedYBounds(effectivePrimaryY, clipSpikes, effectiveSecondaryY);
-  const secAxisBounds = useRight ? computeAxisBounds(effectiveSecondaryY) : null;
-
   // Keep EMA clamp anchored to full-series bounds so zoomed EMA matches unzoomed EMA continuously.
   const emaClamp =
     clipSpikes && fullYBounds.clipped
@@ -232,6 +216,117 @@ export function buildPlottedLossChart({
       activeGuideX,
     };
   });
+
+  let effectivePrimaryY = fullPrimaryYValues;
+  let effectiveSecondaryY = fullSecondaryYValues;
+  let effectiveLr = fullLrValues;
+
+  if (activeRange !== null) {
+    const visiblePrimaryY: number[] = [];
+    const visibleSecondaryY: number[] = [];
+    const visibleLr: number[] = [];
+    for (let idx = 0; idx < prepped.length; idx += 1) {
+      const { resolvedPts, checkpoints, widenForBand } = prepped[idx];
+      const seriesPoints = plotted[idx].points;
+      for (const { point, x } of resolvedPts) {
+        if (!inView(x)) continue;
+        visiblePrimaryY.push(point.loss);
+        if (
+          widenForBand &&
+          typeof point.loss_std === "number" &&
+          Number.isFinite(point.loss_std) &&
+          point.loss_std >= 0
+        ) {
+          visiblePrimaryY.push(point.loss + point.loss_std, point.loss - point.loss_std);
+        }
+      }
+      if (!clipSpikes) {
+        for (const ck of checkpoints) {
+          if (inView(ck.x)) visiblePrimaryY.push(ck.lossMean);
+        }
+      }
+      if (secondaryOn && secondaryKey) {
+        const secPts: Array<{ x: number; y: number }> = [];
+        for (const pt of seriesPoints) {
+          const v = pt.point[secondaryKey];
+          if (typeof v === "number" && Number.isFinite(v)) secPts.push({ x: pt.x, y: v });
+        }
+        visibleSecondaryY.push(
+          ...samplePolylineInWindow(secPts, (p) => p.x, (p) => p.y, viewMinX, viewMaxX, eps),
+        );
+      }
+      const lrPts: Array<{ x: number; y: number }> = [];
+      for (const pt of seriesPoints) {
+        if (typeof pt.point.lr === "number" && Number.isFinite(pt.point.lr)) {
+          lrPts.push({ x: pt.x, y: pt.point.lr });
+        }
+      }
+      visibleLr.push(
+        ...samplePolylineInWindow(lrPts, (p) => p.x, (p) => p.y, viewMinX, viewMaxX, eps),
+      );
+    }
+    if (visiblePrimaryY.length === 0) {
+      for (const s of plotted) {
+        visiblePrimaryY.push(
+          ...samplePolylineInWindow(s.points, (p) => p.x, (p) => p.rawLoss, viewMinX, viewMaxX, eps),
+        );
+      }
+    }
+    if (visiblePrimaryY.length > 0) effectivePrimaryY = visiblePrimaryY;
+    effectiveSecondaryY = useRight
+      ? visibleSecondaryY.length > 0
+        ? visibleSecondaryY
+        : fullSecondaryYValues
+      : visibleSecondaryY;
+    if (visibleLr.length > 0) effectiveLr = visibleLr;
+  }
+
+  let yBounds =
+    activeRange === null
+      ? fullYBounds
+      : useRight
+        ? computeClippedYBounds(effectivePrimaryY, clipSpikes)
+        : computeClippedYBounds(effectivePrimaryY, clipSpikes, effectiveSecondaryY);
+
+  if (activeRange !== null && smoothing !== "raw") {
+    const visibleSmoothedY: number[] = [];
+    for (const s of plotted) {
+      visibleSmoothedY.push(
+        ...samplePolylineInWindow(
+          s.points,
+          (p) => p.x,
+          (p) => p.smoothedLoss,
+          viewMinX,
+          viewMaxX,
+          eps,
+        ),
+      );
+    }
+    if (visibleSmoothedY.length > 0) {
+      const smMin = Math.min(...visibleSmoothedY);
+      const smMax = Math.max(...visibleSmoothedY);
+      const span = Math.max(yBounds.maxLoss - yBounds.minLoss, smMax - smMin, 0.01);
+      const pad = Math.max(span * 0.06, 0.004);
+      const nonNeg = yBounds.minLoss >= 0 && smMin >= 0;
+      const nextMin =
+        smMin <= yBounds.minLoss
+          ? nonNeg
+            ? Math.max(0, smMin - pad)
+            : smMin - pad
+          : yBounds.minLoss;
+      const nextMax = smMax >= yBounds.maxLoss ? smMax + pad : yBounds.maxLoss;
+      yBounds = {
+        ...yBounds,
+        minLoss: nextMin,
+        maxLoss: nextMax,
+        clipped: yBounds.clipped || emaClamp !== null,
+      };
+    } else if (emaClamp !== null) {
+      yBounds = { ...yBounds, clipped: true };
+    }
+  }
+
+  const secAxisBounds = useRight ? computeAxisBounds(effectiveSecondaryY) : null;
 
   return {
     plottedSeries: plotted,

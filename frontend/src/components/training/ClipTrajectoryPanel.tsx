@@ -1,25 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { TrainingCheckpoint, TrainingRunDetail, TrainingRunSummary } from "../../types/training";
+import type { TrainingRunDetail, TrainingRunSummary } from "../../types/training";
 import { clampZoomRange, type ChartXRange } from "../../utils/trainingChartZoom";
 import {
   chooseDefaultAestheticScorer,
-  CLIP_LEFT_CURVES,
-  computeAestheticRightYBounds,
-  computeClipLeftYBounds,
   computeStepXBounds,
   detectAvailableScorers,
-  extractTrajectoryPoints,
   findNearestTrajectoryPoint,
-  getAestheticValue,
-  getLeftCurveValue,
   resolveAestheticBaseline,
   resolveThresholdLines,
   type AestheticScorer,
   type ClipCurveId,
   type ClipScopeMode,
-  type TrajectoryCheckpointPoint,
   type TrajectorySeries,
 } from "../../utils/trainingTrajectoryMath";
+import {
+  buildTrajectorySeries,
+  computeClipZoomedYBounds,
+  computeCurveDataAvailability,
+} from "../../utils/trainingTrajectoryPlotData";
 import ClipTrajectoryPlot from "./ClipTrajectoryPlot";
 import ClipTrajectoryToolbar, {
   ClipTrajectoryReadout,
@@ -50,13 +48,6 @@ const MIN_CHART_W = 420;
 const DEFAULT_CHART_H = 210;
 const STEP_EPS = 1e-6;
 
-function extractSampledSteps(checkpoints: ReadonlyArray<TrainingCheckpoint> | undefined): number[] | undefined {
-  if (!checkpoints || checkpoints.length === 0) return undefined;
-  const withSamples = checkpoints.filter((ck) => Array.isArray(ck.samples) && ck.samples.length > 0);
-  const src = withSamples.length > 0 ? withSamples : checkpoints;
-  return [...new Set(src.map((ck) => ck.step).filter(Number.isFinite))].sort((a, b) => a - b);
-}
-
 export default function ClipTrajectoryPanel({
   runA,
   runB,
@@ -77,37 +68,24 @@ export default function ClipTrajectoryPanel({
 }: ClipTrajectoryPanelProps) {
   const distinctRunB = runB && runB.id !== runA?.id ? runB : null;
   const [hoverStep, setHoverStep] = useState<number | null>(null);
+  const [prevExpanded, setPrevExpanded] = useState(expanded);
+  if (prevExpanded !== expanded) {
+    setPrevExpanded(expanded);
+    if (hoverStep !== null) setHoverStep(null);
+  }
   const [chartW, setChartW] = useState(DEFAULT_CHART_W);
   const [chartH, setChartH] = useState(DEFAULT_CHART_H);
   const svgWrapRef = useRef<HTMLDivElement | null>(null);
 
-  const seriesA = useMemo<TrajectorySeries | null>(() => {
-    if (!runA) return null;
-    const points = extractTrajectoryPoints(detailA?.checkpoints);
-    if (points.length === 0) return null;
-    return {
-      slot: "A",
-      run: runA,
-      datasetSummary: detailA?.dataset_summary_json ?? runA.dataset_summary_json,
-      threshold: detailA?.memorization_threshold ?? runA.memorization_threshold ?? 0.92,
-      points,
-      sampledSteps: extractSampledSteps(detailA?.checkpoints),
-    };
-  }, [runA, detailA]);
+  const seriesA = useMemo<TrajectorySeries | null>(
+    () => buildTrajectorySeries("A", runA, detailA),
+    [runA, detailA],
+  );
 
-  const seriesB = useMemo<TrajectorySeries | null>(() => {
-    if (!distinctRunB) return null;
-    const points = extractTrajectoryPoints(detailB?.checkpoints);
-    if (points.length === 0) return null;
-    return {
-      slot: "B",
-      run: distinctRunB,
-      datasetSummary: detailB?.dataset_summary_json ?? distinctRunB.dataset_summary_json,
-      threshold: detailB?.memorization_threshold ?? distinctRunB.memorization_threshold ?? 0.92,
-      points,
-      sampledSteps: extractSampledSteps(detailB?.checkpoints),
-    };
-  }, [distinctRunB, detailB]);
+  const seriesB = useMemo<TrajectorySeries | null>(
+    () => buildTrajectorySeries("B", distinctRunB, detailB),
+    [distinctRunB, detailB],
+  );
 
   const hasAnyTrajectory = seriesA !== null || seriesB !== null;
   const scope: ClipScopeMode = distinctRunB ? scopeChoice : "A";
@@ -164,26 +142,10 @@ export default function ClipTrajectoryPanel({
         ? "laion"
         : defaultScorer;
 
-  const curveHasData = useMemo<Record<ClipCurveId, boolean>>(() => {
-    const flags: Record<ClipCurveId, boolean> = {
-      style: false,
-      max_nn: false,
-      mode_collapse: false,
-      step0_delta: false,
-      step_delta: false,
-      aesthetic: activeScorer !== null,
-    };
-    for (const s of visibleSeries) {
-      for (const pt of s.points) {
-        for (const curve of CLIP_LEFT_CURVES) {
-          if (!flags[curve.id] && getLeftCurveValue(pt, curve.id) !== null) {
-            flags[curve.id] = true;
-          }
-        }
-      }
-    }
-    return flags;
-  }, [visibleSeries, activeScorer]);
+  const curveHasData = useMemo(
+    () => computeCurveDataAvailability(visibleSeries, activeScorer),
+    [visibleSeries, activeScorer],
+  );
 
   const aestheticActive = enabledCurves.aesthetic && activeScorer !== null;
   const baselineResolution = useMemo(
@@ -208,61 +170,29 @@ export default function ClipTrajectoryPanel({
     [activeRange, fullXBounds],
   );
 
-  const { leftBounds, rightBounds } = useMemo(() => {
-    const minS = xBounds.minStep - STEP_EPS;
-    const maxS = xBounds.maxStep + STEP_EPS;
-    const allPoints = visibleSeries.flatMap((s) => s.points);
-    const inRange = activeRange
-      ? allPoints.filter((pt) => pt.step >= minS && pt.step <= maxS)
-      : allPoints;
-    const sourcePoints = inRange.length > 0 ? inRange : allPoints;
-
-    const collectLeft = (pts: ReadonlyArray<TrajectoryCheckpointPoint>) => {
-      const vals: number[] = [];
-      for (const pt of pts) {
-        for (const curve of CLIP_LEFT_CURVES) {
-          if (!enabledCurves[curve.id]) continue;
-          const v = getLeftCurveValue(pt, curve.id);
-          if (v !== null) vals.push(v);
-        }
-      }
-      return vals;
-    };
-    const collectRight = (pts: ReadonlyArray<TrajectoryCheckpointPoint>) => {
-      if (!aestheticActive || !activeScorer) return [];
-      const vals: number[] = [];
-      for (const pt of pts) {
-        const av = getAestheticValue(pt, activeScorer);
-        if (av !== null) vals.push(av);
-      }
-      return vals;
-    };
-
-    let leftVals = collectLeft(sourcePoints);
-    if (leftVals.length === 0 && sourcePoints !== allPoints) leftVals = collectLeft(allPoints);
-    let rightVals = collectRight(sourcePoints);
-    if (rightVals.length === 0 && sourcePoints !== allPoints) rightVals = collectRight(allPoints);
-
-    return {
-      leftBounds: computeClipLeftYBounds(
-        leftVals,
-        thresholds.map((t) => t.value),
-      ),
-      rightBounds: computeAestheticRightYBounds(
-        rightVals,
-        baselineResolution.baselines.map((b) => b.value),
-      ),
-    };
-  }, [
-    visibleSeries,
-    activeRange,
-    xBounds,
-    enabledCurves,
-    aestheticActive,
-    activeScorer,
-    thresholds,
-    baselineResolution.baselines,
-  ]);
+  const { leftBounds, rightBounds } = useMemo(
+    () =>
+      computeClipZoomedYBounds({
+        visibleSeries,
+        activeRange,
+        xBounds,
+        enabledCurves,
+        aestheticActive,
+        activeScorer,
+        thresholds,
+        baselines: baselineResolution.baselines,
+      }),
+    [
+      visibleSeries,
+      activeRange,
+      xBounds,
+      enabledCurves,
+      aestheticActive,
+      activeScorer,
+      thresholds,
+      baselineResolution.baselines,
+    ],
+  );
 
   const hovered = useMemo<HoveredTrajectoryItem[]>(() => {
     if (hoverStep === null) return [];

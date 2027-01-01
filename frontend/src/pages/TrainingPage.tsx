@@ -80,7 +80,7 @@ export default function TrainingPage() {
   const clipJob = state.activeClipJob;
 
   return (
-    <div data-testid="training-page" style={PAGE_SCROLL_STYLE}>
+    <div ref={state.pageRef} data-testid="training-page" style={PAGE_SCROLL_STYLE}>
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         <div className="page-h" style={{ marginBottom: 4 }}>
           <div>

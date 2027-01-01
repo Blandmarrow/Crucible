@@ -558,7 +558,9 @@ async def update_checkpoint(
     if ckpt is None or ckpt.run_id != run_id:
         raise TrainingNotFoundError("Training checkpoint not found")
     if "notes" in updates:
-        ckpt.notes = updates["notes"] or ""
+        if updates["notes"] is None:
+            raise TrainingValidationError("Checkpoint notes cannot be null")
+        ckpt.notes = updates["notes"]
     if "verdict" in updates:
         verdict = updates["verdict"]
         if verdict is not None and verdict not in TRAINING_CHECKPOINT_VERDICTS:

@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sqlite3
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import yaml
 from PIL import Image as PILImage
 from sqlalchemy import event
 
+from backend.models import TrainingRun
 from backend.models.training import TRAINING_CHECKPOINT_VERDICTS
+from backend.services.training import storage as training_storage
 from backend.services.training.service import TrainingValidationError, update_checkpoint
 from backend.tests.conftest import API, api_env, run
 
@@ -198,14 +202,20 @@ def test_checkpoint_partial_patch_isolation_and_validation(tmp_path):
             assert r_clear.json()["verdict"] is None
             assert r_clear.json()["notes"] == "crisp lineart and good hands"
 
-            # 7. Clearing notes via explicit null keeps verdict intact.
+            # 7. Explicit {"notes": null} is rejected with 422 (as on main); empty string clears notes.
             await env.client.patch(
                 f"{API}/training-runs/{run_a_id}/checkpoints/{ckpt_200['id']}",
                 json={"verdict": "underfit"},
             )
-            r_clear_notes = await env.client.patch(
+            r_null_notes = await env.client.patch(
                 f"{API}/training-runs/{run_a_id}/checkpoints/{ckpt_200['id']}",
                 json={"notes": None},
+            )
+            assert r_null_notes.status_code == 422, r_null_notes.text
+
+            r_clear_notes = await env.client.patch(
+                f"{API}/training-runs/{run_a_id}/checkpoints/{ckpt_200['id']}",
+                json={"notes": ""},
             )
             assert r_clear_notes.status_code == 200, r_clear_notes.text
             assert r_clear_notes.json()["notes"] == ""
@@ -232,10 +242,12 @@ def test_checkpoint_partial_patch_isolation_and_validation(tmp_path):
             )
             assert r_missing_ckpt.status_code == 404
 
-            # 10. Service-level guard rejects invalid verdict strings directly.
+            # 10. Service-level guard rejects invalid verdict strings and null notes directly.
             async with env.Session() as db:
                 with pytest.raises(TrainingValidationError):
                     await update_checkpoint(db, run_a_id, ckpt_200["id"], {"verdict": "not_valid"})
+                with pytest.raises(TrainingValidationError):
+                    await update_checkpoint(db, run_a_id, ckpt_200["id"], {"notes": None})
 
     run(scenario())
 
@@ -483,5 +495,137 @@ def test_sync_run_preserves_checkpoint_verdicts_and_notes(tmp_path):
             assert len(list_runs) == 1
             assert list_runs[0]["best_checkpoint_step"] == 200
             assert list_runs[0]["sweet_spot_steps"] == [200]
+
+    run(scenario())
+
+
+def test_current_step_uses_max_of_loss_log_and_checkpoints_on_list_and_detail(tmp_path):
+    """Finding 2: `current_step` is max(loss log last_step / curve max, highest checkpoint step)
+    consistently on both list and detail endpoints."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("cur_step_ds")
+            ds_id = ds["id"]
+
+            # 1. Finished AI-Toolkit run: loss_log ends at 1999, checkpoint exists at 2000.
+            aitk_dir = _build_aitk_run(
+                tmp_path / "aitk_done",
+                dataset_folder=Path(ds["folder_path"]),
+                name="aitk_done",
+                steps=[1000, 2000],
+                target_steps=2000,
+            )
+            _write_aitk_loss_db(aitk_dir / "loss_log.db", [(1000, 0.4, 1e-4), (1999, 0.2, 1e-4)])
+            r_aitk = (
+                await env.client.post(
+                    f"{API}/datasets/{ds_id}/training-runs",
+                    json={"trainer": "aitoolkit", "source_dir": str(aitk_dir)},
+                )
+            ).json()
+            assert r_aitk["current_step"] == 2000
+
+            # 2. Pasted CSV ending at 1000, then Sync adds sample at 1500.
+            gen_dir = tmp_path / "gen_pasted"
+            _write_image(gen_dir / "step_1000.png")
+            r_pasted = (
+                await env.client.post(
+                    f"{API}/datasets/{ds_id}/training-runs",
+                    json={
+                        "trainer": "generic",
+                        "source_dir": str(gen_dir),
+                        "loss_csv_text": "step,loss\n500,0.5\n1000,0.3\n",
+                        "name": "pasted_run",
+                    },
+                )
+            ).json()
+            assert r_pasted["current_step"] == 1000
+            _write_image(gen_dir / "step_1500.png")
+            sync_res = (await env.client.post(f"{API}/training-runs/{r_pasted['id']}/sync")).json()
+            assert sync_res["run"]["current_step"] == 1500
+
+            # 3. Legacy run without `last_step` in `loss_summary_json` (curve ends 1400, ckpt 1000).
+            async with env.Session() as db:
+                row = await db.get(TrainingRun, r_aitk["id"])
+                assert row is not None
+                row.loss_summary_json = {"source": "aitoolkit_db", "total_steps": 2, "min_loss": 0.2, "min_loss_step": 1400, "final_loss": 0.2, "metric_keys": ["loss/loss"]}
+                row.loss_curve_json = [{"step": 500, "loss": 0.4}, {"step": 2500, "loss": 0.2}]
+                await db.commit()
+
+            # 4. Run with no loss log at all, only checkpoint at 500.
+            noloss_dir = tmp_path / "gen_noloss"
+            _write_image(noloss_dir / "step_0500.png")
+            r_noloss = (
+                await env.client.post(
+                    f"{API}/datasets/{ds_id}/training-runs",
+                    json={"trainer": "generic", "source_dir": str(noloss_dir), "name": "noloss_run"},
+                )
+            ).json()
+            assert r_noloss["current_step"] == 500
+
+            # Verify list endpoint returns identical `current_step` for every run.
+            listed = {
+                item["id"]: item["current_step"]
+                for item in (await env.client.get(f"{API}/datasets/{ds_id}/training-runs")).json()
+            }
+            assert listed[r_aitk["id"]] == 2500
+            assert listed[r_pasted["id"]] == 1500
+            assert listed[r_noloss["id"]] == 500
+
+    run(scenario())
+
+
+def test_sync_response_reflects_concurrent_checkpoint_verdict_and_notes(tmp_path):
+    """Finding 13: a verdict/note saved while Sync copies files appears in the Sync response."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("sync_fresh_ds")
+            ds_id = ds["id"]
+            run_dir = _build_aitk_run(
+                tmp_path / "sync_fresh",
+                dataset_folder=Path(ds["folder_path"]),
+                name="fresh_lora",
+                steps=[200],
+                target_steps=400,
+            )
+            created = (
+                await env.client.post(
+                    f"{API}/datasets/{ds_id}/training-runs",
+                    json={"trainer": "aitoolkit", "source_dir": str(run_dir)},
+                )
+            ).json()
+            run_id = created["id"]
+            ckpt_200_id = created["checkpoints"][0]["id"]
+
+            # Add step 400 on disk so Sync enters stage_sync_samples.
+            (run_dir / "fresh_lora_000000400.safetensors").write_bytes(b"ckpt-400")
+            _write_image(run_dir / "samples" / "1700000200__000000400_0.jpg", color=(180, 90, 60))
+
+            loop = asyncio.get_running_loop()
+            entered = asyncio.Event()
+            release = asyncio.Event()
+            real_stage = training_storage.stage_sync_samples
+
+            def _slow_stage(*args, **kwargs):
+                loop.call_soon_threadsafe(entered.set)
+                fut = asyncio.run_coroutine_threadsafe(release.wait(), loop)
+                fut.result(timeout=10)
+                return real_stage(*args, **kwargs)
+
+            with patch.object(training_storage, "stage_sync_samples", side_effect=_slow_stage):
+                sync_task = asyncio.create_task(env.client.post(f"{API}/training-runs/{run_id}/sync"))
+                await asyncio.wait_for(entered.wait(), timeout=5)
+
+                patch_resp = await env.client.patch(
+                    f"{API}/training-runs/{run_id}/checkpoints/{ckpt_200_id}",
+                    json={"verdict": "sweet_spot", "notes": "set during sync"},
+                )
+                assert patch_resp.status_code == 200, patch_resp.text
+                release.set()
+                sync_resp = await sync_task
+
+            assert sync_resp.status_code == 200, sync_resp.text
+            synced_ckpts = {c["step"]: c for c in sync_resp.json()["run"]["checkpoints"]}
+            assert synced_ckpts[200]["verdict"] == "sweet_spot"
+            assert synced_ckpts[200]["notes"] == "set during sync"
 
     run(scenario())

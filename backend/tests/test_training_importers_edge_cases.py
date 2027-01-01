@@ -560,4 +560,3 @@ def test_loss_csv_uppercase_extra_metric_keys():
     assert curve[0]["Val_Loss"] == pytest.approx(0.44)
     assert curve[0]["Loss_Normal"] == pytest.approx(0.36)
     assert curve[0]["Grad_Norm"] == pytest.approx(1.20)
-

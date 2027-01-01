@@ -18,6 +18,7 @@ import {
   nearestPointByX,
   resolveCheckpointX,
   resolveXValue,
+  seriesHasLossStd,
   shouldUseRightAxis,
   validLossPoints,
   type LossSmoothingMode,
@@ -146,12 +147,21 @@ export default function TrainingLossChart({
 
     const prepped = series.map((s) => {
       const resolvedPts: Array<{ point: TrainingLossPoint; x: number }> = [];
+      const widenForBand = stdBandActive && !clipSpikes && seriesHasLossStd(s.points);
       for (const point of s.points) {
         if (typeof point.lr === "number" && Number.isFinite(point.lr)) lrValues.push(point.lr);
         const x = resolveXValue(point.step, point.epoch, xAxisMode, s.xMeta);
         if (x === null) continue;
         allX.push(x);
         primaryYValues.push(point.loss);
+        if (
+          widenForBand &&
+          typeof point.loss_std === "number" &&
+          Number.isFinite(point.loss_std) &&
+          point.loss_std >= 0
+        ) {
+          primaryYValues.push(point.loss + point.loss_std, point.loss - point.loss_std);
+        }
         if (secondaryOn && secondaryKey) {
           const v = point[secondaryKey];
           if (typeof v === "number" && Number.isFinite(v)) secondaryYValues.push(v);
@@ -225,7 +235,7 @@ export default function TrainingLossChart({
       secondaryBounds: secAxisBounds,
       lrBounds: computeLrBounds(lrValues),
     };
-  }, [series, smoothing, xAxisMode, secondaryOn, secondaryKey, clipSpikes, stepA, stepB]);
+  }, [series, smoothing, xAxisMode, secondaryOn, secondaryKey, clipSpikes, stdBandActive, stepA, stepB]);
 
   const hasLr = lrBounds !== null;
   const lrActive = showLr && hasLr;

@@ -12,8 +12,7 @@ import pytest
 from backend.services.training.loss_parser import (
     _RESERVED_CURVE_KEYS,
     _bucket_average,
-    _is_extra_loss_key,
-    _is_extra_metric_key,
+    _extra_metric_tier,
     _parse_wall_time,
     _point_to_curve_dict,
     checkpoint_loss_stats,
@@ -198,20 +197,22 @@ def test_wall_time_pause_clamping_nonpositive_deltas_and_recent_window():
     assert PAUSE_GAP_CAP_SEC == 1800.0
 
     # 1. Pause > 1800s clamps elapsed_sec and is excluded from step rates;
-    #    exact dt == 1800s IS included in rates.
+    #    zero-dt steps count toward the step denominator, negative dt is skipped,
+    #    and exact dt == 1800s IS included in rates.
     pts_pause = [
         LossPoint(step=1, loss=0.5, wall_time=100.0),
-        LossPoint(step=2, loss=0.4, wall_time=102.0),  # dt=2, rate=2.0
-        LossPoint(step=3, loss=0.35, wall_time=102.0),  # dt=0 -> skipped
+        LossPoint(step=2, loss=0.4, wall_time=102.0),  # dt=2, dstep=1
+        LossPoint(step=3, loss=0.35, wall_time=102.0),  # dt=0, dstep=1 -> counted in denominator
         LossPoint(step=4, loss=0.33, wall_time=90.0),  # dt=-12 -> skipped
-        LossPoint(step=5, loss=0.31, wall_time=92.0),  # dt=2, rate=2.0
-        LossPoint(step=6, loss=0.30, wall_time=92.0 + 7200.0),  # 2h pause -> +1800, not a rate
-        LossPoint(step=7, loss=0.29, wall_time=92.0 + 7202.0),  # dt=2, rate=2.0
+        LossPoint(step=5, loss=0.31, wall_time=92.0),  # dt=2, dstep=1
+        LossPoint(step=6, loss=0.30, wall_time=92.0 + 7200.0),  # 2h pause -> +1800, excluded from pace
+        LossPoint(step=7, loss=0.29, wall_time=92.0 + 7202.0),  # dt=2, dstep=1
     ]
     summary = summarize_loss_series(LossSeries("csv", tuple(pts_pause), ("loss",)))
     assert summary["elapsed_sec"] == pytest.approx(2.0 + 2.0 + 1800.0 + 2.0)
-    assert summary["sec_per_step_median"] == pytest.approx(2.0)
-    assert summary["sec_per_step_recent"] == pytest.approx(2.0)
+    # 4 non-pause steps (2+0+2+2 = 6s across 4 steps -> 1.5 s/step)
+    assert summary["sec_per_step_median"] == pytest.approx(1.5)
+    assert summary["sec_per_step_recent"] == pytest.approx(1.5)
 
     # Exact PAUSE_GAP_CAP_SEC boundary counts as a rate.
     pts_boundary = [
@@ -233,7 +234,8 @@ def test_wall_time_pause_clamping_nonpositive_deltas_and_recent_window():
     assert "sec_per_step_median" not in s_all_pause
     assert "sec_per_step_recent" not in s_all_pause
 
-    # 3. sec_per_step_recent uses median of last 50 step rates.
+    # 3. sec_per_step_recent uses time / steps over the last 50 non-pause intervals;
+    #    sec_per_step_median uses time / steps over all non-pause intervals.
     pts_drift: list[LossPoint] = [LossPoint(step=0, loss=0.5, wall_time=0.0)]
     t = 0.0
     for step in range(1, 101):
@@ -243,9 +245,67 @@ def test_wall_time_pause_clamping_nonpositive_deltas_and_recent_window():
         t += 4.0  # last 50 steps at 4.0 s/step
         pts_drift.append(LossPoint(step=step, loss=0.4 - (step - 100) * 0.001, wall_time=t))
     s_drift = summarize_loss_series(LossSeries("csv", tuple(pts_drift), ("loss",)))
-    assert s_drift["sec_per_step_median"] == pytest.approx(1.0)
+    assert s_drift["sec_per_step_median"] == pytest.approx(2.0)
     assert s_drift["sec_per_step_recent"] == pytest.approx(4.0)
     assert s_drift["elapsed_sec"] == pytest.approx(100.0 + 200.0)
+
+
+@pytest.mark.parametrize("true_sps", [0.4, 0.6, 1.4, 1.6])
+def test_whole_second_timestamps_pace_accuracy(true_sps: float):
+    """Finding 8: integer whole-second and ISO-8601 timestamps yield accurate pace."""
+    lines = ["step,loss,time"]
+    for step in range(1, 1001):
+        ts = int(1_760_000_000.3 + step * true_sps)
+        lines.append(f"{step},0.5,{ts}")
+    summary = summarize_loss_series(parse_loss_csv("\n".join(lines)))
+    assert summary["sec_per_step_median"] == pytest.approx(true_sps, abs=0.02)
+    assert summary["sec_per_step_recent"] == pytest.approx(true_sps, abs=0.05)
+
+    iso_lines = ["step,loss,time"]
+    for step in range(1, 201):
+        ts = int(1_760_000_000.3 + step * true_sps)
+        iso = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        iso_lines.append(f"{step},0.5,{iso}")
+    iso_summary = summarize_loss_series(parse_loss_csv("\n".join(iso_lines)))
+    assert iso_summary["sec_per_step_median"] == pytest.approx(true_sps, abs=0.02)
+    assert iso_summary["sec_per_step_recent"] == pytest.approx(true_sps, abs=0.05)
+
+
+def test_sparse_logging_intervals_over_1800s_and_real_pause_detection(tmp_path: Path):
+    """Finding 9: sparse logs (log_every=100 at 20-40 s/it) are not clamped as pauses,
+    while a genuine >3x overnight gap inside a sparse run IS clamped and excluded."""
+    # 1. CSV: 1 row per 100 steps at 40 s/it -> dt=4000s per interval, not a pause.
+    csv_lines = ["step,loss,time"]
+    for i in range(1, 11):
+        s = i * 100
+        csv_lines.append(f"{s},0.5,{1_760_000_000.0 + s * 40.0:.1f}")
+    s_sparse = summarize_loss_series(parse_loss_csv("\n".join(csv_lines)))
+    assert s_sparse["elapsed_sec"] == pytest.approx(36_000.0)
+    assert s_sparse["sec_per_step_median"] == pytest.approx(40.0)
+    assert s_sparse["sec_per_step_recent"] == pytest.approx(40.0)
+
+    # 2. AI-Toolkit loss_log.db with log_every=100 at 20 s/it -> dt=2000s per interval.
+    db_path = tmp_path / "sparse_aitk.db"
+    step_rows = [(i * 100, 1_760_000_000.0 + i * 100 * 20.0) for i in range(1, 11)]
+    metric_rows = [(i * 100, "loss/loss", 0.5) for i in range(1, 11)]
+    _create_db(db_path, metric_rows=metric_rows, step_rows=step_rows)
+    s_aitk = summarize_loss_series(parse_aitoolkit_loss_db(db_path))
+    assert s_aitk["elapsed_sec"] == pytest.approx(18_000.0)
+    assert s_aitk["sec_per_step_median"] == pytest.approx(20.0)
+    assert s_aitk["sec_per_step_recent"] == pytest.approx(20.0)
+
+    # 3. Sparse log at 20 s/it WITH a 5-hour overnight pause (200 s/it > 3x 20 s/it).
+    pts_sparse_pause = [
+        LossPoint(step=100, loss=0.5, wall_time=0.0),
+        LossPoint(step=200, loss=0.45, wall_time=2000.0),   # 20 s/it
+        LossPoint(step=300, loss=0.40, wall_time=4000.0),   # 20 s/it
+        LossPoint(step=400, loss=0.35, wall_time=24_000.0),  # 20,000s gap (200 s/it) -> pause!
+        LossPoint(step=500, loss=0.30, wall_time=26_000.0),  # 20 s/it
+    ]
+    s_sp = summarize_loss_series(LossSeries("csv", tuple(pts_sparse_pause), ("loss",)))
+    assert s_sp["elapsed_sec"] == pytest.approx(2000.0 + 2000.0 + PAUSE_GAP_CAP_SEC + 2000.0)
+    assert s_sp["sec_per_step_median"] == pytest.approx(20.0)
+    assert s_sp["sec_per_step_recent"] == pytest.approx(20.0)
 
 
 def test_started_at_and_last_step_at_unix_utc_bounds_and_no_wall_time_defaults():
@@ -390,25 +450,23 @@ def test_reserved_curve_keys_protect_loss_std_and_elapsed_sec():
 # ── T2-3: Widened extra metrics, deterministic 16-key cap, & alias ───────────
 
 
-def test_is_extra_metric_key_patterns_exclusions_and_legacy_alias():
-    assert _is_extra_loss_key is _is_extra_metric_key
-
-    allowed = [
-        "val_loss",
-        "val/loss",
-        "loss/normal",
-        "loss_recon",
-        "ema_loss",
-        "ema_loss_099",
-        "grad_norm",
-        "grad_norm_unet",
-        "grad/norm",
-        "grad_clip",
-        "timestep/0",
-        "t_bucket_500",
-    ]
-    for key in allowed:
-        assert _is_extra_metric_key(key, "loss/loss") is True, f"expected allowed: {key}"
+def test_extra_metric_tier_patterns_and_exclusions():
+    allowed = {
+        "val_loss": 0,
+        "val/loss": 0,
+        "loss/normal": 1,
+        "loss_recon": 1,
+        "ema_loss": 1,
+        "ema_loss_099": 1,
+        "grad_norm": 2,
+        "grad_norm_unet": 2,
+        "grad/norm": 2,
+        "grad_clip": 2,
+        "timestep/0": 3,
+        "t_bucket_500": 3,
+    }
+    for key, expected_tier in allowed.items():
+        assert _extra_metric_tier(key, "loss/loss") == expected_tier, f"wrong tier for {key}"
 
     rejected = [
         "loss/loss",
@@ -430,7 +488,7 @@ def test_is_extra_metric_key_patterns_exclusions_and_legacy_alias():
         "laion_aesthetic_mean",
     ]
     for key in rejected:
-        assert _is_extra_metric_key(key, "loss/loss") is False, f"expected rejected: {key}"
+        assert _extra_metric_tier(key, "loss/loss") is None, f"expected rejected: {key}"
 
 
 def test_extra_metric_cap_priority_tiers_and_truncation_warning_csv_and_db(tmp_path: Path):
@@ -537,3 +595,34 @@ def test_blank_primary_csv_edge_cases_multiple_rows_malformed_and_nan():
     assert any("2 row(s) had no primary loss" in w for w in series.warnings)
     assert any("Skipped 1 malformed or non-numeric CSV row(s)" in w for w in series.warnings)
     assert any("Loss became NaN/non-finite at step 40 (1 step(s) skipped)" in w for w in series.warnings)
+
+
+def test_resumed_csv_clears_prior_extras_but_keeps_blank_primary_merges():
+    """Finding 14: a second primary row for a resumed step clears stale extras from the
+    first row, while blank-primary extra rows still merge in either order."""
+    csv_resumed = (
+        "step,loss,val_loss\n"
+        "500,0.90,0.95\n"
+        "600,0.80,\n"
+        "500,0.20,\n"
+        "600,0.18,\n"
+        "700,,0.42\n"
+        "700,0.15,\n"
+        "800,0.12,\n"
+        "800,,0.33\n"
+        "900,0.70,0.75\n"
+        "900,0.11,\n"
+        "900,,0.22\n"
+    )
+    series = parse_loss_csv(csv_resumed)
+    by_step = {p.step: p for p in series.points}
+    assert by_step[500].loss == pytest.approx(0.20)
+    assert by_step[500].extras is None
+    assert by_step[600].loss == pytest.approx(0.18)
+    assert by_step[600].extras is None
+    assert by_step[700].loss == pytest.approx(0.15)
+    assert by_step[700].extras == {"val_loss": pytest.approx(0.42)}
+    assert by_step[800].loss == pytest.approx(0.12)
+    assert by_step[800].extras == {"val_loss": pytest.approx(0.33)}
+    assert by_step[900].loss == pytest.approx(0.11)
+    assert by_step[900].extras == {"val_loss": pytest.approx(0.22)}

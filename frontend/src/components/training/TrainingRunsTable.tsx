@@ -60,9 +60,12 @@ export default function TrainingRunsTable({
             const chips = formatHyperparamsChips(run.parsed_hyperparams_json);
             const finalLoss = runFinalLoss(run);
             const detail = detailById[run.id];
-            const progress = computeRunProgress(run, detail?.checkpoints);
+            const progress = computeRunProgress(run);
             const bestStep = run.best_checkpoint_step;
             const extraSweetSpots = Math.max(0, (run.sweet_spot_steps?.length ?? 0) - 1);
+            const progressTitle = progress.elapsedLabel
+              ? `Elapsed ${progress.elapsedLabel}`
+              : undefined;
 
             const bestTitle =
               bestStep != null
@@ -106,7 +109,7 @@ export default function TrainingRunsTable({
                   </div>
                 </td>
                 <td><RunStatusBadge status={run.status} /></td>
-                <td className="whitespace-nowrap">
+                <td className="whitespace-nowrap" title={progressTitle}>
                   {progress.hasTelemetry ? (
                     <div className="training-progress-compact" data-testid={`run-progress-${run.id}`}>
                       {progress.hasBar && progress.percent !== null && (
@@ -120,16 +123,22 @@ export default function TrainingRunsTable({
                         </div>
                       )}
                       <div className="font-mono training-tnum text-[10.5px] text-fg-mute flex items-center gap-1.5">
-                        {progress.hasBar && progress.currentStep !== null && progress.targetSteps !== null ? (
-                          <span>
-                            {progress.currentStep.toLocaleString()}/{progress.targetSteps.toLocaleString()}
-                          </span>
-                        ) : (
-                          progress.paceLabel && <span>{progress.paceLabel}</span>
-                        )}
+                        {progress.hasBar &&
+                          progress.currentStep !== null &&
+                          progress.targetSteps !== null && (
+                            <span>
+                              {progress.currentStep.toLocaleString()}/
+                              {progress.targetSteps.toLocaleString()}
+                            </span>
+                          )}
+                        {progress.paceLabel && <span>{progress.paceLabel}</span>}
                         {progress.etaLabel && (
                           <span className="training-progress-eta">ETA {progress.etaLabel}</span>
                         )}
+                        {!progress.hasBar &&
+                          !progress.paceLabel &&
+                          !progress.etaLabel &&
+                          progress.elapsedLabel && <span>Elapsed {progress.elapsedLabel}</span>}
                       </div>
                     </div>
                   ) : (

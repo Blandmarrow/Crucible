@@ -2,7 +2,7 @@ import { test, expect, type APIRequestContext } from '@playwright/test'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { createDatasetViaApi, solidPng, uploadViaApi } from './helpers'
+import { createDatasetViaApi, solidPng, switchDatasetViaSidebar, uploadViaApi } from './helpers'
 
 async function waitForJob(request: APIRequestContext, jobId: string): Promise<void> {
   await expect
@@ -728,13 +728,6 @@ test('in-flight Sync flag survives dataset switches and earlier completion never
   const dsB = await createDatasetViaApi(request, `e2e-train-f4-b-${stamp}`)
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crucible-e2e-f4-'))
 
-  const switchDataset = async (datasetName: string) => {
-    await page.getByTestId('sidebar-dataset-switcher').click()
-    const popover = page.getByTestId('sidebar-dataset-switcher-popover')
-    await expect(popover).toBeVisible()
-    await popover.getByRole('button', { name: new RegExp(datasetName) }).click()
-  }
-
   try {
     const dirA = path.join(tmpRoot, 'run-a')
     const dirB = path.join(tmpRoot, 'run-b')
@@ -787,19 +780,19 @@ test('in-flight Sync flag survives dataset switches and earlier completion never
     await expect(cardA.getByRole('button', { name: 'Syncing…' })).toBeDisabled()
 
     // Switch to Dataset B while Dataset A's sync is still in-flight -> B is not blocked.
-    await switchDataset(dsB.name)
+    await switchDatasetViaSidebar(page, dsB.name)
     await expect(page).toHaveURL(new RegExp(`/datasets/${dsB.id}/training$`))
     const cardB = page.locator('article.training-run-card').filter({ hasText: nameB })
     await expect(cardB).toBeVisible()
     await expect(cardB.getByRole('button', { name: 'Sync' })).toBeEnabled()
 
     // Switch back to Dataset A while still in-flight -> "Syncing…" must stay active!
-    await switchDataset(dsA.name)
+    await switchDatasetViaSidebar(page, dsA.name)
     await expect(page).toHaveURL(new RegExp(`/datasets/${dsA.id}/training$`))
     await expect(cardA.getByRole('button', { name: 'Syncing…' })).toBeDisabled()
 
     // Switch to Dataset B, start a newer Sync on B, then let A's earlier Sync finish.
-    await switchDataset(dsB.name)
+    await switchDatasetViaSidebar(page, dsB.name)
     await expect(cardB).toBeVisible()
     const syncRespB = page.waitForResponse(
       (r) => r.request().method() === 'POST' && r.url().includes(`/api/v1/training-runs/${runB.id}/sync`),

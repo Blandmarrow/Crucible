@@ -1,9 +1,9 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { createDatasetViaApi, findPython, solidPng } from './helpers'
+import { createDatasetViaApi, findPython, solidPng, switchDatasetViaSidebar } from './helpers'
 
 interface LossRow {
   step: number
@@ -113,13 +113,6 @@ function writeBatch2AiToolkitRun(runDir: string, opts: Batch2RunOpts): void {
   }
 }
 
-async function switchDatasetViaSidebar(page: Page, datasetName: string): Promise<void> {
-  await page.getByTestId('sidebar-dataset-switcher').click()
-  const popover = page.getByTestId('sidebar-dataset-switcher-popover')
-  await expect(popover).toBeVisible()
-  await popover.getByRole('button', { name: new RegExp(datasetName) }).click()
-}
-
 // T4-2: Checkpoint verdicts in CheckpointNotesPanel + SampleZoomModal, notes/verdict isolation,
 // Hold-Space peek right after mouse-clicking a verdict pill, multiple sweet spots & Best pill
 // jump on Cards + Table, Loss chart verdict marker shapes, and verdict preservation across Sync.
@@ -182,7 +175,14 @@ test('T4-2 checkpoint verdicts: panel + zoom, Hold-Space after click, Best pill,
     await cmp.getByLabel('Step progression run').selectOption(runA.id)
     const notesPanel = cmp.getByTestId('checkpoint-notes-panel')
     await expect(notesPanel).toBeVisible()
-    await expect(notesPanel.locator('tr[data-active-step="true"]')).toContainText('@2,000')
+    const activeRow = notesPanel.locator('tr[data-active-step="true"]')
+    await expect(activeRow).toContainText('@2,000')
+    await expect(activeRow).toHaveClass(/is-active-step/)
+    const accentShadow = await activeRow
+      .locator('td')
+      .first()
+      .evaluate((el) => getComputedStyle(el).boxShadow)
+    expect(accentShadow).not.toBe('none')
 
     // Save note on @1000, then tag verdict -> note survives verdict change.
     const note1000 = notesPanel.getByTestId('checkpoint-note-1000')
@@ -291,6 +291,25 @@ test('T4-2 checkpoint verdicts: panel + zoom, Hold-Space after click, Best pill,
     await expect(cmp.getByLabel('Step A')).toHaveValue('1000')
     await page.getByRole('tab', { name: 'Cards' }).click()
 
+    // Tag Run B @1000 as sweet_spot -> clicking Run B's Best pill updates Step B (not Step A).
+    const runBDetail = (await (await request.get(`/api/v1/training-runs/${runB.id}`)).json()) as {
+      checkpoints: Array<{ id: string; step: number }>
+    }
+    const ckB1000 = runBDetail.checkpoints.find((c) => c.step === 1000)!
+    expect(
+      (
+        await request.patch(`/api/v1/training-runs/${runB.id}/checkpoints/${ckB1000.id}`, {
+          data: { verdict: 'sweet_spot' },
+        })
+      ).status(),
+    ).toBe(200)
+    await page.reload()
+    await cmp.getByLabel('Run A').selectOption(runA.id)
+    await cmp.getByLabel('Run B').selectOption(runB.id)
+    await cmp.getByLabel('Step B').selectOption('2000')
+    await page.getByTestId(`run-best-pill-${runB.id}`).click()
+    await expect(cmp.getByLabel('Step B')).toHaveValue('1000')
+
     // Verdicts survive Sync when a new checkpoint arrives on disk.
     fs.writeFileSync(path.join(dirA, 'samples', '1700000000000__000002500_0.png'), solidPng(140, 190, 90))
     const cardA = page.locator('article.training-run-card').filter({ hasText: nameA })
@@ -359,14 +378,16 @@ test('T2-1 live pace, 4px progress bar (last_step/target_steps), elapsed, and ET
     await expect(cardProgress).toContainText('Elapsed 37m 30s')
     await expect(cardProgress.locator('.training-progress-eta')).toContainText('ETA ~41m 40s')
 
-    // Compact table view: progress + ETA visible.
+    // Compact table view: step count, pace, elapsed tooltip, and ETA visible.
     await page.getByRole('tab', { name: 'Compact table' }).click()
     const tblProgress = page.locator('table.training-tbl').getByTestId(`run-progress-${run.id}`)
     await expect(tblProgress).toBeVisible()
     await expect(tblProgress).toContainText('1,000/2,000')
+    await expect(tblProgress).toContainText('2.50 s/it')
     await expect(tblProgress.locator('.training-progress-eta')).toContainText('ETA ~41m 40s')
+    await expect(tblProgress.locator('xpath=..')).toHaveAttribute('title', 'Elapsed 37m 30s')
 
-    // Change status to stopped -> progress & pace remain, ETA is strictly hidden on Table & Cards.
+    // Change status to stopped -> progress & pace remain on Cards & Table, ETA is strictly hidden.
     const stopRes = await request.patch(`/api/v1/training-runs/${run.id}`, { data: { status: 'stopped' } })
     expect(stopRes.status()).toBe(200)
     await page.reload()
@@ -375,16 +396,21 @@ test('T2-1 live pace, 4px progress bar (last_step/target_steps), elapsed, and ET
     await expect(cardProgress.locator('.training-progress-eta')).toHaveCount(0)
     await expect(cardProgress).not.toContainText('ETA')
     await page.getByRole('tab', { name: 'Compact table' }).click()
+    await expect(tblProgress).toContainText('1,000/2,000')
+    await expect(tblProgress).toContainText('2.50 s/it')
     await expect(tblProgress.locator('.training-progress-eta')).toHaveCount(0)
 
-    // Change status to completed -> ETA remains strictly hidden on Cards & Table.
+    // Change status to completed -> progress & pace remain, ETA remains strictly hidden on Cards & Table.
     const compRes = await request.patch(`/api/v1/training-runs/${run.id}`, { data: { status: 'completed' } })
     expect(compRes.status()).toBe(200)
     await page.reload()
     await expect(cardProgress).toContainText('1,000 / 2,000 (50%)')
+    await expect(cardProgress).toContainText('2.50 s/it')
     await expect(cardProgress.locator('.training-progress-eta')).toHaveCount(0)
     await expect(cardProgress).not.toContainText('ETA')
     await page.getByRole('tab', { name: 'Compact table' }).click()
+    await expect(tblProgress).toContainText('1,000/2,000')
+    await expect(tblProgress).toContainText('2.50 s/it')
     await expect(tblProgress.locator('.training-progress-eta')).toHaveCount(0)
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
@@ -444,7 +470,21 @@ test('T2-2 ±σ band polygon + readout and T2-3 grad_norm Right Y-axis with simu
     await expect(stdToggle).toHaveAttribute('aria-pressed', 'true')
     const stdBand = svg.getByTestId('training-loss-std-band-A')
     await expect(stdBand).toBeVisible()
-    expect(await stdBand.locator('polygon').count()).toBeGreaterThanOrEqual(1)
+    expect(await stdBand.locator('polygon').count()).toBe(1)
+    // Verify ±1σ polygon stays inside plot vertical bounds (12..170) and has realistic spread.
+    const polyPts = (await stdBand.locator('polygon').first().getAttribute('points')) ?? ''
+    const ys = polyPts
+      .trim()
+      .split(/\s+/)
+      .map((pair) => Number(pair.split(',')[1]))
+      .filter(Number.isFinite)
+    expect(ys.length).toBeGreaterThan(20)
+    expect(Math.min(...ys)).toBeGreaterThanOrEqual(11.9)
+    expect(Math.max(...ys)).toBeLessThanOrEqual(170.1)
+    const half = ys.length / 2
+    const midSpread = Math.abs(ys[ys.length - 1 - Math.floor(half / 2)] - ys[Math.floor(half / 2)])
+    expect(midSpread).toBeGreaterThan(5)
+    expect(midSpread).toBeLessThan(85)
 
     // Hover middle of SVG -> readout shows ±0.xxxx.
     await svg.scrollIntoViewIfNeeded()
@@ -453,13 +493,17 @@ test('T2-2 ±σ band polygon + readout and T2-3 grad_norm Right Y-axis with simu
     const readout = chart.getByTestId('training-loss-readout')
     await expect(readout).toContainText(/±\d+\.\d{4}/)
 
-    // T2-3: Select grad_norm -> routed to Right Y-axis (`training-loss-right-axis`).
+    // T2-3: Select grad_norm -> routed to Right Y-axis (`training-loss-right-axis`) with grad_norm scale.
     const secSelect = chart.getByLabel('Secondary loss metric')
     await expect(secSelect).toBeVisible()
     await secSelect.selectOption('grad_norm')
     await expect(svg.getByTestId('training-loss-secondary-A')).toBeVisible()
     await expect(svg.getByTestId('training-loss-right-axis')).toBeVisible()
     await expect(svg.getByTestId('training-loss-right-axis')).toHaveAttribute('data-axis-metric', 'grad_norm')
+    const rightTicks = (await svg.getByTestId('training-loss-right-axis').locator('text').allTextContents()).map(Number)
+    expect(rightTicks.length).toBe(4)
+    expect(Math.min(...rightTicks)).toBeGreaterThanOrEqual(1.0)
+    expect(Math.max(...rightTicks)).toBeGreaterThan(3.5)
 
     // Toggle LR ON simultaneously -> LR switches to "LR (scaled)", grad_norm keeps Right Y-axis,
     // and hover readout shows both grad_norm and exact lr.
@@ -560,10 +604,9 @@ test('T2-4 opt-in Auto-sync (60s): gating, default OFF, sequential poll, modal p
     await expect(autoSyncBtn).toBeVisible()
     await expect(autoSyncBtn).toHaveAttribute('aria-pressed', 'false')
 
-    // Enable Auto-sync (60s) and fast-forward 60s -> first running run starts, second waits until first completes.
+    // Enable Auto-sync (60s) -> fires first tick IMMEDIATELY; second run waits until first completes.
     await autoSyncBtn.click()
     await expect(autoSyncBtn).toHaveAttribute('aria-pressed', 'true')
-    await page.clock.fastForward(60_000)
     await expect.poll(() => events.length).toBe(1)
     expect(events[0]).toMatch(/^start:/)
     expect([run1.id, run2.id]).toContain(events[0].replace('start:', ''))
@@ -577,6 +620,24 @@ test('T2-4 opt-in Auto-sync (60s): gating, default OFF, sequential poll, modal p
     expect(new Set([events[0].replace('start:', ''), events[2].replace('start:', '')])).toEqual(
       new Set([run1.id, run2.id]),
     )
+
+    // Fast-forward 60s -> next scheduled tick runs both runs sequentially.
+    await page.clock.fastForward(60_000)
+    await expect.poll(() => events.length).toBe(8)
+
+    // Pauses while tab is hidden, then fires immediately on tab return after >= 60s.
+    const countBeforeHide = events.length
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await page.clock.fastForward(120_000)
+    expect(events.length).toBe(countBeforeHide)
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect.poll(() => events.length).toBe(countBeforeHide + 4)
 
     // Pauses while SampleZoomModal is open (0 new syncs on 60s tick).
     const countBeforeZoom = events.length
@@ -599,7 +660,7 @@ test('T2-4 opt-in Auto-sync (60s): gating, default OFF, sequential poll, modal p
     await editDialog.getByRole('button', { name: 'Cancel' }).click()
     await expect(editDialog).toHaveCount(0)
 
-    // Switch dataset -> Auto-sync resets OFF and does not poll on dsB.
+    // Switch to another dataset (dsB) -> Auto-sync is OFF per dataset and does not poll on dsB.
     await switchDatasetViaSidebar(page, dsB.name)
     await expect(page).toHaveURL(new RegExp(`/datasets/${dsB.id}/training$`))
     await expect(autoSyncBtn).toBeVisible()
@@ -632,16 +693,16 @@ test('Dark + Studio Grey Light themes and narrow split-pane (<680px) icon-only v
   try {
     const runName = `b2-theme-${stamp}`
     const t0 = 1735689600
-    const lossRows: LossRow[] = Array.from({ length: 200 }, (_, i) => ({
+    const lossRows: LossRow[] = Array.from({ length: 320 }, (_, i) => ({
       step: (i + 1) * 10,
-      loss: Number((0.46 - (i / 200) * 0.16 + (i % 2 === 0 ? 0.025 : -0.025)).toFixed(4)),
+      loss: Number((0.46 - (i / 320) * 0.16 + (i % 2 === 0 ? 0.025 : -0.025)).toFixed(4)),
       lr: 0.0001,
       wallTime: t0 + i * 20,
-      gradNorm: Number((2.0 + (i / 200) * 1.5).toFixed(3)),
+      gradNorm: Number((2.0 + (i / 320) * 1.5).toFixed(3)),
     }))
     writeBatch2AiToolkitRun(tmpDir, {
       runName,
-      targetSteps: 2000,
+      targetSteps: 3200,
       checkpoints: [1000, 2000],
       lossRows,
     })
@@ -689,13 +750,20 @@ test('Dark + Studio Grey Light themes and narrow split-pane (<680px) icon-only v
     await expect(page.getByTestId('training-loss-std-band-A')).toBeVisible()
     await assertNoOverflow()
 
-    // Wide viewport: verdict pill labels are visible in Step progression CheckpointNotesPanel.
+    // Wide viewport: verdict pill labels are visible and stay on one line (compact row height).
     const cmp = page.getByTestId('training-sample-comparison')
     await cmp.getByRole('tab', { name: 'Step progression' }).click()
     const wideLabel = cmp.getByTestId('checkpoint-verdict-1000-sweet_spot').locator('.training-verdict-label')
     await expect(wideLabel).toBeVisible()
+    const widePillLayout = await cmp.getByTestId('checkpoint-verdict-1000').evaluate((group) => {
+      const tops = new Set(Array.from(group.querySelectorAll('button')).map((b) => Math.round(b.getBoundingClientRect().top)))
+      const rowH = Math.round(group.closest('tr')!.getBoundingClientRect().height)
+      return { lines: tops.size, rowH }
+    })
+    expect(widePillLayout.lines).toBe(1)
+    expect(widePillLayout.rowH).toBeLessThanOrEqual(60)
 
-    // Narrow split-pane (<680px container): labels hide to icon-only while buttons remain clickable.
+    // Narrow split-pane (<680px container): labels hide to icon-only and stay on one line.
     await page.setViewportSize({ width: 1200, height: 900 })
     await page.getByTitle('Enter split view').click()
     await page.getByTitle('Split horizontal (side by side)').click()
@@ -714,6 +782,13 @@ test('Dark + Studio Grey Light themes and narrow split-pane (<680px) icon-only v
       .locator('.training-verdict-label')
       .evaluate((el) => getComputedStyle(el).display)
     expect(labelDisplay).toBe('none')
+    const narrowPillLayout = await narrowPanel.getByTestId('checkpoint-verdict-1000').evaluate((group) => {
+      const tops = new Set(Array.from(group.querySelectorAll('button')).map((b) => Math.round(b.getBoundingClientRect().top)))
+      const rowH = Math.round(group.closest('tr')!.getBoundingClientRect().height)
+      return { lines: tops.size, rowH }
+    })
+    expect(narrowPillLayout.lines).toBe(1)
+    expect(narrowPillLayout.rowH).toBeLessThanOrEqual(60)
     await assertNoOverflow()
 
     expect(consoleErrors, `console errors: ${consoleErrors.join('\n')}`).toEqual([])

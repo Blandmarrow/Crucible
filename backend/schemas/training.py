@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.schemas import UtcDatetime
 from backend.services.training.types import DEFAULT_MEMORIZATION_THRESHOLD
@@ -146,6 +146,13 @@ class TrainingCheckpointUpdate(BaseModel):
     notes: str | None = None
     verdict: CheckpointVerdict | None = None
 
+    @field_validator("notes", mode="before")
+    @classmethod
+    def _reject_null_notes(cls, v: Any) -> Any:
+        if v is None:
+            raise ValueError("notes must be a string, not null")
+        return v
+
 
 class MemorizationCheckRequest(BaseModel):
     """Request body for starting a CLIP nearest-neighbor memorization check."""
@@ -239,6 +246,7 @@ class TrainingRunSummaryOut(BaseModel):
     checkpoint_count: int = 0
     sample_count: int = 0
     unchecked_sample_count: int = 0
+    current_step: int | None = None
     best_checkpoint_step: int | None = None
     sweet_spot_steps: list[int] = Field(default_factory=list)
 

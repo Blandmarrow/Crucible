@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useRef,
   useState,
   type Dispatch,
@@ -10,6 +11,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { trainingApi, trainingRunDetailKey, trainingRunsKey } from "../api/training";
 import { useJobStore } from "../store/jobStore";
+import {
+  findInFlightSyncForDataset,
+  useTrainingSessionStore,
+} from "../store/trainingSessionStore";
 import type {
   CheckpointVerdict,
   TrainingRunDetail,
@@ -60,29 +65,24 @@ export function useTrainingMutations({
   closeModal,
 }: UseTrainingMutationsOptions) {
   const qc = useQueryClient();
-  const [syncingRunId, setSyncingRunId] = useState<string | null>(null);
+  const syncingRunId = useTrainingSessionStore((s) =>
+    findInFlightSyncForDataset(s.inFlightSyncs, datasetId),
+  );
   const [deletingRunId, setDeletingRunId] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
-  // Maps in-flight `runId -> datasetId` so rapid clicks / Auto-sync cannot overlap
-  // and switching datasets away and back restores the active dataset's syncing state.
-  const inFlightSyncsRef = useRef<Map<string, string>>(new Map());
+  const mountedRef = useRef(true);
 
-  const findInFlightForDataset = useCallback((targetDatasetId: string | undefined): string | null => {
-    if (!targetDatasetId) return null;
-    for (const [rId, dId] of inFlightSyncsRef.current.entries()) {
-      if (dId === targetDatasetId) return rId;
-    }
-    return null;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
-  const resetMutationState = useCallback(
-    (nextDatasetId?: string) => {
-      setSyncingRunId(findInFlightForDataset(nextDatasetId));
-      setDeletingRunId(null);
-      setDeleteBusy(false);
-    },
-    [findInFlightForDataset],
-  );
+  const resetMutationState = useCallback(() => {
+    setDeletingRunId(null);
+    setDeleteBusy(false);
+  }, []);
 
   const invalidateForDataset = useCallback(
     (targetDatasetId: string | undefined, runId?: string, includeAllDetails = false) => {
@@ -183,30 +183,46 @@ export function useTrainingMutations({
     ): Promise<TrainingSyncResponse | null> => {
       const startDatasetId = datasetId;
       if (!startDatasetId) return null;
-      if (
-        inFlightSyncsRef.current.has(runId) ||
-        findInFlightForDataset(startDatasetId) !== null
-      ) {
+      const store = useTrainingSessionStore.getState();
+      if (!store.tryBeginSync(runId, startDatasetId)) {
         return null;
       }
-      inFlightSyncsRef.current.set(runId, startDatasetId);
-      setSyncingRunId(runId);
       try {
         const res = await trainingApi.syncRun(runId);
         syncRunCaches(res.run.dataset_id || startDatasetId, res.run);
-        const hasChanges =
-          res.diff.checkpoints_added > 0 ||
-          res.diff.checkpoints_updated > 0 ||
-          res.diff.samples_added > 0 ||
-          res.diff.samples_updated > 0 ||
-          Boolean(res.diff.loss_updated);
-        const hasWarnings = res.diff.warnings.length > 0;
-        if (!opts?.silent || hasChanges || hasWarnings) {
+        const prevWarnings =
+          useTrainingSessionStore.getState().lastSyncWarningsByRun[runId] ?? [];
+        const prevWarnSet = new Set(prevWarnings);
+        const newWarnings = res.diff.warnings.filter((w) => !prevWarnSet.has(w));
+        useTrainingSessionStore.getState().recordSyncWarnings(runId, res.diff.warnings);
+
+        if (!opts?.silent) {
           const toastMsg = formatSyncToast(res.run.name, res.diff);
-          if (hasWarnings) toast(toastMsg, { icon: "⚠️" });
+          if (res.diff.warnings.length > 0) toast(toastMsg, { icon: "⚠️" });
           else toast.success(toastMsg);
-          if (activeDatasetIdRef.current === startDatasetId) {
+          if (mountedRef.current && activeDatasetIdRef.current === startDatasetId) {
             setSyncNotice({ runId, runName: res.run.name, diff: res.diff });
+          }
+        } else {
+          const hasBannerChange =
+            res.diff.checkpoints_added > 0 ||
+            res.diff.samples_added > 0 ||
+            res.diff.samples_updated > 0 ||
+            newWarnings.length > 0;
+          if (
+            hasBannerChange &&
+            mountedRef.current &&
+            activeDatasetIdRef.current === startDatasetId
+          ) {
+            setSyncNotice((prev) => {
+              if (
+                prev?.diff.new_samples_need_clip_check &&
+                !res.diff.new_samples_need_clip_check
+              ) {
+                return prev;
+              }
+              return { runId, runName: res.run.name, diff: res.diff };
+            });
           }
         }
         return res;
@@ -217,14 +233,10 @@ export function useTrainingMutations({
         );
         return null;
       } finally {
-        inFlightSyncsRef.current.delete(runId);
-        if (activeDatasetIdRef.current === startDatasetId) {
-          const nextInFlight = findInFlightForDataset(startDatasetId);
-          setSyncingRunId((cur) => (cur === runId ? nextInFlight : cur));
-        }
+        useTrainingSessionStore.getState().endSync(runId);
       }
     },
-    [activeDatasetIdRef, datasetId, findInFlightForDataset, setSyncNotice, syncRunCaches],
+    [activeDatasetIdRef, datasetId, setSyncNotice, syncRunCaches],
   );
 
   // PM-021-safe delete: unmount all <img> tags for the deleted run across two RAF
@@ -238,6 +250,7 @@ export function useTrainingMutations({
     try {
       await waitTwoFrames();
       await trainingApi.deleteRun(target.id);
+      useTrainingSessionStore.getState().clearRunSession(target.id);
       qc.setQueryData<TrainingRunSummary[]>(trainingRunsKey(startDatasetId), (prev) => prev?.filter((r) => r.id !== target.id));
       qc.removeQueries({ queryKey: ["training-run", target.id] });
       invalidateForDataset(startDatasetId, undefined, true);
@@ -267,6 +280,11 @@ export function useTrainingMutations({
   const handleImported = useCallback((run: TrainingRunDetail) => {
     const startDatasetId = run.dataset_id || datasetId;
     qc.setQueryData(trainingRunDetailKey(run.id), run);
+    if (startDatasetId) {
+      qc.setQueryData<TrainingRunSummary[]>(trainingRunsKey(startDatasetId), (prev) =>
+        patchRunSummaryInList(prev, run, true),
+      );
+    }
     invalidateForDataset(startDatasetId);
     if (activeDatasetIdRef.current === startDatasetId) {
       setSelection((s) =>

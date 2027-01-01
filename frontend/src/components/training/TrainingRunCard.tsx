@@ -32,14 +32,8 @@ export interface TrainingRunCardProps {
   onOpenDelete: (runId: string) => void;
 }
 
-function RunProgressStrip({
-  run,
-  detail,
-}: {
-  run: TrainingRunSummary;
-  detail?: TrainingRunDetail;
-}) {
-  const progress = computeRunProgress(run, detail?.checkpoints);
+function RunProgressStrip({ run }: { run: TrainingRunSummary }) {
+  const progress = computeRunProgress(run);
   if (!progress.hasTelemetry) return null;
 
   const paceParts = [
@@ -192,7 +186,7 @@ export default function TrainingRunCard({
             <RunClipBadge run={run} detail={detail} />
           </div>
         </div>
-        <RunProgressStrip run={run} detail={detail} />
+        <RunProgressStrip run={run} />
         {missingEmbeds > 0 && (
           <div className="text-[11px] text-warn">
             Note: {missingEmbeds} of {run.memorization_corpus_count} corpus images lacked CLIP embeddings during last check.

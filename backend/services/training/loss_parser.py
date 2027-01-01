@@ -49,8 +49,6 @@ __all__ = [
     "_bucket_average",
     "_bucket_slice",
     "_extra_metric_tier",
-    "_is_extra_loss_key",
-    "_is_extra_metric_key",
     "_normalize_curve_extra_key",
     "_parse_wall_time",
     "_point_to_curve_dict",
@@ -155,15 +153,6 @@ def _extra_metric_tier(lower_key: str, primary_key: str) -> int | None:
     if lower_key.startswith(("timestep/", "t_bucket_")):
         return 3
     return None
-
-
-def _is_extra_metric_key(lower_key: str, primary_key: str) -> bool:
-    """Return True if a metric key is an auxiliary telemetry metric worth tracking."""
-    return _extra_metric_tier(lower_key, primary_key) is not None
-
-
-# Backward-compatible alias for any callers importing the pre-T2-3 helper name.
-_is_extra_loss_key = _is_extra_metric_key
 
 
 def _canonical_extra_key(key: str) -> str:
@@ -522,6 +511,7 @@ def parse_loss_csv(source: Path | str, *, max_bytes: int = MAX_CSV_BYTES) -> Los
         warnings.append(trunc_warning)
     skipped_rows = 0
     nonfinite_steps: set[int] = set()
+    seen_primary_steps: set[int] = set()
     primary_by_step: dict[int, tuple[float, float | None, float | None, float | None]] = {}
     extras_by_step: dict[int, dict[str, float]] = {}
     blank_row_counts: dict[int, int] = {}
@@ -555,7 +545,9 @@ def parse_loss_csv(source: Path | str, *, max_bytes: int = MAX_CSV_BYTES) -> Los
             loss_val, is_nonfinite = _classify_float(raw_primary)
             if is_nonfinite:
                 nonfinite_steps.add(step_val)
+                seen_primary_steps.add(step_val)
                 primary_by_step.pop(step_val, None)
+                extras_by_step.pop(step_val, None)
                 continue
             if loss_val is None:
                 skipped_rows += 1
@@ -578,6 +570,9 @@ def parse_loss_csv(source: Path | str, *, max_bytes: int = MAX_CSV_BYTES) -> Los
                 else None
             )
 
+            if step_val in seen_primary_steps:
+                extras_by_step.pop(step_val, None)
+            seen_primary_steps.add(step_val)
             primary_by_step[step_val] = (loss_val, lr_val, epoch_val, wall_time_val)
             if row_extras:
                 extras_by_step.setdefault(step_val, {}).update(row_extras)

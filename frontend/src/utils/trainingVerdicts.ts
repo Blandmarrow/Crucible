@@ -9,8 +9,6 @@ import { formatRunPace } from "./trainingDiff";
 export interface CheckpointVerdictMeta {
   id: CheckpointVerdict;
   label: string;
-  shortLabel: string;
-  symbol: string;
   tone: "good" | "info" | "orange" | "bad";
   description: string;
 }
@@ -26,43 +24,28 @@ export const CHECKPOINT_VERDICT_META: Record<CheckpointVerdict, CheckpointVerdic
   sweet_spot: {
     id: "sweet_spot",
     label: "Sweet spot",
-    shortLabel: "Best",
-    symbol: "★",
     tone: "good",
     description: "Best balance of style and generalization",
   },
   underfit: {
     id: "underfit",
     label: "Underfit",
-    shortLabel: "Underfit",
-    symbol: "○",
     tone: "info",
     description: "Concept not yet absorbed",
   },
   overcooked: {
     id: "overcooked",
     label: "Overcooked",
-    shortLabel: "Overcooked",
-    symbol: "▲",
     tone: "orange",
     description: "Rigid, oversaturated, or losing prompt flexibility",
   },
   artifacted: {
     id: "artifacted",
     label: "Artifacted",
-    shortLabel: "Artifacted",
-    symbol: "✕",
     tone: "bad",
     description: "Visual artifacts, noise, or distortion",
   },
 };
-
-export function isCheckpointVerdict(value: unknown): value is CheckpointVerdict {
-  return (
-    typeof value === "string" &&
-    (CHECKPOINT_VERDICT_ORDER as readonly string[]).includes(value)
-  );
-}
 
 export function getVerdictLabel(verdict: CheckpointVerdict | null | undefined): string | null {
   return verdict && verdict in CHECKPOINT_VERDICT_META
@@ -168,41 +151,13 @@ export function resolveTargetSteps(
 }
 
 /**
- * Resolve the latest completed training step for progress display.
- * Uses strictly `loss_summary_json.last_step`, then max checkpoint step (or last
- * logged curve point step) — NEVER `loss_summary_json.total_steps` row count.
+ * Read the server-computed current training step (`max(loss log last step, highest checkpoint step)`).
  */
 export function resolveCurrentStep(
-  run: Pick<TrainingRunSummary, "loss_summary_json" | "loss_curve_json"> & {
-    checkpoints?: ReadonlyArray<Pick<TrainingCheckpoint, "step">>;
-  },
-  checkpoints?: ReadonlyArray<Pick<TrainingCheckpoint, "step">> | null,
+  run: Pick<TrainingRunSummary, "current_step">,
 ): number | null {
-  const lastStep = run.loss_summary_json?.last_step;
-  if (typeof lastStep === "number" && Number.isFinite(lastStep) && lastStep >= 0) {
-    return lastStep;
-  }
-  const cks = checkpoints ?? run.checkpoints;
-  if (cks && cks.length > 0) {
-    let maxStep: number | null = null;
-    for (const ck of cks) {
-      if (typeof ck.step === "number" && Number.isFinite(ck.step) && ck.step >= 0) {
-        if (maxStep === null || ck.step > maxStep) maxStep = ck.step;
-      }
-    }
-    if (maxStep !== null) return maxStep;
-  }
-  const curve = run.loss_curve_json;
-  if (curve && curve.length > 0) {
-    let maxCurveStep: number | null = null;
-    for (const pt of curve) {
-      if (typeof pt.step === "number" && Number.isFinite(pt.step) && pt.step >= 0) {
-        if (maxCurveStep === null || pt.step > maxCurveStep) maxCurveStep = pt.step;
-      }
-    }
-    if (maxCurveStep !== null) return maxCurveStep;
-  }
-  return null;
+  const step = run.current_step;
+  return typeof step === "number" && Number.isFinite(step) && step >= 0 ? step : null;
 }
 
 export interface RunProgressInfo {
@@ -223,11 +178,8 @@ export interface RunProgressInfo {
  * Compute progress bar and pace/elapsed/ETA labels for a training run.
  * ETA is strictly `null` whenever `run.status !== "running"`.
  */
-export function computeRunProgress(
-  run: TrainingRunSummary,
-  checkpoints?: ReadonlyArray<Pick<TrainingCheckpoint, "step">> | null,
-): RunProgressInfo {
-  const currentStep = resolveCurrentStep(run, checkpoints);
+export function computeRunProgress(run: TrainingRunSummary): RunProgressInfo {
+  const currentStep = resolveCurrentStep(run);
   const targetSteps = resolveTargetSteps(run);
   const hasBar = currentStep !== null && targetSteps !== null && targetSteps > 0;
   const percent = hasBar

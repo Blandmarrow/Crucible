@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+import math
 
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,6 +47,39 @@ def serialize_checkpoint(ckpt: TrainingCheckpoint, samples: list[dict[str, Any]]
     return {**{k: getattr(ckpt, k) for k in _CKPT_OUT_FIELDS}, "samples": samples}
 
 
+def _nonneg_step_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    step = int(value)
+    return step if step >= 0 else None
+
+
+def _compute_current_step(
+    run: TrainingRun, max_checkpoint_step: int | None
+) -> int | None:
+    """Return the furthest observed step: max(loss log last step, highest checkpoint step)."""
+    candidates: list[int] = []
+    if max_checkpoint_step is not None and max_checkpoint_step >= 0:
+        candidates.append(int(max_checkpoint_step))
+
+    summary = run.loss_summary_json
+    log_step: int | None = None
+    if isinstance(summary, dict):
+        log_step = _nonneg_step_int(summary.get("last_step"))
+    if log_step is None and isinstance(run.loss_curve_json, list):
+        for pt in run.loss_curve_json:
+            if isinstance(pt, dict):
+                s = _nonneg_step_int(pt.get("step"))
+                if s is not None and (log_step is None or s > log_step):
+                    log_step = s
+    if log_step is not None:
+        candidates.append(log_step)
+
+    return max(candidates) if candidates else None
+
+
 def serialize_run_summary(
     run: TrainingRun,
     *,
@@ -54,6 +88,7 @@ def serialize_run_summary(
     unchecked_sample_count: int = 0,
     version_name: str | None,
     parent_run_name: str | None,
+    max_checkpoint_step: int | None = None,
     best_checkpoint_step: int | None = None,
     sweet_spot_steps: list[int] | None = None,
 ) -> dict[str, Any]:
@@ -66,6 +101,7 @@ def serialize_run_summary(
         "checkpoint_count": checkpoint_count,
         "sample_count": sample_count,
         "unchecked_sample_count": unchecked_sample_count,
+        "current_step": _compute_current_step(run, max_checkpoint_step),
         "best_checkpoint_step": best_checkpoint_step,
         "sweet_spot_steps": list(sweet_spot_steps) if sweet_spot_steps else [],
     }
@@ -97,10 +133,19 @@ async def list_runs(db: AsyncSession, dataset_id: str) -> list[dict[str, Any]]:
         return []
 
     run_ids = [r.id for r in runs]
-    ckpt_counts = dict((await db.execute(
-        select(TrainingCheckpoint.run_id, func.count(TrainingCheckpoint.id))
-        .where(TrainingCheckpoint.run_id.in_(run_ids)).group_by(TrainingCheckpoint.run_id)
-    )).all())
+    ckpt_rows = (await db.execute(
+        select(
+            TrainingCheckpoint.run_id,
+            func.count(TrainingCheckpoint.id),
+            func.max(TrainingCheckpoint.step),
+        )
+        .where(TrainingCheckpoint.run_id.in_(run_ids))
+        .group_by(TrainingCheckpoint.run_id)
+    )).all()
+    ckpt_counts = {rid: int(cnt) for rid, cnt, _ in ckpt_rows}
+    ckpt_max_steps = {
+        rid: int(max_step) for rid, _, max_step in ckpt_rows if max_step is not None
+    }
     sample_rows = (await db.execute(
         select(
             TrainingSample.run_id,
@@ -130,11 +175,12 @@ async def list_runs(db: AsyncSession, dataset_id: str) -> list[dict[str, Any]]:
     return [
         serialize_run_summary(
             r,
-            checkpoint_count=int(ckpt_counts.get(r.id, 0)),
+            checkpoint_count=ckpt_counts.get(r.id, 0),
             sample_count=sample_counts.get(r.id, 0),
             unchecked_sample_count=unchecked_counts.get(r.id, 0),
             version_name=version_names.get(r.version_id) if r.version_id else None,
             parent_run_name=parent_names.get(r.parent_run_id) if r.parent_run_id else None,
+            max_checkpoint_step=ckpt_max_steps.get(r.id),
             best_checkpoint_step=(sweet_spots_by_run[r.id][0] if r.id in sweet_spots_by_run else None),
             sweet_spot_steps=sweet_spots_by_run.get(r.id, []),
         )
@@ -143,7 +189,11 @@ async def list_runs(db: AsyncSession, dataset_id: str) -> list[dict[str, Any]]:
 
 
 async def get_run_detail(
-    db: AsyncSession, run_id: str, *, include_raw_config: bool = False
+    db: AsyncSession,
+    run_id: str,
+    *,
+    include_raw_config: bool = False,
+    populate_existing: bool = False,
 ) -> dict[str, Any]:
     """Return full run detail with ordered checkpoints and samples."""
     from backend.services.training.service import TrainingNotFoundError
@@ -151,6 +201,8 @@ async def get_run_detail(
     stmt = select(TrainingRun).where(TrainingRun.id == run_id)
     if include_raw_config:
         stmt = stmt.options(undefer(TrainingRun.raw_config_text))
+    if populate_existing:
+        stmt = stmt.execution_options(populate_existing=True)
     run_row = (await db.execute(stmt)).scalar_one_or_none()
     if run_row is None:
         raise TrainingNotFoundError("Training run not found")
@@ -160,24 +212,34 @@ async def get_run_detail(
         [run_row.version_id] if run_row.version_id else [],
         [run_row.parent_run_id] if run_row.parent_run_id else [],
     )
-    ckpts = (await db.execute(
-        select(TrainingCheckpoint).where(TrainingCheckpoint.run_id == run_id).order_by(TrainingCheckpoint.step.asc())
-    )).scalars().all()
-    samples = (await db.execute(
-        select(TrainingSample).where(TrainingSample.run_id == run_id)
+    ckpt_stmt = (
+        select(TrainingCheckpoint)
+        .where(TrainingCheckpoint.run_id == run_id)
+        .order_by(TrainingCheckpoint.step.asc())
+    )
+    sample_stmt = (
+        select(TrainingSample)
+        .where(TrainingSample.run_id == run_id)
         .order_by(TrainingSample.step.asc(), TrainingSample.prompt_index.asc())
-    )).scalars().all()
+    )
+    if populate_existing:
+        ckpt_stmt = ckpt_stmt.execution_options(populate_existing=True)
+        sample_stmt = sample_stmt.execution_options(populate_existing=True)
+    ckpts = (await db.execute(ckpt_stmt)).scalars().all()
+    samples = (await db.execute(sample_stmt)).scalars().all()
 
     samples_by_ckpt: dict[str, list[dict[str, Any]]] = {}
     for s in samples:
         samples_by_ckpt.setdefault(s.checkpoint_id, []).append(serialize_sample(s))
 
     sweet_spot_steps = [int(c.step) for c in ckpts if c.verdict == "sweet_spot"]
+    max_ckpt_step = max((int(c.step) for c in ckpts), default=None)
     summary = serialize_run_summary(
         run_row, checkpoint_count=len(ckpts), sample_count=len(samples),
         unchecked_sample_count=sum(1 for s in samples if s.nn_cosine is None),
         version_name=version_names.get(run_row.version_id) if run_row.version_id else None,
         parent_run_name=parent_names.get(run_row.parent_run_id) if run_row.parent_run_id else None,
+        max_checkpoint_step=max_ckpt_step,
         best_checkpoint_step=(sweet_spot_steps[0] if sweet_spot_steps else None),
         sweet_spot_steps=sweet_spot_steps,
     )

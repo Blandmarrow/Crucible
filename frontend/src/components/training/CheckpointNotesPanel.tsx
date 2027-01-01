@@ -17,6 +17,10 @@ interface Props {
   ) => Promise<boolean>;
 }
 
+function isNotedOrRated(ck: TrainingCheckpoint): boolean {
+  return ck.notes.trim().length > 0 || ck.verdict != null;
+}
+
 export default function CheckpointNotesPanel({
   runId,
   checkpoints,
@@ -27,34 +31,68 @@ export default function CheckpointNotesPanel({
   const [open, setOpen] = useState(true);
   const [prevRunId, setPrevRunId] = useState(runId);
   const [notedOrRatedOnly, setNotedOrRatedOnly] = useState(false);
+  const [pinnedRatedIds, setPinnedRatedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [savingVerdictIds, setSavingVerdictIds] = useState<ReadonlySet<string>>(() => new Set());
   const [query, setQuery] = useState("");
 
   if (runId !== prevRunId) {
     setPrevRunId(runId);
     setNotedOrRatedOnly(false);
+    setPinnedRatedIds(new Set());
     setQuery("");
   }
 
   const activeStepSet = useMemo(() => new Set(activeSteps ?? []), [activeSteps]);
 
   const notedOrRatedCount = useMemo(
-    () => checkpoints.filter((ck) => ck.notes.trim().length > 0 || ck.verdict != null).length,
+    () => checkpoints.filter(isNotedOrRated).length,
     [checkpoints],
   );
   const hasEpoch = useMemo(() => checkpoints.some((ck) => ck.epoch != null), [checkpoints]);
   const hasLoss = useMemo(() => checkpoints.some((ck) => ck.loss_mean != null), [checkpoints]);
 
+  const toggleNotedOrRated = () => {
+    setNotedOrRatedOnly((prev) => {
+      const next = !prev;
+      setPinnedRatedIds(
+        next ? new Set(checkpoints.filter(isNotedOrRated).map((ck) => ck.id)) : new Set(),
+      );
+      return next;
+    });
+  };
+
+  const handleQueryChange = (nextQuery: string) => {
+    setQuery(nextQuery);
+    if (notedOrRatedOnly) {
+      setPinnedRatedIds(new Set(checkpoints.filter(isNotedOrRated).map((ck) => ck.id)));
+    }
+  };
+
+  const handleVerdictChange = async (checkpointId: string, next: CheckpointVerdict | null) => {
+    setSavingVerdictIds((prev) => new Set(prev).add(checkpointId));
+    try {
+      await onUpdateVerdict(runId, checkpointId, next);
+    } finally {
+      setSavingVerdictIds((prev) => {
+        if (!prev.has(checkpointId)) return prev;
+        const copy = new Set(prev);
+        copy.delete(checkpointId);
+        return copy;
+      });
+    }
+  };
+
   const queryLower = query.trim().toLowerCase();
   const visibleCheckpoints = useMemo(
     () =>
       checkpoints.filter((ck) => {
-        if (notedOrRatedOnly && !ck.notes.trim() && ck.verdict == null) return false;
+        if (notedOrRatedOnly && !isNotedOrRated(ck) && !pinnedRatedIds.has(ck.id)) return false;
         if (!queryLower) return true;
         const verdictLabel = getVerdictLabel(ck.verdict) ?? "";
         const haystack = `@${ck.step} ${ck.step} ${ck.filename ?? ""} ${ck.verdict ?? ""} ${verdictLabel} ${ck.notes}`.toLowerCase();
         return haystack.includes(queryLower);
       }),
-    [checkpoints, notedOrRatedOnly, queryLower],
+    [checkpoints, notedOrRatedOnly, pinnedRatedIds, queryLower],
   );
 
   const countText =
@@ -98,7 +136,7 @@ export default function CheckpointNotesPanel({
                   placeholder="Filter step, verdict, note…"
                   aria-label="Filter checkpoint notes"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => handleQueryChange(e.target.value)}
                 />
               </div>
             )}
@@ -106,7 +144,7 @@ export default function CheckpointNotesPanel({
               type="button"
               className={notedOrRatedOnly ? "chip on" : "chip"}
               aria-pressed={notedOrRatedOnly}
-              onClick={() => setNotedOrRatedOnly((v) => !v)}
+              onClick={toggleNotedOrRated}
             >
               Noted / rated{notedOrRatedCount > 0 ? ` (${notedOrRatedCount})` : ""}
             </button>
@@ -129,6 +167,7 @@ export default function CheckpointNotesPanel({
                   className="link-btn"
                   onClick={() => {
                     setNotedOrRatedOnly(false);
+                    setPinnedRatedIds(new Set());
                     setQuery("");
                   }}
                 >
@@ -175,10 +214,11 @@ export default function CheckpointNotesPanel({
                       <td className="whitespace-nowrap">
                         <CheckpointVerdictPills
                           verdict={ck.verdict}
+                          disabled={savingVerdictIds.has(ck.id)}
                           step={ck.step}
                           testIdPrefix={`checkpoint-verdict-${ck.step}`}
                           onChange={(next) => {
-                            void onUpdateVerdict(runId, ck.id, next);
+                            void handleVerdictChange(ck.id, next);
                           }}
                         />
                       </td>

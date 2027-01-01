@@ -49,6 +49,7 @@ export function SampleZoomModal(p: SampleZoomModalProps) {
 
   const [peekingSampleId, setPeekingSampleId] = useState<string | null>(null);
   const [showCulpritSplit, setShowCulpritSplit] = useState(false);
+  const [savingVerdictId, setSavingVerdictId] = useState<string | null>(null);
 
   const hasPaired = p.pairedSample != null;
   const hasCulprit = Boolean(p.sample.nn_image_id);
@@ -293,10 +294,15 @@ export function SampleZoomModal(p: SampleZoomModalProps) {
                 </span>
                 <CheckpointVerdictPills
                   verdict={p.checkpoint.verdict}
+                  disabled={savingVerdictId === p.checkpoint.id}
                   step={p.checkpoint.step}
                   testIdPrefix="sample-zoom-verdict"
                   onChange={(next) => {
-                    void p.onUpdateCheckpointVerdict(p.checkpoint!.run_id, p.checkpoint!.id, next);
+                    const ck = p.checkpoint!;
+                    setSavingVerdictId(ck.id);
+                    void p.onUpdateCheckpointVerdict(ck.run_id, ck.id, next).finally(() => {
+                      setSavingVerdictId((cur) => (cur === ck.id ? null : cur));
+                    });
                   }}
                   onPointerSelect={() => panelProps.ref.current?.focus()}
                 />

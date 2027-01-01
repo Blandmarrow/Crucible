@@ -285,6 +285,7 @@ export interface TrainingRunSummary {
   checkpoint_count: number;
   sample_count: number;
   unchecked_sample_count: number;
+  current_step: number | null;
   best_checkpoint_step: number | null;
   sweet_spot_steps: number[];
 }

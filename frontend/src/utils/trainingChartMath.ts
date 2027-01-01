@@ -161,12 +161,25 @@ export function findSecondaryMetricKeys(
   return keys;
 }
 
+export function seriesHasLossStd(
+  points: ReadonlyArray<TrainingLossPoint>,
+): boolean {
+  if (points.length < 4) return false;
+  const interior = points.slice(1, -1);
+  return (
+    interior.every(
+      (p) =>
+        typeof p.loss_std === "number" &&
+        Number.isFinite(p.loss_std) &&
+        p.loss_std >= 0,
+    ) && interior.some((p) => (p.loss_std ?? 0) > 0)
+  );
+}
+
 export function hasLossStd(
   seriesList: ReadonlyArray<{ points: ReadonlyArray<TrainingLossPoint> }>,
 ): boolean {
-  return seriesList.some((s) =>
-    s.points.some((p) => typeof p.loss_std === "number" && Number.isFinite(p.loss_std) && p.loss_std > 0),
-  );
+  return seriesList.some((s) => seriesHasLossStd(s.points));
 }
 
 export function shouldUseRightAxis(

@@ -22,6 +22,7 @@ _RESERVED_CURVE_KEYS = frozenset({"step", "loss", "lr", "epoch", "loss_std", "el
 _UNIX_EPOCH_MIN = 946684800.0
 _UNIX_EPOCH_MAX = 4102444800.0
 _RECENT_PACE_WINDOW = 50
+_PAUSE_RATE_MULTIPLIER = 3.0
 
 __all__ = [
     "_RESERVED_CURVE_KEYS",
@@ -47,37 +48,86 @@ def _is_valid_wall_time(wt: float | None) -> bool:
 
 def _compute_wall_time_telemetry(
     ordered: Sequence[LossPoint],
-) -> tuple[dict[int, float], list[float], bool]:
-    """Compute pause-clamped cumulative `elapsed_sec` per step and non-pause step rates."""
-    elapsed_by_step: dict[int, float] = {}
-    rates: list[float] = []
-    has_positive_delta = False
-    cumulative = 0.0
-    prev_step: int | None = None
-    prev_wt: float | None = None
+) -> tuple[dict[int, float], float | None, float | None, bool]:
+    """Compute pause-clamped cumulative `elapsed_sec` per step and windowed step pace.
 
+    An interval is treated as a pause only when `dt > PAUSE_GAP_CAP_SEC` AND
+    either its per-step rate exceeds `PAUSE_GAP_CAP_SEC` or exceeds 3x the run's
+    usual rate. Whole-second zero-delta intervals (`dt == 0`) are included in
+    the step denominator so coarse timestamps do not skew the pace.
+    """
+    timed: list[tuple[int, float]] = []
     for p in ordered:
-        wt = p.wall_time
-        if not _is_valid_wall_time(wt):
-            continue
-        assert wt is not None
-        if prev_step is None or prev_wt is None:
-            elapsed_by_step[p.step] = 0.0
-            prev_step = p.step
-            prev_wt = wt
-            continue
-        dstep = p.step - prev_step
-        dt = wt - prev_wt
-        if dstep > 0 and dt > 0:
-            has_positive_delta = True
-            cumulative += min(dt, PAUSE_GAP_CAP_SEC)
-            if dt <= PAUSE_GAP_CAP_SEC:
-                rates.append(dt / dstep)
-        elapsed_by_step[p.step] = cumulative
-        prev_step = p.step
-        prev_wt = wt
+        if _is_valid_wall_time(p.wall_time):
+            assert p.wall_time is not None
+            timed.append((p.step, p.wall_time))
 
-    return elapsed_by_step, rates, has_positive_delta
+    if not timed:
+        return {}, None, None, False
+
+    raw_intervals: list[tuple[int, int, float]] = []
+    for (prev_step, prev_wt), (step, wt) in zip(timed, timed[1:]):
+        dstep = step - prev_step
+        dt = wt - prev_wt
+        if dstep > 0 and dt >= 0:
+            raw_intervals.append((step, dstep, dt))
+
+    has_positive_delta = any(dt > 0 for _, _, dt in raw_intervals)
+    if not has_positive_delta:
+        return {step: 0.0 for step, _ in timed}, None, None, False
+
+    short_dt = sum(dt for _, _, dt in raw_intervals if dt <= PAUSE_GAP_CAP_SEC)
+    short_steps = sum(dstep for _, dstep, dt in raw_intervals if dt <= PAUSE_GAP_CAP_SEC)
+    baseline_rate: float | None
+    if short_dt > 0 and short_steps > 0:
+        baseline_rate = short_dt / short_steps
+    else:
+        plausible_rates = [
+            dt / dstep
+            for _, dstep, dt in raw_intervals
+            if dt > 0 and (dt / dstep) <= PAUSE_GAP_CAP_SEC
+        ]
+        baseline_rate = statistics.median(plausible_rates) if plausible_rates else None
+
+    def _is_pause(dstep: int, dt: float) -> bool:
+        if dt <= PAUSE_GAP_CAP_SEC:
+            return False
+        rate = dt / dstep
+        if rate > PAUSE_GAP_CAP_SEC or baseline_rate is None:
+            return True
+        return rate > baseline_rate * _PAUSE_RATE_MULTIPLIER
+
+    elapsed_by_step: dict[int, float] = {timed[0][0]: 0.0}
+    non_pause: list[tuple[int, float]] = []
+    cumulative = 0.0
+    for (prev_step, prev_wt), (step, wt) in zip(timed, timed[1:]):
+        dstep = step - prev_step
+        dt = wt - prev_wt
+        if dstep > 0 and dt >= 0:
+            if _is_pause(dstep, dt):
+                cumulative += PAUSE_GAP_CAP_SEC
+            else:
+                cumulative += dt
+                non_pause.append((dstep, dt))
+        elapsed_by_step[step] = cumulative
+
+    overall_pace: float | None = None
+    recent_pace: float | None = None
+    if non_pause:
+        total_dt = sum(dt for _, dt in non_pause)
+        total_dstep = sum(dstep for dstep, _ in non_pause)
+        if total_dt > 0 and total_dstep > 0:
+            overall_pace = total_dt / total_dstep
+            recent_slice = non_pause[-_RECENT_PACE_WINDOW:]
+            recent_dt = sum(dt for _, dt in recent_slice)
+            recent_dstep = sum(dstep for dstep, _ in recent_slice)
+            recent_pace = (
+                recent_dt / recent_dstep
+                if recent_dt > 0 and recent_dstep > 0
+                else overall_pace
+            )
+
+    return elapsed_by_step, overall_pace, recent_pace, True
 
 
 def _point_to_curve_dict(
@@ -178,7 +228,7 @@ def downsample_loss_curve(
         return []
 
     ordered = sorted(points, key=lambda p: p.step)
-    elapsed_map, _, has_positive_delta = _compute_wall_time_telemetry(ordered)
+    elapsed_map, _, _, has_positive_delta = _compute_wall_time_telemetry(ordered)
     elapsed_lookup = elapsed_map if has_positive_delta else None
 
     def _pt(point: LossPoint) -> dict[str, Any]:
@@ -227,14 +277,17 @@ def summarize_loss_series(series: LossSeries) -> dict[str, Any]:
         "metric_keys": list(series.metric_keys),
     }
 
-    elapsed_map, rates, has_positive_delta = _compute_wall_time_telemetry(ordered)
+    elapsed_map, overall_pace, recent_pace, has_positive_delta = _compute_wall_time_telemetry(
+        ordered
+    )
     if has_positive_delta:
         timed_steps = [p.step for p in ordered if p.step in elapsed_map]
         if timed_steps:
             summary["elapsed_sec"] = elapsed_map[timed_steps[-1]]
-        if rates:
-            summary["sec_per_step_median"] = statistics.median(rates)
-            summary["sec_per_step_recent"] = statistics.median(rates[-_RECENT_PACE_WINDOW:])
+        if overall_pace is not None:
+            summary["sec_per_step_median"] = overall_pace
+        if recent_pace is not None:
+            summary["sec_per_step_recent"] = recent_pace
 
     timed_wts = [p.wall_time for p in ordered if _is_valid_wall_time(p.wall_time)]
     if timed_wts:

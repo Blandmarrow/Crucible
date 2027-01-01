@@ -1,10 +1,10 @@
-import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
+import { test, expect, type APIRequestContext } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createDatasetViaApi, solidPng, uploadViaApi } from './helpers'
+import { createDatasetViaApi, solidPng, switchDatasetViaSidebar, uploadViaApi } from './helpers'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -128,13 +128,6 @@ function writeAiToolkitFixture(
   fs.writeFileSync(path.join(samplesDir, '1700000000000__000001000_1.png'), solidPng(180, 115, 70))
   fs.writeFileSync(path.join(samplesDir, '1700000000000__000002000_0.png'), solidPng(40, 190, 150))
   fs.writeFileSync(path.join(samplesDir, '1700000000000__000002000_1.png'), solidPng(210, 145, 55))
-}
-
-async function switchDatasetViaSidebar(page: Page, datasetName: string): Promise<void> {
-  await page.getByTestId('sidebar-dataset-switcher').click()
-  const popover = page.getByTestId('sidebar-dataset-switcher-popover')
-  await expect(popover).toBeVisible()
-  await popover.getByRole('button', { name: new RegExp(datasetName) }).click()
 }
 
 test('Sidebar navigation under Ship & Iterate, Training breadcrumb, empty state, and ? Guide popover', async ({

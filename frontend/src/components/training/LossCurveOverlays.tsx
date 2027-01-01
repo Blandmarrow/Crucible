@@ -1,5 +1,5 @@
 import type { TrainingLossPoint } from "../../types/training";
-import { buildPoly, LOSS_SLOT_STYLES } from "../../utils/trainingChartMath";
+import { buildPoly, LOSS_SLOT_STYLES, seriesHasLossStd } from "../../utils/trainingChartMath";
 
 export interface OverlayPoint {
   point: TrainingLossPoint;
@@ -14,8 +14,8 @@ export interface StdBandSegments {
 
 /**
  * Build segmented `mean ± 1σ` polygon strings for contiguous runs where
- * `point.loss_std` is finite and strictly positive. Never bridges gaps where
- * `loss_std` is missing, non-finite, or `<= 0`.
+ * `point.loss_std` is finite and non-negative (`>= 0`). Never bridges gaps
+ * where `loss_std` is missing, non-finite, or negative.
  */
 function buildStdBandSegments(
   points: ReadonlyArray<OverlayPoint>,
@@ -39,7 +39,7 @@ function buildStdBandSegments(
 
   for (const item of points) {
     const std = item.point.loss_std;
-    if (typeof std === "number" && Number.isFinite(std) && std > 0) {
+    if (typeof std === "number" && Number.isFinite(std) && std >= 0) {
       run.push({
         sx: xOf(item.x),
         yUpper: yOf(item.rawLoss + std),
@@ -64,6 +64,7 @@ export function StdBandOverlay({
   xOf: (x: number) => number;
   yOf: (loss: number) => number;
 }) {
+  if (!seriesHasLossStd(points.map((p) => p.point))) return null;
   const { polygons, singleBars } = buildStdBandSegments(points, xOf, yOf);
   if (!polygons.length && !singleBars.length) return null;
   const bandColor = LOSS_SLOT_STYLES[slot].bandColor;

@@ -43,6 +43,7 @@ export function useTrainingPageState(datasetId: string | undefined) {
 
   const closeModal = useCallback(() => setActiveModal(null), []);
   const prevDatasetId = useRef(datasetId);
+  const pageRef = useRef<HTMLDivElement | null>(null);
 
   const datasetQuery = useQuery({
     queryKey: ["dataset", datasetId], queryFn: () => datasetsApi.get(datasetId!),
@@ -113,11 +114,38 @@ export function useTrainingPageState(datasetId: string | undefined) {
     prevDatasetId.current = datasetId;
     setFilters(INITIAL_TRAINING_FILTERS);
     setSelection(INITIAL_TRAINING_SELECTION);
-    resetMutationState(datasetId);
+    resetMutationState();
     setSyncNotice(null);
     setImportWarnings(null);
     setActiveModal(null);
   }, [datasetId, resetMutationState]);
+
+  // Pin resolved A, B, and step-progression run IDs into selection once runs load so
+  // background Auto-sync updates adding samples to another run never shift active views.
+  useEffect(() => {
+    if (!runsQuery.data || runs.length === 0 || datasetId !== prevDatasetId.current) return;
+    const needsA = !selection.compareAId || !runById.has(selection.compareAId);
+    const needsB = !selection.compareBId || !runById.has(selection.compareBId);
+    const needsStep = !selection.stepRunId || !runById.has(selection.stepRunId);
+    if (!needsA && !needsB && !needsStep) return;
+    setSelection((s) => {
+      const nextA = s.compareAId && runById.has(s.compareAId) ? s.compareAId : defaultAId;
+      const nextB = s.compareBId && runById.has(s.compareBId) ? s.compareBId : defaultBId;
+      const nextStep =
+        s.stepRunId && runById.has(s.stepRunId) ? s.stepRunId : (nextB ?? nextA);
+      return { ...s, compareAId: nextA, compareBId: nextB, stepRunId: nextStep };
+    });
+  }, [
+    datasetId,
+    runsQuery.data,
+    runs.length,
+    runById,
+    selection.compareAId,
+    selection.compareBId,
+    selection.stepRunId,
+    defaultAId,
+    defaultBId,
+  ]);
 
   // Deduplicated detail fetches for active compare/step runs + every flagged run.
   const flaggedRunIds = useMemo(
@@ -225,7 +253,7 @@ export function useTrainingPageState(datasetId: string | undefined) {
         return { ...s, compareAId: runId, stepA: step, stepRunId: runId };
       });
       setCompareMode("compare");
-      const target = document.querySelector('[data-testid="training-sample-comparison"]');
+      const target = pageRef.current?.querySelector('[data-testid="training-sample-comparison"]');
       if (target && typeof target.scrollIntoView === "function") {
         target.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
@@ -244,6 +272,7 @@ export function useTrainingPageState(datasetId: string | undefined) {
   const openClipCheck = openModal("clipCheck");
 
   return {
+    pageRef,
     dataset: datasetQuery.data, runs,
     isLoading: runsQuery.isLoading, isError: runsQuery.isError,
     error: runsQuery.error, refetchRuns: runsQuery.refetch,

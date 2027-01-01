@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTrainingSessionStore } from "../store/trainingSessionStore";
 import type { TrainingRunSummary, TrainingSyncResponse } from "../types/training";
 import { hasOpenModal } from "../utils/keyboard";
 
@@ -19,22 +20,21 @@ export interface UseTrainingAutoSyncOptions {
     runId: string,
     opts?: { silent?: boolean },
   ) => Promise<TrainingSyncResponse | null>;
-  intervalMs?: number;
 }
 
 export interface UseTrainingAutoSyncResult {
   autoSyncEnabled: boolean;
   canAutoSync: boolean;
-  eligibleRunningCount: number;
   toggleAutoSync: () => void;
-  setAutoSyncEnabled: (next: boolean) => void;
 }
 
 /**
- * Opt-in 60s sequential auto-sync for active `running` training runs that have a
- * linked `source_dir`. Default OFF, resets on dataset switch, pauses while the
- * tab is hidden, and skips ticks while syncing, deleting, a modal/lightbox/guide
- * is open, or a CLIP job is running.
+ * Opt-in 60s sequential auto-sync for active `running` training runs with a
+ * linked `source_dir`. Default OFF per dataset, stored in tab memory so Ask
+ * Analyst, Split View, and page navigation keep the choice. Runs immediately on
+ * enable and on tab return when >= 60s have elapsed since the last tick, pauses
+ * while hidden or when a modal/CLIP job/delete is active, and stops cleanly on
+ * unmount or if a run is deleted mid-pass.
  */
 export function useTrainingAutoSync({
   datasetId,
@@ -44,9 +44,10 @@ export function useTrainingAutoSync({
   hasActiveModal,
   hasActiveClipJob,
   onSyncRun,
-  intervalMs = TRAINING_AUTO_SYNC_INTERVAL_MS,
 }: UseTrainingAutoSyncOptions): UseTrainingAutoSyncResult {
-  const [autoSyncEnabled, setAutoSyncEnabled] = useState(false);
+  const autoSyncEnabled = useTrainingSessionStore((s) =>
+    Boolean(datasetId && s.autoSyncByDataset[datasetId]),
+  );
   const [isVisible, setIsVisible] = useState(
     () => typeof document === "undefined" || document.visibilityState !== "hidden",
   );
@@ -60,13 +61,6 @@ export function useTrainingAutoSync({
   );
   const canAutoSync = eligibleRunIds.length > 0;
 
-  // Reset opt-in toggle whenever the active dataset changes.
-  const [prevDatasetId, setPrevDatasetId] = useState(datasetId);
-  if (datasetId !== prevDatasetId) {
-    setPrevDatasetId(datasetId);
-    setAutoSyncEnabled(false);
-  }
-
   useEffect(() => {
     if (typeof document === "undefined") return;
     const onVisibilityChange = () => {
@@ -74,6 +68,14 @@ export function useTrainingAutoSync({
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, []);
+
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   const latestRef = useRef({
@@ -99,13 +101,12 @@ export function useTrainingAutoSync({
     };
   });
 
-  const tickRunningRef = useRef(false);
-
   useEffect(() => {
     if (!autoSyncEnabled || !isVisible || !canAutoSync || !datasetId) return;
+    let cancelled = false;
 
     const runTick = async () => {
-      if (tickRunningRef.current) return;
+      if (cancelled || !mountedRef.current) return;
       const cur = latestRef.current;
       if (
         !cur.autoSyncEnabled ||
@@ -123,11 +124,16 @@ export function useTrainingAutoSync({
       const tickDatasetId = cur.datasetId;
       if (snapshotIds.length === 0) return;
 
-      tickRunningRef.current = true;
+      const store = useTrainingSessionStore.getState();
+      if (!store.tryBeginTick(tickDatasetId)) return;
+      store.setLastTickAt(tickDatasetId, Date.now());
+
       try {
         for (const runId of snapshotIds) {
           const live = latestRef.current;
           if (
+            cancelled ||
+            !mountedRef.current ||
             !live.autoSyncEnabled ||
             live.datasetId !== tickDatasetId ||
             isDocumentHidden() ||
@@ -138,31 +144,50 @@ export function useTrainingAutoSync({
           ) {
             break;
           }
+          if (!live.eligibleRunIds.includes(runId)) continue;
           await live.onSyncRun(runId, { silent: true });
         }
       } finally {
-        tickRunningRef.current = false;
+        useTrainingSessionStore.getState().endTick(tickDatasetId);
       }
     };
 
-    const timerId = window.setInterval(() => {
+    const lastTickAt = useTrainingSessionStore.getState().lastTickAtByDataset[datasetId] ?? null;
+    const elapsed = lastTickAt != null ? Date.now() - lastTickAt : Infinity;
+
+    let timeoutId: number | null = null;
+    let intervalId: number | null = null;
+
+    if (elapsed >= TRAINING_AUTO_SYNC_INTERVAL_MS) {
       void runTick();
-    }, intervalMs);
+      intervalId = window.setInterval(() => {
+        void runTick();
+      }, TRAINING_AUTO_SYNC_INTERVAL_MS);
+    } else {
+      const remaining = Math.max(0, TRAINING_AUTO_SYNC_INTERVAL_MS - elapsed);
+      timeoutId = window.setTimeout(() => {
+        void runTick();
+        intervalId = window.setInterval(() => {
+          void runTick();
+        }, TRAINING_AUTO_SYNC_INTERVAL_MS);
+      }, remaining);
+    }
 
     return () => {
-      window.clearInterval(timerId);
+      cancelled = true;
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      if (intervalId !== null) window.clearInterval(intervalId);
     };
-  }, [autoSyncEnabled, canAutoSync, datasetId, intervalMs, isVisible]);
+  }, [autoSyncEnabled, canAutoSync, datasetId, isVisible]);
 
   const toggleAutoSync = useCallback(() => {
-    setAutoSyncEnabled((v) => !v);
-  }, []);
+    if (!datasetId) return;
+    useTrainingSessionStore.getState().toggleAutoSync(datasetId);
+  }, [datasetId]);
 
   return {
     autoSyncEnabled,
     canAutoSync,
-    eligibleRunningCount: eligibleRunIds.length,
     toggleAutoSync,
-    setAutoSyncEnabled,
   };
 }

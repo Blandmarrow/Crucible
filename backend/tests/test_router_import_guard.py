@@ -220,6 +220,7 @@ ISOLATED_MODULES = (
     "backend.services.training.loss_stats",
     "backend.services.training.memorization",
     "backend.services.training.queries",
+    "backend.services.training.sample_scoring",
     "backend.services.training.sanitize",
     "backend.services.training.service",
     "backend.services.training.sidecar",

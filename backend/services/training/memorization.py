@@ -35,9 +35,14 @@ from sqlalchemy.orm import undefer
 from backend.database import utcnow
 from backend.models import (
     BackgroundJob, Dataset, DatasetExport, DatasetVersion,
-    Image, TrainingRun, TrainingSample, VersionImageState,
+    Image, TrainingCheckpoint, TrainingRun, TrainingSample, VersionImageState,
 )
 from backend.services.training import storage
+from backend.services.training.sample_scoring import (
+    compute_and_persist_trajectories,
+    score_samples_laion_cpu_optional,
+    score_samples_v2_5_gpu,
+)
 from backend.services.training.trajectories import (
     _DECODE_SLICE,
     _decode_blobs_float32,
@@ -384,8 +389,9 @@ async def run_memorization_check_job(
     *,
     threshold: float = DEFAULT_MEMORIZATION_THRESHOLD,
     force_reembed: bool = False,
+    score_aesthetic_v2_5: bool = False,
 ) -> None:
-    """Background job body: embed missing training samples and run M14-02 matching."""
+    """Background job body: embed missing training samples, match corpus, and update trajectories."""
     from backend.database import AsyncSessionLocal
 
     async with AsyncSessionLocal() as db:
@@ -395,6 +401,7 @@ async def run_memorization_check_job(
         dataset = await db.get(Dataset, run.dataset_id)
         if dataset is None:
             raise ValueError(f"Dataset {run.dataset_id} not found")
+        dataset_folder = Path(dataset.folder_path)
 
         samples = list(
             (
@@ -415,7 +422,7 @@ async def run_memorization_check_job(
         )
 
         newly_embedded, embed_failed = await _embed_missing_samples(
-            db, run, Path(dataset.folder_path), samples, job_id=job_id, force_reembed=force_reembed,
+            db, run, dataset_folder, samples, job_id=job_id, force_reembed=force_reembed,
         )
 
         job_queue.raise_if_cancelled(job_id)
@@ -431,6 +438,15 @@ async def run_memorization_check_job(
                     .options(undefer(TrainingSample.clip_embedding))
                     .where(TrainingSample.run_id == run_id)
                     .order_by(TrainingSample.step, TrainingSample.prompt_index, TrainingSample.id)
+                )
+            ).scalars().all()
+        )
+        all_ckpt_steps = list(
+            (
+                await db.execute(
+                    select(TrainingCheckpoint.step)
+                    .where(TrainingCheckpoint.run_id == run_id)
+                    .order_by(TrainingCheckpoint.step.asc())
                 )
             ).scalars().all()
         )
@@ -464,40 +480,68 @@ async def run_memorization_check_job(
         corpus_source, corpus_total, corpus_ids, corpus_blobs = await resolve_memorization_corpus(db, run)
 
         loop = asyncio.get_running_loop()
-        matches = await loop.run_in_executor(
-            None,
-            lambda: _match_blobs_sync(
-                sample_ids, sample_blobs, corpus_ids, corpus_blobs, threshold=float(threshold),
-            ),
+
+        def _decode_and_match() -> tuple[np.ndarray, np.ndarray, list[MemorizationMatch]]:
+            s_vecs = _decode_blobs_float32(sample_blobs)
+            c_vecs = _decode_blobs_float32(corpus_blobs)
+            m_list = compute_memorization_sync(
+                sample_ids, s_vecs, corpus_ids, c_vecs, threshold=float(threshold),
+            )
+            return s_vecs, c_vecs, m_list
+
+        sample_vectors, corpus_vectors, matches = await loop.run_in_executor(None, _decode_and_match)
+        job_queue.raise_if_cancelled(job_id)
+
+        laion_list = await score_samples_laion_cpu_optional(sample_vectors)
+        laion_scores: dict[str, float] | None = (
+            {
+                sid: float(val)
+                for sid, val in zip(sample_ids, laion_list)
+                if val is not None and math.isfinite(float(val))
+            }
+            if laion_list is not None
+            else None
         )
 
-        job_queue.raise_if_cancelled(job_id)
+        v2_5_scores: dict[str, float] | None = None
+        if score_aesthetic_v2_5 and valid_samples:
+            async def _v2_5_progress(done: int, total: int) -> None:
+                pct = 82.0 + min(done / max(total, 1), 1.0) * 15.0
+                await _emit_progress(
+                    job_id, run.dataset_id, done=done, total=total, percent=pct,
+                    message=f"Scoring samples with Aesthetic V2.5 {done:,}/{total:,}",
+                )
+
+            v2_5_scores = await score_samples_v2_5_gpu(
+                db, run, dataset_folder, valid_samples, job_id=job_id, progress=_v2_5_progress,
+            )
+            job_queue.raise_if_cancelled(job_id)
+
+        def _sample_cond(sample_id: str, snap: tuple[str, str, int | None]):
+            rel, fname, mtime = snap
+            mtime_cond = (
+                TrainingSample.source_mtime_ns.is_(None)
+                if mtime is None
+                else TrainingSample.source_mtime_ns == mtime
+            )
+            return (
+                TrainingSample.id == sample_id,
+                TrainingSample.rel_path == rel,
+                TrainingSample.source_filename == fname,
+                mtime_cond,
+            )
 
         match_by_id = {m.sample_id: m for m in matches}
         checked_written = 0
         flagged_written = 0
         written_cosines: list[float] = []
+        raced_steps: set[int] = set()
         for sample in valid_samples:
-            snap_rel, snap_fname, snap_mtime = sample_snaps[sample.id]
-            mtime_cond = (
-                TrainingSample.source_mtime_ns.is_(None)
-                if snap_mtime is None
-                else TrainingSample.source_mtime_ns == snap_mtime
-            )
             match = match_by_id[sample.id]
             res = await db.execute(
                 update(TrainingSample)
-                .where(
-                    TrainingSample.id == sample.id,
-                    TrainingSample.rel_path == snap_rel,
-                    TrainingSample.source_filename == snap_fname,
-                    mtime_cond,
-                )
-                .values(
-                    nn_image_id=match.nn_image_id,
-                    nn_cosine=match.nn_cosine,
-                    nn_flagged=match.nn_flagged,
-                )
+                .where(*_sample_cond(sample.id, sample_snaps[sample.id]))
+                .values(nn_image_id=match.nn_image_id, nn_cosine=match.nn_cosine, nn_flagged=match.nn_flagged)
             )
             if (res.rowcount or 0) > 0:
                 checked_written += 1
@@ -505,23 +549,32 @@ async def run_memorization_check_job(
                     flagged_written += 1
                 if match.nn_cosine is not None:
                     written_cosines.append(match.nn_cosine)
+            else:
+                raced_steps.add(sample.step)
         for sample in unembedded_samples:
-            snap_rel, snap_fname, snap_mtime = sample_snaps[sample.id]
-            mtime_cond = (
-                TrainingSample.source_mtime_ns.is_(None)
-                if snap_mtime is None
-                else TrainingSample.source_mtime_ns == snap_mtime
-            )
-            await db.execute(
+            res = await db.execute(
                 update(TrainingSample)
-                .where(
-                    TrainingSample.id == sample.id,
-                    TrainingSample.rel_path == snap_rel,
-                    TrainingSample.source_filename == snap_fname,
-                    mtime_cond,
-                )
+                .where(*_sample_cond(sample.id, sample_snaps[sample.id]))
                 .values(nn_image_id=None, nn_cosine=None, nn_flagged=False)
             )
+            if (res.rowcount or 0) == 0:
+                raced_steps.add(sample.step)
+
+        trajectories_updated, laion_aesthetic_scored, v2_5_aesthetic_scored = (
+            await compute_and_persist_trajectories(
+                db,
+                run_id,
+                valid_samples,
+                {sid: m.nn_cosine for sid, m in match_by_id.items()},
+                sample_vectors,
+                corpus_vectors,
+                all_ckpt_steps,
+                raced_steps,
+                laion_scores=laion_scores,
+                v2_5_scores=v2_5_scores,
+                clear_v2_5=bool(score_aesthetic_v2_5),
+            )
+        )
 
         max_cosine = max(written_cosines) if written_cosines else None
         corpus_embedded = len(corpus_ids)
@@ -545,6 +598,9 @@ async def run_memorization_check_job(
             "samples_newly_embedded": newly_embedded,
             "samples_embed_failed": embed_failed,
             "max_cosine": max_cosine,
+            "laion_aesthetic_scored": laion_aesthetic_scored,
+            "v2_5_aesthetic_scored": v2_5_aesthetic_scored,
+            "trajectories_updated": trajectories_updated,
         }
 
         job_row = await db.get(BackgroundJob, job_id)
@@ -562,6 +618,7 @@ async def enqueue_memorization_check(
     *,
     threshold: float = DEFAULT_MEMORIZATION_THRESHOLD,
     force_reembed: bool = False,
+    score_aesthetic_v2_5: bool = False,
     label: str | None = None,
 ) -> BackgroundJob:
     """Create a `training_memorization` `BackgroundJob` and enqueue it on `job_queue`."""
@@ -577,16 +634,20 @@ async def enqueue_memorization_check(
         or 0
     )
 
+    job_config: dict[str, Any] = {
+        "training_run_id": run_id,
+        "threshold": float(threshold),
+        "force_reembed": bool(force_reembed),
+    }
+    if score_aesthetic_v2_5:
+        job_config["score_aesthetic_v2_5"] = True
+
     job = BackgroundJob(
         job_type=MEMORIZATION_JOB_TYPE,
         dataset_id=run.dataset_id,
         label=(label or f"CLIP memorization check — {run.name}")[:200],
         total_items=sample_count,
-        config={
-            "training_run_id": run_id,
-            "threshold": float(threshold),
-            "force_reembed": bool(force_reembed),
-        },
+        config=job_config,
     )
     db.add(job)
     await db.commit()
@@ -597,5 +658,6 @@ async def enqueue_memorization_check(
         run_id=run_id,
         threshold=float(threshold),
         force_reembed=bool(force_reembed),
+        score_aesthetic_v2_5=bool(score_aesthetic_v2_5),
     )
     return job

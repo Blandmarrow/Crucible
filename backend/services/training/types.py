@@ -7,6 +7,7 @@ canonical contract without circular dependencies.
 
 from __future__ import annotations
 
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -31,6 +32,80 @@ PAUSE_GAP_CAP_SEC = 1800.0
 
 # Deterministic cap on auxiliary extra metric keys parsed from loss logs (T2-3).
 MAX_EXTRA_METRIC_KEYS = 16
+
+# Canonical checkpoint `metrics_json` keys and prefixes written by CLIP / aesthetic trajectories.
+CLIP_METRIC_KEYS: tuple[str, ...] = (
+    "clip_nn_mean",
+    "clip_nn_max",
+    "clip_style_mean",
+    "clip_memorization_gap",
+    "clip_step0_delta",
+    "clip_step_delta",
+    "clip_inter_prompt_sim",
+    "laion_aesthetic_mean",
+    "laion_aesthetic_min",
+    "v2_5_aesthetic_mean",
+    "v2_5_aesthetic_min",
+)
+CLIP_METRIC_PREFIXES: tuple[str, ...] = (
+    "clip_",
+    "laion_aesthetic_",
+    "v2_5_aesthetic_",
+)
+_CLIP_METRIC_KEY_SET: frozenset[str] = frozenset(CLIP_METRIC_KEYS)
+
+
+def is_clip_metric_key(key: str) -> bool:
+    """True when `key` is a CLIP trajectory or aesthetic metric key (case-insensitive)."""
+    low = str(key).lower()
+    return low in _CLIP_METRIC_KEY_SET or any(low.startswith(prefix) for prefix in CLIP_METRIC_PREFIXES)
+
+
+def merge_loss_metrics(
+    existing: Mapping[str, Any] | None,
+    parsed_loss: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Return a new checkpoint `metrics_json` preserving CLIP keys and sanitizing loss keys.
+
+    Never mutates `existing` or `parsed_loss`. Existing CLIP/aesthetic keys survive;
+    non-CLIP keys are replaced by `parsed_loss` with any hostile CLIP/aesthetic keys stripped.
+    """
+    merged: dict[str, Any] = {}
+    if isinstance(existing, Mapping):
+        for k, v in existing.items():
+            if is_clip_metric_key(k):
+                merged[k] = v
+    if isinstance(parsed_loss, Mapping):
+        for k, v in parsed_loss.items():
+            if not is_clip_metric_key(k):
+                merged[k] = v
+    return merged or None
+
+
+def merge_clip_metrics(
+    existing: Mapping[str, Any] | None,
+    new_clip: Mapping[str, Any] | None,
+    *,
+    clear_prefixes: Sequence[str] = CLIP_METRIC_PREFIXES,
+    clear_keys: Collection[str] = (),
+) -> dict[str, Any] | None:
+    """Return a new checkpoint `metrics_json` clearing selected prefixes/keys and merging `new_clip`.
+
+    Never mutates `existing` or `new_clip`. Prefix and key matching is case-insensitive.
+    """
+    norm_prefixes = tuple(str(p).lower() for p in clear_prefixes)
+    norm_clear_keys = {str(k).lower() for k in clear_keys}
+    merged: dict[str, Any] = {}
+    if isinstance(existing, Mapping):
+        for k, v in existing.items():
+            low = str(k).lower()
+            if low in norm_clear_keys or any(low.startswith(p) for p in norm_prefixes):
+                continue
+            merged[k] = v
+    if isinstance(new_clip, Mapping):
+        for k, v in new_clip.items():
+            merged[k] = v
+    return merged or None
 
 # Allowed enum values for training runs.
 VALID_TRAINERS = ("aitoolkit", "generic")

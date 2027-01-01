@@ -63,6 +63,7 @@ from backend.services.training.types import (
     ParsedCheckpoint,
     ParsedRun,
     ParsedSample,
+    merge_loss_metrics,
 )
 from backend.utils import FileInUseError, InsufficientDiskSpaceError, regex_error
 
@@ -186,7 +187,8 @@ async def _parse_in_executor(trainer: str, source_dir: Path, **options: Any) -> 
 def _make_checkpoint_row(run_id: str, ckpt: ParsedCheckpoint, now: datetime) -> TrainingCheckpoint:
     return TrainingCheckpoint(
         run_id=run_id, step=ckpt.step, epoch=ckpt.epoch, filename=ckpt.filename,
-        loss_mean=ckpt.loss_mean, lr=ckpt.lr, metrics_json=ckpt.metrics_json,
+        loss_mean=ckpt.loss_mean, lr=ckpt.lr,
+        metrics_json=merge_loss_metrics(None, ckpt.metrics_json),
         notes="", created_at=now,
     )
 
@@ -615,7 +617,8 @@ async def delete_run(db: AsyncSession, run_id: str) -> None:
 
 async def enqueue_memorization_check(
     db: AsyncSession, run_id: str, *,
-    threshold: float = DEFAULT_MEMORIZATION_THRESHOLD, force_reembed: bool = False, label: str | None = None,
+    threshold: float = DEFAULT_MEMORIZATION_THRESHOLD, force_reembed: bool = False,
+    score_aesthetic_v2_5: bool = False, label: str | None = None,
 ) -> BackgroundJob:
     """Enqueue the CLIP nearest-neighbor memorization check background job."""
     if not (0.0 < float(threshold) <= 1.0):
@@ -624,10 +627,15 @@ async def enqueue_memorization_check(
         enqueue_memorization_check as _enqueue_memorization_check,
     )
 
+    kwargs: dict[str, Any] = {
+        "threshold": threshold,
+        "force_reembed": force_reembed,
+        "label": label,
+    }
+    if score_aesthetic_v2_5:
+        kwargs["score_aesthetic_v2_5"] = True
     try:
-        return await _enqueue_memorization_check(
-            db, run_id, threshold=threshold, force_reembed=force_reembed, label=label
-        )
+        return await _enqueue_memorization_check(db, run_id, **kwargs)
     except LookupError as exc:
         raise TrainingNotFoundError(str(exc)) from exc
     except ValueError as exc:

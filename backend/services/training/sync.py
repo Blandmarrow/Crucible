@@ -22,10 +22,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.database import utcnow
 from backend.models import TrainingCheckpoint, TrainingRun, TrainingSample
 from backend.services.training import storage
-from backend.services.training.types import ParsedCheckpoint, ParsedSample, SyncDiff
+from backend.services.training.types import (
+    ParsedCheckpoint,
+    ParsedSample,
+    SyncDiff,
+    merge_clip_metrics,
+    merge_loss_metrics,
+)
 from backend.utils import FileInUseError, InsufficientDiskSpaceError
 
-_CKPT_LOSS_FIELDS = ("loss_mean", "lr", "metrics_json", "epoch")
+_CKPT_SCALAR_LOSS_FIELDS = ("loss_mean", "lr", "epoch")
 
 # Refcounted per-run locks so concurrent sync requests serialize without leaking memory.
 _SYNC_LOCKS: dict[str, tuple[asyncio.Lock, int]] = {}
@@ -377,6 +383,9 @@ async def sync_run(
 
         now = utcnow()
         ckpts_added = ckpts_updated = samples_added = samples_updated = 0
+        dirty_clip_steps: set[int] = {item.step for item in pending_copies}
+        newly_added_steps: set[int] = set()
+        updated_ckpt_steps: set[int] = set()
         swapped_targets: list[Path] = []
         old_rel_paths: list[str] = []
 
@@ -399,6 +408,8 @@ async def sync_run(
             for ex_row, upgraded_rel_name in legacy_filename_upgrades:
                 ex_row.source_filename = upgraded_rel_name
 
+            # Pass 1 (`chosen_ckpts`): create new checkpoints and merge loss metrics
+            # while preserving stored CLIP/aesthetic keys and stripping hostile CSV keys.
             for p_ckpt in chosen_ckpts:
                 ckpt_row = existing_ckpts.get(p_ckpt.step)
                 if ckpt_row is None:
@@ -406,20 +417,60 @@ async def sync_run(
                     db.add(ckpt_row)
                     await db.flush()
                     existing_ckpts[p_ckpt.step] = ckpt_row
+                    newly_added_steps.add(p_ckpt.step)
                     ckpts_added += 1
                 else:
                     changed = False
                     if has_loss:
-                        for f in _CKPT_LOSS_FIELDS:
+                        for f in _CKPT_SCALAR_LOSS_FIELDS:
                             new_val = getattr(p_ckpt, f)
                             if getattr(ckpt_row, f) != new_val:
                                 setattr(ckpt_row, f, new_val)
                                 changed = True
+                        merged_metrics = merge_loss_metrics(ckpt_row.metrics_json, p_ckpt.metrics_json)
+                        if ckpt_row.metrics_json != merged_metrics:
+                            ckpt_row.metrics_json = merged_metrics
+                            changed = True
                     if p_ckpt.filename is not None and ckpt_row.filename != p_ckpt.filename:
                         ckpt_row.filename = p_ckpt.filename
                         changed = True
                     if changed:
-                        ckpts_updated += 1
+                        updated_ckpt_steps.add(p_ckpt.step)
+
+            # Pass 2 (ALL `existing_ckpts` sorted by step, including checkpoints omitted
+            # from selective-step Sync): invalidate CLIP/aesthetic keys on dirty steps
+            # and dependent step-delta keys on untouched downstream steps.
+            changed_topology_steps = dirty_clip_steps | newly_added_steps
+            if changed_topology_steps:
+                ordered_steps = sorted(existing_ckpts)
+                step0_changed = 0 in changed_topology_steps
+                for idx, st in enumerate(ordered_steps):
+                    if st in newly_added_steps:
+                        continue
+                    ckpt_row = existing_ckpts[st]
+                    if not ckpt_row.metrics_json:
+                        continue
+                    if st in dirty_clip_steps:
+                        updated_metrics = merge_clip_metrics(ckpt_row.metrics_json, None)
+                    else:
+                        drop_keys: list[str] = []
+                        if step0_changed:
+                            drop_keys.append("clip_step0_delta")
+                        if idx > 0 and ordered_steps[idx - 1] in changed_topology_steps:
+                            drop_keys.append("clip_step_delta")
+                        if not drop_keys:
+                            continue
+                        updated_metrics = merge_clip_metrics(
+                            ckpt_row.metrics_json,
+                            None,
+                            clear_prefixes=(),
+                            clear_keys=drop_keys,
+                        )
+                    if ckpt_row.metrics_json != updated_metrics:
+                        ckpt_row.metrics_json = updated_metrics
+                        updated_ckpt_steps.add(st)
+
+            ckpts_updated = len(updated_ckpt_steps)
 
             for item, staged in zip(pending_copies, staged_list):
                 ckpt_row = existing_ckpts[item.step]

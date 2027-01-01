@@ -144,6 +144,15 @@ test('New Category closes on Escape and on a backdrop click', async ({ page, req
 
   await opener.click()
   await expect(dialog).toBeVisible()
+  // Dragging from inside the panel and releasing over the backdrop must not close the dialog.
+  const box = (await dialog.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(5, 5, { steps: 3 })
+  await page.mouse.up()
+  await expect(dialog).toBeVisible()
+
+  // A direct press and release on the backdrop still closes it.
   await page.mouse.click(5, 5)
   await expect(dialog).toHaveCount(0)
 })

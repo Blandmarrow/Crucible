@@ -482,10 +482,10 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
     ),
     Tool(
         name="search_attachments",
-        description="Search this dataset's attached reference documents (dataset-private and linked library docs); returns matching slugs/sections and excerpts.",
+        description="Search this dataset's attached reference documents (dataset-private and linked library docs); returns matching slugs, sections or offsets, and excerpts.",
         parameters=_object({
             "query": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Search query."},
-            "doc": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Optional attachment slug or title to restrict search."},
+            "doc": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Optional attachment slug, title, or filename to restrict search."},
             "limit": {**_LIMIT, "maximum": 12, "description": "Max matches (default 6, max 12)."},
         }, ("query",)),
         args=SearchAttachmentsArgs, needs=frozenset({"notes"}), handler=_search_attachments,
@@ -493,11 +493,11 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
     ),
     Tool(
         name="read_attachment",
-        description="Read an attached reference document or section (outline for long Markdown, or pass offset from Next: offset=K for long plain text, PDFs, or sections).",
+        description="Read an attached reference document or section (outline for long Markdown, or pass offset from Next: offset=K or search_attachments for long plain text, PDFs, outlines, or sections).",
         parameters=_object({
-            "doc": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Attachment slug (from Notes) or title."},
-            "section": {"type": "string", "minLength": 1, "maxLength": 120, "description": "Optional Markdown section anchor/heading (or 'intro')."},
-            "offset": {"type": "integer", "minimum": 0, "maximum": 5_000_000, "description": "Character offset to continue a long section or document (from Next: offset=K)."},
+            "doc": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Attachment slug (from Notes), title, or filename."},
+            "section": {"type": "string", "minLength": 1, "maxLength": 500, "description": "Optional Markdown section anchor/heading (or 'intro')."},
+            "offset": {"type": "integer", "minimum": 0, "maximum": 5_000_000, "description": "Character offset to continue a long section, outline, or document (from Next: offset=K or search_attachments)."},
         }, ("doc",)),
         args=ReadAttachmentArgs, needs=frozenset({"notes"}), handler=_read_attachment,
         requires_attachments=True,

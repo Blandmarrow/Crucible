@@ -547,20 +547,33 @@ def _clean(text: str, limit: int) -> str:
     return _one_line(text, limit)
 
 
+_ASCII_CTRL_DROP = str.maketrans("", "", "".join(chr(c) for c in range(32) if c not in (9, 10)) + "\x7f")
+
+
+def clean_multiline_text(text: str) -> str:
+    """Idempotent multi-line sanitization without truncation: NFKC-folded, format chars
+    (`Cf`) and non-whitespace control chars stripped while keeping `\\n` and `\\t`, angle
+    brackets swapped to `‹`/`›`, and the delimiter's name broken. Shared by
+    `_clean_multiline` and note attachment parsing so offsets and page budgets match the
+    exact cleaned payload sent to the model."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if text.isascii():
+        text = text.translate(_ASCII_CTRL_DROP)
+    else:
+        text = unicodedata.normalize("NFKC", text)
+        text = "".join(
+            ch for ch in text
+            if unicodedata.category(ch) != "Cf"
+            and (ch in ("\n", "\t") or unicodedata.category(ch) != "Cc")
+        )
+    text = text.replace("<", "‹").replace(">", "›")
+    return _DELIMITER_NAME_RE.sub("dataset data", text)
+
+
 def _clean_multiline(text: str, limit: int) -> str:
     """Multi-line variant of `_clean` for reference attachment content rendered inside
-    `<dataset-data>`: NFKC-folded, format chars (`Cf`) and non-whitespace control chars
-    stripped while keeping `\\n` and `\\t`, angle brackets swapped to `‹`/`›`, and the
-    delimiter's name broken, then truncated cleanly at `limit`."""
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = unicodedata.normalize("NFKC", text)
-    text = "".join(
-        ch for ch in text
-        if unicodedata.category(ch) != "Cf"
-        and (ch in ("\n", "\t") or unicodedata.category(ch) != "Cc")
-    )
-    text = text.replace("<", "‹").replace(">", "›")
-    text = _DELIMITER_NAME_RE.sub("dataset data", text)
+    `<dataset-data>`, capped cleanly at `limit`."""
+    text = clean_multiline_text(text)
     if len(text) <= limit:
         return text
     if limit <= 1:

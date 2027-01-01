@@ -10,7 +10,6 @@ read/search/edit path that touches `content` passes `undefer(NoteAttachment.cont
 from __future__ import annotations
 
 import asyncio
-import difflib
 import io
 import re
 import unicodedata
@@ -29,6 +28,11 @@ from backend.models import Dataset
 from backend.models.note_attachments import DatasetLibraryAttachment, NoteAttachment
 from backend.services import doc_text
 from backend.services.analyst_context.contracts import base_name
+from backend.services.note_attachments_query import (
+    read_payload_sync,
+    resolve_target_attachment,
+    search_payloads_sync,
+)
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 _UPLOAD_CHUNK_BYTES = 64 * 1024
@@ -78,15 +82,18 @@ class AttachmentDetail(AttachmentSummary):
     content: str
 
 
+@dataclass(frozen=True)
+class AttachmentSearchResult:
+    ok: bool
+    hits: list[doc_text.ChunkSearchHit]
+    error: str | None = None
+
+
 class _PdfExtractionError(Exception):
     def __init__(self, status_code: int, detail: str) -> None:
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
-
-
-def _attachment_ref(slug: str, anchor: str | None = None) -> str:
-    return f"{slug}#{anchor}" if anchor else slug
 
 
 def _sanitize_filename(raw: str | None) -> str | None:
@@ -140,8 +147,15 @@ async def _unique_scope_slug(
 def _normalize_content(text: str) -> str:
     if "\x00" in text:
         raise HTTPException(400, "Attachment text cannot contain NUL bytes.")
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-    if not normalized:
+    # Drop any unpaired UTF-16 surrogates (e.g. broken PDF font maps) so UTF-8/SQLite never 500s.
+    text = text.encode("utf-8", errors="ignore").decode("utf-8")
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    normalized = "\n".join(lines)
+    if not normalized.strip():
         raise HTTPException(422, "Attachment content cannot be empty.")
     return normalized
 
@@ -183,6 +197,14 @@ async def _read_upload_bytes(upload: UploadFile) -> bytes:
 
 
 def _decode_text_bytes(raw: bytes) -> str:
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")) and not raw.startswith(b"\xff\xfe\x00\x00"):
+        try:
+            decoded = raw.decode("utf-16")
+        except UnicodeDecodeError:
+            raise HTTPException(400, "Could not decode UTF-16 text file.") from None
+        if "\x00" in decoded:
+            raise HTTPException(400, "File contains binary NUL bytes and cannot be imported as text.")
+        return decoded
     if b"\x00" in raw:
         raise HTTPException(400, "File contains binary NUL bytes and cannot be imported as text.")
     for encoding in ("utf-8-sig", "cp1252"):
@@ -195,28 +217,40 @@ def _decode_text_bytes(raw: bytes) -> str:
 
 def _extract_pdf_text_sync(raw: bytes) -> str:
     from pypdf import PdfReader
-    from pypdf.errors import FileNotDecryptedError, PdfReadError, PyPdfError
+    from pypdf.errors import DependencyError
 
     if not raw:
         raise _PdfExtractionError(422, "Uploaded PDF file is empty.")
-    pdf_errors = (FileNotDecryptedError, PdfReadError, PyPdfError, ValueError, KeyError, TypeError, OSError)
+    aes_msg = (
+        "This PDF uses AES encryption and cannot be opened without the cryptography "
+        "package; install cryptography or remove encryption before uploading."
+    )
     try:
         reader = PdfReader(io.BytesIO(raw))
-    except pdf_errors as exc:
+        if reader.is_encrypted:
+            if not reader.decrypt(""):
+                raise _PdfExtractionError(
+                    422, "Encrypted PDFs are not supported; remove password protection before uploading.",
+                )
+    except _PdfExtractionError:
+        raise
+    except DependencyError as exc:
+        raise _PdfExtractionError(422, aes_msg) from exc
+    except Exception as exc:
         raise _PdfExtractionError(400, f"Could not read PDF file: {exc}") from exc
-    if reader.is_encrypted:
-        raise _PdfExtractionError(
-            422, "Encrypted PDFs are not supported; remove password protection before uploading.",
-        )
 
     pages: list[str] = []
     try:
         total_pages = len(reader.pages)
         for idx, page in enumerate(reader.pages, start=1):
-            text = (page.extract_text() or "").strip()
-            if text:
-                pages.append(f"--- Page {idx} ---\n{text}" if total_pages > 1 else text)
-    except pdf_errors as exc:
+            raw_text = (page.extract_text() or "").replace("\x00", "")
+            # Drop unpaired UTF-16 surrogates from broken PDF font maps.
+            clean_page = raw_text.encode("utf-8", errors="ignore").decode("utf-8").strip()
+            if clean_page:
+                pages.append(f"--- Page {idx} ---\n{clean_page}" if total_pages > 1 else clean_page)
+    except DependencyError as exc:
+        raise _PdfExtractionError(422, aes_msg) from exc
+    except Exception as exc:
         raise _PdfExtractionError(400, f"Failed to extract text from PDF: {exc}") from exc
 
     if not pages:
@@ -558,50 +592,6 @@ async def unlink_library_attachment(db: AsyncSession, dataset_id: str, attachmen
 # --- Analyst search & read helpers -------------------------------------------
 
 
-def _resolve_target_attachment(
-    items: list[tuple[NoteAttachment, str, int, bool]], raw_doc: str,
-) -> tuple[tuple[NoteAttachment, str, int, bool] | None, str | None, tuple[str, ...]]:
-    q = raw_doc.strip()
-    if not q:
-        return None, "Attachment name cannot be blank.", ()
-    q_lower, q_fold = q.lower(), q.casefold()
-
-    for item in items:
-        if item[1].lower() == q_lower or item[0].id == q:
-            return item, None, ()
-
-    for label, matches in (
-        ("title", [i for i in items if i[0].title.casefold() == q_fold]),
-        ("slug", [i for i in items if i[0].slug.lower() == q_lower]),
-    ):
-        if len(matches) == 1:
-            return matches[0], None, ()
-        if len(matches) > 1:
-            opts = ", ".join(i[1] for i in matches)
-            return None, f"Attachment {label} {raw_doc!r} is ambiguous. Use slug: {opts}.", ()
-
-    slugs = [i[1] for i in items]
-    close = tuple(difflib.get_close_matches(q_lower, slugs, n=4, cutoff=0.4))
-    if not close and items:
-        title_map = {i[0].title.lower(): i[1] for i in items}
-        close = tuple(dict.fromkeys(
-            title_map[t] for t in difflib.get_close_matches(q_lower, list(title_map), n=4, cutoff=0.4)
-        ))
-    if not items:
-        hint = " This dataset has no attached documents."
-    elif close:
-        hint = f" Close matches: {', '.join(close)}."
-    else:
-        hint = f" Available attachments: {', '.join(slugs[:10])}."
-    return None, f"Unknown attachment {raw_doc!r}.{hint}", close
-
-
-def _build_doc_entry(row: NoteAttachment, effective_slug: str) -> doc_text.DocEntry:
-    return doc_text.parse_doc(
-        effective_slug, row.content, title=row.title, parse_headings=(row.format == "md"),
-    )
-
-
 async def search_dataset_attachments(
     db: AsyncSession,
     dataset_id: str,
@@ -609,18 +599,28 @@ async def search_dataset_attachments(
     *,
     doc: str | None = None,
     limit: int = doc_text.DEFAULT_SEARCH_LIMIT,
-) -> list[doc_text.DocSearchHit]:
+) -> AttachmentSearchResult:
     """Search across all dataset-private and linked library attachments (or one named `doc`)."""
-    rows = await _load_dataset_rows(db, dataset_id, with_content=True)
-    if not rows:
-        return []
     if doc is not None and doc.strip():
-        matched, _err, _sug = _resolve_target_attachment(rows, doc)
+        meta_rows = await _load_dataset_rows(db, dataset_id, with_content=False)
+        matched, err, _sug = resolve_target_attachment(meta_rows, doc)
         if matched is None:
-            return []
-        rows = [matched]
-    entries = [_build_doc_entry(row, eff) for row, eff, _cnt, _lnk in rows]
-    return doc_text.search_entries(entries, query, limit=limit, ref_builder=_attachment_ref)
+            return AttachmentSearchResult(ok=False, hits=[], error=err or f"Unknown attachment {doc!r}.")
+        meta_row, eff_slug, _cnt, _lnk = matched
+        loaded = await db.scalar(
+            select(NoteAttachment).options(undefer(NoteAttachment.content)).where(NoteAttachment.id == meta_row.id)
+        )
+        if loaded is None:
+            return AttachmentSearchResult(ok=False, hits=[], error=f"Attachment {doc!r} is no longer available.")
+        payloads = [(eff_slug, loaded.title, loaded.format, loaded.content)]
+    else:
+        rows = await _load_dataset_rows(db, dataset_id, with_content=True)
+        if not rows:
+            return AttachmentSearchResult(ok=True, hits=[])
+        payloads = [(eff, row.title, row.format, row.content) for row, eff, _cnt, _lnk in rows]
+
+    hits = await asyncio.to_thread(search_payloads_sync, payloads, query, limit)
+    return AttachmentSearchResult(ok=True, hits=hits)
 
 
 async def read_dataset_attachment(
@@ -635,7 +635,7 @@ async def read_dataset_attachment(
 ) -> doc_text.DocReadResult:
     """Read an attachment (short full doc, Markdown outline/section, or heading-free offset paging)."""
     rows = await _load_dataset_rows(db, dataset_id, with_content=False)
-    matched, err, suggestions = _resolve_target_attachment(rows, doc)
+    matched, err, suggestions = resolve_target_attachment(rows, doc)
     if matched is None:
         return doc_text.DocReadResult(
             ok=False, mode="error", error=err or f"Unknown attachment {doc!r}.", suggestions=suggestions,
@@ -648,11 +648,14 @@ async def read_dataset_attachment(
     if loaded is None:
         return doc_text.DocReadResult(ok=False, mode="error", error=f"Attachment {doc!r} is no longer available.")
 
-    return doc_text.read_entry(
-        _build_doc_entry(loaded, eff_slug),
+    return await asyncio.to_thread(
+        read_payload_sync,
+        eff_slug,
+        loaded.title,
+        loaded.format,
+        loaded.content,
         section=section,
         offset=offset,
         max_chars=max_chars,
         tool_name=tool_name,
-        ref_builder=_attachment_ref,
     )

@@ -7,7 +7,6 @@ import {
   datasetAttachmentsKey,
   LIBRARY_ATTACHMENTS_KEY,
   libraryAttachmentDetailKey,
-  MAX_ATTACHMENT_UPLOAD_BYTES,
   noteAttachmentsApi,
   type NoteAttachment,
 } from "../../api/noteAttachments";
@@ -15,6 +14,7 @@ import { apiErrorDetail } from "../../utils/apiError";
 import ModalShell from "../common/ModalShell";
 import AttachmentModal, { type AttachmentModalMode } from "./AttachmentModal";
 import { notesTokens } from "./notesShare";
+import { useAttachmentUploadDrop } from "./useAttachmentUploadDrop";
 
 interface Props {
   datasetId: string;
@@ -23,6 +23,7 @@ interface Props {
 
 const MODAL_STYLE = {
   width: "min(680px, 94vw)",
+  maxWidth: "94vw",
   maxHeight: "88vh",
   display: "flex",
   flexDirection: "column",
@@ -35,20 +36,25 @@ export default function AttachmentLibraryModal({ datasetId, onClose }: Props) {
   const [modalMode, setModalMode] = useState<AttachmentModalMode | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [pendingLinks, setPendingLinks] = useState<Record<string, boolean>>({});
-  const [uploading, setUploading] = useState(false);
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey: [...LIBRARY_ATTACHMENTS_KEY, datasetId],
     queryFn: () => noteAttachmentsApi.listLibrary(datasetId),
   });
 
-  const invalidate = (libraryId?: string) =>
+  const invalidate = (libraryId?: string, allDatasets = false) =>
     Promise.all([
-      qc.invalidateQueries({ queryKey: datasetAttachmentsKey(datasetId) }),
+      qc.invalidateQueries({ queryKey: allDatasets ? ["dataset-attachments"] : datasetAttachmentsKey(datasetId) }),
       qc.invalidateQueries({ queryKey: LIBRARY_ATTACHMENTS_KEY }),
       qc.invalidateQueries({ queryKey: ["chat-preview"] }),
       ...(libraryId ? [qc.invalidateQueries({ queryKey: libraryAttachmentDetailKey(libraryId) })] : []),
     ]);
+
+  const { uploading, isDragging, uploadFiles, dropHandlers } = useAttachmentUploadDrop({
+    uploadOne: (file) => noteAttachmentsApi.uploadLibrary(file),
+    onUploaded: () => { void invalidate(); },
+    successLabel: (n) => (n === 1 ? "Uploaded to shared library" : `Uploaded ${n} docs to shared library`),
+  });
 
   const clearPendingLink = (id: string) => {
     setPendingLinks((prev) => {
@@ -84,52 +90,37 @@ export default function AttachmentLibraryModal({ datasetId, onClose }: Props) {
     onSuccess: (_data, id) => {
       setConfirmDeleteId(null);
       qc.removeQueries({ queryKey: libraryAttachmentDetailKey(id) });
-      void invalidate();
+      qc.removeQueries({
+        queryKey: ["dataset-attachment"],
+        predicate: (q) => q.queryKey[2] === id,
+      });
+      void invalidate(undefined, true);
       toast.success("Deleted from shared library");
     },
     onError: (err) => toast.error(apiErrorDetail(err, "Could not delete library doc")),
   });
 
-  const handleUploadFiles = async (fileList: FileList | null) => {
+  const handleFileChange = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
     if (fileInputRef.current) fileInputRef.current.value = "";
-
-    const valid: File[] = [];
-    for (const f of files) {
-      if (f.size > MAX_ATTACHMENT_UPLOAD_BYTES) {
-        toast.error(`“${f.name}” exceeds the 25 MB upload limit.`);
-      } else {
-        valid.push(f);
-      }
-    }
-    if (!valid.length) return;
-
-    setUploading(true);
-    let added = 0;
-    try {
-      for (const file of valid) {
-        try {
-          await noteAttachmentsApi.uploadLibrary(file);
-          added += 1;
-        } catch (err) {
-          toast.error(apiErrorDetail(err, `Could not upload “${file.name}”`));
-        }
-      }
-      if (added > 0) {
-        invalidate();
-        toast.success(added === 1 ? "Uploaded to shared library" : `Uploaded ${added} docs to shared library`);
-      }
-    } finally {
-      setUploading(false);
-    }
+    void uploadFiles(files);
   };
 
   const items = data?.items ?? [];
 
   return (
     <>
-      <ModalShell label="Shared doc library" onClose={onClose} style={MODAL_STYLE}>
+      <ModalShell
+        label="Shared doc library"
+        onClose={onClose}
+        {...dropHandlers}
+        style={{
+          ...MODAL_STYLE,
+          outline: isDragging ? "2px dashed var(--accent)" : undefined,
+          outlineOffset: isDragging ? -2 : undefined,
+        }}
+      >
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, flexShrink: 0 }}>
           <div>
             <h3>Shared doc library</h3>
@@ -146,7 +137,7 @@ export default function AttachmentLibraryModal({ datasetId, onClose }: Props) {
             accept={ACCEPTED_ATTACHMENT_EXTENSIONS}
             multiple
             style={{ display: "none" }}
-            onChange={(e) => { void handleUploadFiles(e.target.files); }}
+            onChange={(e) => handleFileChange(e.target.files)}
           />
           <button
             type="button"
@@ -166,6 +157,24 @@ export default function AttachmentLibraryModal({ datasetId, onClose }: Props) {
             Paste to library
           </button>
         </div>
+
+        {isDragging && (
+          <div
+            style={{
+              padding: "10px 12px",
+              marginBottom: 8,
+              borderRadius: "var(--r)",
+              border: "1px dashed var(--accent)",
+              background: "var(--accent-glow)",
+              color: "var(--accent-text)",
+              fontSize: 12,
+              textAlign: "center",
+              flexShrink: 0,
+            }}
+          >
+            Drop files here to upload to the shared library (.md, .txt, .pdf, .yaml, .json, .csv, .toml — max 25 MB)
+          </div>
+        )}
 
         <div style={{ flex: 1, minHeight: 140, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
           {isLoading ? (

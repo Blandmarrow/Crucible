@@ -30,6 +30,7 @@ interface Props {
 
 const MODAL_STYLE = {
   width: "min(680px, 94vw)",
+  maxWidth: "94vw",
   maxHeight: "88vh",
   display: "flex",
   flexDirection: "column",
@@ -225,7 +226,11 @@ function AttachmentForm({
           <span className="badge mono">.{detail.format}</span>
           {detail.filename && <span className="mono" style={{ color: "var(--fg-dim)" }}>{detail.filename}</span>}
           <span className="mono" style={{ marginLeft: "auto", color: "var(--fg-dim)" }}>
-            [{detail.effective_slug}]
+            [
+            {!isCreate && mode.attachment.slug === detail.slug
+              ? mode.attachment.effective_slug
+              : detail.effective_slug}
+            ]
           </span>
         </div>
       )}

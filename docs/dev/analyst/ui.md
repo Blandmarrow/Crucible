@@ -15,7 +15,7 @@ dataset dialogs and the card badge. The report and the routes they call are
 | `frontend/src/components/health/notesShare.ts` | `CHARS_PER_TOKEN` and `NOTES_WARN_SHARE`, shared by the notes rail and Settings → Analyst (`chat-settings.md` § Settings → Analyst) |
 | `frontend/src/components/health/useFindingActions.ts`, `useHealthReport.ts` | The "Open in gallery" and fix navigation, and the report's query, both shared with the chat (`chat-ui.md`) |
 | `frontend/src/components/health/NotesEditor.tsx` | One scope of notes, as sections of items: add, edit in place, reorder, remove with an Undo toast |
-| `frontend/src/components/health/DocsPanel.tsx`, `AttachmentModal.tsx`, `AttachmentLibraryModal.tsx` | The **Docs** tab inside `NotesRail`: file upload (click or drag-and-drop, 25 MB client check), paste text, view/edit modal with shared-library edit notice, and shared library link/unlink/delete modal (optimistic `pendingLinks` checkbox state) |
+| `frontend/src/components/health/DocsPanel.tsx`, `AttachmentModal.tsx`, `AttachmentLibraryModal.tsx`, `useAttachmentUploadDrop.ts` | The **Docs** tab inside `NotesRail`: file upload (click or drag-and-drop, 25 MB client check via shared `useAttachmentUploadDrop`), paste text, inline confirm on private doc Remove (one-click Unlink for library docs), 680 px view/edit modal showing the dataset's disambiguated `effective_slug` and shared-library edit notice, and 680 px shared library link/unlink/delete/drag-and-drop modal (rendered outside the Docs panel drop zone, with optimistic `pendingLinks` checkbox state) |
 | `frontend/src/components/common/FilteredImagesModal.tsx` | A finding's images ("Show images"), shared with the Stats page's bar click-through (`docs/dev/statistics-panels.md`) |
 | `frontend/src/components/datasets/GoalFields.tsx`, `goalDraft.ts` | The goal and target resolution fields in `NewDatasetDialog` and `EditDatasetDialog`, and the draft's parsing |
 | `frontend/src/components/datasets/HealthBadge.tsx` | The card and compact-row badge |
@@ -45,12 +45,17 @@ Query keys:
 - `["dataset-notes", datasetId]` and `["app-notes"]`, the two note scopes (`datasetNotesKey`,
   `APP_NOTES_KEY` in `api/notes.ts`). A dataset-notes write also invalidates the report, since
   removing or restoring a dismissal note changes it.
-- `["dataset-attachments", datasetId]` (`datasetAttachmentsKey`) and
-  `["note-attachments-library"]` (`LIBRARY_ATTACHMENTS_KEY` in `api/noteAttachments.ts`).
-  Every create, upload, edit, delete, link, or unlink mutation invalidates
-  `datasetAttachmentsKey(datasetId)`, `LIBRARY_ATTACHMENTS_KEY`, and `["chat-preview"]`
-  (since `build_context` sends the attachment index under `notes`), and editing a shared
-  library doc in `AttachmentModal` also invalidates the `["dataset-attachments"]` prefix.
+- `["dataset-attachments", datasetId]` (`datasetAttachmentsKey`),
+  `["note-attachments-library"]` (`LIBRARY_ATTACHMENTS_KEY`),
+  `["dataset-attachment", datasetId, id]` (`datasetAttachmentDetailKey`), and
+  `["note-attachment-library", id]` (`libraryAttachmentDetailKey` in
+  `api/noteAttachments.ts`). Every create, upload, edit, delete, link, or unlink mutation
+  invalidates `datasetAttachmentsKey(datasetId)`, `LIBRARY_ATTACHMENTS_KEY`, and
+  `["chat-preview"]` (since `build_context` sends the attachment index under `notes`);
+  editing a shared library doc in `AttachmentModal` and deleting a shared library doc in
+  `AttachmentLibraryModal` both invalidate the `["dataset-attachments"]` prefix so every
+  open dataset pane refreshes immediately (and library delete removes stale detail cache
+  entries for that id).
 - **The goal card's save** writes the returned row into `["dataset", id]` (so the card never
   shows the old goal while a refetch runs) and invalidates `["datasets"]`, the report (the goal
   and target change which findings apply) and every `["chat-preview"]` (a chat sends the goal).

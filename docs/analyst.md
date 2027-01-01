@@ -101,8 +101,8 @@ Working with notes:
 
 Working with docs:
 
-- Upload or drag-and-drop `.md`, `.txt`, `.pdf`, `.yaml`, `.json`, `.csv`, or `.toml` files (up to 25 MB each), or paste text directly. PDF text is extracted on upload (password-protected and scanned/image-only PDFs are rejected). Click **Library…** to manage the **Shared Library** and link or unlink docs for the current dataset.
-- Attached docs do not count against the notes character limit. When **Notes** is on in [What gets sent](analyst-context.md), the analyst sees a compact index of attached doc titles and summaries and reads their content on demand with [lookup tools](analyst-tools.md).
+- Upload or drag-and-drop `.md`, `.txt`, `.pdf`, `.yaml`, `.json`, `.csv`, or `.toml` files (up to 25 MB each; UTF-8, Windows-1252, and UTF-16 with BOM text files are decoded automatically), or paste text directly. PDF text is extracted on upload: PDFs with print or copy limits that open without a password are accepted, while password-protected and scanned/image-only PDFs are rejected. Click **Library…** to manage the **Shared Library** (you can also drop files directly onto the library dialog) and link or unlink docs for the current dataset.
+- Attached docs do not count against the notes character limit. When **Notes** is on in [What gets sent](analyst-context.md), the analyst sees a compact index of attached doc titles, filenames, and summaries, and reads their content on demand with [lookup tools](analyst-tools.md). Reading attached docs requires a model with **tool support**; models without tool support see only the index under **Notes** and cannot open the full documents.
 - Deleting a dataset deletes its notes and dataset-private docs, and unlinks any shared library docs without deleting them from the library. Neither notes nor attached docs are included in snapshots or duplicated datasets, though duplicating a dataset copies its goal, target resolution, and caption token limit.
 
 ## The analyst chat

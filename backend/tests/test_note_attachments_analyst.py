@@ -635,3 +635,105 @@ def test_fake_llm_attachment_chat_turn_and_history_withholding(fake_llm, tmp_pat
             assert "LIBTITLE_Stylebook" not in all_text
 
     run(scenario())
+
+
+# --- 6. Review regressions: clean-before-slice, offsets, long anchors, wrapping ---
+
+
+def test_attachment_tools_review_regressions(tmp_path):
+    """Regressions for review findings 1, 2, 5, 12, and 17 through `run_tool`."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("att-reg")
+            base = f"{API}/datasets/{ds['id']}/attachments"
+
+            # Finding 2: text heavy in NFKC-expanding chars (`…` -> `...`, `ﬁ` -> `fi`, `ﬂ` -> `fl`).
+            dots_lines = [f"Step {i:03d}… choose the ﬁrst ﬁlter… then the ﬂow… wait…" for i in range(120)]
+            r_dots = await env.client.post(base, json={"title": "Dots", "content": "\n".join(dots_lines), "format": "txt"})
+            assert r_dots.status_code == 201
+
+            # Finding 12 & 17: long heading anchor (> 120 chars) + doc-sourced heading text.
+            long_heading = "Very long heading words " * 7 + "ENDMARK"
+            r_long = await env.client.post(base, json={
+                "title": "Long Head Doc",
+                "content": f"# Long Head Doc\n\n## {long_heading}\n\nSecret heading body.",
+                "format": "md",
+            })
+            assert r_long.status_code == 201
+
+            # Finding 5: uploaded file whose filename differs from slug.
+            r_fn = await env.client.post(
+                f"{base}/upload",
+                files={"file": ("my_rules.md", b"warm light rule", "text/markdown")},
+            )
+            assert r_fn.status_code == 201 and r_fn.json()["slug"] == "my-rules"
+
+            async with env.Session() as db:
+                ds_row = await db.get(Dataset, ds["id"])
+
+                # Finding 2: no lost footer and zero skipped rows at every tool cap.
+                for cap in (None, 6000, 5000, 4000, 3000, 1500):
+                    out = await run_tool(
+                        db, ds_row, "read_attachment", json.dumps({"doc": "dots"}),
+                        _privacy({"notes"}), max_chars=cap, chat_id="c", has_attachments=True,
+                    )
+                    assert not out.error and out.cut == 0
+                    assert "Next: offset=" in out.text, (cap, out.text[-120:])
+
+                # Sequential pagination at cap=3000 reconstructs every single step without gaps.
+                off = 0
+                collected = ""
+                for _ in range(30):
+                    page = await run_tool(
+                        db, ds_row, "read_attachment", json.dumps({"doc": "dots", "offset": off}),
+                        _privacy({"notes"}), max_chars=3000, chat_id="c", has_attachments=True,
+                    )
+                    assert not page.error and page.cut == 0
+                    collected += "\n" + page.text
+                    marker = "Next: offset="
+                    if marker not in page.text:
+                        assert "(end of document)." in page.text
+                        break
+                    off = int(page.text.split(marker, 1)[1].split()[0])
+                for i in range(120):
+                    assert f"Step {i:03d}..." in collected, f"Missing Step {i:03d}!"
+
+                # Finding 5: typo doc returns Error with close matches, exact filename succeeds.
+                typo = await run_tool(
+                    db, ds_row, "search_attachments", json.dumps({"query": "warm", "doc": "my-ruls"}),
+                    _privacy({"notes"}), chat_id="c", has_attachments=True,
+                )
+                assert typo.error and "Unknown attachment" in typo.text and "my-rules" in typo.text
+
+                by_fn = await run_tool(
+                    db, ds_row, "search_attachments", json.dumps({"query": "warm", "doc": "my_rules.md"}),
+                    _privacy({"notes"}), chat_id="c", has_attachments=True,
+                )
+                assert not by_fn.error and "1 match" in by_fn.text
+
+                # Finding 12 & 17: 170+ char anchor readable, and heading/title stay INSIDE <dataset-data>.
+                s_long = await run_tool(
+                    db, ds_row, "search_attachments", json.dumps({"query": "ENDMARK", "doc": "long-head-doc"}),
+                    _privacy({"notes"}), chat_id="c", has_attachments=True,
+                )
+                assert not s_long.error
+                anchor = s_long.text.split("long-head-doc#", 1)[1].split("]", 1)[0]
+                assert len(anchor) > 120
+
+                r_sec = await run_tool(
+                    db, ds_row, "read_attachment", json.dumps({"doc": "long-head-doc", "section": anchor}),
+                    _privacy({"notes"}), chat_id="c", has_attachments=True,
+                )
+                assert not r_sec.error and "Secret heading body." in r_sec.text
+                before_data, inside_data = r_sec.text.split(DATA_OPEN, 1)
+                assert "ENDMARK" not in before_data
+                assert "Long Head Doc" not in before_data
+                assert "ENDMARK" in inside_data
+
+                # Digest still classifies the new fact header cleanly.
+                dig = format_tool_digest([
+                    ChatToolCall(name="read_attachment", arguments="{}", status="ok", result_text=r_sec.text),
+                ])
+                assert dig == "[Tools used: read_attachment (section)]"
+
+    run(scenario())

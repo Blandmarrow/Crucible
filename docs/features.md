@@ -21,7 +21,7 @@ The order images travel through the app:
 | 3 | Score aesthetic quality, technical sharpness, watermarks, NSFW, and duplicates | [Quality Scoring](scoring.md) |
 | 3 | Compare images against style reference images, read as a percentile | [Style Similarity](style-similarity.md) |
 | 3 | Review and resolve duplicate groups found during scoring | [Duplicate Resolution](duplicates.md) |
-| 3 | Run automated dataset Health checks, keep Notes, and ask the AI analyst | [Dataset Analyst](analyst.md) |
+| 3 | Run automated dataset Health checks, keep Notes and attached reference docs, and ask the AI analyst | [Dataset Analyst](analyst.md) |
 | 3 | Define dataset attributes, run calibrated vision batch tagging, and solve balanced quota sets | [Dataset Attributes & Quota Solver](attributes.md) |
 | 3 | Draft and run validated multi-step curation plans with calibration, visual audits, and fixed image sets | [Plan-and-Run Auto Mode](analyst-plan-and-run.md) |
 | 3 | Ask a vision model to find images matching a description | [Look for](look-for.md) |

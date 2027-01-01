@@ -99,19 +99,20 @@ def test_paste_crud_edit_slug_and_validation(tmp_path):
             assert (await env.client.patch(f"{other_base}/{d1['id']}", json={"title": "Nope"})).status_code == 404
             assert (await env.client.delete(f"{other_base}/{d1['id']}")).status_code == 404
 
-            # Edit title, summary, and content -> recomputes slug and char_count.
+            # Edit title, summary, and content -> recomputes slug and char_count,
+            # trims leading/trailing blank lines, and preserves leading indentation on line 1.
             patched = await env.client.patch(f"{base}/{d1['id']}", json={
                 "title": "Revised Style Spec",
                 "summary": "Updated summary",
-                "content": "  Line 1\r\nLine 2  ",
+                "content": "\n\n  Line 1\r\nLine 2\r\n\n",
             })
             assert patched.status_code == 200, patched.text
             p = patched.json()
             assert p["title"] == "Revised Style Spec"
             assert p["slug"] == "revised-style-spec"
             assert p["summary"] == "Updated summary"
-            assert p["content"] == "Line 1\nLine 2"
-            assert p["char_count"] == len("Line 1\nLine 2")
+            assert p["content"] == "  Line 1\nLine 2"
+            assert p["char_count"] == len("  Line 1\nLine 2")
 
             # Reject blank title/content, NUL bytes, and unsupported format.
             assert (await env.client.post(base, json={"title": "   ", "content": "ok"})).status_code == 422
@@ -419,20 +420,21 @@ def test_search_and_read_attachments_markdown_and_headingless_paging(tmp_path):
 
             async with env.Session() as db:
                 # Search across all attachments finds Markdown sections and non-Markdown bodies.
-                hits = await svc.search_dataset_attachments(db, ds["id"], "backlit portraits")
-                assert hits and hits[0].doc_slug == "captioning-playbook"
-                assert hits[0].anchor == "lighting-rules"
+                res_hits = await svc.search_dataset_attachments(db, ds["id"], "backlit portraits")
+                assert res_hits.ok and res_hits.hits and res_hits.hits[0].doc_slug == "captioning-playbook"
+                assert res_hits.hits[0].anchor == "lighting-rules"
 
-                yaml_hits = await svc.search_dataset_attachments(db, ds["id"], "adamw8bit")
-                assert yaml_hits and yaml_hits[0].doc_slug == "trainer-yaml"
-                assert yaml_hits[0].anchor is None  # YAML comments never become Markdown anchors
+                yaml_res = await svc.search_dataset_attachments(db, ds["id"], "adamw8bit")
+                assert yaml_res.ok and yaml_res.hits and yaml_res.hits[0].doc_slug == "trainer-yaml"
+                assert yaml_res.hits[0].anchor is None  # YAML comments never become Markdown anchors
 
-                # Narrow search to one doc.
+                # Narrow search to one doc; unknown doc returns ok=False with error message.
                 scoped = await svc.search_dataset_attachments(
                     db, ds["id"], "calibration", doc="Calibration Manual",
                 )
-                assert scoped and all(h.doc_slug == "calibration-manual" for h in scoped)
-                assert await svc.search_dataset_attachments(db, ds["id"], "calibration", doc="nonexistent") == []
+                assert scoped.ok and scoped.hits and all(h.doc_slug == "calibration-manual" for h in scoped.hits)
+                miss_doc = await svc.search_dataset_attachments(db, ds["id"], "calibration", doc="nonexistent")
+                assert not miss_doc.ok and "Unknown attachment" in (miss_doc.error or "")
 
                 # Read Markdown doc: long -> outline, section -> section text, lookup by title & id.
                 r_out = await svc.read_dataset_attachment(db, ds["id"], "captioning-playbook")
@@ -493,5 +495,173 @@ def test_search_and_read_attachments_markdown_and_headingless_paging(tmp_path):
 
                 # Keep unused md_doc variable verified.
                 assert md_doc["slug"] == "captioning-playbook"
+
+    run(scenario())
+
+
+def test_review_regressions_pdf_encoding_yaml_chapters_outlines_and_windowed_search(tmp_path, monkeypatch):
+    """Regressions for review findings 1, 3, 5, 8, 9, 10, 11, 15, and 16."""
+    import asyncio
+    import time
+    from pypdf.errors import DependencyError
+
+    def _make_encrypted_pdf(text: str, *, user_pw: str, owner_pw: str, algorithm: str) -> bytes:
+        writer = PdfWriter()
+        page = writer.add_blank_page(width=612, height=792)
+        font = DictionaryObject({
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        })
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)}),
+        })
+        stream = DecodedStreamObject()
+        stream.set_data(f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode("latin-1"))
+        page[NameObject("/Contents")] = writer._add_object(stream)
+        writer.encrypt(user_password=user_pw, owner_password=owner_pw, algorithm=algorithm)
+        buf = io.BytesIO()
+        writer.write(buf)
+        return buf.getvalue()
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("reg-ds")
+            base = f"{API}/datasets/{ds['id']}/attachments"
+            upload = f"{base}/upload"
+
+            # Finding 3: owner-only RC4 and AES PDFs open cleanly via empty password; user-pw PDFs 422.
+            for alg in ("RC4-128", "AES-256"):
+                owner_pdf = _make_encrypted_pdf(f"Owner only {alg}", user_pw="", owner_pw="secret", algorithm=alg)
+                r_ok = await env.client.post(upload, files={"file": (f"owner_{alg}.pdf", owner_pdf, "application/pdf")})
+                assert r_ok.status_code == 201, (alg, r_ok.status_code, r_ok.text)
+                assert f"Owner only {alg}" in r_ok.json()["content"]
+
+                user_pdf = _make_encrypted_pdf(f"Locked {alg}", user_pw="openme", owner_pw="secret", algorithm=alg)
+                r_lock = await env.client.post(upload, files={"file": (f"locked_{alg}.pdf", user_pdf, "application/pdf")})
+                assert r_lock.status_code == 422, (alg, r_lock.status_code, r_lock.text)
+
+            # Finding 3: missing cryptography DependencyError -> 422 (never 500); AttributeError -> 400.
+            def _raise_dep(_raw):
+                raise DependencyError("cryptography>=3.1 is required")
+
+            def _raise_attr(_raw):
+                raise AttributeError("broken xref")
+
+            import pypdf
+            with monkeypatch.context() as mp:
+                mp.setattr(pypdf, "PdfReader", _raise_dep)
+                r_dep = await env.client.post(upload, files={"file": ("aes.pdf", b"%PDF-1.7", "application/pdf")})
+                assert r_dep.status_code == 422 and "AES" in r_dep.json()["detail"]
+
+            with monkeypatch.context() as mp:
+                mp.setattr(pypdf, "PdfReader", _raise_attr)
+                r_attr = await env.client.post(upload, files={"file": ("bad.pdf", b"%PDF-1.7", "application/pdf")})
+                assert r_attr.status_code == 400
+
+            # Finding 3: lone UTF-16 surrogates and NUL bytes from PDF extraction are dropped cleanly.
+            with monkeypatch.context() as mp:
+                mp.setattr(svc, "_extract_pdf_text_sync", lambda _raw: "math \ud835 text")
+                r_sur = await env.client.post(upload, files={"file": ("math.pdf", b"%PDF-1.4", "application/pdf")})
+                assert r_sur.status_code == 201, r_sur.text
+                assert r_sur.json()["content"] == "math  text"
+
+            # Finding 15: leading spaces on line 1 preserved (indented YAML).
+            r_yml = await env.client.post(base, json={"title": "Indented YAML", "content": "\n  a: 1\n  b: 2\n", "format": "yaml"})
+            assert r_yml.status_code == 201 and r_yml.json()["content"] == "  a: 1\n  b: 2"
+
+            # Finding 16: UTF-16 LE & BE BOM text files decode cleanly.
+            for enc, name in (("utf-16-le", "win_le.txt"), ("utf-16-be", "win_be.txt")):
+                bom = b"\xff\xfe" if enc == "utf-16-le" else b"\xfe\xff"
+                r_u16 = await env.client.post(upload, files={"file": (name, bom + "hello guide".encode(enc), "text/plain")})
+                assert r_u16.status_code == 201, (enc, r_u16.status_code, r_u16.text)
+                assert r_u16.json()["content"] == "hello guide"
+
+            # Finding 5: exact filename lookup works for both search and read.
+            r_fn = await env.client.post(upload, files={"file": ("my_rules.md", b"warm light guidance", "text/markdown")})
+            assert r_fn.status_code == 201 and r_fn.json()["slug"] == "my-rules"
+
+            # Finding 1: 200-page heading-free doc search points to Page 150 with exact offset.
+            pages = [
+                f"--- Page {i} ---\nThis page talks about the learning process, item {i}. " + ("Filler camera text. " * 40)
+                for i in range(1, 201)
+            ]
+            pages[149] = "--- Page 150 ---\nFor warmup, set the rate of learning to 3e-5 and keep 200 steps."
+            r_man = await env.client.post(base, json={"title": "Training Manual", "content": "\n\n".join(pages), "format": "txt"})
+            assert r_man.status_code == 201
+
+            # Finding 8: multi-`#` Markdown chapters create separate sections.
+            ch_md = "# Chapter 1\n\n## 1.1 Setup\n\nsetup text\n\n# Chapter 2 Captions\n\nUse short captions. " + ("word " * 900)
+            r_ch = await env.client.post(base, json={"title": "Chapters", "content": ch_md, "format": "md"})
+            assert r_ch.status_code == 201
+
+            # Finding 10: short title line + huge single line does not return a tiny first page.
+            r_long = await env.client.post(base, json={
+                "title": "Long Line",
+                "content": "A title line here\n" + ("many words without a break " * 400),
+                "format": "txt",
+            })
+            assert r_long.status_code == 201
+
+            # Finding 11: 150-section Markdown outline pages cleanly across offsets.
+            secs = "".join(f"## Section number {i} about a topic\n\nText {i}. " + ("word " * 40) + "\n\n" for i in range(150))
+            r_many = await env.client.post(base, json={"title": "Many", "content": "# Many\n\nIntro\n\n" + secs, "format": "md"})
+            assert r_many.status_code == 201
+
+            async with env.Session() as db:
+                # Verify Finding 5 (exact filename)
+                fn_s = await svc.search_dataset_attachments(db, ds["id"], "warm", doc="my_rules.md")
+                assert fn_s.ok and len(fn_s.hits) == 1
+                fn_r = await svc.read_dataset_attachment(db, ds["id"], "my_rules.md")
+                assert fn_r.ok and "warm light guidance" in fn_r.content
+
+                # Verify Finding 1 (windowed search + offset jump in 1 read)
+                man_s = await svc.search_dataset_attachments(db, ds["id"], "warmup learning rate", doc="training-manual")
+                assert man_s.ok and man_s.hits
+                top = man_s.hits[0]
+                assert top.heading == "Page 150" and top.offset is not None and top.offset > 100_000
+                assert "3e-5" in top.excerpt
+                man_r = await svc.read_dataset_attachment(db, ds["id"], "training-manual", offset=top.offset)
+                assert man_r.ok and "3e-5" in man_r.content
+
+                # Verify Finding 8 (multi-# chapters)
+                ch_s = await svc.search_dataset_attachments(db, ds["id"], "short captions", doc="chapters")
+                assert ch_s.ok and ch_s.hits and ch_s.hits[0].anchor == "chapter-2-captions"
+                ch_o = await svc.read_dataset_attachment(db, ds["id"], "chapters")
+                assert ch_o.ok and "Chapter 2 Captions" in ch_o.content
+
+                # Verify Finding 10 (no tiny first page)
+                long_r = await svc.read_dataset_attachment(db, ds["id"], "long-line", max_chars=2500)
+                assert long_r.ok and long_r.next_offset is not None and long_r.next_offset > 1000
+
+                # Verify Finding 11 (paged outline lists all 150 sections across pages)
+                off, seen_all = 0, ""
+                for _ in range(10):
+                    o_page = await svc.read_dataset_attachment(db, ds["id"], "many", offset=off, max_chars=3000)
+                    assert o_page.ok and o_page.mode == "outline"
+                    seen_all += "\n" + o_page.content
+                    if o_page.next_offset is None:
+                        break
+                    off = o_page.next_offset
+                assert "section-number-0-about-a-topic" in seen_all
+                assert "section-number-149-about-a-topic" in seen_all
+
+                # Verify Finding 9 (event loop stays responsive during search)
+                worst = 0.0
+                stop = False
+
+                async def _tick():
+                    nonlocal worst
+                    while not stop:
+                        t0 = time.perf_counter()
+                        await asyncio.sleep(0.01)
+                        worst = max(worst, time.perf_counter() - t0)
+
+                tk = asyncio.create_task(_tick())
+                await asyncio.sleep(0.02)
+                await svc.search_dataset_attachments(db, ds["id"], "warmup learning rate")
+                stop = True
+                await tk
+                assert worst < 0.25
 
     run(scenario())

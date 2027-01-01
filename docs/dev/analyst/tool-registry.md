@@ -104,23 +104,34 @@ arguments or doc titles).
 
 Tool schemas travel with every request that offers tools, so holding the tool count down
 matters. With `PLAN_DRAFTING_ENABLED = True` (the default since Phase 4 PR 3 shipped the
-Plan Card UI, offering `propose_plan` and `get_guide("plan")`), every category on yields:
+Plan Card UI, offering `propose_plan` and `get_guide("plan")`), every category on yields
+(adding `has_attachments=True` adds 2 tools and 1,433 compact / 1,517 default characters to
+every row below):
 
-- **No training runs, no attribute axes:** 18 tools (20,275 characters as compact JSON;
-  21,633 with default spacing) with vision, or 17 tools (18,743 compact; 20,000 default)
-  without vision.
-- **No training runs, with attribute axes (`solve_quota`):** 19 tools (22,605 compact;
-  24,139 default) with vision, or 18 tools (21,073 compact; 22,506 default) without vision.
+- **No training runs, no attribute axes:** 18 tools (20,291 characters as compact JSON;
+  21,650 with default spacing) with vision, or 17 tools (18,759 compact; 20,017 default)
+  without vision — with attachments: 20 tools (21,724 compact; 23,167 default) with vision,
+  or 19 tools (20,192 compact; 21,534 default) without vision.
+- **No training runs, with attribute axes (`solve_quota`):** 19 tools (22,621 compact;
+  24,156 default) with vision, or 18 tools (21,089 compact; 22,523 default) without vision
+  — with attachments: 21 tools (24,054 compact; 25,673 default) with vision, or 20 tools
+  (22,522 compact; 24,040 default) without vision.
 - **With training runs (`has_training_runs=True`, adding the three training tools and
-  `get_guide("training")`):** 21 tools (23,398 compact; 24,937 default) with vision or 19
-  tools (20,266 compact; 21,610 default) without vision without attribute axes; 22 tools
-  (25,728 compact; 27,443 default) with vision or 20 tools (22,596 compact; 24,116 default)
-  without vision with attribute axes.
+  `get_guide("training")`):** 21 tools (23,569 compact; 25,118 default) with vision or 19
+  tools (20,437 compact; 21,791 default) without vision without attribute axes (with
+  attachments: 23 tools, 25,002 compact / 26,635 default with vision; 21 tools, 21,870
+  compact / 23,308 default without vision); 22 tools (25,899 compact; 27,624 default) with
+  vision or 20 tools (22,767 compact; 24,297 default) without vision with attribute axes
+  (with attachments: 24 tools, 27,332 compact / 29,141 default with vision; 22 tools,
+  24,200 compact / 25,814 default without vision).
 - **Kill-switch `PLAN_DRAFTING_ENABLED = False`** (tested via monkeypatch, hiding
   `propose_plan` and the `"plan"` guide topic): lowers the no-training-runs counts to 17
-  tools (19,194 compact; 20,473 default) with vision or 16 tools (17,662 compact; 18,840
-  default) without vision without axes, and 18 tools (21,524 compact; 22,979 default) with
-  vision or 17 tools (19,992 compact; 21,346 default) without vision with axes.
+  tools (19,210 compact; 20,490 default) with vision or 16 tools (17,678 compact; 18,857
+  default) without vision without axes (with attachments: 19 tools, 20,643 / 22,007 with
+  vision; 18 tools, 19,111 / 20,374 without vision), and 18 tools (21,540 compact; 22,996
+  default) with vision or 17 tools (20,008 compact; 21,363 default) without vision with
+  axes (with attachments: 20 tools, 22,973 / 24,513 with vision; 19 tools, 21,441 / 22,880
+  without vision).
 
 Tools with `needs=frozenset()` (`search_docs`, `read_doc`) remain offered even when every
 dataset privacy toggle is off, and attachment tools (`search_attachments`, `read_attachment`,

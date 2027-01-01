@@ -18,7 +18,8 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
 
 ## Next session (updated 2027-01-01)
 
-1. **Pick the next milestone:** M14.1 (`v1.11.0`, PRs #332–#344, archived in [m14-1-training-telemetry.md](roadmap-archive/m14-1-training-telemetry.md)) and the Caption Hygiene & Verify Loop (PR #345) are merged; choose the next priority with the user before opening a new plan folder.
+1. **Merge Note Attachments & Shared Library (`feat/note-attachments`):** Review findings (windowed heading-free search with offsets, clean-before-slice paging, PDF AES/empty-password/surrogate/NUL hardening, exact filename lookup, thread offloading, inline Remove confirm, modal drop isolation + library drops, 680 px modal widths, cross-dataset delete invalidation, and doc/test gaps) are fixed on `feat/note-attachments` ([notes.md](analyst/notes.md), [ui.md](analyst/ui.md)). Open PR and merge once green.
+2. **Pick the next milestone:** M14.1 (`v1.11.0`, PRs #332–#344, archived in [m14-1-training-telemetry.md](roadmap-archive/m14-1-training-telemetry.md)) and the Caption Hygiene & Verify Loop (PR #345) are merged; choose the next priority with the user after `feat/note-attachments` lands.
 
 Earlier handoffs: [roadmap-archive/handoff-2027-01-01.md](roadmap-archive/handoff-2027-01-01.md),
 [roadmap-archive/handoff-2026-12-31.md](roadmap-archive/handoff-2026-12-31.md),
@@ -30,8 +31,7 @@ Earlier handoffs: [roadmap-archive/handoff-2027-01-01.md](roadmap-archive/handof
 
 ### Active milestones
 
-None right now — choose the next milestone with the user before opening a new plan folder (see
-**Landed** below for archived milestones).
+- [ ] **Note Attachments & Shared Library** (`feat/note-attachments`) — dataset-private and shared-library reference docs with `search_attachments` / `read_attachment` tools ([notes.md](analyst/notes.md), [tool-summary-table.md](analyst/tool-summary-table.md), [ui.md](analyst/ui.md)). Review fixes implemented; ready for PR.
 
 ## Waiting
 

@@ -122,24 +122,38 @@ Two tables in `backend/models/note_attachments.py` (migration `d7f3b9a1e6c2`):
 Like notes, attachments are not dataset image content: they are never mirrored in version
 snapshots and `duplicate_dataset` does not copy attachments or library links.
 
-Two services power ingestion, storage, and search/read:
+Four modules power ingestion, storage, and search/read:
 
-- `backend/services/doc_text.py`: pure, filesystem-free parsing, search ranking, outline,
-  fence-aware slicing, and reading engine (`parse_doc`, `search_entries`, `slice_markdown`,
-  `format_outline`, `resolve_section`, `read_entry`) shared with
-  `backend/services/user_docs_service.py`. Non-Markdown formats pass `parse_headings=False`;
-  heading-free docs exceeding `min(budget, FULL_DOC_AUTO_LIMIT)` page directly by `offset`
-  (`mode="paged"`), and `tool_name` parameterizes outline/paging call hints.
-- `backend/services/note_attachments_service.py`: paste (`PASTE_FORMATS`) and file upload
-  (`ALLOWED_EXTENSIONS`, `MAX_UPLOAD_BYTES` = 25 MB, NUL-byte guard, UTF-8/cp1252 decode).
+- `backend/services/doc_text.py` and `backend/services/doc_text_search.py`: pure,
+  filesystem-free parsing, search ranking, outline, fence-aware slicing, and reading engine
+  (`parse_doc`, `search_entries`, `search_entries_chunked`, `slice_markdown`,
+  `format_outline`, `format_outline_full`, `resolve_section`, `read_entry`) shared with
+  `backend/services/user_docs_service.py`. Crucible's built-in docs keep `search_entries` /
+  `read_entry` defaults byte-identical; attachments enable multi-`#` chapter headings
+  (`include_h1_sections=True`), leading-indentation preservation (`preserve_leading_indent=True`),
+  offset-paged Markdown outlines (`page_outline=True`), minimum line-break guard
+  (`min_line_break_fraction=0.5`), and windowed heading-free search (`search_entries_chunked`,
+  splitting on `--- Page N ---` markers or ~2,000-char windows with `offset=` hits and
+  densest-cluster excerpts). Non-Markdown formats pass `parse_headings=False`; heading-free
+  docs exceeding `min(budget, FULL_DOC_AUTO_LIMIT)` page directly by `offset` (`mode="paged"`).
+- `backend/services/note_attachments_service.py` and
+  `backend/services/note_attachments_query.py`: paste (`PASTE_FORMATS`) and file upload
+  (`ALLOWED_EXTENSIONS`, `MAX_UPLOAD_BYTES` = 25 MB, blank-line-only trimming that preserves
+  indented YAML, UTF-16 BOM decode before the binary NUL guard, and UTF-8/cp1252 decode).
   PDF text extraction runs `pypdf.PdfReader` inside `asyncio.to_thread`
-  (`_extract_pdf_text_sync`), rejecting empty, encrypted, or image-only PDFs with 422 (and
-  unreadable PDFs with 400). `list_dataset_attachments` returns private docs first and then
-  linked library docs, each ordered by `(lower(title), created_at, id)`, disambiguating
-  colliding library slugs as `lib-<slug>`. `has_dataset_attachments` runs a single `EXISTS`
-  query for zero-overhead tool gating. Also provides CRUD, idempotent
-  `link_library_attachment` / `unlink_library_attachment`, and analyst
-  `search_dataset_attachments` / `read_dataset_attachment`.
+  (`_extract_pdf_text_sync`): tries an empty password (`reader.decrypt("")`) first so
+  print/copy-restricted PDFs open cleanly (`cryptography>=42.0` enables AES decryption),
+  strips NUL bytes and unpaired UTF-16 surrogates from extracted text, rejects password-
+  protected, unsupported-AES (`DependencyError`), empty, or scanned/image-only PDFs with
+  422, and maps any other parser failure to 400. `list_dataset_attachments` returns private
+  docs first and then linked library docs, each ordered by `(lower(title), created_at, id)`,
+  disambiguating colliding library slugs as `lib-<slug>`. `has_dataset_attachments` runs a
+  single `EXISTS` query for zero-overhead tool gating. `search_dataset_attachments` and
+  `read_dataset_attachment` resolve by effective slug, id, title, exact filename, or base
+  slug (returning an error with close-match suggestions on unknown `doc`), sanitize text via
+  `clean_multiline_text` **before** parsing/slicing so offsets and page sizes match the
+  rendered payload, and offload CPU parsing/ranking via `asyncio.to_thread`. Also provides
+  CRUD and idempotent `link_library_attachment` / `unlink_library_attachment`.
 
 Routes in `backend/routers/note_attachments.py` (schemas in
 `backend/schemas/note_attachments.py`, registered under `/api/v1`):

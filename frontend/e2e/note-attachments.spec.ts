@@ -158,3 +158,112 @@ test('note attachments: paste, upload, shared library link/edit, and chat contex
     await request.delete(`/api/v1/providers/${providerId}`)
   }
 })
+
+test('note attachments: remove confirm, dialog drops, modal width, clashing slug, and cross-dataset delete', async ({ page, request }) => {
+  const stamp = Date.now()
+  const dsA = await createDatasetViaApi(request, `e2e-att-a-${stamp}`)
+  const dsB = await createDatasetViaApi(request, `e2e-att-b-${stamp}`)
+  const createdLibIds: string[] = []
+
+  const dropFile = async (locator: ReturnType<typeof page.locator>, filename: string) => {
+    const dt = await page.evaluateHandle((name) => {
+      const d = new DataTransfer()
+      d.items.add(new File(['# Dropped\n\nBody text'], name, { type: 'text/markdown' }))
+      return d
+    }, filename)
+    for (const ev of ['dragenter', 'dragover', 'drop']) {
+      await locator.dispatchEvent(ev, { dataTransfer: dt })
+    }
+  }
+
+  try {
+    // Seed colliding private + library docs ("Style") on dsA, and link the library doc to dsB too.
+    await request.post(`/api/v1/datasets/${dsA.id}/attachments`, {
+      data: { title: 'Style', content: 'Private style doc' },
+    })
+    const libDoc = await (await request.post('/api/v1/note-attachments/library', {
+      data: { title: 'Style', content: 'Shared style doc' },
+    })).json()
+    createdLibIds.push(libDoc.id)
+    await request.post(`/api/v1/datasets/${dsA.id}/attachments/library/${libDoc.id}`)
+    await request.post(`/api/v1/datasets/${dsB.id}/attachments/library/${libDoc.id}`)
+
+    // Open dsB first so its Docs query is cached, then navigate client-side to dsA.
+    await page.goto(`/datasets/${dsB.id}/health`)
+    const rail = page.getByRole('complementary', { name: 'Notes' })
+    await rail.getByRole('tab', { name: /^Docs/ }).click()
+    await expect(rail.getByTestId('attachment-row')).toHaveCount(1)
+
+    await page.evaluate((id) => {
+      history.pushState({}, '', `/datasets/${id}/health`)
+      dispatchEvent(new PopStateEvent('popstate'))
+    }, dsA.id)
+    await rail.getByRole('tab', { name: /^Docs/ }).click()
+    await expect(rail.getByTestId('attachment-row')).toHaveCount(2)
+
+    // Finding 14 & 7: clashing library doc shows [lib-style] and dialog is wider than 500 px.
+    const libRowOnA = rail.getByTestId('attachment-row').filter({ hasText: 'Library' })
+    await libRowOnA.getByRole('button', { name: /^Style/ }).click()
+    const editDialog = page.getByRole('dialog', { name: 'Edit library doc' })
+    await expect(editDialog).toBeVisible()
+    await expect(editDialog).toContainText('[lib-style]')
+    const editBox = await editDialog.boundingBox()
+    expect(editBox?.width ?? 0).toBeGreaterThan(500)
+    await editDialog.getByRole('button', { name: 'Cancel' }).click()
+
+    // Finding 6: dropping a file on Paste dialog does NOT attach to the dataset.
+    await rail.getByRole('button', { name: 'Paste text' }).click()
+    const pasteDialog = page.getByRole('dialog', { name: 'Paste reference doc' })
+    await dropFile(pasteDialog.getByLabel('Content'), 'should-not-attach.md')
+    await page.waitForTimeout(400)
+    await pasteDialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(rail.getByTestId('attachment-row')).toHaveCount(2)
+
+    // Finding 6 & 7: dropping a file on Library dialog uploads to the library (not dataset), and dialog > 500 px.
+    await rail.getByRole('button', { name: 'Library…' }).click()
+    const libDialog = page.getByRole('dialog', { name: 'Shared doc library' })
+    await expect(libDialog).toBeVisible()
+    const libBox = await libDialog.boundingBox()
+    expect(libBox?.width ?? 0).toBeGreaterThan(500)
+    await dropFile(libDialog, `dropped-lib-${stamp}.md`)
+    const droppedRow = libDialog.getByTestId('library-attachment-row').filter({ hasText: `dropped lib ${stamp}` })
+    await expect(droppedRow).toBeVisible()
+    // Record dropped library doc for cleanup.
+    const libList = await (await request.get('/api/v1/note-attachments/library')).json()
+    const droppedItem = libList.items.find((i: { title: string }) => i.title === `dropped lib ${stamp}`)
+    if (droppedItem) createdLibIds.push(droppedItem.id)
+    // Dataset still has only its original 2 rows.
+    await expect(rail.getByTestId('attachment-row')).toHaveCount(2)
+
+    // Finding 13: deleting the shared "Style" library doc invalidates dsB's cached Docs list too.
+    const sharedRow = libDialog.getByTestId('library-attachment-row').filter({ hasText: /^Style\b/ }).first()
+    await sharedRow.getByRole('button', { name: 'Delete Style' }).click()
+    await sharedRow.getByRole('button', { name: 'Confirm delete' }).click()
+    await expect(sharedRow).toHaveCount(0)
+    await libDialog.getByRole('button', { name: 'Close' }).click()
+    await expect(rail.getByTestId('attachment-row')).toHaveCount(1)
+
+    // Finding 4: Remove on dataset-private doc requires inline confirmation (Cancel keeps it, Confirm deletes it).
+    const privRow = rail.getByTestId('attachment-row').filter({ hasText: 'Dataset' })
+    await privRow.getByRole('button', { name: 'Remove Style' }).click()
+    await expect(privRow).toContainText('Remove this doc permanently?')
+    await privRow.getByRole('button', { name: 'Cancel' }).click()
+    await expect(rail.getByTestId('attachment-row')).toHaveCount(1)
+
+    await privRow.getByRole('button', { name: 'Remove Style' }).click()
+    await privRow.getByRole('button', { name: 'Confirm remove' }).click()
+    await expect(rail.getByTestId('attachment-row')).toHaveCount(0)
+
+    // Navigate back client-side to dsB (within staleTime): dsB's list must now be empty too!
+    await page.evaluate((id) => {
+      history.pushState({}, '', `/datasets/${id}/health`)
+      dispatchEvent(new PopStateEvent('popstate'))
+    }, dsB.id)
+    await rail.getByRole('tab', { name: /^Docs/ }).click()
+    await expect(rail.getByTestId('attachment-row')).toHaveCount(0)
+  } finally {
+    for (const id of createdLibIds) {
+      await request.delete(`/api/v1/note-attachments/library/${id}`)
+    }
+  }
+})

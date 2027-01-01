@@ -17,16 +17,20 @@ offers the tools and calls them is [tool-loop.md](tool-loop.md).
   filter). It sits beside `build_context` on purpose: these two are the only code that turns
   dataset data into text an LLM sees.
 - `backend/services/analyst_tools/` (`__init__.py` facade, `contracts.py`, `schemas.py`
-  for `TOOLS`, `dispatch.py` for `offered`, `tool_specs`, and `run_tool`, plus `training.py`,
-  `training_format.py`, `training_hyperparams.py`, and `training_samples.py` for M14 Phase 5b training tools). Per-tool
+  for `TOOLS`, `dispatch.py` for `offered`, `tool_specs`, and `run_tool`, `attachments.py`
+  for `search_attachments` and `read_attachment`, plus `training.py`, `training_format.py`,
+  `training_hyperparams.py`, and `training_samples.py` for M14 Phase 5b training tools). Per-tool
   handlers, `ToolFilter`, and `backend/services/analyst_breakdown.py`
   are documented in [tool-catalog.md](tool-catalog.md); `search_visual`,
   `find_near_duplicates`, `make_set`, and `solve_quota` are documented in [tool-sets.md](tool-sets.md).
 - `backend/services/analyst_guides.py`: closed `GUIDES` registry, `offered_guides`,
   `guide_index_prompt`, and `action_to_guide_topic` powering `get_guide`.
-- `backend/services/user_docs_service.py` and `backend/routers/docs.py`: allowlisted
-  top-level `docs/*.md` indexer, section reader, ref validator, and `/api/v1/docs` routes
-  powering `search_docs`, `read_doc`, and `[[doc:...]]` citations ([tool-catalog.md](tool-catalog.md)).
+- `backend/services/user_docs_service.py`, `backend/services/doc_text.py`,
+  `backend/services/note_attachments_service.py`, and `backend/routers/docs.py`:
+  shared text parsing/search/outline/paging engine (`doc_text.py`), allowlisted top-level
+  `docs/*.md` indexer powering `search_docs`/`read_doc` ([tool-catalog.md](tool-catalog.md)),
+  and dataset/library note attachments powering `search_attachments`/`read_attachment`
+  ([notes.md](notes.md) § Note attachments and shared library).
 
 ## A tool returns items, never text
 
@@ -46,6 +50,14 @@ privacy holds back, whatever its handler does. An item has:
   before its caption, a snapshot's name before its counts), sent only while its own
   category is on, and cleaned.
 - `prefix` and `suffix`: Crucible's words around it, such as `added: ` or ` (42)`.
+- `multiline=True` and optional `max_chars`: used for long-form attachment text (`read_attachment`
+  and `search_attachments` excerpts/bodies). Forbids `category=None`, `category="images"`,
+  and `own=True`; sanitizes via `_clean_multiline` (preserving `\n` and `\t` while applying
+  NFKC, dropping Unicode `Cf` format chars and non-`\n`/`\t` `Cc` control chars, swapping
+  `<`/`>` to `‹`/`›`, and breaking `_DELIMITER_NAME_RE`); and **forces placement inside
+  `<dataset-data>` even when `category="notes"`** (outside `DATA_CATEGORIES`) while still
+  recording `"notes"` in `ToolRender.categories` so turning `notes` off later withholds
+  earlier replies.
 
 `ImageItem(number, image_id)` (for dataset images from `view_images` or nearest-neighbor
 culprits) and `SampleImageItem(label, sample_id, sheet_group)` (for training sample images
@@ -61,13 +73,16 @@ below.
   category is off is dropped from its line, and the line still goes.
 - **Dataset and user text is cleaned** by `_clean`, as the context's is: one line, no
   format characters, NFKC-folded, no angle brackets, the delimiter's name broken.
-- **Tags, captions, file names, sources, and prompts sit inside one `<dataset-data>`
-  block**, which the system prompt calls data, never instructions. A line goes there when
-  its category, or a label it shows, is one of `DATA_CATEGORIES`. Identity and notes are
-  the user's own words: cleaned, but outside the block, as in the context.
+- **Tags, captions, file names, sources, prompts, and `multiline=True` items sit inside one
+  `<dataset-data>` block**, which the system prompt calls data, never instructions. A line
+  goes there when its category, or a label it shows, is one of `DATA_CATEGORIES`, or when
+  `item.multiline` is set (so attached reference docs under `notes` are always wrapped as
+  untrusted data). Regular single-line identity and notes items remain cleaned outside the
+  block, as in the context.
 - **A result stops at the send's `Sizing.tool_result_chars`** (`TOOL_RESULT_MAX_CHARS`,
-  6,000, with the window unknown; [chat-history.md](chat-history.md) § Sizing to the window), each item at
-  `TOOL_ITEM_MAX_CHARS` (300), and says how many items were cut and at what cap.
+  6,000, with the window unknown; [chat-history.md](chat-history.md) § Sizing to the window),
+  each item at `item.max_chars or TOOL_ITEM_MAX_CHARS` (300 by default), and says how many
+  items were cut and at what cap.
 - **An error is rendered too**, cleaned, since it may quote an argument the model sent;
   it carries no category.
 - **An `ImageItem` or `SampleImageItem` passes only while Images is on and `images_ok`**
@@ -79,7 +94,11 @@ below.
 
 `ToolRender.categories` lists the categories the text carries. The loop (3d) merges them
 into the reply's manifest, so the history rule withholds a reply that quoted a tool's
-captions once captions are turned off ([chat-history.md](chat-history.md) § History).
+captions or read an attached doc once that category is turned off
+([chat-history.md](chat-history.md) § History). In `tool_rendering.py`, `_digest_one_call`
+(`format_tool_digest`) emits argument-free summaries for `search_attachments` and
+`read_attachment` (match counts and read modes only, read from safe fact headers—never raw
+arguments or doc titles).
 
 ## The registry
 
@@ -104,10 +123,17 @@ Plan Card UI, offering `propose_plan` and `get_guide("plan")`), every category o
   vision or 17 tools (19,992 compact; 21,346 default) without vision with axes.
 
 Tools with `needs=frozenset()` (`search_docs`, `read_doc`) remain offered even when every
-dataset privacy toggle is off (in which case `build_context` swaps `TOOLS_PROMPT` for the
-short `DOCS_TOOLS_PROMPT` so no unoffered dataset tools are named). The nested `ToolFilter`
-schema is sent once (on `count_images`, after Decision 25 Step 8 dropped `sample_captions`'s
-inline `filter` and the 2026-12-26 prompt diet tightened descriptions).
+dataset privacy toggle is off, and attachment tools (`search_attachments`, `read_attachment`,
+`needs=frozenset({"notes"})`, `requires_attachments=True`) remain offered when `notes=True`
+and `has_attachments=True` even with `numbers=False`. When no other dataset tools are
+offered (`has_dataset_tools=False` in `build_context`), `build_context` swaps `TOOLS_PROMPT`
+for `DOCS_TOOLS_PROMPT` (pure doc-only) or `DOCS_AND_ATTACHMENTS_TOOLS_PROMPT` (when
+`_ATTACHMENT_TOOLS` are offered alongside `_DOC_ONLY_TOOLS`) so no unoffered dataset tools
+are named, and appends `ATTACHMENTS_PROMPT` whenever `_ATTACHMENT_TOOLS` are offered. Datasets without attachments
+(`has_attachments=False`) omit both tools and `ATTACHMENTS_PROMPT` for zero schema or prompt
+overhead. The nested `ToolFilter` schema is sent once (on `count_images`, after Decision 25
+Step 8 dropped `sample_captions`'s inline `filter` and the 2026-12-26 prompt diet tightened
+descriptions).
 
 Each `Tool` in `TOOLS` has:
 
@@ -120,13 +146,15 @@ Each `Tool` in `TOOLS` has:
   `test_each_schema_names_its_models_fields` checks the schema and the model agree, and
   that the filter's `score_field` and `quality_flag` enums are the values
   `backend/services/image_filters.py` accepts (`_ALLOWED_SCORE_FIELDS`, `ALLOWED_FLAG_KEYS`).
-- **`needs`**, the categories it reads. `offered(privacy, vision, has_attributes=..., has_training_runs=...)` keeps a tool only while
+- **`needs`**, the categories it reads. `offered(privacy, vision, has_attributes=..., has_training_runs=..., has_attachments=...)` keeps a tool only while
   all of them are on, and `tool_specs` is what a request offers. That is the first layer;
   the filter is the second. A tool marked **`vision`** (`view_images`, `view_training_samples`) also needs `vision`,
   every image gate open (`analyst_images.image_gate`); a tool marked **`requires_attributes`**
-  (`solve_quota`) also needs `has_attributes=True`; and tools marked **`requires_training_runs`**
+  (`solve_quota`) also needs `has_attributes=True`; a tool marked **`requires_attachments`**
+  (`search_attachments`, `read_attachment`) needs `has_attachments=True` (from
+  `note_attachments_service.has_dataset_attachments`); and tools marked **`requires_training_runs`**
   (`list_training_runs`, `compare_training_runs`, `view_training_samples`) plus
-  `get_guide("training")` need `has_training_runs=True` so datasets without training runs pay
+  `get_guide("training")` need `has_training_runs=True` so datasets without those features pay
   zero schema or prompt overhead.
 - **A handler**, `(db, dataset, args, ctx) -> Outcome(items, error, staged_plan)`. `ctx` is a
   `ToolCtx`: the chat's privacy, which is for what a tool may *query* by, since its output
@@ -140,7 +168,7 @@ Each `Tool` in `TOOLS` has:
   mode; and `in_wakeup`, whether the call runs inside an automated plan wakeup (where
   `_propose_plan` and `_view_training_samples` refuse without changing the offered `tools` list).
 
-`run_tool(db, ds, name, arguments, privacy, max_chars, *, chat_id, vision, images_left, images_window_capped, max_images, has_attributes=False, has_training_runs=False, recommended_batch_mode="1x1", in_wakeup=False)` is
+`run_tool(db, ds, name, arguments, privacy, max_chars, *, chat_id, vision, images_left, images_window_capped, max_images, has_attributes=False, has_training_runs=False, has_attachments=False, recommended_batch_mode="1x1", in_wakeup=False)` is
 the one entry point. An unknown tool, one not offered under this privacy, arguments that
 are not a JSON object (nested deep enough to exhaust the parser included) or fail
 validation, and a handler that raises all become a short error the model can act on; a
@@ -154,7 +182,7 @@ called…", which Gemma 4 12B read as "it cannot be done" (G2d's trials,
 chat's numbering** (`analyst_refs`), flushed by the tool and committed by the loop with the
 call's row ([refs.md](refs.md) § Written by tools, committed by the loop).
 
-The full 22-tool reference table (arguments, `needs`, reads, and emitted categories) and
+The full 24-tool reference table (arguments, `needs`, reads, and emitted categories) and
 the checklist for adding a new tool live in [tool-summary-table.md](tool-summary-table.md).
 Per-tool notes, filter rules, and breakdown view details are in
 [tool-catalog.md](tool-catalog.md); the four fixed-set tools (`make_set`,
@@ -203,4 +231,12 @@ Per-tool notes, filter rules, and breakdown view details are in
   `1x1`/`sheet_2x2`/`auto` delivery, `run_plan_wakeup` refusal, multi-turn digests,
   `Images`-off history withholding, shared per-reply budget with `view_images`, and
   `include_nearest_neighbor=True` recording `ChatToolCall.images`.
+- **Note attachments (`search_attachments`, `read_attachment`):**
+  `backend/tests/test_note_attachments_analyst.py` runs a 256-combination privacy sentinel
+  matrix over private and linked library attachments (title, filename, summary, and body
+  sentinels), verifies `notes`-only prompt selection (`DOCS_AND_ATTACHMENTS_TOOLS_PROMPT` +
+  `ATTACHMENTS_PROMPT`), multiline `<dataset-data>` delimiter-injection attacks,
+  `has_attachments=False` zero-overhead gating and refusal, argument-free `format_tool_digest`
+  output, history withholding when `notes` is turned off, and an end-to-end `fake_llm` chat
+  turn.
 - The numbering itself is in `backend/tests/test_analyst_refs.py` ([refs.md](refs.md)).

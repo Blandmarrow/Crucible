@@ -13,6 +13,7 @@ from backend.models.app_data import CaptionPromptPreset, DeclaredCategory, Promp
 from backend.models.run import Run
 from backend.models.run_recipe import SavedRunRecipe
 from backend.models.notes import AppNoteItem, DatasetNoteItem, NoteItemHistory
+from backend.models.note_attachments import DatasetLibraryAttachment, NoteAttachment
 from backend.models.chat import (
     Chat, ChatAction, ChatActionChange, ChatImageSet, ChatImageSetMember,
     ChatMessage, ChatProposal, ChatRef, ChatToolCall, LlmUsage,
@@ -32,4 +33,4 @@ from backend.models.training import (
     TrainingCheckpoint, TrainingRun, TrainingSample,
 )
 
-__all__ = ["Dataset", "Image", "Video", "BackgroundJob", "Detection", "Label", "ImageLabel", "ThresholdSettings", "DatasetBranch", "DatasetVersion", "VersionImageState", "OpenAIProvider", "ComfyPlan", "ComfyRow", "ComfyLibraryPrompt", "ComfyBlueprint", "ComfyLeaf", "StyleSimilarityRun", "CaptionPromptPreset", "DeclaredCategory", "PromptGenPreset", "Run", "SavedRunRecipe", "DatasetNoteItem", "AppNoteItem", "NoteItemHistory", "Chat", "ChatMessage", "ChatProposal", "ChatAction", "ChatActionChange", "ChatToolCall", "ChatRef", "ChatImageSet", "ChatImageSetMember", "LlmUsage", "LookForRun", "LookForResult", "ContentCustomConfig", "ContentGrouping", "ContentGroup", "ContentGroupMember", "AttributeAxis", "ImageAttribute", "AttributeTagRun", "AttributeTagResult", "DatasetExport", "AnalystPlan", "AnalystPlanStep", "VisualAuditRun", "VisualAuditResult", "TrainingRun", "TrainingCheckpoint", "TrainingSample"]
+__all__ = ["Dataset", "Image", "Video", "BackgroundJob", "Detection", "Label", "ImageLabel", "ThresholdSettings", "DatasetBranch", "DatasetVersion", "VersionImageState", "OpenAIProvider", "ComfyPlan", "ComfyRow", "ComfyLibraryPrompt", "ComfyBlueprint", "ComfyLeaf", "StyleSimilarityRun", "CaptionPromptPreset", "DeclaredCategory", "PromptGenPreset", "Run", "SavedRunRecipe", "DatasetNoteItem", "AppNoteItem", "NoteItemHistory", "NoteAttachment", "DatasetLibraryAttachment", "Chat", "ChatMessage", "ChatProposal", "ChatAction", "ChatActionChange", "ChatToolCall", "ChatRef", "ChatImageSet", "ChatImageSetMember", "LlmUsage", "LookForRun", "LookForResult", "ContentCustomConfig", "ContentGrouping", "ContentGroup", "ContentGroupMember", "AttributeAxis", "ImageAttribute", "AttributeTagRun", "AttributeTagResult", "DatasetExport", "AnalystPlan", "AnalystPlanStep", "VisualAuditRun", "VisualAuditResult", "TrainingRun", "TrainingCheckpoint", "TrainingSample"]

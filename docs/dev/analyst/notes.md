@@ -100,6 +100,58 @@ after a removal:
 - `/datasets/{id}/notes`, `/datasets/{id}/notes/{item_id}`; an item of another dataset is a 404.
 - `/app-notes`, `/app-notes/{item_id}`.
 
+## Note attachments and shared library
+
+Long-form reference documents (Markdown, plain text, PDF, YAML, JSON, CSV, TOML) live apart
+from the short note items so they do not consume the notes character cap and are read on
+demand by the analyst (`search_attachments` and `read_attachment`,
+[tool-registry.md](tool-registry.md)).
+
+Two tables in `backend/models/note_attachments.py` (migration `d7f3b9a1e6c2`):
+
+- `note_attachments`: holds both dataset-private documents (`dataset_id` set,
+  `ON DELETE CASCADE`) and shared library documents (`dataset_id` NULL, surviving any
+  dataset delete). Columns: `slug`, `title`, `filename`, `format`, `summary`, `char_count`,
+  and `content` (`deferred=True` so listing queries never load multi-hundred-KB bodies; every
+  reader touching `content` must pass `undefer(NoteAttachment.content)` on async sessions).
+- `dataset_library_attachments`: many-to-many join (`dataset_id`, `attachment_id`,
+  `linked_at`) linking shared library docs to datasets. Both foreign keys cascade on delete,
+  so deleting a dataset drops only its links while leaving the library doc intact, and
+  deleting a library doc clears every link.
+
+Like notes, attachments are not dataset image content: they are never mirrored in version
+snapshots and `duplicate_dataset` does not copy attachments or library links.
+
+Two services power ingestion, storage, and search/read:
+
+- `backend/services/doc_text.py`: pure, filesystem-free parsing, search ranking, outline,
+  fence-aware slicing, and reading engine (`parse_doc`, `search_entries`, `slice_markdown`,
+  `format_outline`, `resolve_section`, `read_entry`) shared with
+  `backend/services/user_docs_service.py`. Non-Markdown formats pass `parse_headings=False`;
+  heading-free docs exceeding `min(budget, FULL_DOC_AUTO_LIMIT)` page directly by `offset`
+  (`mode="paged"`), and `tool_name` parameterizes outline/paging call hints.
+- `backend/services/note_attachments_service.py`: paste (`PASTE_FORMATS`) and file upload
+  (`ALLOWED_EXTENSIONS`, `MAX_UPLOAD_BYTES` = 25 MB, NUL-byte guard, UTF-8/cp1252 decode).
+  PDF text extraction runs `pypdf.PdfReader` inside `asyncio.to_thread`
+  (`_extract_pdf_text_sync`), rejecting empty, encrypted, or image-only PDFs with 422 (and
+  unreadable PDFs with 400). `list_dataset_attachments` returns private docs first and then
+  linked library docs, each ordered by `(lower(title), created_at, id)`, disambiguating
+  colliding library slugs as `lib-<slug>`. `has_dataset_attachments` runs a single `EXISTS`
+  query for zero-overhead tool gating. Also provides CRUD, idempotent
+  `link_library_attachment` / `unlink_library_attachment`, and analyst
+  `search_dataset_attachments` / `read_dataset_attachment`.
+
+Routes in `backend/routers/note_attachments.py` (schemas in
+`backend/schemas/note_attachments.py`, registered under `/api/v1`):
+
+- Dataset-scoped: `GET/POST /datasets/{id}/attachments`,
+  `POST /datasets/{id}/attachments/upload`,
+  `GET/PATCH/DELETE /datasets/{id}/attachments/{att_id}`, and
+  `POST/DELETE /datasets/{id}/attachments/library/{att_id}`.
+- Shared library: `GET/POST /note-attachments/library` (optional `?dataset_id=` populates
+  each row's `linked` flag), `POST /note-attachments/library/upload`, and
+  `GET/PATCH/DELETE /note-attachments/library/{att_id}`.
+
 ## The goal fields
 
 Three columns on `Dataset` (migration `a9c4e2f7b1d8`):

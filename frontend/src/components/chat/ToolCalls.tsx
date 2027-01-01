@@ -209,6 +209,16 @@ function describeCall(name: string, raw: string): string {
       if (doc && section) return `Read the ${doc} docs (${section})`;
       return doc ? `Read the ${doc} docs` : "Read the docs";
     }
+    case "search_attachments": {
+      const q = quoted(a.query);
+      return q ? `Searched attached docs for “${q}”` : "Searched attached docs";
+    }
+    case "read_attachment": {
+      const doc = quoted(a.doc);
+      const section = quoted(a.section);
+      if (doc && section) return `Read attached doc ${doc} (${section})`;
+      return doc ? `Read attached doc ${doc}` : "Read an attached doc";
+    }
     default:
       return `Called ${quoted(name) ?? "a tool"}`;
   }

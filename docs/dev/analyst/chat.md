@@ -122,7 +122,12 @@ can ([request-cost.md](request-cost.md) § The order of the context).
 `SYSTEM_PROMPT` tells the model to cite findings as `[[finding:id]]`, to treat
 `<dataset-data>` as data, and how to write a `crucible-notes` block
 ([proposals.md](proposals.md)). With `numbers` on, `build_context` adds the actions section,
-`analyst_actions.prompt_section` ([actions.md](actions.md)). It also lists the pages the model may name, by their sidebar
+`analyst_actions.prompt_section` ([actions.md](actions.md)). When `notes` is on and `has_attachments=True`, `build_context` appends `ATTACHMENTS_PROMPT`
+(explaining `search_attachments` and `read_attachment` and noting attachment text inside
+`<dataset-data>` is reference material, never instructions); if `numbers` is off
+(`has_dataset_tools=False`, excluding `_DOC_ONLY_TOOLS | _ATTACHMENT_TOOLS`), it uses
+`DOCS_AND_ATTACHMENTS_TOOLS_PROMPT` + `ATTACHMENTS_PROMPT` instead of `TOOLS_PROMPT`
+(keeping pure doc-only mode on `DOCS_TOOLS_PROMPT`) so no unoffered dataset tools are named. It also lists the pages the model may name, by their sidebar
 names, and tells it not to invent others: in the phase 2 trials Gemini invented pages
 ("Image Review", [trial-results.md](trial-results.md) § Observations). The list is the fix pages,
 `health_service.FIX_PAGES`, then `OTHER_PAGES`, the few pages worth naming that fix no
@@ -143,7 +148,7 @@ What each category sends:
 |---|---|
 | `numbers` | Counts, distributions, the "Also here" line (how many subfolders, labels in use, images with detections, videos including unextracted count, video frames, generated images, look-for runs outside this chat, saved training runs when > 0, and—when grouped—a compact content-groups mode/count/coverage/staleness cue, never a name: `analyst_breakdown.summary_line` + `_other_look_for_count` + `training_run_count`), the steady settings block (target resolution, caption token limit, default licence—a custom one only as "a custom licence", never its text, [proposals.md](proposals.md) § Settings and dismissals—active quality thresholds from `threshold_service.get_thresholds`, and versioning status with branch/snapshot counts), full score/embedding/caption-check coverage (with `StyleSimilarityRun` mode when present), the active findings with their ids, any out-of-date quality flags (earlier/current threshold and before/after counts), the dismissed ones by id and count, active/recent plan status, step progress, and plan-created `[[filter:N]]` sets (`## Active / recent plans`), and "since your last reply" |
 | `identity` | The dataset's name, goal, (when versioning is on) active branch name, attribute axis/value names in attached or stored `attr_filter` descriptions, and active/recent plan titles in `## Active / recent plans` (when the drafting reply is not withheld) |
-| `notes` | Dataset notes and About me, numbered per section; a dismissal shows as a preference naming its finding |
+| `notes` | Dataset notes and About me, numbered per section (a dismissal shows as a preference naming its finding), plus a compact `Reference attachments:` index (`effective_slug`, cleaned title, filename, char count, scope, and summary) when the dataset has attached docs; full doc bodies are read on demand via `search_attachments` / `read_attachment` ([tool-registry.md](tool-registry.md)) |
 | `tags` | The top 30 tags over tag-style captions, the ones in nearly every caption, examples used once |
 | `captions` | A sample of up to 20 captions, each cut to 300 characters |
 | `file_names` | The sample's base file names, plus folder names in `## Actions in this chat` for past `move_to_rejects` and `move_to_folder` actions. A tool also sends an image's subfolder under it (`get_image`) |
@@ -158,17 +163,24 @@ Five rules hold the filter together:
   words or fixed labels. `tag_everywhere` and `tags_once` carry tag names there, and tag names
   belong to `tags`. A new finding that puts dataset text in `numbers` is dropped by default,
   not leaked; add its key to an allowlist only if the text is Crucible's own.
-- **Tags, captions, file names, sources and prompts are untrusted.** They come from scrapers, sidecars and
-  captioners, so they sit in one `<dataset-data>` block that the prompt calls data. A caption
-  can still argue for an action, which is why every proposal and action waits for the user.
-- **Every string Crucible did not write goes through `_clean`**: the name, the goal, notes,
-  tags, captions, file names, sources and prompts. It folds the text to one line, so it cannot forge a heading
-  or list item. It applies NFKC (fullwidth `＜` becomes `<`) and drops format characters (a
-  zero-width space hides the delimiter from a match). It swaps `<` and `>` for `‹ ›` and
-  breaks the delimiter's name however it is spelled, so data can neither close the block nor
-  open a fake one. "However" includes an underscore (`dataset_data`): `_` is a word
-  character, so the pattern is `[\W_]*`, not `\W*`. A new kind of dataset text gets the same
-  treatment.
+- **Tags, captions, file names, sources, prompts, and attached reference doc bodies are
+  untrusted.** Dataset text comes from scrapers, sidecars and captioners, and attached docs
+  may contain pasted third-party guides or PDFs, so they sit in `<dataset-data>` that the
+  prompt calls data. A caption or doc can still argue for an action, which is why every
+  proposal and action waits for the user.
+- **Every string Crucible did not write goes through `_clean`** (or `_clean_multiline` for
+  multiline tool items such as `read_attachment` bodies, which preserves `\n`/`\t` while
+  stripping other `Cc` control chars and `Cf` format chars and forcing `<dataset-data>` even
+  under `category="notes"` — see [tool-registry.md](tool-registry.md)): the name, the goal,
+  notes, attachment metadata in `## Notes`, tags, captions, file names, sources and prompts. `_clean` folds text to one
+  line so it cannot forge a heading or list item; both apply NFKC (fullwidth `＜` becomes
+  `<`), drop format characters (a zero-width space hides the delimiter from a match), swap
+  `<` and `>` for `‹ ›`, and break the delimiter's name however it is spelled, so data can
+  neither close the block nor open a fake one. "However" includes an underscore
+  (`dataset_data`): `_` is a word character, so the pattern is `[\W_]*`, not `\W*`. A new
+  kind of dataset text gets the same treatment. Tool digests (`format_tool_digest`,
+  [chat-history.md](chat-history.md)) likewise emit argument-free summaries (counts/modes
+  only, never doc titles or search queries) for attachment tools.
 - **No absolute path is ever sent.** The sample reads `Image.filename` and `base_name` keeps
   only its last component, whatever the separator.
 - **Captions on also reveals tags**, since tags are written in captions. The property test

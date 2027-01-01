@@ -15,10 +15,11 @@ dataset dialogs and the card badge. The report and the routes they call are
 | `frontend/src/components/health/notesShare.ts` | `CHARS_PER_TOKEN` and `NOTES_WARN_SHARE`, shared by the notes rail and Settings → Analyst (`chat-settings.md` § Settings → Analyst) |
 | `frontend/src/components/health/useFindingActions.ts`, `useHealthReport.ts` | The "Open in gallery" and fix navigation, and the report's query, both shared with the chat (`chat-ui.md`) |
 | `frontend/src/components/health/NotesEditor.tsx` | One scope of notes, as sections of items: add, edit in place, reorder, remove with an Undo toast |
+| `frontend/src/components/health/DocsPanel.tsx`, `AttachmentModal.tsx`, `AttachmentLibraryModal.tsx` | The **Docs** tab inside `NotesRail`: file upload (click or drag-and-drop, 25 MB client check), paste text, view/edit modal with shared-library edit notice, and shared library link/unlink/delete modal (optimistic `pendingLinks` checkbox state) |
 | `frontend/src/components/common/FilteredImagesModal.tsx` | A finding's images ("Show images"), shared with the Stats page's bar click-through (`docs/dev/statistics-panels.md`) |
 | `frontend/src/components/datasets/GoalFields.tsx`, `goalDraft.ts` | The goal and target resolution fields in `NewDatasetDialog` and `EditDatasetDialog`, and the draft's parsing |
 | `frontend/src/components/datasets/HealthBadge.tsx` | The card and compact-row badge |
-| `frontend/src/api/health.ts`, `frontend/src/api/notes.ts` | The clients, `FilterSpec` and `filterSpecParams`, and the notes query keys |
+| `frontend/src/api/health.ts`, `frontend/src/api/notes.ts`, `frontend/src/api/noteAttachments.ts` | The clients, `FilterSpec` and `filterSpecParams`, the notes query keys, and the attachment/shared-library query keys (`datasetAttachmentsKey`, `LIBRARY_ATTACHMENTS_KEY`) |
 | `frontend/src/components/health/ContentSection.tsx`, `frontend/src/api/contentGroups.ts` | Tab 3 (**Content Groups**), with its own query, dashed `CLIP est.` styling, search/sort, inline Auto/Custom switcher, and the shared Auto/Custom modal it opens: `docs/dev/analyst/content-groups-ui.md` § The shared modal, Health overview and Gallery filter |
 
 Query keys:
@@ -44,6 +45,12 @@ Query keys:
 - `["dataset-notes", datasetId]` and `["app-notes"]`, the two note scopes (`datasetNotesKey`,
   `APP_NOTES_KEY` in `api/notes.ts`). A dataset-notes write also invalidates the report, since
   removing or restoring a dismissal note changes it.
+- `["dataset-attachments", datasetId]` (`datasetAttachmentsKey`) and
+  `["note-attachments-library"]` (`LIBRARY_ATTACHMENTS_KEY` in `api/noteAttachments.ts`).
+  Every create, upload, edit, delete, link, or unlink mutation invalidates
+  `datasetAttachmentsKey(datasetId)`, `LIBRARY_ATTACHMENTS_KEY`, and `["chat-preview"]`
+  (since `build_context` sends the attachment index under `notes`), and editing a shared
+  library doc in `AttachmentModal` also invalidates the `["dataset-attachments"]` prefix.
 - **The goal card's save** writes the returned row into `["dataset", id]` (so the card never
   shows the old goal while a refetch runs) and invalidates `["datasets"]`, the report (the goal
   and target change which findings apply) and every `["chat-preview"]` (a chat sends the goal).
@@ -136,7 +143,7 @@ the Dismissed list removes the dismissal note, which is what un-dismissing is.
 
 ## The notes rail
 
-`NotesRail` sits beside the findings in a sticky, bounded-height card (`.health-notes-rail` inside `.health-findings-wrap`, collapsing to a non-sticky 540 px max-height card under 919 px container width) so long note lists scroll internally instead of stretching the whole page. `HealthBody` owns its own bounded scroller (`height: 100%; minHeight: 0`, as `CaptioningPage` does so `<main>` does not steal scroll outside pane mode) and writes `--health-view-h` via a `ResizeObserver` so the rail fits both single-pane and split-pane heights, falling back to outer-rail scrolling on very short viewports. It shows one scope at a time, behind "This dataset" and "About me" tabs (the WAI tablist pattern: arrows move and select), with `NotesEditor` keyed on the tab so a half-typed note never carries across. The "used / limit characters" line and its bar stay pinned above the scrolling list (`.health-notes-meter-wrap`); the rail reads the same notes query, so it costs no request. Its text is unchanged because `notes-limits.spec.ts` asserts it.
+`NotesRail` sits beside the findings in a sticky, bounded-height card (`.health-notes-rail` inside `.health-findings-wrap`, collapsing to a non-sticky 540 px max-height card under 919 px container width) so long note lists scroll internally instead of stretching the whole page. `HealthBody` owns its own bounded scroller (`height: 100%; minHeight: 0`, as `CaptioningPage` does so `<main>` does not steal scroll outside pane mode) and writes `--health-view-h` via a `ResizeObserver` so the rail fits both single-pane and split-pane heights, falling back to outer-rail scrolling on very short viewports. It shows one tab at a time, behind `"This dataset"`, `"About me"`, and `"Docs"` tabs (the WAI tablist pattern: Left/Right/Home/End keys cycle all three tabs; `"Docs"` displays a count badge when the dataset has attachments), with `NotesEditor` keyed on the tab so a half-typed note never carries across. The "used / limit characters" line and its bar (`NotesMeter`) stay pinned above the scrolling list (`.health-notes-meter-wrap`) on the two note tabs (`tab !== "docs"`); the rail reads the same notes query, so it costs no request. Its text is unchanged because `notes-limits.spec.ts` asserts it. On `tab === "docs"`, `NotesRail` renders `DocsPanel` (opening `AttachmentModal` for paste/view/edit and `AttachmentLibraryModal` — with optimistic `pendingLinks` checkbox state so toggling links never flickers before refetch — for managing and linking shared library docs), since attached docs do not count against the notes character limit.
 
 Inside `NotesEditor`, a pinned filter bar (`.health-notes-controls`) holds a keyword search input (`notes-search`, shown when the scope has notes) and, on the dataset tab, section quick-filter pills (`All`, `Prefs`, `Decisions`, `Open` with counts). Below it, `.health-notes-body` scrolls the collapsible section accordions (`Preferences`, `Decisions`, `Open items` / `About me`, each starting expanded). When `Preferences` includes dismissal notes (`finding_id != null`), an inline toggle hides or restores them. Long notes (> 150 chars or > 3 lines) clamp to 3 lines with a `Show more` / `Show less` toggle, and row controls (`Move up`, `Move down`, `Remove`) reveal on hover or keyboard focus (`:focus-within`) so note text gets full width. Reordering is disabled while a search or dismissal filter hides sibling rows, preventing stale index writes.
 
@@ -172,4 +179,7 @@ collapsing, dismissal toggle, keyword search, reorder guard, and long-note clamp
 more cover the gallery's `?filter=` link that "Open in gallery" writes
 (`docs/dev/gallery/state.md`): the chip, a malformed link, the detail view's round trip, a
 link the caption select holds, and subfolder and label links. The goal fields are in
-`datasets.spec.ts`.
+`datasets.spec.ts`. `frontend/e2e/note-attachments.spec.ts` covers the **Docs** tab in
+`NotesRail` (pasting and uploading dataset-private docs, creating/linking/editing a shared
+library doc via `AttachmentLibraryModal` and `AttachmentModal`, and verifying the
+`Reference attachments` block in **What gets sent** toggles with **Notes**).

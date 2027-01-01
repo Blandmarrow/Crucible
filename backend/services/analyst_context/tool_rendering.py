@@ -16,6 +16,7 @@ from backend.services.analyst_context.contracts import (
     ToolRender,
     _CATEGORY_NOUNS,
     _clean,
+    _clean_multiline,
     _facade_attr,
 )
 
@@ -38,6 +39,8 @@ def format_tool_item(item: "ContextItem", privacy: dict[str, bool]) -> tuple[str
     # Static Crucible documentation (`category=None`) carries zero dataset data, requires
     # `own=True`, never adds a privacy category, and never triggers history withholding.
     if item.category is None:
+        if item.multiline:
+            raise ValueError("a category-free tool item may not be multiline")
         if not item.own:
             raise ValueError("a category-free tool item must carry Crucible's own text (own=True)")
         if item.label or item.label_category is not None:
@@ -48,10 +51,18 @@ def format_tool_item(item: "ContextItem", privacy: dict[str, bool]) -> tuple[str
         raise ValueError(f"a tool item has no usable category: {item.category!r}")
     if item.own and item.category != "numbers":
         raise ValueError("only a numbers item may carry Crucible's own text")
+    if item.multiline and item.own:
+        raise ValueError("a multiline tool item may not carry Crucible's own text (own=True)")
     if not privacy.get(item.category):
         return None, set(), False
-    body = item.text if item.own else _clean(item.text, TOOL_ITEM_MAX_CHARS)
     line_sent = {item.category}
+    if item.multiline:
+        body = _clean_multiline(item.text, item.max_chars or TOOL_ITEM_MAX_CHARS)
+        if item.label and item.label_category and privacy.get(item.label_category):
+            body = f"{_clean(item.label, 200)}:\n{body}"
+            line_sent.add(item.label_category)
+        return f"{item.prefix}{body}{item.suffix}", line_sent, True
+    body = item.text if item.own else _clean(item.text, item.max_chars or TOOL_ITEM_MAX_CHARS)
     in_data = item.category in DATA_CATEGORIES
     if item.label and item.label_category and privacy.get(item.label_category):
         body = f"{_clean(item.label, 200)}: {body}"
@@ -153,6 +164,11 @@ _DIGEST_GUIDE_RE = re.compile(r"^- Guide: ([a-z0-9_]+)\b", re.MULTILINE)
 _DIGEST_SEARCH_DOCS_RE = re.compile(r"^- Docs search:\s*(\d+)\s+match(?:es)?\.", re.MULTILINE)
 _DIGEST_READ_DOC_OUTLINE_RE = re.compile(r"^- Doc outline:\s*\[\[doc:([a-z0-9-]+)\]\]", re.MULTILINE)
 _DIGEST_READ_DOC_RE = re.compile(r"^- Doc:\s*\[\[doc:([a-z0-9-]+(?:#[a-z0-9-]+)?)\]\]", re.MULTILINE)
+_DIGEST_SEARCH_ATT_RE = re.compile(r"^- Attachments search:\s*(\d+)\s+match(?:es)?\.", re.MULTILINE)
+_DIGEST_READ_ATT_OUTLINE_RE = re.compile(r"^- Attachment outline:", re.MULTILINE)
+_DIGEST_READ_ATT_SECTION_RE = re.compile(r"^- Attachment section:", re.MULTILINE)
+_DIGEST_READ_ATT_PAGED_RE = re.compile(r"^- Attachment page:", re.MULTILINE)
+_DIGEST_READ_ATT_FULL_RE = re.compile(r"^- Attachment:", re.MULTILINE)
 _DIGEST_TAGS_RE = re.compile(r"(\d+)\s+distinct\s+tags?")
 _DIGEST_SOURCES_RE = re.compile(r"(\d+)\s+distinct\s+sources?,\s*(\d+)\s+distinct\s+licenses?")
 _DIGEST_VISUAL_RE = re.compile(
@@ -333,6 +349,21 @@ def _digest_one_call(c: ChatToolCall) -> str:
             return f"read_doc ({m.group(1)}, outline)"
         if m := _DIGEST_READ_DOC_RE.search(facts):
             return f"read_doc ({m.group(1)})"
+        return name
+    if name == "search_attachments":
+        if m := _DIGEST_SEARCH_ATT_RE.search(facts):
+            n = int(m.group(1))
+            return f"search_attachments ({n} {'match' if n == 1 else 'matches'})"
+        return name
+    if name == "read_attachment":
+        if _DIGEST_READ_ATT_OUTLINE_RE.search(facts):
+            return "read_attachment (outline)"
+        if _DIGEST_READ_ATT_SECTION_RE.search(facts):
+            return "read_attachment (section)"
+        if _DIGEST_READ_ATT_PAGED_RE.search(facts):
+            return "read_attachment (paged)"
+        if _DIGEST_READ_ATT_FULL_RE.search(facts):
+            return "read_attachment (1 doc)"
         return name
     if name == "tag_stats":
         if m := _DIGEST_TAGS_RE.search(facts):

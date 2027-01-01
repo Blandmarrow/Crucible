@@ -86,10 +86,11 @@ Until you take a snapshot on the current branch, Health has no baseline to compa
 
 ## Notes
 
-The **Notes** column on the right (or below findings in a narrow pane) has two tabs:
+The **Notes** column on the right (or below findings in a narrow pane) has three tabs:
 
 - **This dataset**: **Preferences** (standing rules such as "Trigger word zxc comes first"), **Decisions** (dated log of choices and why), and **Open items** (remaining work).
 - **About me**: Shared across every dataset (for example, "I train SDXL LoRAs with kohya").
+- **Docs**: Long-form reference documents attached to this dataset—either **dataset-private** docs or docs live-linked from the **Shared Library** (for example, training manuals, captioning rubrics, or style guides reused across datasets; editing a shared library doc updates every dataset linked to it).
 
 Working with notes:
 
@@ -97,7 +98,12 @@ Working with notes:
 - As your notes grow, the panel stays pinned beside Findings with its own internal scroll. Use the **Filter notes…** box to search by keyword, click the **All / Prefs / Decisions / Open** pills to jump straight to one section, collapse sections you do not need, click **Show more** to expand long notes, or hide finding dismissals under **Preferences**.
 - The analyst chat can also propose note edits for you to accept one by one ([Suggested notes](analyst-suggestions.md#suggested-notes)).
 - Notes stay short so they fit alongside findings in smaller models: defaults are 4,000 characters per dataset and 2,000 for **About me**, with a counter and bar above each tab. Once the dataset has a chat, the counter estimates context usage against the latest chat's model (for example, `≈ 2% of qwen's context`). Adjust both caps in Settings → [Analyst](llm-providers.md#analyst).
-- Deleting a dataset deletes its notes. Notes are not included in snapshots or duplicated datasets, though duplicating a dataset copies its goal, target resolution, and caption token limit.
+
+Working with docs:
+
+- Upload or drag-and-drop `.md`, `.txt`, `.pdf`, `.yaml`, `.json`, `.csv`, or `.toml` files (up to 25 MB each), or paste text directly. PDF text is extracted on upload (password-protected and scanned/image-only PDFs are rejected). Click **Library…** to manage the **Shared Library** and link or unlink docs for the current dataset.
+- Attached docs do not count against the notes character limit. When **Notes** is on in [What gets sent](analyst-context.md), the analyst sees a compact index of attached doc titles and summaries and reads their content on demand with [lookup tools](analyst-tools.md).
+- Deleting a dataset deletes its notes and dataset-private docs, and unlinks any shared library docs without deleting them from the library. Neither notes nor attached docs are included in snapshots or duplicated datasets, though duplicating a dataset copies its goal, target resolution, and caption token limit.
 
 ## The analyst chat
 

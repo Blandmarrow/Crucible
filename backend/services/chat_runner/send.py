@@ -176,7 +176,7 @@ async def _begin(
         _facade_attr("_execute", _execute)(
             run, cfg, model, messages, built.tools, built.privacy, window, built.sizing,
             images_ok=built.images_ok, has_attributes=built.has_attributes,
-            has_training_runs=built.has_training_runs, **extra_kw))
+            has_training_runs=built.has_training_runs, has_attachments=built.has_attachments, **extra_kw))
     # However the task ends, and after its usage is recorded: the rows speak for it then.
     run.task.add_done_callback(lambda _task: _release(hold))
     return run

@@ -36,6 +36,9 @@ regex>=2023.12.25
 # Training-run config parsing (AI-Toolkit config.yaml and generic YAML configs
 # via yaml.safe_load); pure-Python / torch-free.
 PyYAML>=6.0
+# PDF text extraction for dataset note attachments & shared library; BSD-3-Clause,
+# pure Python, torch-free.
+pypdf>=5.0
 psutil>=5.9
 spandrel>=0.4
 spandrel_extra_arches>=0.1

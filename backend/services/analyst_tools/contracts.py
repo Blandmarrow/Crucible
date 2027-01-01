@@ -119,6 +119,8 @@ class Tool:
     requires_attributes: bool = False
     # Offered only when the dataset has at least one training run (M14 Phase 5b).
     requires_training_runs: bool = False
+    # Offered only when the dataset has at least one private or linked note attachment.
+    requires_attachments: bool = False
 
     def spec(self) -> dict:
         return {"type": "function", "function": {

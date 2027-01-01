@@ -60,7 +60,7 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                      viewed: int = 0,
                      last_actual_in: int | None = None, last_prompt_chars: int = 0,
                      has_attributes: bool = False, has_training_runs: bool = False,
-                     in_wakeup: bool = False) -> list[tuple]:
+                     has_attachments: bool = False, in_wakeup: bool = False) -> list[tuple]:
     """Run one round's calls, store each as a `ChatToolCall` row, and merge the
     categories their results carried into the reply's manifest in the same commit, so
     the history rule withholds this reply once one of them is turned off. Returns
@@ -151,6 +151,7 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                         max_images=max_images,
                         has_attributes=has_attributes,
                         has_training_runs=has_training_runs,
+                        has_attachments=has_attachments,
                         recommended_batch_mode=cfg.recommended_batch_mode if cfg is not None else "1x1",
                         in_wakeup=in_wakeup)
                     if render.staged_plan is not None:
@@ -286,7 +287,7 @@ async def _execute(
     run: _Run, cfg: _Provider, model: str, messages: list[dict], tools: list[dict], privacy: dict[str, bool],
     window: int | None = None, sizing: Sizing | None = None, *, images_ok: bool = False,
     has_attributes: bool = False, has_training_runs: bool = False,
-    auto_probe: tuple[bool, bool] | None = None,
+    has_attachments: bool = False, auto_probe: tuple[bool, bool] | None = None,
 ) -> None:
     """`window` is the model's context size when known, for the wording of a reply that
     outgrew it (`overflow_detail`, `length_ending`). `sizing` is what `build_context`
@@ -362,6 +363,7 @@ async def _execute(
             images_ok = built.images_ok
             has_attributes = built.has_attributes
             has_training_runs = built.has_training_runs
+            has_attachments = built.has_attachments
             prompt_chars = _request_chars(messages, tools, image_tokens=cfg.image_tokens)
             # Re-check billed budgets on round 0 after auto-probing unlocked tools/images.
             recheck_round0_budget = True
@@ -472,6 +474,7 @@ async def _execute(
                         images_ok = built.images_ok
                         has_attributes = built.has_attributes
                         has_training_runs = built.has_training_runs
+                        has_attachments = built.has_attachments
                         max_rounds = sizing.max_tool_rounds
                         max_images = sizing.max_images_per_reply
                         continue
@@ -551,7 +554,8 @@ async def _execute(
                     window=window, prompt_chars=round_base_chars,
                     sizing=sizing, tool_chars=tool_chars, viewed=viewed, first_round=(rnd == 0),
                     last_actual_in=last_actual_in, last_prompt_chars=last_prompt_chars,
-                    has_attributes=has_attributes, has_training_runs=has_training_runs)
+                    has_attributes=has_attributes, has_training_runs=has_training_runs,
+                    has_attachments=has_attachments)
                 messages.append(assistant_msg)
                 pictures: list[dict] = []
                 picture_tools: set[str] = set()

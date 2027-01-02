@@ -157,12 +157,12 @@ export const PAGE_GUIDES: Record<PageGuideKey, PageGuideContent> = {
   training: {
     pageName: "Training",
     title: "Tracking LoRA training runs",
-    summary: "Import external LoRA training runs, track live pace and ETA, tag checkpoint verdicts, inspect loss and CLIP/aesthetic trajectories, and check outputs for memorization.",
+    summary: "Import external LoRA training runs, track live pace and ETA, tag checkpoint verdicts, inspect loss and CLIP/aesthetic trajectories, and check outputs for potential memorization.",
     points: [
       "Click + Import Run to preview and import an AI-Toolkit folder (auto-linking .crucible-export.json receipts and loss_log.db) or any Generic Folder with a step regex and optional CSV loss log.",
       "Track live progress, pace (s/it), elapsed time, and running-only ETA on Cards or Compact table, and turn on opt-in Auto-sync (60s) to pull in new checkpoints and loss logs quietly while a run trains.",
       "Tag checkpoints as Sweet spot, Underfit, Overcooked, or Artifacted in Step progression or the zoom viewer, jump straight to ★ Best: @step, and switch between Loss (±σ bands, Right Y-axis metrics) and CLIP Trajectory (Style Centroid, Max-NN, Mode Collapse, Drift, and Aesthetic) — drag to zoom, Shift/middle-drag to pan, or open the Expand dialog for a larger view.",
-      "Run CLIP Check to compare samples against the linked training set (cos > 0.92), compute CLIP trajectories + CPU LAION aesthetics automatically, and optionally enable Aesthetic V2.5 (GPU) — raw trainer configs stay local in the UI and are never sent to the Analyst.",
+      "Run CLIP Check to flag potential memorization against the linked training set (cos > 0.92 — a warning sign to inspect visually), compute CLIP trajectories + CPU LAION aesthetics automatically, and optionally enable Aesthetic V2.5 (GPU) — raw trainer configs stay local in the UI and are never sent to the Analyst.",
     ],
   },
   "bulk-edit": {

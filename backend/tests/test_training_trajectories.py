@@ -33,6 +33,8 @@ from backend.models import (
     VersionImageState,
 )
 from backend.services import content_grouping
+from backend.services.training import trajectories as traj_mod
+from backend.services.training.memorization_matching import StreamingMemorizationAccumulator
 from backend.services.training.service import _make_checkpoint_row
 from backend.services.training.summary import build_dataset_summary
 from backend.services.training.trajectories import (
@@ -637,3 +639,56 @@ def test_filter_raced_trajectories_skips_raced_and_drops_dependent_deltas():
     r300 = filter_raced_trajectories(raw, [0, 200, 300, 400], {300})
     assert r300[200]["clip_step_delta"] == 0.2
     assert "clip_step_delta" not in r300[400]
+
+
+def test_trajectories_precomputed_corpus_centroid_parity_and_validation(monkeypatch):
+    rng = np.random.default_rng(77)
+    corpus = rng.normal(size=(15, DIM)).astype(np.float32) * 4.0
+    corpus[3] = 0.0  # zero-norm row must be ignored by both paths
+    corpus_ids = [f"c-{i}" for i in range(15)]
+
+    samples = [
+        TrajectorySampleInput("s0-0", 0, 0, 0.42),
+        TrajectorySampleInput("s0-1", 0, 1, 0.51),
+        TrajectorySampleInput("s200-0", 200, 0, 0.83),
+        TrajectorySampleInput("s200-1", 200, 1, 0.91),
+    ]
+    sample_vecs = rng.normal(size=(4, DIM)).astype(np.float32)
+
+    acc = StreamingMemorizationAccumulator([s.sample_id for s in samples], sample_vecs, block_size=4)
+    acc.add_vector_chunk(corpus_ids, corpus)
+    _, centroid, _ = acc.finalize()
+    assert centroid is not None
+
+    # Full-matrix path (also tested with small _DECODE_SLICE to exercise chunked centroiding).
+    monkeypatch.setattr(traj_mod, "_DECODE_SLICE", 4)
+    res_full = compute_checkpoint_trajectories_sync(samples, sample_vecs, corpus)
+    res_from_centroid = compute_checkpoint_trajectories_sync(
+        samples, sample_vecs, None, corpus_centroid=centroid
+    )
+    # Unnormalized scaled centroid produces bit-identical output too.
+    res_from_scaled = compute_checkpoint_trajectories_sync(
+        samples, sample_vecs, corpus_centroid=centroid * 9.5
+    )
+    assert res_from_centroid == res_full
+    assert res_from_scaled == res_full
+    assert "clip_style_mean" in res_from_centroid[200]
+    assert "clip_memorization_gap" in res_from_centroid[200]
+
+    # None / zero / NaN centroid omits style & gap cleanly.
+    for bad_centroid in (None, np.zeros(DIM, dtype=np.float32), np.full(DIM, np.nan, dtype=np.float32)):
+        res_omit = compute_checkpoint_trajectories_sync(
+            samples, sample_vecs, None, corpus_centroid=bad_centroid
+        )
+        assert "clip_style_mean" not in res_omit[200]
+        assert "clip_memorization_gap" not in res_omit[200]
+
+    # Invalid shape / dim raises ValueError.
+    with pytest.raises(ValueError, match="1D corpus_centroid"):
+        compute_checkpoint_trajectories_sync(
+            samples, sample_vecs, corpus_centroid=np.ones((1, DIM), dtype=np.float32)
+        )
+    with pytest.raises(ValueError, match="dim mismatch"):
+        compute_checkpoint_trajectories_sync(
+            samples, sample_vecs, corpus_centroid=np.ones(DIM - 1, dtype=np.float32)
+        )

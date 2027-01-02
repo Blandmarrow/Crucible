@@ -1,8 +1,8 @@
 # Training
 
-Track external LoRA training runs directly alongside the datasets that produced them: import checkpoint samples and loss logs, sync in-progress runs, check for training-data memorization and CLIP/aesthetic trajectories, and compare iterations with the Dataset Analyst.
+Track external LoRA training runs directly alongside the datasets that produced them: import checkpoint samples and loss logs, sync in-progress runs, check for potential training-data memorization and CLIP/aesthetic trajectories, and compare iterations with the Dataset Analyst.
 
-Available from: **Training** under **Ship & Iterate** in the dataset sidebar (`/datasets/:id/training`). Click **`? Guide`** in the header for a quick overview, or open **Training** beside **Gallery** or **Analyst** in [Split View](workspace.md#split-view). For loss curves, side-by-side sample comparison, checkpoint verdicts, CLIP memorization checks, and Analyst integration, see [Training Inspection & Analysis](training-inspection.md).
+Available from: **Training** under **Ship & Iterate** in the dataset sidebar (`/datasets/:id/training`). Click **`? Guide`** in the header for a quick overview, or open **Training** beside **Gallery** or **Analyst** in [Split View](workspace.md#split-view). For A → B diffs, loss curves, and CLIP/aesthetic trajectory charts, see [Training Inspection & Analysis](training-inspection.md); for side-by-side sample comparison, checkpoint verdicts, potential CLIP memorization checks, and Analyst integration, see [Training Samples, CLIP Check & Analyst](training-samples-clip.md).
 
 ## The LoRA iteration loop
 
@@ -11,8 +11,8 @@ Crucible does not lock you into a single trainer or run training jobs itself. In
 1. **[Export](export.md)** a curated dataset (or fixed quota set) — Crucible records the export and writes a `.crucible-export.json` sidecar receipt.
 2. **Train externally** in AI-Toolkit, Kohya (`sd-scripts`), SimpleTuner, OneTrainer, or any other trainer.
 3. **Import or Sync** the output folder on **Training** to copy checkpoint sample images, parse hyperparameters and loss logs, and link back to the export and [snapshot](versioning.md).
-4. **Check memorization** with CLIP nearest-neighbor matching to spot samples that closely replicate specific training images ([details](training-inspection.md#clip-memorization-check)).
-5. **Ask Analyst** to compare runs, inspect checkpoint samples, and diagnose overfitting, caption drift, or dataset gaps ([details](training-inspection.md#working-with-the-dataset-analyst)).
+4. **Check potential memorization** with CLIP nearest-neighbor matching to flag samples that closely resemble specific training images for visual inspection ([details](training-samples-clip.md#clip-memorization-check)).
+5. **Ask Analyst** to compare runs, inspect checkpoint samples, and diagnose overfitting, caption drift, or dataset gaps ([details](training-samples-clip.md#working-with-the-dataset-analyst)).
 6. **Iterate to v2** — refine captions or balance on a new snapshot, export again, import the next run linked to its parent run, and compare `Run A vs Run B`.
 
 When a dataset has no saved runs yet, the Training page shows an empty state with shortcuts to **+ Import Run**, **+ Notes-Only Run**, and **Go to Export**.

@@ -114,6 +114,7 @@ export const DOC_NAV_GROUPS: readonly DocNavGroupDef[] = [
       "export",
       "training",
       "training-inspection",
+      "training-samples-clip",
     ],
   },
 ];

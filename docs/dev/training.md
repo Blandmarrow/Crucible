@@ -6,7 +6,7 @@ Folder ingestion (`loss_log.db` / CSV loss & telemetry parsing, config sanitizat
 Sync / Refresh, CLIP nearest-neighbor memorization & aesthetic/mode-collapse trajectories,
 Analyst training tools, and the `Training` page UI. This file is the family's entry point:
 the tables below route from a code path to whichever file in `docs/dev/training/` owns it.
-End-user usage lives in `docs/training.md` and `docs/training-inspection.md`; the archived
+End-user usage lives in `docs/training.md`, `docs/training-inspection.md`, and `docs/training-samples-clip.md`; the archived
 milestone records live in `docs/dev/roadmap-archive/m14-lora-training-loop.md` and
 `docs/dev/roadmap-archive/m14-1-training-telemetry.md`.
 
@@ -30,7 +30,7 @@ milestone records live in `docs/dev/roadmap-archive/m14-lora-training-loop.md` a
 | `backend/services/training/sidecar.py` | `docs/dev/training/ingestion.md` § Export sidecar provenance probe (M14-01); + `docs/dev/export.md` |
 | `backend/routers/training.py`, `backend/schemas/training.py`, `backend/services/training/service.py` | `docs/dev/training/ingestion.md` § HTTP routes and tests; + `docs/dev/training/storage.md` for `delete_run` staging |
 | `backend/services/training/` (`storage.py`, `summary.py`, `sync.py`, `queries.py`) | `docs/dev/training/storage.md` |
-| `backend/services/training/` (`memorization.py`, `memorization_matching.py`, `trajectories.py`, `sample_scoring.py`) | `docs/dev/training/storage.md` § CLIP memorization check and trajectories (M14-02 & M14.1 Batch 3); + `docs/dev/models/lifecycle.md` |
+| `backend/services/training/` (`memorization.py`, `memorization_matching.py`, `trajectories.py`, `sample_scoring.py`), `backend/scripts/bench_memorization.py` | `docs/dev/training/storage.md` § CLIP memorization check and trajectories (M14-02 & M14.1 Batch 3); + `docs/dev/models/lifecycle.md` |
 | `backend/services/analyst_tools/` (`training.py`, `training_format.py`, `training_hyperparams.py`, `training_samples.py`) | `docs/dev/training/analyst.md`; + `docs/dev/analyst/tool-registry.md` |
 
 ### Frontend

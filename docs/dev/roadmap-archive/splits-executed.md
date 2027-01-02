@@ -14,6 +14,17 @@ Splits executed before 2026-11-14 are in
 
 ## January 2027
 
+One user split ran on 2027-01-02 ahead of refining the CLIP potential-memorization copy:
+`docs/training-inspection.md` (2,551 words, over the 2,500-word user budget) →
+`docs/training-samples-clip.md` (1,281 words, 51%, moving `§ Checkpoint Sample Comparison`,
+`§ CLIP memorization check`, and `§ Working with the Dataset Analyst`), leaving
+`docs/training-inspection.md` at 1,465 words (59%, promoting `§ What Changed (A → B)`,
+`§ Loss Curve Comparison`, and `§ CLIP Trajectory` to `##` headings). The queued seam held
+cleanly; `README.md`, `docs/features.md`, `docs/training.md` (including its
+`#clip-memorization-check` and `#working-with-the-dataset-analyst` anchors),
+`frontend/src/constants/docsCatalog.ts`, `docs/dev/training.md`, and
+`docs/dev/training/ui.md` were updated.
+
 One dev split ran on 2027-01-01 on `feat/caption-hygiene-and-verify-loop` ahead of fixing
 review doc findings: `docs/dev/captioning/jobs.md` (3,794 words, over the 3,500-word dev
 budget) → `docs/dev/captioning/execution.md` (1,765 words, 50%, moving `§ Requests in

@@ -16,6 +16,7 @@ Covers:
 """
 from __future__ import annotations
 
+import asyncio
 import math
 import subprocess
 import sys
@@ -39,12 +40,16 @@ from backend.models import (
 from backend.services import content_grouping
 from backend.services.training import memorization
 from backend.services.training.memorization import (
+    CORPUS_STREAM_CHUNK,
     MemorizationMatch,
+    StreamingMemorizationAccumulator,
     _embed_missing_samples,
     compute_memorization_sync,
     enqueue_memorization_check,
+    match_memorization_corpus_streaming,
     resolve_memorization_corpus,
 )
+from backend.services.training.trajectories import _decode_blobs_float32, _is_valid_blob, _normalize_rows
 from backend.tests.conftest import api_env, run, wait_for_job
 
 DIM = content_grouping.VECTOR_BYTES // 2  # 768
@@ -756,5 +761,298 @@ def test_embed_missing_samples_skips_stale_embedding_if_sync_replaces_sample(tmp
                 ).scalar_one()
                 assert final_row.source_filename == "new.png"
                 assert final_row.clip_embedding is None
+
+    run(scenario())
+
+
+# ── Streaming accumulator & streaming corpus matching tests ───────────────────
+
+
+@pytest.mark.parametrize("chunk_size", [2, 3])
+def test_streaming_accumulator_parity_with_compute_memorization_sync_and_centroid(chunk_size: int):
+    rng = np.random.default_rng(123)
+    sample_vecs = rng.normal(size=(6, DIM)).astype(np.float32) * 3.0
+    corpus_vecs_raw = rng.normal(size=(11, DIM)).astype(np.float32) * 5.0
+    # Plant a strong match in the last chunk.
+    sample_vecs[4] = corpus_vecs_raw[10] * 0.995 + rng.normal(scale=0.005, size=DIM).astype(np.float32)
+
+    sample_ids = [f"s-{i}" for i in range(6)]
+    corpus_ids = [f"c-{j:02d}" for j in range(11)]
+    corpus_blobs = [_to_blob(corpus_vecs_raw[j]) for j in range(11)]
+    corpus_decoded = _decode_blobs_float32(corpus_blobs)
+
+    expected_matches = compute_memorization_sync(
+        sample_ids, sample_vecs, corpus_ids, corpus_decoded, threshold=0.92, block_size=2
+    )
+    c_norm, c_valid = _normalize_rows(corpus_decoded)
+    raw_mean = c_norm[c_valid].mean(axis=0, dtype=np.float64).astype(np.float32)
+    expected_centroid = raw_mean / float(np.linalg.norm(raw_mean))
+
+    # 1) Blob streaming path
+    acc_blob = StreamingMemorizationAccumulator(
+        sample_ids, sample_vecs, threshold=0.92, block_size=2
+    )
+    for start in range(0, len(corpus_ids), chunk_size):
+        added = acc_blob.add_blob_chunk(
+            corpus_ids[start : start + chunk_size],
+            corpus_blobs[start : start + chunk_size],
+        )
+        assert added == min(chunk_size, len(corpus_ids) - start)
+    blob_matches, blob_centroid, blob_embedded = acc_blob.finalize()
+    assert blob_embedded == len(corpus_ids)
+    assert len(blob_matches) == len(expected_matches)
+    for got, exp in zip(blob_matches, expected_matches):
+        assert (got.sample_id, got.nn_image_id, got.nn_flagged) == (
+            exp.sample_id, exp.nn_image_id, exp.nn_flagged
+        )
+        assert got.nn_cosine == pytest.approx(exp.nn_cosine, abs=1.5e-6)
+    assert blob_centroid is not None
+    assert np.allclose(blob_centroid, expected_centroid, atol=1e-6)
+
+    # 2) Vector streaming path (also verify input array is never mutated)
+    corpus_copy = corpus_decoded.copy()
+    acc_vec = StreamingMemorizationAccumulator(
+        sample_ids, sample_vecs, threshold=0.92, block_size=2
+    )
+    for start in range(0, len(corpus_ids), chunk_size):
+        acc_vec.add_vector_chunk(
+            corpus_ids[start : start + chunk_size],
+            corpus_decoded[start : start + chunk_size],
+        )
+    vec_matches, vec_centroid, vec_embedded = acc_vec.finalize()
+    assert np.array_equal(corpus_decoded, corpus_copy)
+    assert vec_embedded == len(corpus_ids)
+    assert len(vec_matches) == len(expected_matches)
+    for got, exp in zip(vec_matches, expected_matches):
+        assert (got.sample_id, got.nn_image_id, got.nn_flagged) == (
+            exp.sample_id, exp.nn_image_id, exp.nn_flagged
+        )
+        assert got.nn_cosine == pytest.approx(exp.nn_cosine, abs=1.5e-6)
+    assert vec_centroid is not None
+    assert np.allclose(vec_centroid, expected_centroid, atol=1e-6)
+
+
+def test_streaming_accumulator_deterministic_min_id_tie_breaking():
+    target = _basis_vec(0)
+    samples = np.stack([target])
+    blob = _to_blob(target)
+
+    # Intra-chunk tie: reverse/mixed ID order inside a single chunk must pick "img-a".
+    acc_intra = StreamingMemorizationAccumulator(["s-0"], samples, block_size=4)
+    acc_intra.add_blob_chunk(["img-z", "img-m", "img-a", "img-b"], [blob, blob, blob, blob])
+    matches_intra, _, embedded_intra = acc_intra.finalize()
+    assert embedded_intra == 4
+    assert matches_intra[0].nn_image_id == "img-a"
+    assert matches_intra[0].nn_cosine == pytest.approx(1.0, abs=1e-6)
+
+    # Cross-chunk tie: chunks arrive in strictly descending ID order; smallest ID wins.
+    acc_cross = StreamingMemorizationAccumulator(["s-0"], samples, block_size=2)
+    acc_cross.add_blob_chunk(["img-z", "img-y"], [blob, blob])
+    acc_cross.add_blob_chunk(["img-m", "img-k"], [blob, blob])
+    acc_cross.add_blob_chunk(["img-c", "img-a"], [blob, blob])
+    matches_cross, _, embedded_cross = acc_cross.finalize()
+    assert embedded_cross == 6
+    assert matches_cross[0].nn_image_id == "img-a"
+
+    # Unsorted compute_memorization_sync also breaks exact ties deterministically by smallest ID.
+    sync_matches = compute_memorization_sync(
+        ["s-0"],
+        samples,
+        ["img-z", "img-b", "img-a"],
+        np.stack([target, target, target]),
+        block_size=2,
+    )
+    assert sync_matches[0].nn_image_id == "img-a"
+
+
+def test_streaming_accumulator_zero_norm_non_finite_and_wrong_length_blobs():
+    v0 = _basis_vec(0)
+    v1 = _basis_vec(1)
+    zero_blob = np.zeros(DIM, dtype=np.float16).tobytes()
+    nan_vec = np.zeros(DIM, dtype=np.float16)
+    nan_vec[5] = np.float16(np.nan)
+    nan_blob = nan_vec.tobytes()
+    inf_vec = np.zeros(DIM, dtype=np.float16)
+    inf_vec[7] = np.float16(np.inf)
+    inf_blob = inf_vec.tobytes()
+
+    raw_blobs = [
+        _to_blob(v0),                      # valid bytes
+        bytearray(_to_blob(v1)),           # valid bytearray
+        memoryview(_to_blob(v0)),          # valid memoryview
+        zero_blob,                         # finite 1536B zero-norm -> counted in corpus_embedded, excluded from NN/centroid
+        nan_blob,                          # non-finite -> excluded everywhere
+        inf_blob,                          # non-finite -> excluded everywhere
+        b"too-short",                      # wrong length -> excluded everywhere
+        None,                              # missing -> excluded everywhere
+    ]
+    raw_ids = [f"c-{i}" for i in range(len(raw_blobs))]
+    expected_embedded = sum(1 for b in raw_blobs if _is_valid_blob(b))
+    assert expected_embedded == 4  # 3 unit vectors + 1 zero-norm blob
+
+    acc = StreamingMemorizationAccumulator(["s-0"], np.stack([v1]), block_size=2)
+    added = acc.add_blob_chunk(raw_ids, raw_blobs)
+    assert added == expected_embedded
+    matches, centroid, corpus_embedded = acc.finalize()
+    assert corpus_embedded == expected_embedded
+    assert matches[0].nn_image_id == "c-1"
+    assert matches[0].nn_cosine == pytest.approx(1.0, abs=1e-6)
+
+    # Centroid must average ONLY the 3 non-zero vectors (2*v0 + 1*v1), ignoring zero_blob.
+    expected_raw = (2.0 * v0 + 1.0 * v1) / 3.0
+    expected_centroid = expected_raw / float(np.linalg.norm(expected_raw))
+    assert centroid is not None
+    assert np.allclose(centroid, expected_centroid, atol=1e-5)
+
+    # Corpus with only zero-norm blobs counts corpus_embedded but yields no matches/centroid.
+    acc_zero = StreamingMemorizationAccumulator(["s-0"], np.stack([v0]))
+    assert acc_zero.add_blob_chunk(["z-0", "z-1"], [zero_blob, zero_blob]) == 2
+    z_matches, z_centroid, z_embedded = acc_zero.finalize()
+    assert z_embedded == 2
+    assert z_centroid is None
+    assert z_matches == [MemorizationMatch("s-0", None, None, False)]
+
+
+def test_match_memorization_corpus_streaming_scopes_and_cancellation(tmp_path: Path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("m14-stream-scopes")
+            other_ds = await env.create_dataset("m14-stream-other")
+            empty_ds = await env.create_dataset("m14-stream-empty")
+
+            v_exp = _basis_vec(0)
+            v_ver = _basis_vec(1)
+            v_live = _basis_vec(2)
+            v_live2 = _basis_vec(3)
+            v_other = _basis_vec(4)
+
+            async with env.Session() as db:
+                img_exp = await _seed_image(db, ds["id"], "exp.png", clip_embedding=_to_blob(v_exp))
+                img_exp_none = await _seed_image(db, ds["id"], "exp_none.png", clip_embedding=None)
+                img_ver = await _seed_image(db, ds["id"], "ver.png", clip_embedding=_to_blob(v_ver))
+                img_live = await _seed_image(db, ds["id"], "live.png", clip_embedding=_to_blob(v_live))
+                img_live2 = await _seed_image(db, ds["id"], "live2.png", clip_embedding=_to_blob(v_live2))
+                await _seed_image(db, ds["id"], "corrupt.png", clip_embedding=b"bad")
+                img_other = await _seed_image(db, other_ds["id"], "other.png", clip_embedding=_to_blob(v_other))
+
+                ver = DatasetVersion(dataset_id=ds["id"], name="v-stream", image_count=3)
+                ver_empty = DatasetVersion(dataset_id=ds["id"], name="v-empty", image_count=0)
+                db.add_all([ver, ver_empty])
+                await db.flush()
+                db.add_all([
+                    VersionImageState(version_id=ver.id, image_id=img_exp.id, filename="exp.png", is_present=True),
+                    # Duplicate present row for same image_id to verify deduplication.
+                    VersionImageState(version_id=ver.id, image_id=img_exp.id, filename="exp_dup.png", is_present=True),
+                    VersionImageState(version_id=ver.id, image_id=img_ver.id, filename="ver.png", is_present=True),
+                    VersionImageState(version_id=ver.id, image_id=img_exp_none.id, filename="exp_none.png", is_present=True),
+                    VersionImageState(version_id=ver.id, image_id=img_other.id, filename="other.png", is_present=True),
+                    VersionImageState(version_id=ver.id, image_id=img_live.id, filename="live.png", is_present=False),
+                    VersionImageState(version_id=ver.id, image_id=None, filename="orphan.png", is_present=True),
+                ])
+
+                exp = DatasetExport(
+                    dataset_id=ds["id"],
+                    version_id=ver.id,
+                    version_dirty=True,
+                    export_kind="aitoolkit",
+                    output_dir=str(tmp_path / "exp-stream"),
+                    image_count=3,
+                    # Includes duplicate ID and cross-dataset ID.
+                    image_ids=[img_exp.id, img_exp.id, img_exp_none.id, img_other.id],
+                )
+                db.add(exp)
+                await db.flush()
+
+                run_export = TrainingRun(
+                    dataset_id=ds["id"], name="r-exp", trainer="aitoolkit",
+                    export_id=exp.id, version_id=ver.id, version_dirty=True,
+                )
+                run_version = TrainingRun(
+                    dataset_id=ds["id"], name="r-ver", trainer="aitoolkit",
+                    version_id=ver.id,
+                )
+                run_ver_empty = TrainingRun(
+                    dataset_id=ds["id"], name="r-ver-empty", trainer="aitoolkit",
+                    version_id=ver_empty.id,
+                )
+                run_live = TrainingRun(
+                    dataset_id=ds["id"], name="r-live", trainer="generic",
+                )
+                run_empty = TrainingRun(
+                    dataset_id=empty_ds["id"], name="r-empty", trainer="generic",
+                )
+                db.add_all([run_export, run_version, run_ver_empty, run_live, run_empty])
+                await db.commit()
+
+                sample_ids = ["s-exp", "s-ver", "s-live", "s-other"]
+                sample_vecs = np.stack([v_exp, v_ver, v_live2, v_other])
+
+                for label, run_obj, exp_src, exp_total, exp_emb in [
+                    ("export", run_export, "export", 3, 1),
+                    ("version", run_version, "version", 4, 2),
+                    ("live", run_live, "live", 6, 4),
+                ]:
+                    progress_events: list[tuple[int, int | None]] = []
+
+                    async def _on_chunk(done: int, total: int | None) -> None:
+                        progress_events.append((done, total))
+
+                    src, total, embedded, matches, centroid = await match_memorization_corpus_streaming(
+                        db, run_obj, sample_ids, sample_vecs,
+                        threshold=0.92, block_size=2, chunk_size=2, on_chunk=_on_chunk,
+                    )
+                    assert (src, total, embedded) == (exp_src, exp_total, exp_emb), label
+                    assert progress_events, label
+                    assert progress_events[-1][0] == exp_total
+                    if exp_src == "live":
+                        assert all(t is None for _, t in progress_events)
+                    else:
+                        assert all(t == exp_total for _, t in progress_events)
+
+                    # Cross-dataset image must never be matched.
+                    by_id = {m.sample_id: m for m in matches}
+                    assert by_id["s-other"].nn_image_id != img_other.id
+                    if exp_src == "live":
+                        assert by_id["s-live"].nn_image_id == img_live2.id
+
+                    # Exact parity with legacy resolve_memorization_corpus + compute_memorization_sync.
+                    leg_src, leg_total, leg_ids, leg_blobs = await resolve_memorization_corpus(db, run_obj)
+                    assert (leg_src, leg_total, len(leg_ids)) == (src, total, embedded)
+                    leg_vecs = _decode_blobs_float32(leg_blobs)
+                    leg_matches = compute_memorization_sync(
+                        sample_ids, sample_vecs, leg_ids, leg_vecs, threshold=0.92
+                    )
+                    assert matches == leg_matches
+                    c_norm, c_valid = _normalize_rows(leg_vecs)
+                    raw_mean = c_norm[c_valid].mean(axis=0, dtype=np.float64).astype(np.float32)
+                    exp_centroid = raw_mean / float(np.linalg.norm(raw_mean))
+                    assert centroid is not None
+                    assert np.allclose(centroid, exp_centroid, atol=1e-6)
+
+                # Empty live corpus & empty version corpus return unmatched + None centroid.
+                for empty_run, exp_src in [(run_empty, "live"), (run_ver_empty, "version")]:
+                    src, total, embedded, matches, centroid = await match_memorization_corpus_streaming(
+                        db, empty_run, sample_ids, sample_vecs, chunk_size=2
+                    )
+                    assert (src, total, embedded, centroid) == (exp_src, 0, 0, None)
+                    assert all(m.nn_image_id is None and m.nn_cosine is None and not m.nn_flagged for m in matches)
+
+                # Mid-stream cancellation cleanly closes the streaming cursor so db stays usable.
+                seen_chunks = 0
+
+                async def _cancel_first_chunk(done: int, total: int | None) -> None:
+                    nonlocal seen_chunks
+                    seen_chunks += 1
+                    raise asyncio.CancelledError("stop after first chunk")
+
+                with pytest.raises(asyncio.CancelledError):
+                    await match_memorization_corpus_streaming(
+                        db, run_live, sample_ids, sample_vecs, chunk_size=2, on_chunk=_cancel_first_chunk
+                    )
+                assert seen_chunks == 1
+                assert CORPUS_STREAM_CHUNK == 4096
+                # Session remains healthy after cancelled stream.
+                still_ok = await db.get(TrainingRun, run_live.id)
+                assert still_ok is not None
 
     run(scenario())

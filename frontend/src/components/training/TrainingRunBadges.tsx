@@ -84,7 +84,7 @@ export function RunClipBadge({
 }) {
   if (run.sample_count === 0) return <span className="badge solid">No samples</span>;
   if (run.memorization_checked_at == null) {
-    return <span className="badge solid" title="Run CLIP memorization check to scan samples">Not checked</span>;
+    return <span className="badge solid" title="Run CLIP check to scan samples for potential memorization">Not checked</span>;
   }
   const threshold = run.memorization_threshold ?? 0.92;
   const maxCos = getRunMaxCosine(run, detail);
@@ -104,7 +104,7 @@ export function RunClipBadge({
     );
   }
 
-  const tip = `Corpus: ${run.memorization_corpus_source ?? "unknown"} (${embedded}/${total} embedded${missing > 0 ? `, ${missing} missing CLIP` : ""}) · Threshold ${threshold.toFixed(2)}${run.memorization_flagged_count > 0 ? ` · ${run.memorization_flagged_count} flagged` : ""}${unchecked > 0 ? ` · ${unchecked} unchecked` : ""}`;
+  const tip = `Potential memorization check · Corpus: ${run.memorization_corpus_source ?? "unknown"} (${embedded}/${total} embedded${missing > 0 ? `, ${missing} missing CLIP` : ""}) · Threshold ${threshold.toFixed(2)}${run.memorization_flagged_count > 0 ? ` · ${run.memorization_flagged_count} flagged for review` : ""}${unchecked > 0 ? ` · ${unchecked} unchecked` : ""}`;
   const star = missing > 0 ? " *" : "";
 
   if (run.memorization_flagged_count > 0 || (maxCos != null && maxCos > threshold)) {

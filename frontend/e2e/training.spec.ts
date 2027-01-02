@@ -701,6 +701,8 @@ test('Selective import race, Sync warnings, unchecked CLIP badge/filter, and CLI
     await card.getByRole('button', { name: 'CLIP Check' }).click()
     const clipDialog = page.getByRole('dialog', { name: `CLIP memorization check — sync-race-${stamp}` })
     await expect(clipDialog).toBeVisible()
+    await expect(clipDialog).toContainText('potential memorization')
+    await expect(clipDialog).toContainText('not proof of memorization')
     await clipDialog.getByLabel(/Force re-embed/).check()
     await clipDialog.getByLabel('Job label (optional)').fill('E2E CLIP check')
     await clipDialog.getByRole('button', { name: 'Run CLIP check' }).click()

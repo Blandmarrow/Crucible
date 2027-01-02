@@ -43,7 +43,7 @@ export interface TrainingRunsPanelProps {
 
 const STATUS_OPTIONS: Array<[TrainingStatusFilter, string]> = [
   ["all", "All statuses"], ["running", "Running"], ["completed", "Completed"], ["stopped", "Stopped"],
-  ["failed", "Failed"], ["notes_only", "Notes only"], ["memorized", "Memorized"], ["unchecked", "Needs CLIP check"],
+  ["failed", "Failed"], ["notes_only", "Notes only"], ["memorized", "Flagged"], ["unchecked", "Needs CLIP check"],
 ];
 
 export default function TrainingRunsPanel(props: TrainingRunsPanelProps) {

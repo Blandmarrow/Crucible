@@ -237,7 +237,7 @@ def _legacy_matmul_and_centroid(
     cfg: BenchmarkConfig,
     sample_rss: Any,
 ) -> tuple[list[MemorizationMatch], np.ndarray | None]:
-    """Reproduce pre-refactor full-matrix `_normalize_rows` + matmul + second `_normalize_rows`."""
+    """Full-matrix eager baseline: full `_normalize_rows` + tiled `argmax` + second `_normalize_rows`."""
     s_mat, s_valid = _normalize_rows(sample_vectors)
     c_mat, c_valid = _normalize_rows(corpus_vectors)
     sample_rss()
@@ -265,32 +265,16 @@ def _legacy_matmul_and_centroid(
                 sims = s_mat[i0:i1] @ c_tile_t
                 local_arg = np.argmax(sims, axis=1)
                 local_max = sims[np.arange(i1 - i0), local_arg]
-                cur_best = best_scores[i0:i1]
-                better = local_max > cur_best
-                tied = (local_max == cur_best) & np.isfinite(local_max)
-                candidates = np.flatnonzero(better | tied)
-                if candidates.size == 0:
-                    continue
-                cand_ties = sims[candidates] == local_max[candidates][:, None]
-                tie_counts = cand_ties.sum(axis=1)
-                for c_idx, r in enumerate(candidates.tolist()):
+                improved = local_max > best_scores[i0:i1]
+                for r in np.flatnonzero(improved).tolist():
                     g_idx = i0 + r
-                    if tie_counts[c_idx] == 1:
-                        winner_id = c_tile_ids[int(local_arg[r])]
-                    else:
-                        winner_id = min(
-                            c_tile_ids[int(col)] for col in np.flatnonzero(cand_ties[c_idx]).tolist()
-                        )
-                    if better[r]:
-                        best_scores[g_idx] = local_max[r]
-                        best_ids[g_idx] = winner_id
-                    elif best_ids[g_idx] is None or winner_id < best_ids[g_idx]:
-                        best_ids[g_idx] = winner_id
+                    best_scores[g_idx] = local_max[r]
+                    best_ids[g_idx] = c_tile_ids[int(local_arg[r])]
         sample_rss()
         del v_mat
     del c_mat, c_valid
 
-    # Pre-refactor `trajectories.py` normalized the full corpus matrix a second time for centroid.
+    # Eager trajectories normalized the full corpus matrix a second time for centroid.
     c_mat2, c_valid2 = _normalize_rows(corpus_vectors)
     sample_rss()
     corpus_centroid: np.ndarray | None = None
@@ -320,7 +304,7 @@ def _run_legacy_baseline(
     cfg: BenchmarkConfig,
     proc: psutil.Process,
 ) -> tuple[BenchmarkRow, list[MemorizationMatch], np.ndarray | None]:
-    """Measure the pre-refactor full-corpus memory and timing baseline."""
+    """Measure the full-matrix eager memory and timing baseline."""
     gc.collect()
     rss_start = _rss_bytes(proc)
     rss_peak = rss_start
@@ -331,7 +315,7 @@ def _run_legacy_baseline(
 
     tracemalloc.start()
     try:
-        # Phase A: materialize all 1,536-byte blobs in RAM like `resolve_memorization_corpus`.
+        # Phase A: materialize all 1,536-byte blobs in RAM like a full-corpus eager load.
         corpus_ids: list[str] = []
         corpus_blobs: list[bytes] = []
         for chunk_ids, chunk_blobs in _iter_synthetic_corpus_chunks(

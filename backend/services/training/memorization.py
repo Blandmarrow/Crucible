@@ -43,7 +43,6 @@ from backend.services.training.memorization_matching import (
     StreamingMemorizationAccumulator,
     compute_memorization_sync,
     match_memorization_corpus_streaming,
-    resolve_memorization_corpus,
 )
 from backend.services.training.sample_scoring import (
     compute_and_persist_trajectories,
@@ -66,6 +65,7 @@ from backend.workers.progress import broadcaster
 logger = logging.getLogger(__name__)
 
 MEMORIZATION_JOB_TYPE = "training_memorization"
+_PROGRESS_THROTTLE_S = 0.25
 
 __all__ = [
     "BLOCK_SIZE",
@@ -82,7 +82,6 @@ __all__ = [
     "compute_memorization_sync",
     "enqueue_memorization_check",
     "match_memorization_corpus_streaming",
-    "resolve_memorization_corpus",
     "run_memorization_check_job",
 ]
 
@@ -331,7 +330,7 @@ async def run_memorization_check_job(
         sampled_steps = sorted({int(s.step) for s in samples})
 
         await _emit_progress(
-            job_id, run.dataset_id, done=total_samples, total=total_samples, percent=75.0,
+            job_id, run.dataset_id, done=0, total=0, percent=75.0,
             message="Comparing training samples against training corpus...",
         )
 
@@ -366,7 +365,7 @@ async def run_memorization_check_job(
             nonlocal last_emit
             job_queue.raise_if_cancelled(job_id)
             now = time.monotonic()
-            if not (total is not None and processed >= total) and (now - last_emit) < 0.25:
+            if not (total is not None and processed >= total) and (now - last_emit) < _PROGRESS_THROTTLE_S:
                 return
             last_emit = now
             if total is not None:
@@ -376,14 +375,13 @@ async def run_memorization_check_job(
                 pct = 75.0 + 6.5 * (processed / (processed + CORPUS_STREAM_CHUNK))
                 msg = f"Comparing against corpus ({processed:,} images scanned)..."
             await _emit_progress(
-                job_id, run.dataset_id, done=processed,
-                total=total if total is not None else processed, percent=pct, message=msg,
+                job_id, run.dataset_id, done=0, total=0, percent=pct, message=msg,
             )
 
         corpus_source, corpus_total, corpus_embedded, matches, corpus_centroid = (
             await match_memorization_corpus_streaming(
                 db, run, sample_ids, sample_vectors,
-                threshold=float(threshold), on_chunk=_on_corpus_chunk,
+                threshold=float(threshold), chunk_size=CORPUS_STREAM_CHUNK, on_chunk=_on_corpus_chunk,
             )
         )
         job_queue.raise_if_cancelled(job_id)
@@ -441,7 +439,6 @@ async def run_memorization_check_job(
                 valid_samples,
                 {sid: m.nn_cosine for sid, m in match_by_id.items()},
                 sample_vectors,
-                corpus_vectors=None,
                 sampled_steps=sampled_steps,
                 raced_steps=raced_steps,
                 corpus_centroid=corpus_centroid,

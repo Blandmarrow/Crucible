@@ -134,77 +134,29 @@ def _mean_prompt_delta(
 
 def _resolve_corpus_centroid(
     sample_dim: int,
-    corpus_vectors: np.ndarray | None,
     corpus_centroid: np.ndarray | None,
 ) -> np.ndarray | None:
-    """Resolve a unit-normalized `(sample_dim,)` float32 corpus centroid.
-
-    When `corpus_centroid` is supplied directly, validates and unit-normalizes it
-    without touching `corpus_vectors` (zero corpus matrix allocation). Otherwise
-    accumulates the centroid from `corpus_vectors` in `_DECODE_SLICE` chunks.
-    """
-    if corpus_centroid is not None:
-        c = np.asarray(corpus_centroid, dtype=np.float32)
-        if c.ndim != 1:
-            raise ValueError(f"Expected 1D corpus_centroid vector, got shape {c.shape}")
-        if c.shape[0] != sample_dim:
-            raise ValueError(
-                f"Embedding dim mismatch: samples={sample_dim}, corpus_centroid={c.shape[0]}"
-            )
-        if not np.isfinite(c).all():
-            return None
-        c_norm = float(np.linalg.norm(c))
-        if not math.isfinite(c_norm) or c_norm <= 0.0:
-            return None
-        return (c / c_norm).astype(np.float32, copy=False)
-
-    if corpus_vectors is None:
+    """Validate and unit-normalize a precomputed 1D `(sample_dim,)` float32 corpus centroid."""
+    if corpus_centroid is None:
         return None
-
-    arr = np.asarray(corpus_vectors)
-    if arr.ndim != 2:
-        raise ValueError(f"Expected 2D embedding matrix, got shape {arr.shape}")
-    if arr.shape[0] == 0:
+    c = np.asarray(corpus_centroid, dtype=np.float32)
+    if c.ndim != 1:
+        raise ValueError(f"Expected 1D corpus_centroid vector, got shape {c.shape}")
+    if c.shape[0] != sample_dim:
+        raise ValueError(
+            f"Embedding dim mismatch: samples={sample_dim}, corpus_centroid={c.shape[0]}"
+        )
+    if not np.isfinite(c).all():
         return None
-    if arr.shape[1] != sample_dim:
-        raise ValueError(f"Embedding dim mismatch: samples={sample_dim}, corpus={arr.shape[1]}")
-
-    centroid_sum = np.zeros(sample_dim, dtype=np.float64)
-    centroid_count = 0
-    for start in range(0, arr.shape[0], _DECODE_SLICE):
-        end = min(start + _DECODE_SLICE, arr.shape[0])
-        chunk = np.array(arr[start:end], dtype=np.float32, copy=True)
-        finite_mask = np.isfinite(chunk).all(axis=1)
-        if not finite_mask.any():
-            continue
-        if not finite_mask.all():
-            chunk = chunk[finite_mask]
-        norms = np.linalg.norm(chunk, axis=1)
-        valid = np.isfinite(norms) & (norms > 0.0)
-        if not valid.any():
-            continue
-        if valid.all():
-            chunk /= norms[:, None]
-            valid_chunk = chunk
-        else:
-            valid_chunk = chunk[valid]
-            valid_chunk /= norms[valid, None]
-        centroid_sum += valid_chunk.sum(axis=0, dtype=np.float64)
-        centroid_count += int(valid_chunk.shape[0])
-
-    if centroid_count == 0:
+    c_norm = float(np.linalg.norm(c))
+    if not math.isfinite(c_norm) or c_norm <= 0.0:
         return None
-    raw_centroid = (centroid_sum / float(centroid_count)).astype(np.float32)
-    c_norm = float(np.linalg.norm(raw_centroid))
-    if math.isfinite(c_norm) and c_norm > 0.0:
-        return raw_centroid / c_norm
-    return None
+    return (c / c_norm).astype(np.float32, copy=False)
 
 
 def compute_checkpoint_trajectories_sync(
     samples: Sequence[TrajectorySampleInput],
     sample_vectors: np.ndarray,
-    corpus_vectors: np.ndarray | None = None,
     *,
     corpus_centroid: np.ndarray | None = None,
     laion_scores: Mapping[str, float | None] | None = None,
@@ -215,8 +167,9 @@ def compute_checkpoint_trajectories_sync(
 
     `clip_step_delta` compares each sampled step against the previous **sampled**
     step (`sampled_steps`, defaulting to the steps present in `samples`), skipping
-    weights-only checkpoints that have no samples. Passing a precomputed
-    `corpus_centroid` avoids holding or normalizing a full `corpus_vectors` matrix.
+    weights-only checkpoints that have no samples. Accepts a precomputed 1D
+    `corpus_centroid` (accumulated during streaming matching) with zero corpus
+    matrix allocation.
     """
     if not samples:
         return {}
@@ -225,7 +178,7 @@ def compute_checkpoint_trajectories_sync(
     if s_mat.shape[0] != len(samples):
         raise ValueError(f"samples ({len(samples)}) != sample_vectors rows ({s_mat.shape[0]})")
 
-    resolved_centroid = _resolve_corpus_centroid(s_mat.shape[1], corpus_vectors, corpus_centroid)
+    resolved_centroid = _resolve_corpus_centroid(s_mat.shape[1], corpus_centroid)
 
     laion_map = _resolve_score_map(laion_scores)
     v2_5_map = _resolve_score_map(v2_5_scores)

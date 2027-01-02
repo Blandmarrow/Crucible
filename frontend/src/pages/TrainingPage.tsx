@@ -207,7 +207,7 @@ export default function TrainingPage() {
                 exceeded cosine {mem.threshold.toFixed(2)}
                 {mem.topCosine != null && (
                   <> — peak <strong className="mono">cos {mem.topCosine.toFixed(2)}</strong></>
-                )}. High CLIP similarity is a warning sign, not proof — inspect matched images to confirm.
+                )}. A warning sign, not proof.
               </span>
             </div>
             <button

@@ -16,9 +16,10 @@ rationale in [decisions.md](decisions.md).
 
 Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **Landed**.
 
-## Next session (updated 2027-01-01)
+## Next session (updated 2027-01-02)
 
-1. **Pick the next milestone:** `v1.12.0` (Caption Hygiene & Verify Loop PR #345 and Note Attachments & Shared Library PR #346) and `v1.11.0` (M14.1, PRs #332–#344, archived in [m14-1-training-telemetry.md](roadmap-archive/m14-1-training-telemetry.md)) are shipped; choose the next priority with the user before opening a new plan folder.
+1. **Multi-modal expansion kickoff (Phase 0 -> Track A Image Editing):** Codebase-grounded roadmap & implementation plan drafted in [multimodal-plan/README.md](multimodal-plan/README.md) ([Track A spec](multimodal-plan/track-a-image-editing.md), [Track B feasibility](multimodal-plan/track-b-video.md)); confirm kickoff with the user before starting Phase 0 (still-image video LoRA exports) and Track A pre-splits (`PR 1.0`).
+2. **Shipped baseline:** `v1.12.0` (PRs #345–#346) and `v1.11.0` (M14.1, PRs #332–#344, archived in [m14-1-training-telemetry.md](roadmap-archive/m14-1-training-telemetry.md)) are live on `main`.
 
 Earlier handoffs: [roadmap-archive/handoff-2027-01-01.md](roadmap-archive/handoff-2027-01-01.md),
 [roadmap-archive/handoff-2026-12-31.md](roadmap-archive/handoff-2026-12-31.md),
@@ -30,8 +31,7 @@ Earlier handoffs: [roadmap-archive/handoff-2027-01-01.md](roadmap-archive/handof
 
 ### Active milestones
 
-None right now — choose the next milestone with the user before opening a new plan folder (see
-**Landed** below for archived milestones).
+- **Multi-Modal Expansion (planned, awaiting kickoff):** Sequenced in [multimodal-plan/README.md](multimodal-plan/README.md) — **Phase 0** (still-image exports for video LoRAs) → **Track A / Phase 1** (Image Editing Models: `conditioning_attachments`, typed captions, Target Model Profiles, pair-aware Captioning/ComfyUI/Export/M14) → **Track B / Phases 2–3** (Video & Audio-Video Models after FFmpeg + `Clip` feasibility gate).
 
 ## Waiting
 

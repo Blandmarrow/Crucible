@@ -68,11 +68,4 @@ deletes its entry below and adds a paragraph to the top of that record.
 - **Why here:** `docs/dev/gallery/filters.md` is at 3,509 / 3,500 words across two cleanly separated sections: Gallery filters (2,198 words, ~63% of budget) and Sorting (1,229 words, ~35% of budget), so moving § Sorting into the `docs/dev/gallery/` hub family gives both halves real headroom without touching `CLAUDE.md`
 - **Watch for:** update the `docs/dev/gallery.md` hub routing table (`SORT_OPTIONS`, `_ALLOWED_SORT_FIELDS`, `video_order`, `rowid` tiebreak) and check inbound links to `docs/dev/gallery/filters.md` § Sorting from `docs/dev/gallery/state.md`, `docs/dev/analyst/caption-check.md`, and `docs/dev/video/`
 
-## docs/training-inspection.md
-
-- **Moves:** § Checkpoint Sample Comparison (~460 words), § CLIP memorization check (413 words), and § Working with the Dataset Analyst (303 words)
-- **New file:** docs/training-samples-clip.md
-- **Why here:** `docs/training-inspection.md` reached 2,551 / 2,500 words after documenting chart zoom/pan, touch, Escape, and Auto-sync behavior; moving sample comparison, CLIP memorization checks, and Analyst training tools into a sibling user guide leaves `docs/training-inspection.md` (~1,370 words, ~55%) focused on A→B diffing, Loss curves, and CLIP trajectories, and the new file (~1,180 words, ~47%) on sample review, memorization, and Analyst workflows — both under 60% of budget
-- **Watch for:** register the new user doc in `README.md`, `docs/features.md`, `docs/training.md`, `frontend/src/constants/docsCatalog.ts`, and `docs/dev/training.md`, and check inbound anchor links to `docs/training-inspection.md` across `docs/` and `docs/dev/training/`
-
 

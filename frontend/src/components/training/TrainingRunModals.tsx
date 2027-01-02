@@ -155,9 +155,12 @@ export function ClipCheckModal({
 
         <p className="m-0 text-xs text-fg-mute leading-relaxed">
           Compares every copied sample in <strong className="text-fg">{run.name}</strong> against
-          training images using CLIP cosine similarity. Corpus resolution follows{" "}
+          training images using CLIP cosine similarity to flag{" "}
+          <strong className="text-fg">potential memorization</strong>. Corpus resolution follows{" "}
           <span className="font-mono text-fg">export → version → live</span>: this run will check
-          against <strong className="text-fg">{corpusSourceHint}</strong>.
+          against <strong className="text-fg">{corpusSourceHint}</strong>. High CLIP cosine
+          similarity is a useful warning sign, not proof of memorization — inspect the matched
+          training image to confirm.
         </p>
 
         {error && <ErrorBanner message={error} />}
@@ -175,7 +178,8 @@ export function ClipCheckModal({
             onCommit={setThreshold}
           />
           <div className="text-[11px] text-fg-dim mt-1">
-            Samples with nearest-neighbor cosine &gt; {threshold.toFixed(2)} are flagged.
+            Samples with nearest-neighbor cosine &gt; {threshold.toFixed(2)} are flagged for
+            potential memorization review.
           </div>
         </div>
 

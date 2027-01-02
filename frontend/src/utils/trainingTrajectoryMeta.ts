@@ -38,7 +38,7 @@ export const CLIP_LEFT_CURVES: ReadonlyArray<ClipCurveMeta & { id: ClipLeftCurve
     shortLabel: "Max-NN",
     axis: "left",
     color: "var(--clip-curve-max-nn)",
-    description: "Maximum nearest-neighbor cosine to any training image (memorization peak)",
+    description: "Maximum nearest-neighbor cosine to any training image (potential memorization indicator)",
   },
   {
     id: "mode_collapse",

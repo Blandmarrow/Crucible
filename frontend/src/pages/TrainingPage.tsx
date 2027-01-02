@@ -185,9 +185,13 @@ export default function TrainingPage() {
         )}
 
         {mem && (
-          <div className="training-mem-banner" data-testid="training-mem-alert">
+          <div
+            className="training-mem-banner"
+            data-testid="training-mem-alert"
+            title="High CLIP cosine similarity is a warning sign of potential memorization, not proof — inspect the matched training image to confirm."
+          >
             <div className="row-flex" style={{ gap: 10, minWidth: 0 }}>
-              <span className="badge bad dot">CLIP Memorization Alert</span>
+              <span className="badge bad dot">Potential Memorization Alert</span>
               <span style={{ fontSize: 12.5 }}>
                 {mem.flaggedRunCount === 1 ? (
                   <>
@@ -203,7 +207,7 @@ export default function TrainingPage() {
                 exceeded cosine {mem.threshold.toFixed(2)}
                 {mem.topCosine != null && (
                   <> — peak <strong className="mono">cos {mem.topCosine.toFixed(2)}</strong></>
-                )}.
+                )}. A warning sign, not proof.
               </span>
             </div>
             <button

@@ -4,15 +4,15 @@ Covers:
 - Pure-NumPy `compute_memorization_sync`: cosine accuracy, strict `> threshold`
   boundary, chunked tiling parity (`block_size=2`), empty sample/corpus handling,
   and zero-norm / non-finite vector safety.
-- M14-02 corpus precedence against real `api_env` DB: `export` wins over `version`
-  and `live` even when `version_dirty=True`, `version` fallback when no export,
-  `live` fallback when neither export nor version is linked, and accurate
-  `corpus_total` vs `corpus_embedded` accounting.
 - End-to-end `enqueue_memorization_check` + `run_memorization_check_job` through
   the real `job_queue`: cached `clip_embedding` reuse, `force_reembed=True`,
   DB persistence of `TrainingSample.nn_*` and `TrainingRun.memorization_*`,
   structured `BackgroundJob.result_data`, empty-corpus completion, path safety
-  in `_embed_missing_samples`, and torch-free module import.
+  in `_embed_missing_samples`, Sync race protection, and torch-free module import.
+
+Streaming accumulator, corpus scope precedence (`export -> version -> live`),
+direct cursor cleanup, PM-008 progress invariants, and mid-scan cancellation
+live in `backend/tests/test_training_memorization_streaming.py`.
 """
 from __future__ import annotations
 
@@ -29,12 +29,10 @@ from sqlalchemy.orm import undefer
 from backend.models import (
     Dataset,
     DatasetExport,
-    DatasetVersion,
     Image,
     TrainingCheckpoint,
     TrainingRun,
     TrainingSample,
-    VersionImageState,
 )
 from backend.services import content_grouping
 from backend.services.training import memorization
@@ -43,7 +41,6 @@ from backend.services.training.memorization import (
     _embed_missing_samples,
     compute_memorization_sync,
     enqueue_memorization_check,
-    resolve_memorization_corpus,
 )
 from backend.tests.conftest import api_env, run, wait_for_job
 
@@ -242,128 +239,6 @@ def test_compute_memorization_empty_and_invalid_vectors():
 
     with pytest.raises(ValueError, match="block_size"):
         compute_memorization_sync(["s-0"], one_vec, ["c-0"], one_vec, block_size=0)
-
-
-# ── M14-02 corpus precedence against real api_env DB ──────────────────────────
-
-
-def test_resolve_corpus_m14_02_fallback_order_and_counts(tmp_path: Path):
-    async def scenario():
-        async with api_env(tmp_path) as env:
-            ds = await env.create_dataset("m14-corpus")
-            other_ds = await env.create_dataset("other-ds")
-
-            async with env.Session() as db:
-                img_exp_emb = await _seed_image(
-                    db, ds["id"], "exp_emb.png", clip_embedding=_to_blob(_basis_vec(0))
-                )
-                img_exp_missing = await _seed_image(
-                    db, ds["id"], "exp_missing.png", clip_embedding=None
-                )
-                img_ver_only = await _seed_image(
-                    db, ds["id"], "ver_only.png", clip_embedding=_to_blob(_basis_vec(1))
-                )
-                img_live_only = await _seed_image(
-                    db, ds["id"], "live_only.png", clip_embedding=_to_blob(_basis_vec(2))
-                )
-                img_corrupt_blob = await _seed_image(
-                    db, ds["id"], "corrupt.png", clip_embedding=b"too-short"
-                )
-                img_other_ds = await _seed_image(
-                    db, other_ds["id"], "other.png", clip_embedding=_to_blob(_basis_vec(3))
-                )
-
-                ver = DatasetVersion(
-                    dataset_id=ds["id"], name="v1", image_count=3
-                )
-                db.add(ver)
-                await db.flush()
-                db.add_all([
-                    VersionImageState(
-                        version_id=ver.id, image_id=img_exp_emb.id,
-                        filename="exp_emb.png", is_present=True,
-                    ),
-                    VersionImageState(
-                        version_id=ver.id, image_id=img_ver_only.id,
-                        filename="ver_only.png", is_present=True,
-                    ),
-                    VersionImageState(
-                        version_id=ver.id, image_id=img_exp_missing.id,
-                        filename="exp_missing.png", is_present=True,
-                    ),
-                    # Excluded: not present in snapshot.
-                    VersionImageState(
-                        version_id=ver.id, image_id=img_live_only.id,
-                        filename="live_only.png", is_present=False,
-                    ),
-                    # Excluded: NULL image_id.
-                    VersionImageState(
-                        version_id=ver.id, image_id=None,
-                        filename="orphan.png", is_present=True,
-                    ),
-                ])
-
-                exp = DatasetExport(
-                    dataset_id=ds["id"],
-                    version_id=ver.id,
-                    version_dirty=True,
-                    export_kind="aitoolkit",
-                    output_dir=str(tmp_path / "export"),
-                    image_count=3,
-                    # Include an image from another dataset to verify dataset scoping.
-                    image_ids=[img_exp_emb.id, img_exp_missing.id, img_other_ds.id],
-                )
-                db.add(exp)
-                await db.flush()
-
-                # 1) Export wins over version and live even when version_dirty=True.
-                run_export = TrainingRun(
-                    dataset_id=ds["id"],
-                    name="from-export",
-                    trainer="aitoolkit",
-                    export_id=exp.id,
-                    version_id=ver.id,
-                    version_dirty=True,
-                )
-                # 2) Version fallback when export_id is None.
-                run_version = TrainingRun(
-                    dataset_id=ds["id"],
-                    name="from-version",
-                    trainer="aitoolkit",
-                    export_id=None,
-                    version_id=ver.id,
-                )
-                # 3) Live fallback when neither export_id nor version_id is set.
-                run_live = TrainingRun(
-                    dataset_id=ds["id"],
-                    name="from-live",
-                    trainer="generic",
-                    export_id=None,
-                    version_id=None,
-                )
-                db.add_all([run_export, run_version, run_live])
-                await db.commit()
-
-                src, total, emb_ids, emb_blobs = await resolve_memorization_corpus(db, run_export)
-                assert src == "export"
-                assert total == 3
-                assert emb_ids == [img_exp_emb.id]
-                assert len(emb_blobs) == 1
-
-                src, total, emb_ids, emb_blobs = await resolve_memorization_corpus(db, run_version)
-                assert src == "version"
-                assert total == 3
-                assert set(emb_ids) == {img_exp_emb.id, img_ver_only.id}
-                assert len(emb_blobs) == 2
-
-                src, total, emb_ids, emb_blobs = await resolve_memorization_corpus(db, run_live)
-                assert src == "live"
-                assert total == 5  # excludes img_other_ds, counts img_corrupt_blob & img_exp_missing
-                assert set(emb_ids) == {img_exp_emb.id, img_ver_only.id, img_live_only.id}
-                assert img_corrupt_blob.id not in emb_ids
-                assert len(emb_blobs) == 3
-
-    run(scenario())
 
 
 # ── End-to-end background job tests ───────────────────────────────────────────

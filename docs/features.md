@@ -37,7 +37,7 @@ The order images travel through the app:
 | 5 | Merge duplicate and synonymous tags across a dataset | [Tag Consolidation](tag-consolidation.md) |
 | 6 | Create snapshots and branches, compare versions, and restore earlier states | [Dataset Versioning](versioning.md) |
 | 7 | Export filtered images, captions, and loss masks for Kohya, AI Toolkit, or plain folders | [Export](export.md) |
-| 8 | Import external LoRA training runs, track live progress/Sync, compare loss curves, CLIP/aesthetic trajectories, and checkpoint samples, and check CLIP memorization | [Training](training.md) · [Inspection & Analysis](training-inspection.md) |
+| 8 | Import external LoRA training runs, track live progress/Sync, compare loss curves, CLIP/aesthetic trajectories, and checkpoint samples, and check for potential CLIP memorization | [Training](training.md) · [Inspection & Analysis](training-inspection.md) · [Samples, CLIP Check & Analyst](training-samples-clip.md) |
 
 ## By page
 
@@ -57,7 +57,7 @@ The order images travel through the app:
 | ComfyUI | [comfyui.md](comfyui.md) · [comfy-queue.md](comfy-queue.md) · [comfy-structured.md](comfy-structured.md) |
 | Runs | [runs.md](runs.md) · [run-setup.md](run-setup.md) · [repeating-runs.md](repeating-runs.md) |
 | Export | [export.md](export.md) |
-| Training | [training.md](training.md) · [training-inspection.md](training-inspection.md) |
+| Training | [training.md](training.md) · [training-inspection.md](training-inspection.md) · [training-samples-clip.md](training-samples-clip.md) |
 | Booru Browser | [workspace.md](workspace.md#booru-tag-lookup) |
 | File Browser | [file-browser.md](file-browser.md) |
 | Logs | [workspace.md](workspace.md#logs) |

@@ -21,10 +21,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import time
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 from fastapi import HTTPException
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,9 +38,11 @@ from backend.models import (
 from backend.services.training import storage
 from backend.services.training.memorization_matching import (
     BLOCK_SIZE,
+    CORPUS_STREAM_CHUNK,
     MemorizationMatch,
+    StreamingMemorizationAccumulator,
     compute_memorization_sync,
-    resolve_memorization_corpus,
+    match_memorization_corpus_streaming,
 )
 from backend.services.training.sample_scoring import (
     compute_and_persist_trajectories,
@@ -63,12 +65,15 @@ from backend.workers.progress import broadcaster
 logger = logging.getLogger(__name__)
 
 MEMORIZATION_JOB_TYPE = "training_memorization"
+_PROGRESS_THROTTLE_S = 0.25
 
 __all__ = [
     "BLOCK_SIZE",
+    "CORPUS_STREAM_CHUNK",
     "DEFAULT_MEMORIZATION_THRESHOLD",
     "MEMORIZATION_JOB_TYPE",
     "MemorizationMatch",
+    "StreamingMemorizationAccumulator",
     "_DECODE_SLICE",
     "_decode_blobs_float32",
     "_embed_missing_samples",
@@ -76,7 +81,7 @@ __all__ = [
     "_normalize_rows",
     "compute_memorization_sync",
     "enqueue_memorization_check",
-    "resolve_memorization_corpus",
+    "match_memorization_corpus_streaming",
     "run_memorization_check_job",
 ]
 
@@ -325,7 +330,7 @@ async def run_memorization_check_job(
         sampled_steps = sorted({int(s.step) for s in samples})
 
         await _emit_progress(
-            job_id, run.dataset_id, done=total_samples, total=total_samples, percent=80.0,
+            job_id, run.dataset_id, done=0, total=0, percent=75.0,
             message="Comparing training samples against training corpus...",
         )
 
@@ -349,19 +354,36 @@ async def run_memorization_check_job(
                 f"({embed_failed} failed)"
             )
 
-        corpus_source, corpus_total, corpus_ids, corpus_blobs = await resolve_memorization_corpus(db, run)
-
         loop = asyncio.get_running_loop()
+        sample_vectors = await loop.run_in_executor(None, _decode_blobs_float32, sample_blobs)
+        sample_blobs.clear()
+        job_queue.raise_if_cancelled(job_id)
 
-        def _decode_and_match() -> tuple[np.ndarray, np.ndarray, list[MemorizationMatch]]:
-            s_vecs = _decode_blobs_float32(sample_blobs)
-            c_vecs = _decode_blobs_float32(corpus_blobs)
-            m_list = compute_memorization_sync(
-                sample_ids, s_vecs, corpus_ids, c_vecs, threshold=float(threshold),
+        last_emit = 0.0
+
+        async def _on_corpus_chunk(processed: int, total: int | None) -> None:
+            nonlocal last_emit
+            job_queue.raise_if_cancelled(job_id)
+            now = time.monotonic()
+            if not (total is not None and processed >= total) and (now - last_emit) < _PROGRESS_THROTTLE_S:
+                return
+            last_emit = now
+            if total is not None:
+                pct = 75.0 + min(processed / max(total, 1), 1.0) * 7.0
+                msg = f"Comparing against corpus {processed:,}/{total:,}..."
+            else:
+                pct = 75.0 + 6.5 * (processed / (processed + CORPUS_STREAM_CHUNK))
+                msg = f"Comparing against corpus ({processed:,} images scanned)..."
+            await _emit_progress(
+                job_id, run.dataset_id, done=0, total=0, percent=pct, message=msg,
             )
-            return s_vecs, c_vecs, m_list
 
-        sample_vectors, corpus_vectors, matches = await loop.run_in_executor(None, _decode_and_match)
+        corpus_source, corpus_total, corpus_embedded, matches, corpus_centroid = (
+            await match_memorization_corpus_streaming(
+                db, run, sample_ids, sample_vectors,
+                threshold=float(threshold), chunk_size=CORPUS_STREAM_CHUNK, on_chunk=_on_corpus_chunk,
+            )
+        )
         job_queue.raise_if_cancelled(job_id)
 
         laion_list = await score_samples_laion_cpu_optional(sample_vectors)
@@ -417,9 +439,9 @@ async def run_memorization_check_job(
                 valid_samples,
                 {sid: m.nn_cosine for sid, m in match_by_id.items()},
                 sample_vectors,
-                corpus_vectors,
-                sampled_steps,
-                raced_steps,
+                sampled_steps=sampled_steps,
+                raced_steps=raced_steps,
+                corpus_centroid=corpus_centroid,
                 laion_scores=laion_scores,
                 v2_5_scores=None,
                 clear_laion=(laion_scores is not None),
@@ -427,7 +449,6 @@ async def run_memorization_check_job(
             )
 
             max_cosine = max(written_cosines) if written_cosines else None
-            corpus_embedded = len(corpus_ids)
 
             run.memorization_checked_at = utcnow()
             run.memorization_corpus_source = corpus_source
@@ -466,6 +487,9 @@ async def run_memorization_check_job(
                 job_row.result_data = result_data
 
             await _commit_or_deleted(db)
+
+        # Release CLIP sample vectors and centroid before optional GPU V2.5 scoring.
+        del sample_vectors, corpus_centroid
 
         # Phase 4–5: optional GPU Aesthetic V2.5 pass after CLIP results are safely committed.
         if score_aesthetic_v2_5 and valid_samples:

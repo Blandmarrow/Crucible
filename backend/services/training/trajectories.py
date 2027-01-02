@@ -132,11 +132,33 @@ def _mean_prompt_delta(
     return round(float(np.mean(deltas)), _TRAJ_DECIMALS)
 
 
+def _resolve_corpus_centroid(
+    sample_dim: int,
+    corpus_centroid: np.ndarray | None,
+) -> np.ndarray | None:
+    """Validate and unit-normalize a precomputed 1D `(sample_dim,)` float32 corpus centroid."""
+    if corpus_centroid is None:
+        return None
+    c = np.asarray(corpus_centroid, dtype=np.float32)
+    if c.ndim != 1:
+        raise ValueError(f"Expected 1D corpus_centroid vector, got shape {c.shape}")
+    if c.shape[0] != sample_dim:
+        raise ValueError(
+            f"Embedding dim mismatch: samples={sample_dim}, corpus_centroid={c.shape[0]}"
+        )
+    if not np.isfinite(c).all():
+        return None
+    c_norm = float(np.linalg.norm(c))
+    if not math.isfinite(c_norm) or c_norm <= 0.0:
+        return None
+    return (c / c_norm).astype(np.float32, copy=False)
+
+
 def compute_checkpoint_trajectories_sync(
     samples: Sequence[TrajectorySampleInput],
     sample_vectors: np.ndarray,
-    corpus_vectors: np.ndarray,
     *,
+    corpus_centroid: np.ndarray | None = None,
     laion_scores: Mapping[str, float | None] | None = None,
     v2_5_scores: Mapping[str, float | None] | None = None,
     sampled_steps: Sequence[int] | None = None,
@@ -145,7 +167,9 @@ def compute_checkpoint_trajectories_sync(
 
     `clip_step_delta` compares each sampled step against the previous **sampled**
     step (`sampled_steps`, defaulting to the steps present in `samples`), skipping
-    weights-only checkpoints that have no samples.
+    weights-only checkpoints that have no samples. Accepts a precomputed 1D
+    `corpus_centroid` (accumulated during streaming matching) with zero corpus
+    matrix allocation.
     """
     if not samples:
         return {}
@@ -154,16 +178,7 @@ def compute_checkpoint_trajectories_sync(
     if s_mat.shape[0] != len(samples):
         raise ValueError(f"samples ({len(samples)}) != sample_vectors rows ({s_mat.shape[0]})")
 
-    c_mat, c_valid = _normalize_rows(corpus_vectors)
-    if c_mat.shape[0] > 0 and c_mat.shape[1] != s_mat.shape[1]:
-        raise ValueError(f"Embedding dim mismatch: samples={s_mat.shape[1]}, corpus={c_mat.shape[1]}")
-
-    corpus_centroid: np.ndarray | None = None
-    if c_valid.any():
-        raw_centroid = c_mat[c_valid].mean(axis=0, dtype=np.float64).astype(np.float32)
-        c_norm = float(np.linalg.norm(raw_centroid))
-        if math.isfinite(c_norm) and c_norm > 0.0:
-            corpus_centroid = raw_centroid / c_norm
+    resolved_centroid = _resolve_corpus_centroid(s_mat.shape[1], corpus_centroid)
 
     laion_map = _resolve_score_map(laion_scores)
     v2_5_map = _resolve_score_map(v2_5_scores)
@@ -196,8 +211,8 @@ def compute_checkpoint_trajectories_sync(
             metrics["clip_nn_max"] = round(float(np.max(nn_vals)), _TRAJ_DECIMALS)
 
         valid_rows = [row_idx for row_idx, _ in items if s_valid[row_idx]]
-        if corpus_centroid is not None and valid_rows:
-            dots = np.clip(s_mat[valid_rows] @ corpus_centroid, -1.0, 1.0)
+        if resolved_centroid is not None and valid_rows:
+            dots = np.clip(s_mat[valid_rows] @ resolved_centroid, -1.0, 1.0)
             metrics["clip_style_mean"] = round(float(np.mean(dots, dtype=np.float64)), _TRAJ_DECIMALS)
 
         if "clip_nn_max" in metrics and "clip_style_mean" in metrics:

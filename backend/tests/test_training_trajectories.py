@@ -33,6 +33,7 @@ from backend.models import (
     VersionImageState,
 )
 from backend.services import content_grouping
+from backend.services.training.memorization_matching import StreamingMemorizationAccumulator
 from backend.services.training.service import _make_checkpoint_row
 from backend.services.training.summary import build_dataset_summary
 from backend.services.training.trajectories import (
@@ -504,7 +505,7 @@ def test_dataset_summary_aesthetic_model_detection_across_scopes(tmp_path: Path)
 
 def test_compute_checkpoint_trajectories_exact_math_and_edge_cases():
     # Corpus centroid is unit vector along axis 0.
-    corpus = np.stack([_basis_vec(0), _basis_vec(0)])
+    centroid = _basis_vec(0)
 
     # Step 0: 2 prompts (axis 1 and axis 2 -> orthogonal, inter-prompt sim = 0.0, style = 0.0).
     # Step 200: 2 prompts (both at cos=0.6 with axis 0; prompt 0 on axis 0/1, prompt 1 on axis 0/2).
@@ -527,7 +528,7 @@ def test_compute_checkpoint_trajectories_exact_math_and_edge_cases():
     v2_5 = {"s200-0": 6.8, "s200-1": 7.2, "s400-0": 7.9}
 
     res = compute_checkpoint_trajectories_sync(
-        samples, sample_vecs, corpus, laion_scores=laion, v2_5_scores=v2_5, sampled_steps=[0, 200, 400]
+        samples, sample_vecs, corpus_centroid=centroid, laion_scores=laion, v2_5_scores=v2_5, sampled_steps=[0, 200, 400]
     )
 
     assert res[0] == {
@@ -572,20 +573,20 @@ def test_compute_checkpoint_trajectories_exact_math_and_edge_cases():
     assert "clip_inter_prompt_sim" not in res[400]
 
     # Default sampled_steps (ignoring weights-only checkpoints) always computes step delta vs previous sampled step.
-    res_weights_gap = compute_checkpoint_trajectories_sync(samples, sample_vecs, corpus)
+    res_weights_gap = compute_checkpoint_trajectories_sync(samples, sample_vecs, corpus_centroid=centroid)
     assert res_weights_gap[200]["clip_step_delta"] == 0.2
     assert res_weights_gap[400]["clip_step_delta"] == 0.4
 
     # An intermediate *sampled* step whose samples failed embedding blocks step 400 from bridging over it.
     res_unembedded_gap = compute_checkpoint_trajectories_sync(
-        samples, sample_vecs, corpus, sampled_steps=[0, 200, 300, 400]
+        samples, sample_vecs, corpus_centroid=centroid, sampled_steps=[0, 200, 300, 400]
     )
     assert "clip_step_delta" not in res_unembedded_gap[400]
     assert res_unembedded_gap[400]["clip_step0_delta"] == 1.0
 
-    # Empty corpus omits clip_style_mean and clip_memorization_gap; missing step 0 omits clip_step0_delta.
+    # Absent corpus centroid omits clip_style_mean and clip_memorization_gap; missing step 0 omits clip_step0_delta.
     res_no_corpus = compute_checkpoint_trajectories_sync(
-        samples[2:], sample_vecs[2:], np.empty((0, DIM), dtype=np.float32)
+        samples[2:], sample_vecs[2:], corpus_centroid=None
     )
     assert "clip_style_mean" not in res_no_corpus[200]
     assert "clip_memorization_gap" not in res_no_corpus[200]
@@ -595,9 +596,9 @@ def test_compute_checkpoint_trajectories_exact_math_and_edge_cases():
 
 
 def test_trajectories_corpus_centroid_normalization_and_multi_sample_per_prompt():
-    # Two orthogonal corpus vectors: centroid is (1/sqrt(2), 1/sqrt(2), 0...); unnormalized
-    # average would have norm 1/sqrt(2) and halve dot products.
-    corpus = np.stack([_basis_vec(0), _basis_vec(1)])
+    # Two orthogonal corpus vectors: unnormalized mean is (0.5, 0.5, 0...) with norm 1/sqrt(2);
+    # `_resolve_corpus_centroid` must unit-normalize it so dot with `diag` is 1.0, not 1/sqrt(2).
+    unnormalized_centroid = 0.5 * (_basis_vec(0) + _basis_vec(1))
     diag = (_basis_vec(0) + _basis_vec(1)) / math.sqrt(2.0)
 
     # Step 0 has two samples for prompt 0: e0 and e1 -> normalized prompt vector is diag.
@@ -608,7 +609,7 @@ def test_trajectories_corpus_centroid_normalization_and_multi_sample_per_prompt(
         TrajectorySampleInput("s500", 500, 0, nn_cosine=0.8),
     ]
     sample_vecs = np.stack([_basis_vec(0), _basis_vec(1), diag])
-    res = compute_checkpoint_trajectories_sync(samples, sample_vecs, corpus)
+    res = compute_checkpoint_trajectories_sync(samples, sample_vecs, corpus_centroid=unnormalized_centroid)
     assert res[500]["clip_style_mean"] == pytest.approx(1.0, abs=1e-4)
     assert res[500]["clip_step_delta"] == pytest.approx(0.0, abs=1e-4)
     assert res[500]["clip_step0_delta"] == pytest.approx(0.0, abs=1e-4)
@@ -637,3 +638,58 @@ def test_filter_raced_trajectories_skips_raced_and_drops_dependent_deltas():
     r300 = filter_raced_trajectories(raw, [0, 200, 300, 400], {300})
     assert r300[200]["clip_step_delta"] == 0.2
     assert "clip_step_delta" not in r300[400]
+
+
+def test_trajectories_precomputed_corpus_centroid_parity_and_validation():
+    rng = np.random.default_rng(77)
+    corpus = rng.normal(size=(15, DIM)).astype(np.float32) * 4.0
+    corpus[3] = 0.0  # zero-norm row must be ignored
+    corpus_ids = [f"c-{i}" for i in range(15)]
+
+    samples = [
+        TrajectorySampleInput("s0-0", 0, 0, 0.42),
+        TrajectorySampleInput("s0-1", 0, 1, 0.51),
+        TrajectorySampleInput("s200-0", 200, 0, 0.83),
+        TrajectorySampleInput("s200-1", 200, 1, 0.91),
+    ]
+    sample_vecs = rng.normal(size=(4, DIM)).astype(np.float32)
+
+    acc = StreamingMemorizationAccumulator([s.sample_id for s in samples], sample_vecs, block_size=4)
+    acc.add_vector_chunk(corpus_ids, corpus)
+    _, centroid, _ = acc.finalize()
+    assert centroid is not None
+
+    # Independent reference unit centroid over valid non-zero corpus rows.
+    unit_rows = [row / float(np.linalg.norm(row)) for row in corpus if float(np.linalg.norm(row)) > 0.0]
+    raw_mean = np.mean(np.stack(unit_rows, axis=0), axis=0, dtype=np.float64).astype(np.float32)
+    ref_centroid = raw_mean / float(np.linalg.norm(raw_mean))
+    assert np.allclose(centroid, ref_centroid, atol=1e-6)
+
+    res_ref = compute_checkpoint_trajectories_sync(samples, sample_vecs, corpus_centroid=ref_centroid)
+    res_from_centroid = compute_checkpoint_trajectories_sync(samples, sample_vecs, corpus_centroid=centroid)
+    # Unnormalized scaled centroid produces bit-identical output too.
+    res_from_scaled = compute_checkpoint_trajectories_sync(
+        samples, sample_vecs, corpus_centroid=centroid * 9.5
+    )
+    assert res_from_centroid == res_ref
+    assert res_from_scaled == res_ref
+    assert "clip_style_mean" in res_from_centroid[200]
+    assert "clip_memorization_gap" in res_from_centroid[200]
+
+    # None / zero / NaN centroid omits style & gap cleanly.
+    for bad_centroid in (None, np.zeros(DIM, dtype=np.float32), np.full(DIM, np.nan, dtype=np.float32)):
+        res_omit = compute_checkpoint_trajectories_sync(
+            samples, sample_vecs, corpus_centroid=bad_centroid
+        )
+        assert "clip_style_mean" not in res_omit[200]
+        assert "clip_memorization_gap" not in res_omit[200]
+
+    # Invalid shape / dim raises ValueError.
+    with pytest.raises(ValueError, match="1D corpus_centroid"):
+        compute_checkpoint_trajectories_sync(
+            samples, sample_vecs, corpus_centroid=np.ones((1, DIM), dtype=np.float32)
+        )
+    with pytest.raises(ValueError, match="dim mismatch"):
+        compute_checkpoint_trajectories_sync(
+            samples, sample_vecs, corpus_centroid=np.ones(DIM - 1, dtype=np.float32)
+        )

@@ -68,6 +68,7 @@ from backend.services.analyst_tools import _source_license_stmt
 from backend.services.health_service import _health_captions_stmt, _health_counts_stmt
 from backend.services.reflag_service import FLAG_RULES, _reflag_preview_stmt
 from backend.services.threshold_service import DEFAULTS as THRESHOLD_DEFAULTS
+from backend.services.training.memorization_matching import _live_memorization_corpus_stmt
 from backend.services.version_service import _live_diff_rows_stmt
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 from backend.tests.test_image_sort_plan import _plan, _sql
@@ -360,3 +361,34 @@ def test_filtered_breakdown_scans_pin_dataset_wide_and_keep_selective_indexes(co
     assert "INDEXED BY" not in _sql(lf_stmt)
     lf_plan = _plan(conn, lf_stmt)
     assert any("ix_look_for_results_run_answer_rank" in step for step in lf_plan), lf_plan
+
+
+def test_live_memorization_corpus_scan_is_pinned_and_has_no_temp_btree(conn):
+    """Live CLIP memorization streaming pins to `STATS_SCAN_INDEX` (table order) and
+    omits `ORDER BY` so SQLite never spills 1,536-byte blobs into a TEMP B-TREE."""
+    stmt = _live_memorization_corpus_stmt("d")
+    compiled = " ".join(_sql(stmt).split())
+    assert PIN in compiled, compiled
+    assert "ORDER BY" not in compiled.upper(), compiled
+
+    plan = _plan(conn, stmt)
+    assert any(f"USING INDEX {STATS_SCAN_INDEX} (dataset_id=?)" in step for step in plan), plan
+    assert not any("ix_images_dataset_updated_at" in step for step in plan), plan
+    assert not any("TEMP B-TREE" in step.upper() for step in plan), plan
+
+    conn.execute(Image.__table__.insert(), [
+        {
+            "id": f"img-{i:03d}",
+            "dataset_id": "d" if i % 3 else "other",
+            "filename": f"{i:03d}.png",
+            "original_filename": f"{i:03d}.png",
+            "file_path": f"/tmp/{i:03d}.png",
+            "clip_embedding": bytes([i % 256]) * 16 if i % 2 == 0 else None,
+        }
+        for i in range(12)
+    ])
+    unpinned = compiled.replace(f" INDEXED BY {STATS_SCAN_INDEX}", "")
+    with_pin = sorted(map(tuple, conn.exec_driver_sql(compiled)), key=repr)
+    without_pin = sorted(map(tuple, conn.exec_driver_sql(unpinned)), key=repr)
+    assert with_pin == without_pin
+    assert len(with_pin) == 8
